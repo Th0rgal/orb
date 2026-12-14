@@ -110,7 +110,13 @@ directory between turns.
 
 A busy or stale remote submission cannot replace a live job grant.
 A definite rejection releases only that submission's grant. An ambiguous
-POST retains it because the node may already be running. A retry requires
+POST retains it because the node may already be running. Reconciliation
+releases a pending grant only after its exact job commits terminal evidence.
+A missing job needs a node-specific 404 after the admission lease and 30 s
+grace, or permanent loss under T8. An empty cancellation acknowledgement,
+an unrelated job, or a request still in progress leaves the grant pending.
+A probe that lost the race to attachment cannot retire the poller’s grant.
+A retry requires
 a matching live completion, and the continuation insert rechecks the
 generation, active or pending status and remote job in the same statement.
 Failed host imports and rejected starts remove temporary sign-in files.

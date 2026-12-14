@@ -765,7 +765,7 @@ private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys
     if replaced then
       withMockNodeRequest fd fun conn req => do
         check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "cancel only the superseded job"
-        mockNodeReply conn "200 OK" "{}"
+        mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
   let attached ← reconcileUncertainRemoteSubmissions store none none none sup root false
   IO.ofExcept node.get
   let state ← cellOf db "SELECT status||':'||goal_mode||':'||placement_job_id FROM missions WHERE id=?1;" #[mid]
@@ -802,11 +802,11 @@ private def verifyGoalStartupRetry (store : CoreStore) (sup : RemoteJobSuperviso
   let recovered ← IO.asTask do
     withMockNodeRequest fd fun conn req => do
       check (req.method == "GET" && req.path == s!"/jobs/{jid}") "periodic probe retries the original job"
-      mockNodeReply conn "200 OK" "{\"state\":\"running\"}"
+      mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "running")]))
     if stop then
       withMockNodeRequest fd fun conn req => do
         check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "recovery cancels the same fenced job"
-        mockNodeReply conn "200 OK" "{}"
+        mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
   let attached ← reconcile false
   IO.ofExcept recovered.get
   let state ← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]
@@ -890,6 +890,61 @@ private def verifyRemoteWakeupRecovery (store : CoreStore) (sup : RemoteJobSuper
   check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='user_message';" #[mid]) == "1")
     "remote retries record the wake-up prompt once"
 
+private def seedPlanLoan (store : CoreStore) (mid jid : String) : IO Unit := do
+  OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+    ({ st with leases := st.leases.push {
+       mission := mid, jobId := jid, account := "fixture",
+       harness := "pi", tokenSha := "fixture-" ++ jid, startedAt := 1, expires := 4102444800 } }, ())
+
+private def hasPlanLoan (store : CoreStore) (mid jid : String) : IO Bool := do
+  return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any
+    (fun l => l.mission == mid && l.jobId == jid)
+
+/-- A 404 that lost the race to attachment must not interrupt the winner
+    or release its grant. A negative probe at the lease boundary is premature. -/
+private def verifyMissingPlanReceipt (store : CoreStore) (sup : RemoteJobSupervisor)
+    (fd : LeanSys.Posix.Fd) (root : String) (attach : Bool) : IO Unit := do
+  let db := store.missionsDb
+  let mid := if attach then "plan-attach" else "plan-missing"
+  let jid := s!"job-{mid}"
+  let .ok _ ← execParamQuery db
+    "INSERT INTO missions(id,title,status,backend,placement_kind,created_at,updated_at) VALUES(?1,'turn','active','pi','managed','t0','t0');" #[mid]
+    | throw (IO.userError "missing plan mission")
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES(?1,?2,'mockwakeup','uncertain',?3,'t0','t0');"
+    #[jid, mid, "{\"backend\":\"pi\",\"submit_lease_expires\":1000}"]
+    | throw (IO.userError "missing plan job")
+  seedPlanLoan store mid jid
+  let probe := fun (now : UInt64) (body : String) (wins : Bool) => do
+    let task ← IO.asTask (reconcileUncertainRemoteSubmissions store none none none sup root false (some now))
+    withMockNodeRequest fd fun conn req => do
+      check (req.method == "GET" && req.path == s!"/jobs/{jid}") "probe pending plan job"
+      if wins then
+        let .ok _ ← execParamQuery db
+          "UPDATE remote_node_jobs SET state='running' WHERE job_id=?1;" #[jid]
+          | throw (IO.userError "concurrent plan attach")
+        pure ()
+      mockNodeReply conn "404 Not Found" body
+    check ((← IO.ofExcept task.get) == 0) "no second attach"
+  for body in #["{}", "{\"job_id\":\"other\"}", renderCompact (.obj #[("job_id", .str jid), ("mission_id", .str "other")])] do
+    let task ← IO.asTask (reconcileUncertainRemoteSubmissions store none none none sup root false (some 1030))
+    withMockNodeRequest fd fun conn req => do
+      check (req.method == "GET" && req.path == s!"/jobs/{jid}") "probe pending plan job identity"
+      mockNodeReply conn "200 OK" body
+    check ((← IO.ofExcept task.get) == 0 && (← hasPlanLoan store mid jid) &&
+      (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "uncertain")
+      "generic and foreign 200 replies cannot claim a pending plan job"
+  probe 1030 "job not found" false
+  probe 1031 "gateway not found" false
+  check ((← hasPlanLoan store mid jid) &&
+    (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "uncertain")
+    "early and ambiguous 404s retain the pending job and plan loan"
+  probe 1031 s!"job {jid} not found" attach
+  check ((← hasPlanLoan store mid jid) == attach &&
+    (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == (if attach then "running" else "failed") &&
+    (← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == (if attach then "active" else "interrupted"))
+    "the pending receipt winner alone owns plan cleanup and interruption"
+
 private def verifyRemoteWakeupHttp503AndStopFence (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let db := store.missionsDb
@@ -918,14 +973,27 @@ private def verifyRemoteWakeupHttp503AndStopFence (store : CoreStore) (sup : Rem
     "HTTP 503 uncertain claim blocks duplicate submissions before reconciliation"
   -- Operator stops the mission before reconciliation learns the node had accepted the job.
   let .ok _ ← hostedStop store mid "t-stop" | throw (IO.userError "stop during uncertain remote wake-up")
+  seedPlanLoan store mid jid
+  for reply in #["{}", "{\"job_id\":\"other\",\"state\":\"cancelled\"}",
+      renderCompact (.obj #[("job_id", .str jid), ("state", .str "running"), ("cancel_requested", .bool true)])] do
+    let attempt ← IO.asTask (reconcile (due + 60))
+    withMockNodeRequest fd fun conn req => do
+      check (req.method == "GET" && req.path == s!"/jobs/{jid}") "retry probes original job"
+      mockNodeReply conn "200 OK" s!"\{\"job_id\":\"{jid}\",\"state\":\"running\"}"
+    withMockNodeRequest fd fun conn req => do
+      check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "retry cancels original job"
+      mockNodeReply conn "200 OK" reply
+    check ((← IO.ofExcept attempt.get) == 0 && (← hasPlanLoan store mid jid) &&
+      (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "uncertain")
+      "only the exact terminal cancellation can release a fenced submission"
   let probe ← IO.asTask (reconcile (due + 61))
   withMockNodeRequest fd fun conn req => do
     check (req.method == "GET" && req.path == s!"/jobs/{jid}") "fenced reconciliation probes the original job"
     mockNodeReply conn "200 OK" s!"\{\"job_id\":\"{jid}\",\"state\":\"running\"}"
   withMockNodeRequest fd fun conn req => do
     check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "fenced accepted job is cancelled on the node"
-    mockNodeReply conn "200 OK" "{}"
-  check ((← IO.ofExcept probe.get) == 0 &&
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
+  check ((← IO.ofExcept probe.get) == 0 && !(← hasPlanLoan store mid jid) &&
     (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "cancelled" &&
     (← cellOf db "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id=?1 AND revoked=0;" #[mid]) == "0" &&
     (← cellOf db "SELECT phase || ':' || error FROM mission_continuations WHERE id=?1;" #[cid]) == "4:wakeup_claim_fenced" &&
@@ -955,7 +1023,7 @@ private def verifyRemoteWakeupDirectStopAndStartupFence (store : CoreStore) (sup
   let jid ← posted.get
   withMockNodeRequest fd fun conn req => do
     check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "direct Stop-fenced 200 cancels the original job"
-    mockNodeReply conn "200 OK" "{}"
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
   check ((← IO.ofExcept launch.get) == 0 &&
     (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "cancelled" &&
     (← cellOf store.projectsDb "SELECT COUNT(*) FROM remote_jobs WHERE job_id=?1 AND state='running';" #[jid]) == "0" &&
@@ -2301,7 +2369,7 @@ def run : IO Unit := do
            mockNodeReply conn "200 OK" "{\"accepted\":true}"
          withMockNodeRequest checksFd fun conn req => do
            check (req.method == "POST" && req.path == s!"/jobs/{← postedJob.get}/cancel") "late initial acceptance cancels the same job"
-           mockNodeReply conn "200 OK" "{}"
+           mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str (← postedJob.get)), ("state", .str "cancelled")]))
          let created ← IO.ofExcept creating.get
          check (created.status == 201 && ((String.fromUTF8? created.body).getD "").contains "interrupted" &&
            (← cellOf db "SELECT status || ':' || terminal_reason FROM missions WHERE id='m-initial-goal-stop';" #[]) == "interrupted:remote_goal_stopped" &&
@@ -2355,6 +2423,8 @@ def run : IO Unit := do
                  "VALUES('m-remote-wakeup-direct-stop','turn','awaiting_user','opencode','managed','[\"remote-node:mockwakeup\"]','t0','t0');") #[]
                 | throw (IO.userError "remote direct-stop fixture mission")
               verifyRemoteWakeupDirectStopAndStartupFence stopStore sup wakeFd root "m-remote-wakeup-direct-stop"
+              verifyMissingPlanReceipt stopStore sup wakeFd root false
+              verifyMissingPlanReceipt stopStore sup wakeFd root true
             finally
               closeCoreStore stopStore
             for (mid, found) in #[("m-remote-wakeup-missing", false), ("m-remote-wakeup-found", true)] do
