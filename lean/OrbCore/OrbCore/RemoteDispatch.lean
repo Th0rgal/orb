@@ -3399,18 +3399,49 @@ def claimNextQueuedFollowup?
       return none
   | _ => return none
 
+/-- A confirmed job loss has no provider outcome. Release only against the
+    durable job receipt and never across a reused handle or a live writer.
+    Rechecking the receipt also makes the post-commit cleanup restartable. -/
+private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Unit := do
+  if mid.isEmpty || jid.isEmpty then return
+  let .ok lost ← execParamQuery store.missionsDb
+      ("SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 AND j.state='lost' " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
+       "AND (r.execution_state<>'terminal' OR r.terminal_reason NOT IN ('managed_worker_lost','remote_job_missing_on_node')));")
+      #[mid,jid] | return
+  if lost.size != 2 then return
+  let .ok other ← execParamQuery store.projectsDb
+      "SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 AND state<>'lost' LIMIT 1;" #[mid,jid] | return
+  if other.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+
+/-- After a crash the mission may already be interrupted or have advanced.
+    Scan the small set of outstanding grants, not the historical job ledger. -/
+def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
+  for lease in (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases do
+    if lease.dir.isEmpty && !lease.jobId.isEmpty then
+      releaseLostPlanGrant store lease.mission lease.jobId
+
 /-- Serialize generation and terminal-evidence checks with settlement. The projects
     ledger can be updated idempotently if the owning transaction has to retry. -/
 def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : String)
-    (generation : UInt64) : IO (Except String Bool) :=
-  withImmediateTx store.missionsDb do
+    (generation : UInt64) (recovering : Bool := false) : IO (Except String Bool) := do
+  let result ← withImmediateTx store.missionsDb do
     let args := #[missionId,jobId,s!"{generation}"]
+    if recovering then
+      -- Startup's scan can race a replacement. Recheck the observed lost
+      -- job and placement while holding the same transaction as settlement.
+      let .ok current ← execParamQueryUnlocked store.missionsDb
+          ("SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=m.placement_job_id " ++
+           "WHERE m.id=?1 AND j.job_id=?2 AND m.run_generation=CAST(?3 AS INTEGER) AND m.status IN ('active','pending') " ++
+           "AND j.state='lost';") args | return .error "remote_loss_read_failed"
+      if current.size != 2 then return .ok false
     let .ok newerOrSettled ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND (generation>CAST(?3 AS INTEGER) OR " ++
-         "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted'))) " ++
+         "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') " ++
+         "AND NOT (?4='1' AND execution_state='terminal' AND terminal_reason IN ('managed_worker_lost','remote_job_missing_on_node')))) " ++
          "UNION ALL SELECT 1 FROM remote_node_jobs WHERE job_id=?2 AND mission_id=?1 " ++
          "AND state IN ('succeeded','failed','cancelled','terminal','completed','aborted') LIMIT 1;")
-        args | return .error "remote_job_read_failed"
+        (args.push (if recovering then "1" else "0")) | return .error "remote_job_read_failed"
     if newerOrSettled.size > 1 then return .ok false
     let .ok settled ← withImmediateTx store.projectsDb do
       let .ok terminal ← execParamQueryUnlocked store.projectsDb
@@ -3439,6 +3470,9 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
          "(SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.generation=missions.run_generation AND r.remote_job_id=?5))) RETURNING id;")
         #[missionId,reason,nowIso,s!"{generation}",jobId] | return .error "remote_mission_write_failed"
     return .ok (updates.size > 1)
+  -- A superseded job can commit its own loss without changing the mission.
+  if result.isOk then releaseLostPlanGrant store missionId jobId
+  return result
 
 /-- A transport error is conclusive only for a managed node whose provider
     confirmed permanent loss of the current boot and provider ID. -/
@@ -4784,14 +4818,13 @@ def reattachActiveRemoteJobsOnStartup
           | .ok _ => pure ()
           | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
-          discard <| execParamQuery store.missionsDb
-            "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
-            #[omid, reason, nowIso, ojid, s!"{ogen}"]
-          discard <| execParamQuery store.missionsDb
-            "UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 WHERE id=?1 AND placement_job_id=?5 AND run_generation=CAST(?6 AS INTEGER) AND status IN ('active','pending');"
-            #[omid, nextStatus, reason, nowIso, ojid, s!"{ogen}"]
-          emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
-            (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
+          match ← retryAnswerWrite (settleLostRemoteJob store omid ojid reason nowIso ogen.toUInt64 true) with
+          | .ok true =>
+            emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
+              (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
+          | .ok false => pure ()
+          | .error _ => IO.eprintln "[orb-core] loss write failed, run retained for recovery"
+  recoverLostPlanGrants store
   let qRes ← execParamQuery store.missionsDb
     ("SELECT r.mission_id, COALESCE(NULLIF(r.remote_job_id,''), NULLIF(m.placement_job_id,''), ''), COALESCE(r.owner_actor_id,''), COALESCE(r.scope_unit,''), " ++
      "COALESCE(m.backend,'codex'), COALESCE(r.generation, COALESCE(m.run_generation,1)) " ++

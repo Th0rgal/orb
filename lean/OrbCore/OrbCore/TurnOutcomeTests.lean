@@ -68,6 +68,16 @@ private def withMockNodeRequest (fd : LeanSys.Posix.Fd) (f : LeanSys.Posix.Fd �
   finally
     discard <| LeanSys.Posix.closeFd conn
 
+private def seedPlanLoan (store : CoreStore) (mid jid : String) : IO Unit := do
+  OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+    ({ st with leases := st.leases.push {
+       mission := mid, jobId := jid, account := "fixture",
+       harness := "pi", tokenSha := "fixture-" ++ jid, startedAt := 1, expires := 4102444800 } }, ())
+
+private def hasPlanLoan (store : CoreStore) (mid jid : String) : IO Bool := do
+  return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any
+    (fun l => l.mission == mid && l.jobId == jid)
+
 /-- A missing enrollment token can mean a transient failure. Both ledgers
     and the turn stay owned until the current boot has a definitive loss receipt. -/
 def verifyManagedWorkerLoss (root : String) : IO Unit := do
@@ -98,6 +108,7 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
     let receipt := fun epoch state observed => insert mc.db
       ("INSERT OR REPLACE INTO managed_expirations(machine_id,boot_epoch,provider_id,expires_at_sec,state,observed_state) " ++
        "VALUES(?1,?2,'provider-worker',100,?3,?4);") #[machineId,epoch,state,observed]
+    seedPlanLoan store mid job
     receipt "1" "completed" "reaped"
     receipt "2" "pending" "reaped"
     spawnRemoteJobPoller store (some mc) none none sup root mid "codex" node job ""
@@ -108,6 +119,7 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
     IO.sleep 600
     check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[mid]) == "active")
       "recoverable archived disk keeps the job"
+    check (← hasPlanLoan store mid job) "transient loss retains the plan grant"
     receipt "2" "completed" "reaped"
     for _ in [:100] do
       if (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[mid]) == "interrupted" then break
@@ -117,6 +129,14 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       (← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[job]) == "lost" &&
       (← cellOf store.projectsDb "SELECT state FROM remote_jobs WHERE job_id=?1;" #[job]) == "lost")
       "confirmed managed worker loss settles its job, run and owner"
+    for _ in [:100] do
+      if !(← hasPlanLoan store mid job) then break
+      IO.sleep 20
+    check (!(← hasPlanLoan store mid job)) "confirmed attached loss releases its plan grant"
+    seedPlanLoan store mid job
+    recoverLostPlanGrants store
+    check (!(← hasPlanLoan store mid job)) "restart recovers a crash after the loss commit"
+    seedPlanLoan store mid job
     -- An older callback may still own the same handle after recovery of a newer generation.
     insert store.missionsDb "UPDATE missions SET status='active',run_generation=4 WHERE id=?1;" #[mid]
     insert store.missionsDb "UPDATE remote_node_jobs SET state='running' WHERE job_id=?1;" #[job]
@@ -135,6 +155,7 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       (← cellOf store.projectsDb "SELECT state FROM remote_jobs WHERE job_id=?1;" #[job]) == "succeeded" &&
       (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[mid]) == "active")
       "existing success evidence takes precedence over a later loss observation"
+    check (← hasPlanLoan store mid job) "neither an old handle nor conflicting success releases a live grant"
     -- An explicitly destroyed managed VM (phase_code=3, status='destroyed') has no
     -- managed_expirations row, yet its unreachable remote jobs must still settle.
     let dMachine := "destroyed-worker"
@@ -175,7 +196,20 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       | throw (IO.userError "cancelled orphan fixture run")
     insert store.missionsDb
       "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES(?1,?2,?3,'cancelled','t0');" #[cJob, cMid, dNode]
+    let lMid := "managed-lost-orphan"
+    let lJob := "managed-lost-job"
+    insert store.missionsDb
+      "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES(?1,'active',1,?2);" #[lMid,lJob]
+    let .ok _ ← insertMissionRun store.missionsDb "lost-orphan-run" lMid "1" "running" "" lJob "t0"
+      | throw (IO.userError "lost orphan fixture run")
+    insert store.missionsDb
+      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES(?1,?2,?3,'lost','t0');" #[lJob,lMid,dNode]
+    seedPlanLoan store lMid lJob
+    seedPlanLoan store lMid "replacement"
     discard <| reattachActiveRemoteJobsOnStartup store (some mc) none none sup root
+    check (!(← hasPlanLoan store lMid lJob) && (← hasPlanLoan store lMid "replacement") &&
+      (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[lMid]) == "interrupted")
+      "startup loss retires only the interrupted job's grant"
     check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[cMid]) == "cancelled" &&
       (← cellOf store.missionsDb "SELECT terminal_reason FROM missions WHERE id=?1;" #[cMid]) == "cancelled" &&
       (← cellOf store.missionsDb "SELECT execution_state FROM mission_runs WHERE mission_id=?1;" #[cMid]) == "terminal")
@@ -889,16 +923,6 @@ private def verifyRemoteWakeupRecovery (store : CoreStore) (sup : RemoteJobSuper
     discard <| hostedStop store mid "t-stop"
   check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='user_message';" #[mid]) == "1")
     "remote retries record the wake-up prompt once"
-
-private def seedPlanLoan (store : CoreStore) (mid jid : String) : IO Unit := do
-  OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
-    ({ st with leases := st.leases.push {
-       mission := mid, jobId := jid, account := "fixture",
-       harness := "pi", tokenSha := "fixture-" ++ jid, startedAt := 1, expires := 4102444800 } }, ())
-
-private def hasPlanLoan (store : CoreStore) (mid jid : String) : IO Bool := do
-  return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any
-    (fun l => l.mission == mid && l.jobId == jid)
 
 /-- The node's log can contain an old authentication failure even when MCP
     cancelled the turn. Only a committed provider interruption can park a login. -/
