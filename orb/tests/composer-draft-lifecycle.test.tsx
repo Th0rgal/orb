@@ -213,3 +213,19 @@ it.each(['/btw','/btw edited text'])('keeps %s in the queued edit instead of rou
   expect(send).toHaveBeenCalledOnce();
   expect(send.mock.calls[0][0]).toBe(text);
 });
+
+it("reports a rejected goal draft atomically so validation survives restoration", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const restored: string[] = [];
+  let rejected = false;
+  render(() => <Composer scope="new-agent" placeholder="Launch" busy={false}
+    onPending={() => {}} onDraft={value => { if (rejected) restored.push(value); }}
+    onSend={async value => { rejected = value === "/goal"; return false; }} />);
+  const input = screen.getByPlaceholderText("Launch") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "/goal " } });
+  expect(input.value).toBe("");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(restored).toContain("/goal"));
+  expect(restored).toEqual(["/goal"]);
+  expect(document.activeElement).toBe(input);
+});
