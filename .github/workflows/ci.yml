@@ -192,8 +192,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           if ! dpkg -s libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping
           fi
 
       - name: Build all 12 native Lean binaries and run all self-test suites
@@ -555,8 +554,7 @@ jobs:
       - name: Install native build dependencies
         if: needs.plan.outputs.run_test != 'true' || env.ORB_COLD_PROJECT == '1'
         run: |
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev zstd
+          ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev zstd
 
       - name: Run harness contract tests
         env:
@@ -604,8 +602,7 @@ jobs:
       - name: Build native Lean sandboxed-mcp companion for runtime tests
         run: |
           if ! dpkg -s libssl-dev zstd >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev zstd
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev zstd
           fi
           ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only sandboxed-mcp
 
@@ -894,10 +891,8 @@ jobs:
       - name: Install LeanUI and Lean build deps
         if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
           mkdir -p "$HOME/orb-desktop-debs"
-          sudo apt-get -o Dir::Cache::archives="$HOME/orb-desktop-debs" install -y --no-install-recommends \
+          ./scripts/ci_harden_ubuntu_apt.sh -o Dir::Cache::archives="$HOME/orb-desktop-debs" \
             libssl-dev libsqlite3-dev zstd \
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools python3-numpy python3-pil
@@ -1014,8 +1009,7 @@ jobs:
       - name: Prepare native Lean binaries and WireGuard tools for Docker
         run: |
           set -euo pipefail
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev wireguard-tools iproute2 iptables
+          ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev wireguard-tools iproute2 iptables
           sudo modprobe wireguard
           sudo unshare --net sh -ec 'ip link add wg-probe type wireguard; iptables -t nat -S >/dev/null; ip6tables -t nat -S >/dev/null'
           if [[ "${{ needs.plan.outputs.run_test }}" == "true" && "${ORB_COLD_PROJECT:-0}" != "1" ]]; then

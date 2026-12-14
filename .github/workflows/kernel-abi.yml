@@ -258,8 +258,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! dpkg -s libssl-dev libsqlite3-dev >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev
           fi
           c_lines=$(wc -l < lean/OrbNetLeaf/c/orb_net_leaf.c)
           wake_c_lines=$(wc -l < lean/OrbNetLeaf/c/orb_net_leaf_wake.c)
