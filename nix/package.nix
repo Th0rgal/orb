@@ -171,7 +171,7 @@
     export TURBO_LEAN_NO_DAEMON=1
     export TURBO_LEAN_TELEMETRY=off
     export CPATH="${lib.makeSearchPathOutput "dev" "include" [openssl sqlite]}''${CPATH:+:$CPATH}"
-    export LIBRARY_PATH="${leanToolchain}/lib:${lib.makeLibraryPath [openssl sqlite]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export LIBRARY_PATH="${lib.makeLibraryPath [openssl sqlite]}:${leanToolchain}/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
     # Stage pinned `lean-sys` inside `lean/OrbNetLeaf/.lake/packages/lean-sys` so
     # `turbo-lean` and Lake 4.36 build strictly offline inside the Nix sandbox
