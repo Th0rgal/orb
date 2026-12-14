@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
+import { retireQueueTransferBySource, prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
 
 const fixture = vi.hoisted(() => ({ account: "one", endpoint: "https://one.test", records: new Map<string, RemoteSend[]>() }));
 vi.mock("../src/api", () => ({
@@ -58,4 +58,16 @@ it("keeps a Send now reservation blocked until removal and reuses its separate I
   await expect(releaseAgain()).rejects.toThrow("changed");
   await expect(prepareQueueTransfer(scope, "queued-id", "original", [])).rejects.toThrow("already removed");
   expect((await reserveRemoteSend(scope, reservation, true))?.id).toBe(reservation.id);
+});
+
+it("retires only blocked reservations belonging to the settled queue source", async () => {
+  const scope = remoteSendScope("m")!;
+  await prepareQueueTransfer(scope, "a", "same", []);
+  const release = await prepareQueueTransfer(scope, "b", "same", []);
+  const released = await release();
+  await retireQueueTransferBySource(remoteSendScope("other")!, "a");
+  await retireQueueTransferBySource(scope, "b");
+  expect(await recoverRemoteSends(scope)).toHaveLength(2);
+  await retireQueueTransferBySource(scope, "a");
+  expect(await recoverRemoteSends(scope)).toEqual([released]);
 });

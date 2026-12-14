@@ -146,7 +146,10 @@ it("keeps independent retry payloads when two cloud sends fail", async () => {
   vi.mocked(api).mockImplementation(async (url, opts) => {
     if (url !== "/api/control/message") return {};
     bodies.push(String(opts?.body));
-    if (bodies.length <= 2) throw new Error("offline");
+    if (bodies.length === 1) return {
+      id: JSON.parse(String(opts?.body)).client_message_id, queued: false, message_accepted: "false",
+    };
+    if (bodies.length === 2) throw new Error("offline");
     return { id: JSON.parse(String(opts?.body)).client_message_id, queued: true };
   });
   render(() => <CloudConversation id="m" />);
@@ -159,4 +162,5 @@ it("keeps independent retry payloads when two cloud sends fail", async () => {
     await vi.waitFor(() => expect(bodies[index + 2]).toBe(bodies[index]));
   }
   expect(bodies).toHaveLength(4);
+  expect(screen.getByText("first").compareDocumentPosition(screen.getByText("second")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

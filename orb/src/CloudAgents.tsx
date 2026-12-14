@@ -275,7 +275,8 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
     const activeScope = () => !disposed && p.id === mission && connectionVersion() === version;
     const submit = async (): Promise<boolean | "retained"> => {
       if (!activeScope() || outgoing().some(item => item.id === id && !item.failure)) return false;
-      setOutgoing(rows => [...rows.filter(item => item.id !== id), row]);
+      setOutgoing(rows => rows.some(item => item.id === id)
+        ? rows.map(item => item.id === id ? row : item) : [...rows, row]);
       setSendError(null);
       pin.pin();
       try {
@@ -288,7 +289,7 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
         if (!activeScope()) throw new Error("Conversation changed.");
         const receipt = await api<{ id?: string; mission_id?: string; queued?: boolean; message_accepted?: boolean }>("/api/control/message",
           { method: "POST", headers: { "Content-Type": "application/json" }, body });
-        if (!receipt || typeof receipt.queued !== "boolean" || receipt.message_accepted === false || (receipt.mission_id !== undefined && receipt.mission_id !== mission)
+        if (!receipt || typeof receipt.queued !== "boolean" || (receipt.message_accepted !== undefined && receipt.message_accepted !== true) || (receipt.mission_id !== undefined && receipt.mission_id !== mission)
             || !confirmsSend(mission, id, receipt.id)) throw new Error("Cloud send was not confirmed.");
         if (activeScope()) await refresh();
         return true;

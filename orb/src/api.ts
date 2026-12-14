@@ -2913,8 +2913,8 @@ export async function sendMissionMessage(
     }
   }
   if (receipt?.message_accepted === false) throw new MessageRejectedError("Message was not accepted. Your draft is kept.");
-  if (!receipt || (receipt.mission_id !== undefined && receipt.mission_id !== id) ||
-      !confirmsSend(id, clientMessageId, receipt.id) || typeof receipt.queued !== "boolean") {
+  if (!receipt || (receipt.message_accepted !== undefined && receipt.message_accepted !== true) ||
+      (receipt.mission_id !== undefined && receipt.mission_id !== id) || !confirmsSend(id, clientMessageId, receipt.id) || typeof receipt.queued !== "boolean") {
     throw new Error("Invalid message receipt. Your draft is kept.");
   }
   return receipt;
