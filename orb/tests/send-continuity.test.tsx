@@ -18,9 +18,87 @@ function installDraftStore(){
  return records;
 }
 const state=vi.hoisted(()=>({event:undefined as undefined|((event:any)=>void),starts:0,stops:0}));
-vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:(_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};}}));
+vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:vi.fn((_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};})}));
 vi.mock('../src/api',async()=>({...await vi.importActual('../src/api'),sendMissionMessage:vi.fn(),getMission:vi.fn(async()=>({id:'accepted',status:'active',history:[],created_at:'',updated_at:''}))}));
 afterEach(()=>{vi.unstubAllGlobals();state.event=undefined;state.starts=0;state.stops=0;});
+it.each([
+ ['awaiting_wakeup',false],['remote_goal_blocked',false],
+ ['awaiting_wakeup',true],['remote_goal_blocked',true],
+] as const)('refreshes detached Goal detail after transcript catch-up from %s (evicted: %s)',async (before,evict)=>{
+ const {getMission}=await import('../src/api');
+ const {streamMission,setMultiplexSyncEnabledForTest}=await import('../src/stream');
+ const {cacheReset}=await import('../src/pageCache');
+ const {setBackgroundSyncMode}=await import('../src/backgroundSync');
+ const {putTranscript,peekReadyTranscript,isMissionWarmLive,isMissionDirtyWhileUnfocused,pendingMissionDetailRefresh}=await import('../src/missionCache');
+ const {buildTranscript}=await import('../src/transcriptModel');
+ cacheReset();
+ setMultiplexSyncEnabledForTest(true);
+ setBackgroundSyncMode('auto');
+ try{
+  const id=`detached-${before}-${evict}`;
+  const initial:Mission={id,title:null,status:'awaiting_user',history:[],created_at:'',updated_at:'',remote_node_id:'worker',
+   goal_mode:true,run_generation:2,state_revision:1,terminal_reason:before};
+  const read=vi.mocked(getMission).mockResolvedValue(initial);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'2'}})));
+  const seed=[
+   {type:'user_message' as const,sequence:1,eventId:'u1',data:{id:'u1',content:'Check progress'}},
+   {type:'assistant_message' as const,sequence:2,eventId:'a1',data:{id:'a1',content:'Settled reply',success:true}},
+  ];
+  putTranscript(id,{items:buildTranscript(seed),stream:seed,cursor:2,hasOlder:false,spineComplete:true});
+  const [active,setActive]=createSignal(true);
+  const view=render(()=><NativeMissionView id={id} active={active()} initial={initial}/>);
+  const [,receive,lagged,ready,,,,,caughtUp]=vi.mocked(streamMission).mock.calls.find(call=>call[0]===id)!;
+  ready!();caughtUp!(2,0);
+  receive({type:'mission_status_changed',data:{status:'awaiting_user',reason:before}});
+  await waitFor(()=>expect(isMissionWarmLive(id)).toBe(true));
+  setActive(false);
+  expect(isMissionWarmLive(id)).toBe(true);
+  const blocked=before==='awaiting_wakeup';
+  read.mockResolvedValue({...initial,state_revision:2,terminal_reason:blocked?'remote_goal_blocked':'awaiting_wakeup'});
+  lagged();
+  await waitFor(()=>expect(isMissionWarmLive(id)).toBe(true));
+  if(evict){
+   const resolveEarlierRead=pendingMissionDetailRefresh(id)!;
+   lagged();
+   await waitFor(()=>expect(isMissionWarmLive(id)).toBe(true));
+   setBackgroundSyncMode('off');
+   expect(isMissionWarmLive(id)).toBe(false);
+   expect(isMissionDirtyWhileUnfocused(id)).toBe(false);
+   expect(peekReadyTranscript(id)?.items).toMatchObject([{kind:'user'},{kind:'text',text:'Settled reply'}]);
+   resolveEarlierRead();
+  }
+  read.mockClear();
+  expect(pendingMissionDetailRefresh(id)).toBeDefined();
+  setActive(true);
+  await waitFor(()=>expect(read).toHaveBeenCalledWith(id,{fresh:true,includeHistory:false}));
+  await waitFor(()=>expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain(blocked?'Goal blocked':'Goal in progress'));
+  expect(!!screen.queryByText('Resume Goal')).toBe(blocked);
+  expect(pendingMissionDetailRefresh(id)).toBeUndefined();
+ }finally{setMultiplexSyncEnabledForTest(false);setBackgroundSyncMode('auto');cacheReset();}
+});
+it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %s',async gap=>{
+ const {getMission}=await import('../src/api');
+ const {streamMission}=await import('../src/stream');
+ const id=`goal-${gap}`;
+ const initial:Mission={id,title:null,status:'awaiting_user',history:[],created_at:'',updated_at:'',remote_node_id:'worker',
+  goal_mode:true,run_generation:2,state_revision:1,terminal_reason:'awaiting_wakeup'};
+ const read=vi.mocked(getMission).mockResolvedValue(initial);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ const view=render(()=><NativeMissionView id={id} initial={initial}/>);
+ await waitFor(()=>expect(screen.getByText('Goal in progress')).toBeDefined());
+ const [,receive,lagged,ready,,,disconnect]=vi.mocked(streamMission).mock.calls.find(call=>call[0]===id)!;
+ ready!();
+ const recover=()=>{if(gap==='lag')lagged();else{disconnect!();ready!();}};
+ read.mockResolvedValue({...initial,state_revision:2,terminal_reason:null,execution:{terminal_reason:'remote_goal_blocked'}});
+ recover();
+ await waitFor(()=>expect(screen.getByText('Resume Goal')).toBeDefined());
+ expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain('Goal blocked');
+ receive({type:'goal_status',data:{status:'blocked'}});
+ read.mockResolvedValue({...initial,state_revision:3});
+ recover();
+ await waitFor(()=>expect(screen.queryByText('Resume Goal')).toBeNull());
+ expect(screen.getByText('Goal in progress')).toBeDefined();
+});
 it('keeps the initial bubble mounted across native identity allocation and canonical receipt',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
  const [id,setId]=createSignal('');
