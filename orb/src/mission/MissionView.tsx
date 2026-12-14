@@ -2193,7 +2193,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <RemoteQueue mission={p.id} active={p.active !== false}
             terminal={isTerminalMission()}
             ref={handle => remoteQueue = handle}
-            editing={editingQueued()}
+            editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
             onEdit={row => void queuedEdit.start(row)}
             prepareImmediate={prepareImmediate}
             onTransferSettled={() => reloadTransfers(n => n + 1)}
@@ -2217,7 +2217,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             setItems(previous=>removeUsers(previous,item=>!!item.queued&&item.messageId===id));
             liveEvents=liveEvents.filter(event=>event.type!=="user_message"||!event.data?.queued||event.data?.id!==id);
           }}/>
-          <QueuedMessages mission={p.id} editing={editingQueued()} delivered={activeTranscriptUserIds()} deliveredTexts={activeTranscriptUserTexts()} pending={clientPlaced() && !sendError() && !editingQueued() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,text:item.text})) : undefined} onCancelPending={id => drafts.remove(id)} onEdit={row=>void queuedEdit.start(row)}/>
+          <QueuedMessages mission={p.id} editing={editingQueued()} editDisabled={queuedEdit.sendBusy()} delivered={activeTranscriptUserIds()} deliveredTexts={activeTranscriptUserTexts()} pending={clientPlaced() && !sendError() && !editingQueued() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,text:item.text})) : undefined} onCancelPending={id => drafts.remove(id)} onEdit={row=>void queuedEdit.start(row)}/>
           <Show when={mission()?.local_sync_pending && mission()?.local_sync_error}>
             {(syncError) => (
               <div class="dock-sync-note is-error" role="status">
@@ -2306,7 +2306,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               return queuedEdit.saveLocal(edit=>sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,edit));
             }}
             onDraft={queuedEdit.trackDraft}
-            editingQueued={queuedEdit.composerEdit()}
+            onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
             onEmptySubmit={sendQueueFromComposer}
             onEditFirstQueued={editFirstQueued}
             onStop={stopM}

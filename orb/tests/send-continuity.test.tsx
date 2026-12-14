@@ -812,3 +812,42 @@ it('does not show a rejected 409 local_run_busy queued message as sent, restores
  expect(vi.mocked(sendMissionMessage).mock.calls[1][3]).not.toBe(vi.mocked(sendMissionMessage).mock.calls[0][3]);
  view.unmount();
 });
+
+it('keeps an ordinary send and its original key while a queued edit is requested during preparation',async()=>{
+ const {getMission,sendMissionMessage}=await import('../src/api');
+ const uploads=await import('../src/uploads');
+ const {fireEvent}=await import('@solidjs/testing-library');
+ installDraftStore();
+ const mission:Mission={id:'slow-preparation',status:'active',history:[],created_at:'',updated_at:''};
+ vi.mocked(getMission).mockResolvedValue(mission);
+ const prepared=Promise.withResolvers<Awaited<ReturnType<typeof uploads.prepareUploads>>>();
+ const prepare=vi.spyOn(uploads,'prepareUploads').mockReturnValueOnce(prepared.promise);
+ const send=vi.mocked(sendMissionMessage).mockReset().mockImplementation(async(_mission,_text,_attachments,id)=>({id:id!,queued:true}));
+ const row={id:'queued-b',mission_id:mission.id,content:'Existing B',source:'remote-queue'};
+ vi.stubGlobal('fetch',vi.fn(async url=>Response.json(String(url).includes('/queue?')?[row]:[],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ try{
+  render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+  const edit=await screen.findByRole('button',{name:'Edit queued message: Existing B'}) as HTMLButtonElement;
+  fireEvent.input(input,{target:{value:'Ordinary A'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(edit.disabled).toBe(true);
+  expect(input.value).toBe('');
+  edit.click();
+  fireEvent.dblClick(screen.getByText('Existing B'));
+  fireEvent.keyDown(input,{key:'ArrowRight'});
+  prepared.resolve({text:'Ordinary A',files:[],unavailable:[]});
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0][1]).toBe('Ordinary A');
+  expect(send.mock.calls[0][3]).toBeTruthy();
+  expect(send.mock.calls[0][3]).not.toBe(row.id);
+  await waitFor(()=>expect(edit.disabled).toBe(false));
+  edit.click();
+  expect(input.value).toBe('Existing B');
+  fireEvent.keyDown(input,{key:'Escape'});
+  expect(input.value).toBe('');
+  expect(vi.mocked(fetch).mock.calls.filter(([,options])=>options?.method&&options.method!=='GET')).toEqual([]);
+  expect(send).toHaveBeenCalledOnce();
+ }finally{prepare.mockRestore();}
+});

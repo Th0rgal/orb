@@ -18,9 +18,9 @@ render(()=>{
  // Same wiring as the conversation view in App.tsx.
  const edit=createQueuedEdit({setRevision,onError:message=>console.error(message)});
  return <main style={{padding:'32px','max-width':'760px',margin:'160px auto 0'}}>
-  <QueuedMessages mission="queue-fixture" editing={edit.editing()} pending={!edit.editing()?pendingList():undefined} onCancelPending={id=>{cancelledPending.add(id);setPendingList(prev=>prev.filter(item=>item.id!==id));}} onEdit={row=>void edit.start(row)}/>
+  <QueuedMessages mission="queue-fixture" editing={edit.editing()} editDisabled={edit.sendBusy()} pending={!edit.editing()?pendingList():undefined} onCancelPending={id=>{cancelledPending.add(id);setPendingList(prev=>prev.filter(item=>item.id!==id));}} onEdit={row=>void edit.start(row)}/>
   <Composer allowConcurrentSend revision={revision()} busy placeholder="Send follow-up" onDraft={edit.trackDraft}
-   editingQueued={edit.composerEdit()}
+   onSendBusy={edit.setSendBusy} editingQueued={edit.composerEdit()}
    onEmptySubmit={()=>{(window as unknown as {queueSent:number}).queueSent=((window as unknown as {queueSent?:number}).queueSent??0)+1;}}
    onEditFirstQueued={()=>{const first=queuedLocalMessages('queue-fixture').find(r=>r.waiting&&r.state==='queued'&&!r.error);if(first)void edit.start({id:first.id,text:first.text});}}
    onPending={draft=>{if(!draft)return;const nextId=crypto.randomUUID();sendingIds.push(nextId);if(!edit.editing())setPendingList(prev=>[...prev,{id:nextId,text:draft.text}]);}}

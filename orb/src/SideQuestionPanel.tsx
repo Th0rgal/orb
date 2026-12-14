@@ -947,7 +947,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      <Show when={!sideSessionLocal()} fallback={
       <QueuedMessages
        mission={sideSessionId()}
-       editing={editingQueued()}
+       editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        pending={!editingQueued()?pendingQueued().map(item=>({id:item.id,text:item.content})):undefined}
        onCancel={id=>dropBtwQueuedCursor(p.mission,id)}
        onCancelPending={id=>{dropBtwQueuedCursor(p.mission,id);setPendingQueued(rows=>rows.filter(r=>r.id!==id));}}
@@ -957,7 +957,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
       <RemoteQueue
        mission={sideSessionId()}
        ref={handle=>remoteQueue=handle}
-       editing={editingQueued()}
+       editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        onEdit={row=>void queuedEdit.start(row)}
        onSendImmediate={sendSideImmediate}
        pending={!editingQueued()?pendingQueued():undefined}
@@ -987,7 +987,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      busy={busy()}
      scope={key()}
      uploadTarget="side"
-     editingQueued={queuedEdit.composerEdit()}
+     onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
      onEmptySubmit={sendQueueFromSideComposer}
      onEditFirstQueued={editFirstSideQueued}
      onDraft={val=>{setDraft(val);queuedEdit.trackDraft(val);}}
