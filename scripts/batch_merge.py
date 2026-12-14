@@ -11,7 +11,7 @@ the batch procedure (docs/ci/batch-merge.md):
       publishes its binaries for that tree (orb_release.py).
 
   batch_merge.py land <batch-pr>
-      When every check on the batch PR is green: rebase-merge it, so master gets
+      When all blocking checks on the batch PR are green: rebase-merge it, so master gets
       the same per-PR commits and the tree CI tested (when master did not move),
       then close each member PR with a link to its commit on master.
 
@@ -29,6 +29,11 @@ import time
 
 REMOTE = "origin"
 BASE = "master"
+# Match exact workflow and check names. Unknown jobs remain blocking.
+ADVISORY = {
+    ("CI", "Orb performance (advisory)"),
+    ("CI", "android-lint / Android lint (advisory)"),
+}
 
 
 def run(*cmd: str, capture: bool = True, check: bool = True) -> str:
@@ -117,15 +122,38 @@ def verify_members(head: str, numbers: list[int]) -> dict[int, str]:
     return heads
 
 
+def verify_gate_run(check: dict, batch: int, head: str) -> None:
+    link = re.fullmatch(r"https://github[.]com/Th0rgal/orb/actions/runs/([0-9]+)/job/[0-9]+",
+                        check.get("link") or "", re.IGNORECASE)
+    if not link:
+        raise SystemExit("unrecognized CI OK job link")
+    run_info = gh_json("api", f"repos/{{owner}}/{{repo}}/actions/runs/{link[1]}")
+    if (run_info["path"] != ".github/workflows/ci.yml" or run_info["event"] != "pull_request"
+            or run_info["head_sha"] != head
+            or not any(p["number"] == batch for p in run_info["pull_requests"])):
+        raise SystemExit("CI OK does not match the batch workflow and head")
+
+
 def land(batch: int) -> None:
     pr = pr_info(batch)
     if (pr["state"] != "OPEN" or pr["isDraft"] or pr["baseRefName"] != BASE
             or not re.fullmatch(r"Batch:( #\d+)+", pr["title"])):
         raise SystemExit(f"#{batch} is not an open batch PR")
-    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket")
-    pending = [c["name"] for c in checks if c["bucket"] not in ("pass", "skipping")]
-    if pending or not any(c["name"] == "CI OK" and c["state"] == "SUCCESS" for c in checks):
+    if pr["reviewDecision"] in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        raise SystemExit("batch review is outstanding")
+    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket,workflow,link")
+    pending = []
+    for c in checks:
+        if c["bucket"] in ("pass", "skipping"):
+            continue
+        if (c.get("workflow"), c["name"]) in ADVISORY:
+            print(f"Advisory: {c['name']} {c['state']}", file=sys.stderr)
+        else:
+            pending.append(c["name"])
+    gates = [c for c in checks if c.get("workflow") == "CI" and c["name"] == "CI OK"]
+    if pending or len(gates) != 1 or gates[0]["state"] != "SUCCESS":
         raise SystemExit(f"#{batch} is not green yet: {', '.join(pending) or 'missing successful CI OK'}")
+    verify_gate_run(gates[0], batch, pr["headRefOid"])
     run("git", "fetch", "--quiet", REMOTE, f"pull/{batch}/head")
     members = verify_members(pr["headRefOid"], [int(n) for n in re.findall(r"#(\d+)", pr["title"])])
     # Only GitHub can reject a base advance between the final read and merge.

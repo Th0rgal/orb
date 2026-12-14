@@ -26,7 +26,15 @@ CI runs once on the batch PR and, as for any PR from this repository, publishes
 the binaries it tested for the combined tree (`orb-release-x86_64-<tree>`, see
 [build-once.md](build-once.md)).
 
-When every check on the batch PR is green:
+Wait for CI OK and all blocking checks on the batch. The CLI reports pending
+or failed Orb performance and Android lint advisory jobs without delaying the
+merge. Only the two exact job names in the CI workflow qualify. Unknown jobs,
+the release APK check and the ordinary performance job still block on failure.
+The tool checks that the CI OK run belongs to the CI workflow file, the
+batch PR and its current head. Outstanding batch and member reviews block
+landing. The person landing the batch follows up on any failed advisory.
+
+To land the reviewed batch, run
 
 ```bash
 python3 scripts/batch_merge.py land <batch-pr>
