@@ -880,12 +880,118 @@ private def verifyUnboundClaims : IO Unit := do
     finally closeCoreStore st
   finally IO.FS.removeDirAll root
 
+private def verifyCompanionFencing : IO Unit := do
+  let root := s!"/tmp/orb-wakeup-companion-fence-{← newUuidV4}"
+  let due : UInt64 := 1700007200
+  let sup ← newRemoteJobSupervisor
+  try
+    let .ok st ← openCoreStore root | throw (IO.userError "companion fence store open")
+    try
+      let db := st.missionsDb
+      -- 1. B-01 & B-02: While primary `p-live` is actively claimed (`phase = 2`) with companion `c-live`:
+      --    - concurrent user cancellation on `c-live` loses cleanly (`continuation_cancel_race`),
+      --    - concurrent scheduler/snapshot claim (`resume`) on `c-live` loses (`continuation_resume_rejected`),
+      --    - an overlapping `tickContinuationScheduler` fires 0 duplicate turns for `c-live`.
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('m-live','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) VALUES " ++
+        "('p-live','m-live',1,1,10,'req-p-live','time','primary live')," ++
+        "('c-live','m-live',1,1,11,'req-c-live','child_mission_terminal','companion live');")
+      let inFlightChecked ← IO.mkRef false
+      let deliveredLive ← IO.mkRef (#[] : Array String)
+      let launchInFlight : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+        if mr.id == "m-live" then
+          deliveredLive.modify (·.push prompt)
+          let cancelRes ← actOnContinuation st "c-live" "cancel" "t1" due
+          check (match cancelRes with | .error "continuation_cancel_race" => true | _ => false)
+            s!"active phase-2 primary must fence concurrent companion cancel (B-01), got {reprStr cancelRes}"
+          let resumeRes ← actOnContinuation st "c-live" "resume" "t1" due (some ("req-c-live", 1)) (scheduler := true)
+          check (match resumeRes with | .error "continuation_resume_rejected" => true | _ => false)
+            s!"active phase-2 primary must fence overlapping snapshot resume (B-02), got {reprStr resumeRes}"
+          let overlapFired ← tickContinuationScheduler st none none none sup none root
+            (some fun _ _ _ _ => pure true) (some due)
+          check (overlapFired == 0) s!"overlapping scheduler tick must not fire held companion (B-02), got {overlapFired}"
+          inFlightChecked.set true
+        return true
+      let firedLive ← tickContinuationScheduler st none none none sup none root (some launchInFlight) (some due)
+      check (firedLive == 1 && (← inFlightChecked.get) &&
+        (← deliveredLive.get) == #["primary live\n\ncompanion live"] &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-live';") == "4:coalesced:p-live")
+        "coalesced companion is fenced while in flight and retired once on launch"
+
+      -- 2. B-01 defense-in-depth: `launchLocalWakeup` (and `settleWakeupClaimUnlocked`) refuses a
+      --    stale `WakeupClaim` whose companion was already cancelled (`phase = 4, error = 'revoked'`),
+      --    without advancing `missions.run_generation`, and transitions the primary to `phase = 3`.
+      let warmMgr ← OrbBin.ClaudeControl.newWarmHarnessManager
+      let app : CoreAppState := {
+        cfg := { workingDir := root }, store := st, searchIdx? := none, managedRef := ← IO.mkRef {},
+        chainsRef := ← IO.mkRef #[], proxyCooldownsRef := ← IO.mkRef #[], seqRef := ← IO.mkRef 0,
+        warmMgr? := some warmMgr, remoteSup? := some sup }
+      sql db ("INSERT INTO missions(id,title,status,backend,session_id,run_generation,created_at,updated_at) " ++
+        "VALUES('m-fenced-local','wakeup','awaiting_user',?1,'sess-1',1,'t0','t0');") #[s!"missing-cli-{← newUuidV4}"]
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt,scheduler_generation,scheduler_prompt_after) VALUES " ++
+        "('p-fenced','m-fenced-local',1,2,10,'req-p-fenced','time','p',1,0)," ++
+        "('c-revoked','m-fenced-local',1,4,11,'req-c-revoked','child_mission_terminal','revoked child',NULL,NULL);")
+      sql db "UPDATE mission_continuations SET error='revoked' WHERE id='c-revoked';"
+      let some mrFenced ← getMission? st "m-fenced-local" | throw (IO.userError "missing m-fenced-local")
+      let staleClaim : WakeupClaim := ⟨"p-fenced", "req-p-fenced", 1, #[("c-revoked", "req-c-revoked")]⟩
+      let localAllowed ← launchLocalWakeup app mrFenced "p\n\nrevoked child" (some "sess-1") staleClaim
+      check (!localAllowed &&
+        (← cellOf db "SELECT run_generation||':'||status FROM missions WHERE id='m-fenced-local';") == "1:awaiting_user")
+        "local launch reservation fences a claim whose companion was already cancelled (B-01)"
+
+      -- 3. B-03: A transient failure persisting the first `user_message` on `tries == 0` rolls back
+      --    the primary claim (`phase` remains 1, `tries == 0`), launches nothing, and preserves full
+      --    companion coalescing + backoff holding once persistence recovers.
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('m-evfail','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) VALUES " ++
+        "('p-ev','m-evfail',1,1,10,'req-p-ev','time','primary ev')," ++
+        "('c-ev','m-evfail',1,1,11,'req-c-ev','child_mission_terminal','companion ev');")
+      sql db ("CREATE TRIGGER fail_wakeup_user_msg BEFORE INSERT ON mission_events " ++
+        "WHEN NEW.mission_id='m-evfail' AND NEW.event_type='user_message' " ++
+        "BEGIN SELECT RAISE(ABORT, 'simulated_event_write_failure'); END;")
+      let evAttempts ← IO.mkRef (0 : Nat)
+      let evDelivered ← IO.mkRef (#[] : Array String)
+      let launchEv : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+        if mr.id == "m-evfail" then
+          let n ← evAttempts.modifyGet fun c => (c + 1, c + 1)
+          if n == 1 then return false
+          evDelivered.modify (·.push prompt)
+        return true
+      let firedWhileTrigger ← tickContinuationScheduler st none none none sup none root (some launchEv) (some due)
+      check (firedWhileTrigger == 0 && (← evAttempts.get) == 0 &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "1:" &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-ev';") == "1:" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "0")
+        "failed first transcript append rolls back claim without launching or advancing tries (B-03)"
+      sql db "DROP TRIGGER fail_wakeup_user_msg;"
+      -- Next tick: transcript persists durably, launch fails transiently (`n == 1`), primary re-arms `launch_retry:1`,
+      -- and companion `c-ev` stays held during backoff instead of firing independently!
+      let firedTransient ← tickContinuationScheduler st none none none sup none root (some launchEv) (some due)
+      check (firedTransient == 0 && (← evAttempts.get) == 1 &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "1:launch_retry:1" &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE id='c-ev';") == "1" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "1")
+        "recovered transcript append persists once and re-arms primary on transient launch failure"
+      let firedDuringBackoff ← tickContinuationScheduler st none none none sup none root (some launchEv) (some (due + 10))
+      check (firedDuringBackoff == 0 && (← evAttempts.get) == 1 &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE id='c-ev';") == "1")
+        "companion remains held during primary's retry backoff (B-03)"
+      let firedAfterBackoff ← tickContinuationScheduler st none none none sup none root (some launchEv) (some (due + 60))
+      check (firedAfterBackoff == 1 && (← evDelivered.get) == #["primary ev\n\ncompanion ev"] &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "4:" &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-ev';") == "4:coalesced:p-ev" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "1")
+        "retry after backoff delivers coalesced bundle once without duplicating transcript"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
 def run : IO Unit := do
   verifyDecisionUpgrade
   verifyUnboundClaims
   verifyPlanRetrySlot
   verifyCompletedRetry
   verifyBusyMissionDrain
+  verifyCompanionFencing
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600
   try

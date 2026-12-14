@@ -4022,6 +4022,10 @@ private def launchLocalCoreMissionTurn
   let started ← withImmediateTxAndPublish st.store.missionsDb publish do
     let query := execParamQueryUnlocked st.store.missionsDb
     if let some claim := wakeup? then
+      match ← verifyWakeupCompanionsOwnedUnlocked st.store.missionsDb missionId claim.generation claim.companions with
+      | .error e => return .error e
+      | .ok false => return .error "wakeup_claim_fenced"
+      | .ok true => pure ()
       let .ok rows ← query
         ("UPDATE mission_continuations SET run_generation=CAST(?5 AS INTEGER) " ++
          "WHERE id=?1 AND request_id=?2 AND phase=2 AND mission_id=?3 AND run_generation=CAST(?4 AS INTEGER) " ++

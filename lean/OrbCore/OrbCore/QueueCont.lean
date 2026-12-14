@@ -1015,10 +1015,46 @@ def carryArmedWakeupsForward
     "UPDATE mission_continuations SET phase=3, error='stale_run_generation', updated_at=?3 WHERE mission_id=?1 AND phase=1 AND run_generation<CAST(?2 AS INTEGER);"
     #[missionId, s!"{nextGen}", nowIso]
 
-def actOnContinuation
+def schedulerSavedPromptSql : String :=
+  -- Only previously claimed rows can have a persisted wake-up prompt.
+  "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN (" ++
+  "SELECT e.payload FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' " ++
+  "AND e.seq>c.scheduler_prompt_after AND CASE WHEN json_valid(e.payload) THEN " ++
+  "json_extract(e.payload,'$.source')='wakeup' AND json_extract(e.payload,'$.continuation_id')=c.id AND " ++
+  "(json_extract(e.payload,'$.wakeup_request_id')=c.request_id OR (c.source='user-decision' " ++
+  "AND c.request_id=c.id AND json_type(e.payload,'$.wakeup_request_id') IS NULL)) END " ++
+  "ORDER BY e.seq DESC LIMIT 1) END"
+
+/-- The global page must not dispatch a child independently during the primary's
+    retry delay or while a claimed launch is in flight. Its own replay lookup
+    still needs the original child. Match both
+    identities so replacement immediately releases a new occurrence. -/
+def schedulerHeldSql (primaryFilter : String) : String :=
+  "WITH saved AS MATERIALIZED (SELECT c.mission_id,c.run_generation," ++ schedulerSavedPromptSql ++
+  " AS receipt FROM mission_continuations c WHERE " ++ primaryFilter ++ " AND c.scheduler_prompt_after IS NOT NULL), " ++
+  "held AS MATERIALIZED (SELECT s.mission_id,s.run_generation,i.value AS id,r.value AS request_id " ++
+  "FROM saved s JOIN json_each(s.receipt,'$.coalesced_continuation_ids') i " ++
+  "JOIN json_each(s.receipt,'$.coalesced_request_ids') r ON r.key=i.key) "
+
+/-- Verify inside the caller's write transaction that every coalesced companion in `companions`
+    still owns an armed (`phase = 1`, unbound) child occurrence for `(mid, gen)`. -/
+def verifyWakeupCompanionsOwnedUnlocked
+    (db : SqliteDb) (mid : String) (gen : UInt64) (companions : Array (String × String)) :
+    IO (Except String Bool) := do
+  for (oid, oreq) in companions do
+    let .ok crs ← execParamQueryUnlocked db
+        ("SELECT 1 FROM mission_continuations WHERE id=?1 AND request_id=?2 AND mission_id=?3 " ++
+         "AND run_generation=CAST(?4 AS INTEGER) AND phase=1 AND COALESCE(dispatch_job_id,'')='' " ++
+         "AND trigger_kind IN ('child_mission_terminal','child_mission') LIMIT 1;")
+        #[oid, oreq, mid, s!"{gen}"]
+      | return .error "wakeup_companion_read_failed"
+    if crs.size ≤ 1 then return .ok false
+  return .ok true
+
+def actOnContinuationUnlocked
     (st : CoreStore) (contId action nowAt : String) (nowEpoch : UInt64)
-    (expectedSnapshot? : Option (String × UInt64) := none) (scheduler : Bool := false) : IO (Except String ContinuationActOutcome) :=
-  withImmediateTx st.missionsDb do
+    (expectedSnapshot? : Option (String × UInt64) := none) (scheduler : Bool := false) :
+    IO (Except String ContinuationActOutcome) := do
     let isoNow := normalizeContinuationIso8601 nowAt nowEpoch
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT c.phase,c.run_generation,c.due_epoch,c.mission_id,m.status,COALESCE(m.run_generation,1),c.request_id,c.trigger_kind FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1;"
@@ -1032,10 +1068,11 @@ def actOnContinuation
     let mid := cell row 3
     let status := cell row 4
     let runGen := cellNat row 5 |>.toUInt64
+    let reqId := cell row 6
     -- A scheduler scan is not the claimed occurrence: replacement can reuse
     -- the row ID, and a follow-up can carry it into another generation.
     if let some (requestId, generation) := expectedSnapshot? then
-      if cell row 6 != requestId || armed != generation then
+      if reqId != requestId || armed != generation then
         return .error "continuation_snapshot_changed"
     if action == "cancel" then
       -- The client offers Cancel on an error. Acknowledge the warning
@@ -1048,6 +1085,14 @@ def actOnContinuation
         if dismissed.size == 2 then return .ok (.ok mid)
         return .error "continuation_cancel_race"
       if phase != 1 then return .error "continuation_cancel_race"
+      -- B-01: A companion held by an actively claimed (phase=2) primary is already in flight.
+      let .ok heldActive ← execParamQueryUnlocked st.missionsDb
+          (schedulerHeldSql "c.phase=2" ++
+           "SELECT 1 FROM held h WHERE h.mission_id=?1 AND h.run_generation=CAST(?2 AS INTEGER) " ++
+           "AND h.id=?3 AND h.request_id=?4 LIMIT 1;")
+          #[mid, s!"{armed}", contId, reqId]
+        | return .error "continuation_cancel_held_read_failed"
+      if heldActive.size > 1 then return .error "continuation_cancel_race"
       let admit := verifyWakeupContinuationAdmit phase 4 (ownerTerminalOfStatus status) (ownerBusyOfStatus status) armed runGen due nowEpoch
       if admit != 1 then return .error "continuation_cancel_race"
       let upd ← execParamQueryUnlocked st.missionsDb
@@ -1075,6 +1120,15 @@ def actOnContinuation
         return .ok .superseded
       let admit := verifyWakeupContinuationAdmit phase 2 (ownerTerminalOfStatus status) (ownerBusyOfStatus status) armed runGen due nowEpoch
       if admit != 1 then return .error "continuation_resume_rejected"
+      -- B-02: Enforce companion hold inside the write transaction so overlapping scheduler snapshots
+      -- or concurrent callers cannot independently claim a companion held by a primary.
+      let .ok heldPrimary ← execParamQueryUnlocked st.missionsDb
+          (schedulerHeldSql "c.phase IN (1,2)" ++
+           "SELECT 1 FROM held h WHERE h.mission_id=?1 AND h.run_generation=CAST(?2 AS INTEGER) " ++
+           "AND h.id=?3 AND h.request_id=?4 LIMIT 1;")
+          #[mid, s!"{armed}", contId, reqId]
+        | return .error "continuation_resume_held_read_failed"
+      if heldPrimary.size > 1 then return .error "continuation_resume_rejected"
       let upd ← execParamQueryUnlocked st.missionsDb
         ("UPDATE mission_continuations SET phase=2,updated_at=?2, " ++
          "scheduler_generation=CASE WHEN ?4='1' THEN run_generation END, " ++
@@ -1089,6 +1143,12 @@ def actOnContinuation
       return .ok (.ok mid)
     else
       return .error "continuation_bad_action"
+
+def actOnContinuation
+    (st : CoreStore) (contId action nowAt : String) (nowEpoch : UInt64)
+    (expectedSnapshot? : Option (String × UInt64) := none) (scheduler : Bool := false) : IO (Except String ContinuationActOutcome) :=
+  withImmediateTx st.missionsDb do
+    actOnContinuationUnlocked st contId action nowAt nowEpoch expectedSnapshot? scheduler
 
 /-- A local launch advances the occurrence generation together with the mission.
     A remote launch binds a job before sending anything. Neither is replayable. -/
@@ -1120,27 +1180,6 @@ theorem restartWakeupPhase_retired (g m : Nat) :
 
 theorem restartWakeupPhase_remoteBound (g o m : Nat) (r : Bool) :
     restartWakeupPhase 2 g o m true r = 2 := by simp [restartWakeupPhase]
-
-def schedulerSavedPromptSql : String :=
-  -- Only previously claimed rows can have a persisted wake-up prompt.
-  "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN (" ++
-  "SELECT e.payload FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' " ++
-  "AND e.seq>c.scheduler_prompt_after AND CASE WHEN json_valid(e.payload) THEN " ++
-  "json_extract(e.payload,'$.source')='wakeup' AND json_extract(e.payload,'$.continuation_id')=c.id AND " ++
-  "(json_extract(e.payload,'$.wakeup_request_id')=c.request_id OR (c.source='user-decision' " ++
-  "AND c.request_id=c.id AND json_type(e.payload,'$.wakeup_request_id') IS NULL)) END " ++
-  "ORDER BY e.seq DESC LIMIT 1) END"
-
-/-- The global page must not dispatch a child independently during the primary's
-    retry delay or while a claimed launch is in flight. Its own replay lookup
-    still needs the original child. Match both
-    identities so replacement immediately releases a new occurrence. -/
-def schedulerHeldSql (primaryFilter : String) : String :=
-  "WITH saved AS MATERIALIZED (SELECT c.mission_id,c.run_generation," ++ schedulerSavedPromptSql ++
-  " AS receipt FROM mission_continuations c WHERE " ++ primaryFilter ++ " AND c.scheduler_prompt_after IS NOT NULL), " ++
-  "held AS MATERIALIZED (SELECT s.mission_id,s.run_generation,i.value AS id,r.value AS request_id " ++
-  "FROM saved s JOIN json_each(s.receipt,'$.coalesced_continuation_ids') i " ++
-  "JOIN json_each(s.receipt,'$.coalesced_request_ids') r ON r.key=i.key) "
 
 /-- Server startup only, after listen ownership. Opening a store for a CLI
     must never steal a live scheduler claim. The writer lock covers selection
