@@ -723,7 +723,7 @@ function sameRecordEntry(a: unknown, b: unknown): boolean {
   return ka.length === Object.keys(y).length && ka.every(k => x[k] === y[k]);
 }
 
-export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backend?: string | null; prepareSearch?:(signal:AbortSignal)=>Promise<void>; needsPrepareSearch?:()=>boolean; renderText?: (item: {key: string; text: string; live?: boolean}, fallback: JSX.Element) => JSX.Element; items: StreamItem[]; pending?: boolean; /** Message id still being handed to the agent (Send now). */ sending?: string; working?: boolean; workingLabel?: string; onForceSlot?: () => void; forceSlotPending?: boolean; /** `messageId`: the stored message being edited, which the new text replaces. */ onSend?: (text: string, messageId?: string) => boolean | Promise<boolean>; onResume?: () => void; onOpenSource?: () => void; loadToolCall?: ToolCallLoader; checkpoints?: import("./localAgents").CheckpointMeta[]; onRestoreCheckpoint?: (cp: import("./localAgents").CheckpointMeta) => void }) {
+export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backend?: string | null; prepareSearch?:(signal:AbortSignal)=>Promise<void>; needsPrepareSearch?:()=>boolean; onTextRow?: (item: Extract<StreamItem, { kind: "text" }>, row: JSX.Element, input: StreamItem[]) => void; items: StreamItem[]; pending?: boolean; /** Message id still being handed to the agent (Send now). */ sending?: string; working?: boolean; workingLabel?: string; onForceSlot?: () => void; forceSlotPending?: boolean; /** `messageId`: the stored message being edited, which the new text replaces. */ onSend?: (text: string, messageId?: string) => boolean | Promise<boolean>; onResume?: () => void; onOpenSource?: () => void; loadToolCall?: ToolCallLoader; checkpoints?: import("./localAgents").CheckpointMeta[]; onRestoreCheckpoint?: (cp: import("./localAgents").CheckpointMeta) => void }) {
   // Reconcile by stable keys: existing WorkFold/ToolRow instances and parsed
   // historical Markdown survive token updates and history resynchronization.
   const disclosures=new Map<string,boolean>();
@@ -769,10 +769,13 @@ export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backe
     for (let i = g.length - 1; i >= 0; i--) if (g[i].kind === "error") return g[i].key;
     return null;
   });
+  // An observer may attach after mount. Keep the input text items separate
+  // from Solid's mutable keyed store only in transcripts offering this hook.
+  const observed = "onTextRow" in p;
   const turns=createMemo<Array<{key:string;items:Grouped[]}>>((previous)=>{
     const cached=new Map(previous?.map(row=>[row.key,row]));
     const rows:Array<{key:string;items:Grouped[]}>=[];
-    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(item);}
+    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(observed && item.kind === "text" ? { ...item } : item);}
     return rows.map(row=>{const old=cached.get(row.key);return old&&old.items.length===row.items.length&&old.items.every((item,index)=>item===row.items[index])?old:row;});
   },[]);
   const [turnStore,setTurns]=createStore<Array<{key:string;items:Grouped[]}>>([]);
@@ -826,11 +829,13 @@ export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backe
               return <ThoughtSequence items={[item]} />;
             case "text": {
               const timing = createMemo(() => item.live ? undefined : answerTiming(item.at, turn.items), undefined, { equals: (a, b) => a?.completedAt === b?.completedAt && a?.workedMs === b?.workedMs });
-              return (
+              const row = (
                 <div class={`st-text ${item.live ? "live" : ""}`} data-message-key={item.key}>
-                  {p.renderText ? p.renderText(item, <AssistantText text={item.text} live={item.live} timing={timing()} />) : <AssistantText text={item.text} live={item.live} timing={timing()} />}
+                  <AssistantText text={item.text} live={item.live} timing={timing()} />
                 </div>
               );
+              if (observed) createEffect(() => p.onTextRow?.(item, row, p.items));
+              return row;
             }
             case "tool":
               return isOrchestrationTool(item.name) ? <OrchestrationCard item={item} /> : <ToolRow item={item} />;

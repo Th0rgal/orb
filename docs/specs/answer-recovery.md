@@ -267,3 +267,33 @@ conversation cursor and the ledger change together. Failed inserts leave the
 sample retryable. Duplicate receipts allow answer recovery to continue.
 Zero samples leave the receipt free. Separate proxied requests retain their
 own accounting. These receipts cannot identify older, unkeyed ledger rows.
+
+## Desktop visibility witness
+
+A successful recovery decision does not establish that the answer was
+visible. A preview with identical text, sequence and DOM key can replace the
+checked event before projection. For a passive layout check, bind the current
+open and the exact in-memory observation to the projection of its unmodified
+row. Require the exact projected item in the current input, the active pane, exact
+rendered text and successful viewport hit tests. A different open,
+ambiguous sequence, restored copy, replaced item or hidden pane loses this
+witness. A missing witness means unknown visibility. It does not change
+recovery, cursor advancement, rendering or retry behavior. The conservative
+plain-text check cannot certify arbitrary rendered Markdown or user attention.
+
+An observed transcript declares the optional row hook at mount, even if its
+value is initially absent. Its keyed Solid store receives separate text
+objects. When a preview or live bubble becomes final, the mounted node can
+remain the same. Rebind against the verified input object and the current
+rendered sequence, key and text. Detaching the hook clears that binding.
+Transcripts without this prop create no observer effects.
+
+A positive sample covers one plain text run after layout. Both DOM text
+and visible text must match exactly, so collapsed whitespace and trailing
+newlines may withhold the witness. Each line must fit the viewport and
+pass hit tests at its center, inset corners and edge midpoints. This catches
+scroll clipping and ordinary interactive overlays at those points. It
+cannot rule out masks, overlays with `pointer-events: none`, subpixel
+clipping or occlusion between probes. The caller must report the pane
+inactive when a known overlay obscures it. This is a conservative layout
+signal, never a delivery receipt or proof that every pixel was painted.

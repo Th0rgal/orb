@@ -1,3 +1,4 @@
+import { page, raw, ref } from "./answerFixture";
 import { expect, it, vi } from "vitest";
 import { kernelAbi } from "../src/orbKernelAbi";
 import { observeAnswer, recoverAnswer } from "../src/answerRecovery";
@@ -5,17 +6,6 @@ import { storedToStream, type MissionOpenBundle } from "../src/stream";
 import { flushPendingPersistedTranscripts, putTranscript } from "../src/missionCache";
 import * as persistence from "../src/persistentCache";
 
-const ref = {
-  version: 1, mission: "m", job: "j", projection: "events", epoch: "9007199254740993",
-  generation: "5", after: "0", through: "84", terminal: "94", message: "93", outcome: "text",
-};
-const page = {
-  protocol: 1, mission: { id: "m", run_generation: 5 }, events: [], recovery: ref, page_max_seq: 84,
-} as MissionOpenBundle;
-const raw = {
-  id: 2, mission_id: "m", sequence: 93, event_type: "assistant_message", timestamp: "", content: "Saved",
-  metadata: { answer_generation: "5", answer_job: "j" },
-};
 const exactBody = (event: typeof raw) => ({
   ...page, events: [event], page_max_seq: 93, next_cursor: 93,
   recovery: { ...ref, after: "92", through: "93" },
