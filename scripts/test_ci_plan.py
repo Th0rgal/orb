@@ -171,6 +171,41 @@ class RunnerSelectionTest(unittest.TestCase):
             self.assertEqual((writer, reader), (publish, allowed and not publish), context)
         self.assertLess(action.index("id: cc-cache"), action.index("id: cc-restore"))
 
+    def test_desktop_package_cache_only_publishes_warm_master_pushes(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  orb-desktop-shell:")[1].split("\n  orb-macos-shell:")[0]
+        steps = [step for step in job.split("\n      - ") if "path: ~/orb-desktop-debs" in step]
+        self.assertEqual(len(steps), 2)
+        read, write = steps
+        self.assertIn("id: desktop-debs\n", read)
+        self.assertTrue(read.startswith("uses: actions/cache/restore@v5"))
+        self.assertTrue(write.startswith("uses: actions/cache/save@v5"))
+        self.assertIn("key: ${{ steps.desktop-debs.outputs.cache-primary-key }}", write)
+        self.assertLess(job.index(read), job.index("sudo apt-get update"))
+        self.assertLess(job.index("sudo apt-get -o Dir::Cache::archives="), job.index(write))
+        for repo, ref, event, cold, selected, hit in itertools.product(
+            ("Th0rgal/orb", "someone/orb"),
+            ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
+            ("push", "pull_request", "workflow_dispatch", "schedule"),
+            ("0", "1"), ("true", "false"), ("true", "false", ""),
+        ):
+            ctx = {"github.repository": repo, "github.ref": ref, "github.event_name": event,
+                   "env.ORB_COLD_PROJECT": cold}
+
+            def enabled(step, outcome="skipped"):
+                expr = step.split("if: ", 1)[1].splitlines()[0]
+                expr = expr.replace("needs.plan.outputs.run_orb_desktop_shell", repr(selected))
+                expr = expr.replace("steps.desktop-debs.outcome", repr(outcome))
+                expr = expr.replace("steps.desktop-debs.outputs.cache-hit", repr(hit))
+                return runner_for("${{ " + expr + " }}", ctx)
+
+            warm = selected == "true" and cold == "0"
+            publish = (warm and repo == "Th0rgal/orb" and ref == "refs/heads/master"
+                       and event == "push" and hit != "true")
+            self.assertEqual(enabled(read), warm, ctx)
+            self.assertEqual(enabled(write, "success" if warm else "skipped"), publish, ctx)
+            self.assertFalse(enabled(write, "failure"), ctx)
+
     def test_native_cache_timing_distinguishes_prefix_restores(self):
         action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
         timing = action.split("end ccache-restore", 1)[1].split('--cache "', 1)[1].split('"', 1)[0]
