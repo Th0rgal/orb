@@ -186,14 +186,65 @@ Open that conversation. A disk-only cursor or a page from before the
 terminal notice lacks a scoped witness. The canary requests one fresh tail
 before merging the reply, checking that the attempt and terminal still match.
 This counts toward the limit of three additional authenticated `/open` reads.
-A conflicting immutable row cannot be replaced by reloading. Retry requests a
-fresh tail without sending a message. The recovery loop contributes rows only
-on a verified complete answer.
+A conflicting immutable row cannot be replaced by reloading. On exhaustion
+retain each validated range with its covered cursor. Poll and Retry use this
+in-memory cursor even when a newer live row is visible. Without a scoped
+observation Retry requests a fresh tail. Neither operation sends a message.
+A response for a strictly newer generation in the same account, mission
+and epoch triggers one fresh tail read within that budget. The tail must
+repeat the new notice and independently establish coverage. Never reuse
+the old attempt's body. A stale or conflicting suffix cannot publish
+partial recovery results. A refusal offers Retry without applying mission
+details, rewriting rows or replacing the last trusted observation. Repeated
+reads therefore retain the same scope and covered cursor.
 An exact body request uses `since_seq=sequence-1`, `limit=1`, `spine_limit=0`
-and `recovery=1`. Its coverage cannot move the range cursor. The application
-keeps observations in memory and still uses the normal message and event
-cache writers. Android's current list keys constrain this pilot to sequences
+and `recovery=1`. Its coverage cannot move the range cursor.
+
+For a single mission, keep the scoped terminal reference and covered cursor
+in a non-row trailer of the existing event list. Older clients skip the
+trailer. Only a complete retained page set qualifies. An ordinary rewrite
+drops the hint. A stale snapshot or failed atomic rename cannot install it.
+Capture the pending or persisted event list before fetching, even after
+memory eviction. If a single mission loses covered rows during compaction,
+has ephemeral rows or loses the exact answer object, save ordinary filtered
+rows without the trailer. The same account, immutable row and writer checks
+still apply. Multi-mission views also keep recovery progress in memory. Message history remains a derived projection. On restart
+rebuild that projection from the event rows and ask Core to re-attest the
+terminal and body. A restored cursor alone cannot mark an answer complete.
+Android's current list keys constrain this pilot to sequences
 that fit positive signed 32-bit integers. Release builds ignore the file.
+
+Eviction from the memory cache does not cancel a pending disk write. A
+reload uses the current account's pending rows until the write settles.
+A cold read holds the same per-key lock as the writer until it publishes
+the rows in memory. A completed write followed by eviction cannot revive
+an older disk snapshot. Flushing wakes the same writer. Clearing the cache,
+publishing a newer event snapshot or accepting a checkpoint revokes the
+prior writer before it can rename its file. A cold checkpoint based on an
+empty read cannot overwrite a populated file even after eviction.
+
+Core sends a numeric storage row ID and an optional string event ID.
+Android live frames have no database row ID. Keep their sequence as a
+display key only. Core's generated `seq-N` fallback in the live payload ID
+slot supplies no opaque identity. An explicit `id_synthetic=false` preserves
+even a literal `seq-N` ID. For older servers the ambiguous fallback remains
+unidentified. Use the original `event_type` of an `inbox_answer_push` for
+both ordinary and canonical answers. A gap may display a preview but supplies
+no sequence coverage. A stored replacement must carry a numeric
+ID and match every known identifier. An existing numeric ID remains binding
+even when it happens to equal the sequence. A role-only history projection
+can match the corresponding user or assistant event, including canonical
+messages when its canonical flag agrees. It cannot certify an answer.
+A missing or null event ID supplies no evidence. A known ID must match
+exactly, including during preview replacement. Treat opaque identifiers
+as given, without trimming. Reject blank account, mission or job names.
+At the row or metadata level, only true marks a preview and false or
+absence clears that copy of the marker. Preserve both locations so neither
+can mask a preview or malformed value in the other. Reject inconsistent
+success, bubble ID or revision copies and malformed completion evidence.
+Malformed flags authorize neither completion
+nor replacement. A stored answer cannot regress to a preview or change
+success, bubble ID or revision at the same sequence.
 
 Remove the selector and reopen the conversation to restore observation only.
 The operation retains cached messages and unsent drafts.
