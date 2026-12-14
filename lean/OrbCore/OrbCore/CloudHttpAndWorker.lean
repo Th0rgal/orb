@@ -1038,7 +1038,8 @@ private def saveCloudExecutionCas
     (missionId requestKey provider : String)
     (expectedRev? : Option Nat)
     (execJv : JVal)
-    (newTurnAdded : Bool := false) : IO (Except String JVal) := do
+    (newTurnAdded : Bool := false)
+    (stopFence? : Option (Nat × Nat) := none) : IO (Except String JVal) := do
   let nowSec ← nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   let nextRev := match expectedRev? with | some r => r + 1 | none => 0
@@ -1053,16 +1054,32 @@ private def saveCloudExecutionCas
 
   match expectedRev? with
   | none =>
+    if stopFence?.isSome then return .error "transfer_source_changed"
     let ins ← execParamStmt store.missionsDb
       ("INSERT INTO cloud_executions (id, mission_id, provider, prompt, response_text, status, request_key, revision, data, created_at, updated_at) " ++
        "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?9);")
       #[missionId, missionId, provider, lastPrompt, lastRes, turnPhase, requestKey, dataStr, nowIso]
     if let .error e := ins then return .error e
   | some expRev =>
-    let upd ← execParamQuery store.missionsDb
-      ("UPDATE cloud_executions SET revision=?3, data=?4, prompt=?5, response_text=?6, status=?7, updated_at=?8 " ++
-       "WHERE mission_id=?1 AND revision=?2 RETURNING revision;")
-      #[missionId, toString expRev, toString nextRev, dataStr, lastPrompt, lastRes, turnPhase, nowIso]
+    let sql := "UPDATE cloud_executions SET revision=?3, data=?4, prompt=?5, response_text=?6, status=?7, updated_at=?8 " ++
+               "WHERE mission_id=?1 AND revision=?2 RETURNING revision;"
+    let args := #[missionId, toString expRev, toString nextRev, dataStr, lastPrompt, lastRes, turnPhase, nowIso]
+    let upd ← match stopFence? with
+      | none => execParamQuery store.missionsDb sql args
+      | some (revision, generation) => withImmediateTx store.missionsDb do
+        -- The provider turn and the source version must both match. Neither
+        -- write survives if the other has already moved on.
+        let .ok rows ← execParamQueryUnlocked store.missionsDb
+            ("UPDATE missions SET status=?2, updated_at=?3, state_revision=state_revision+1 " ++
+             "WHERE id=?1 AND state_revision=CAST(?4 AS INTEGER) AND run_generation=CAST(?5 AS INTEGER) " ++
+             "AND status!='acknowledged' AND COALESCE(superseded_by_mission_id,'')='' RETURNING id;")
+            #[missionId, nextMissionStatus, nowIso, toString revision, toString generation]
+          | return .error "mission_cancel_write_failed"
+        if rows.size ≤ 1 then return .error "transfer_source_changed"
+        let .ok result ← execParamQueryUnlocked store.missionsDb sql args
+          | return .error "cloud_cancel_write_failed"
+        if result.size ≤ 1 then return .error "transfer_source_changed"
+        return .ok result
     match upd with
     | .error e => return .error e
     | .ok urs =>
@@ -1093,9 +1110,10 @@ private def saveCloudExecutionCas
       "status=?2, updated_at=?3, state_revision=state_revision+1"
     else
       "status=CASE WHEN status='acknowledged' THEN 'acknowledged' ELSE ?2 END, updated_at=?3, state_revision=state_revision+1"
-  let _ ← execParamStmt store.missionsDb
-    s!"UPDATE missions SET {statusClause} WHERE id=?1;"
-    #[missionId, nextMissionStatus, nowIso]
+  if stopFence?.isNone then
+    let _ ← execParamStmt store.missionsDb
+      s!"UPDATE missions SET {statusClause} WHERE id=?1;"
+      #[missionId, nextMissionStatus, nowIso]
 
   publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
     ("type", .str "mission_status_changed"),
@@ -2173,16 +2191,19 @@ def dispatchCloudHttpRoute
           return some (jsonErr 502 "Hermes approval request failed")
       | _ => return some (jsonErr 502 "Hermes approval request failed")
 
-    if method == "POST" && segs.length == 6 && segs[5]? == some "cancel" then
+    if method == "POST" && segs.length == 6 && (segs[5]? == some "cancel" || segs[5]? == some "transfer-stop") then
       let wrAllowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
       if !wrAllowed then
         return some (jsonErr 403 "Write access required")
+      let .ok fence? := parseStopFence bodyBytes | return some (jsonErr 400 "invalid_transfer_fence")
+      if segs[5]? == some "transfer-stop" && fence?.isNone then return some (jsonErr 400 "invalid_transfer_fence")
       let turns := (execJv.fieldArr? "turns").getD #[]
       let some idx := turns.findIdx? (fun t => !isPhaseTerminal ((t.fieldStr? "phase").getD "response_complete"))
         | return some (jsonErr 400 "No active run")
       let t := turns[idx]!
       let ph := (t.fieldStr? "phase").getD "queued"
       if ph == "cancel_requested" then
+        if fence?.isSome then return some (jsonErr 409 "transfer_source_changed")
         ensureCloudMissionWorker hub store broadcastHub? serverPort mid
         return some (jsonResp 200 (.obj #[("cancel_requested", .bool true)]))
       let extId := (t.fieldStr? "external_id").getD ""
@@ -2192,7 +2213,8 @@ def dispatchCloudHttpRoute
       let nextTurns := turns.set! idx (t.setField "phase" (.str nextPh))
       let prov := (((execJv.field? "selection").getD (.obj #[])).fieldStr? "provider").getD "hermes"
       let reqKey := (execJv.fieldStr? "request_key").getD mid
-      if let .error e ← saveCloudExecutionCas store broadcastHub? mid reqKey prov (some rev) (execJv.setField "turns" (.arr nextTurns)) then
+      if let .error e ← saveCloudExecutionCas store broadcastHub? mid reqKey prov (some rev) (execJv.setField "turns" (.arr nextTurns)) false fence? then
+        if e == "transfer_source_changed" then return some (jsonErr 409 e)
         return some (jsonErr 409 s!"Cancel conflict: {e}")
       if nextPh == "cancel_requested" then
         ensureCloudMissionWorker hub store broadcastHub? serverPort mid
