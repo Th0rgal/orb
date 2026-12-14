@@ -1718,6 +1718,21 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
         "C2: active mission untouched by stale gen or wrong job cancel"
 
+      -- The replacement can own placement before the old run row is retired.
+      missionSql store.missionsDb "m-c2-replaced" "active" "remote" 2
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET placement_job_id='replacement' WHERE id='m-c2-replaced';" #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
+         "('c2-replaced','m-c2-replaced',2,'running','cancelled-old');") #[])
+      let replaced ← require (← applyLateRemoteCancelFence store none "m-c2-replaced" "cancelled-old"
+        "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!replaced && (← queryCell store.missionsDb
+        "SELECT status || ':' || placement_job_id FROM missions WHERE id='m-c2-replaced';") == "active:replacement")
+        "C2: same-generation replacement retains placement and status"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-replaced';") == "terminal")
+        "C2: same-generation replacement does not strand a cancelled run"
+
       -- A failed notice must leave the run and its checkpoint reattachable.
       discard <| require (← execParamQuery store.missionsDb
         ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++

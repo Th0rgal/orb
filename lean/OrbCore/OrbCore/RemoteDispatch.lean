@@ -3706,7 +3706,10 @@ partial def spawnRemoteJobPoller
                     (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
                 return ()
               | _, _ =>
-                if !(← pollerOwnsGeneration) then break
+                -- Cancellation must reach its transactional fence even after a
+                -- same-generation placement change. The fence retires only the
+                -- observed run and leaves the replacement mission untouched.
+                if turnState != "cancelled" && !(← pollerOwnsGeneration) then break
                 if turnState == "succeeded" then
                   if let some goal := (mRec?.filter (·.goalMode)).map (·.goalObjective) then
                     match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
