@@ -27,6 +27,36 @@ class OrbSupersedeChainTest {
     }
 
     @Test
+    fun confirmedLineageRequiresACompleteNonConflictingDecision() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        check(cases.isNotEmpty())
+        for (c in cases) {
+            val rows = OrbJSON.dictList(c["missions"]).map { OrbRow(it) }
+            val byId = rows.associateBy { it.id }
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersionId("a") { byId[it] })
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersion(rows.first(), rows).id)
+            val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+            val linked = OrbMissionTree.linkSupersedeChains(listOf(worker), rows).single()
+            assertEquals(c["name"].toString(), c["expected"], linked.str("parent_mission_id"))
+        }
+    }
+
+    @Test
+    fun overlappingPagesUseFreshestLineageFacts() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        val rows = OrbJSON.dictList(cases.first()["missions"]).map { OrbRow(it) }
+        val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+        for (fields in listOf(mapOf("state_revision" to 2), mapOf("state_revision" to 99, "run_generation" to 1))) {
+            val stale = OrbRow("b", rows[1].raw + fields)
+            for (known in listOf(rows + stale, listOf(stale) + rows)) {
+                assertEquals("c", OrbMissionTree.latestVersion(rows.first(), known).id)
+                val linked = OrbMissionTree.linkSupersedeChains(listOf(worker), known).single()
+                assertEquals("c", linked.str("parent_mission_id"))
+            }
+        }
+    }
+
+    @Test
     fun supersedeChainIsOneRow() {
         val cases = OrbJSON.dictList(fixture["cases"])
         check(cases.isNotEmpty())

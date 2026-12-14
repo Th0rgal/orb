@@ -530,3 +530,8 @@ JNIEXPORT jint JNICALL
 Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSendReconcileStep(JNIEnv *env, jclass clazz, jint version, jint phase, jint evidence, jint validKey, jint sameKey, jint draftInScope, jlong revision, jlong draftRevision) {
     return (jint)orb_send_reconcile_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)phase > 255 ? 255 : (uint8_t)phase), ((uint32_t)evidence > 255 ? 255 : (uint8_t)evidence), ((uint32_t)validKey > 255 ? 255 : (uint8_t)validKey), ((uint32_t)sameKey > 255 ? 255 : (uint8_t)sameKey), ((uint32_t)draftInScope > 255 ? 255 : (uint8_t)draftInScope), (uint64_t)revision, (uint64_t)draftRevision);
 }
+
+JNIEXPORT jlong JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbMeasureAnswerStep(JNIEnv *env, jclass clazz, jint version, jint pending, jint signal, jint flags, jlong deadlineMs, jlong first, jlong scope, jlong navigation, jlong eventScope, jlong eventNavigation, jlong elapsedUs, jlong checked, jlong rendered) {
+    return (jlong)orb_measure_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)pending > 255 ? 255 : (uint8_t)pending), ((uint32_t)signal > 255 ? 255 : (uint8_t)signal), ((uint32_t)flags > 255 ? 255 : (uint8_t)flags), (uint64_t)deadlineMs, (uint64_t)first, (uint64_t)scope, (uint64_t)navigation, (uint64_t)eventScope, (uint64_t)eventNavigation, (uint64_t)elapsedUs, (uint64_t)checked, (uint64_t)rendered);
+}

@@ -11,6 +11,11 @@ JNI = Path(__file__).resolve().parents[1] / "app/src/main/jniLibs"
 
 def check(apk, jni=JNI):
     with apk.open("rb") as stream, zipfile.ZipFile(stream) as archive:
+        # A dependency can advertise a device ABI with no kernel of its own.
+        packaged = {name.split("/")[1] for name in archive.namelist()
+                    if name.startswith("lib/") and name.endswith(".so")}
+        if packaged != set(ABIS):
+            raise ValueError(f"{apk}: packaged ABIs {sorted(packaged)} must match {ABIS}")
         entries = [item for item in archive.infolist()
                    if item.filename.startswith("lib/") and item.filename.endswith("/" + LIB)]
         expected = {f"lib/{abi}/{LIB}": jni / abi / LIB for abi in ABIS}
