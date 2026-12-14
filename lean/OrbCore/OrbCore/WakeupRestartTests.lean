@@ -12,7 +12,7 @@ open OrbCore.QueueCont OrbCore.Control LeanSys.Http
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"wakeup restart: {label}")
 
-private def cellOf (db : SqliteDb) (sql : String) (params : Array String) : IO String := do
+private def cellOf (db : SqliteDb) (sql : String) (params : Array String := #[]) : IO String := do
   let .ok rows ← execParamQuery db sql params | throw (IO.userError s!"query failed: {sql}")
   return (rows[1]?.bind (·[0]?)).getD ""
 
@@ -215,7 +215,7 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id) " ++
     "VALUES('c-run-write','m-run-write',1,2,'run-write');")
   let some mr ← getMission? store "m-run-write" | throw (IO.userError "missing run-write mission")
-  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1⟩
+  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1,#[]⟩
   sql db ("CREATE TRIGGER ignore_local_run BEFORE INSERT ON mission_runs " ++
     "WHEN NEW.mission_id='m-run-write' BEGIN SELECT RAISE(IGNORE); END;")
   check (!(← attempt)) "an ignored run insert rejects the launch"
@@ -577,8 +577,421 @@ private def verifyBusyMissionDrain : IO Unit := do
   finally
     IO.FS.removeDirAll root
 
+private def verifyDecisionUpgrade : IO Unit := do
+  let root := s!"/tmp/orb-decision-upgrade-{← newUuidV4}"
+  let due : UInt64 := 1700003600
+  try
+    let .ok old ← openCoreStore root | throw (IO.userError "decision seed")
+    try
+      let db := old.missionsDb
+      sql db "ALTER TABLE mission_continuations DROP COLUMN scheduler_generation;"
+      sql db "ALTER TABLE mission_continuations DROP COLUMN scheduler_prompt_after;"
+      for key in #["answer","timeout","manual","bound","reserved","client"] do
+        sql db ("INSERT INTO missions(id,status,owner_user_id,authority_mode,placement_kind,run_generation) " ++
+          "VALUES(?1,'awaiting_user','owner','writer',CASE WHEN ?1='client' THEN 'client' ELSE 'core' END,1);") #[key]
+        sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind," ++
+          "source,reason,prompt,decision_payload,decision_resolution,dispatch_job_id) " ++
+          "VALUES(?1,?1,1,2,1,?1,CASE ?1 WHEN 'timeout' THEN 'decision_timeout' WHEN 'manual' THEN 'time' ELSE 'decision_answer' END," ++
+          "'user-decision','user_decision','go',json_object('id',?1,'mission_id',?1),json_object('chosen','go')," ++
+          "CASE WHEN ?1='bound' THEN 'job' ELSE '' END);") #[key]
+      sql db ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) " ++
+        "VALUES('local-reserved-1','reserved',1,'terminal','local-core');")
+      let .ok _ ← appendMissionEvent old "answer" "user_message"
+          "{\"content\":\"go\",\"source\":\"wakeup\",\"continuation_id\":\"answer\"}" "t1"
+        | throw (IO.userError "pre-upgrade prompt")
+    finally closeCoreStore old
+    let launched ← IO.mkRef (#[] : Array String)
+    for step in [:3] do
+      let .ok st ← openCoreStore root | throw (IO.userError "decision reopen")
+      try
+        let db := st.missionsDb
+        let phase := fun id => cellOf db "SELECT phase FROM mission_continuations WHERE id=?1;" #[id]
+        if step == 0 then
+          sql db ("CREATE TRIGGER fail_recovery BEFORE UPDATE ON mission_continuations WHEN NEW.phase=1 " ++
+            "BEGIN SELECT RAISE(ABORT,'crash during recovery'); END;")
+          check (!(← fenceInterruptedRemoteSubmissions st).isOk) "upgrade rollback reports failure"
+          sql db "DROP TRIGGER fail_recovery;"
+          check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE scheduler_generation IS NOT NULL;") == "0")
+            "failed recovery leaves legacy claims untouched"
+        let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "decision fence")
+        for key in #["bound","client","manual"] do
+          check ((← phase key) == "2") s!"preserve {key}"
+        check ((← phase "reserved") == "3") "ambiguous local reservation never replayed"
+        if step == 0 then
+          let .ok status ← continuationJsonForMission st "reserved" | throw (IO.userError "decision status")
+          check (status.contains "decision_delivery_uncertain") "operator can see uncertain delivery"
+          let .ok summary ← listMissionsJson st | throw (IO.userError "decision summary")
+          check (summary.contains "decision_delivery_uncertain") "mission list shows uncertain delivery"
+          let .ok (.ok _) ← actOnContinuation st "reserved" "cancel" "t2" due
+            | throw (IO.userError "cannot dismiss warning")
+          let .ok dismissed ← continuationJsonForMission st "reserved" | throw (IO.userError "decision dismissal")
+          check (!dismissed.contains "decision_delivery_uncertain" && (← phase "reserved") == "3")
+            "dismissing the warning does not change delivery state"
+          let .ok _ ← OrbCore.SecretAndApproval.requestUserDecision st "reserved" "owner" 1
+              (.obj #[("question", .str "Retry?"), ("options", .arr #[.str "yes", .str "no"]),
+                ("default_choice", .str "no"), ("reversible", .bool false)]) due
+            | throw (IO.userError "uncertain delivery blocked a fresh decision")
+          check ((← phase "answer") == "1" && (← phase "timeout") == "1") "unbound decisions rearmed"
+          -- Exit before a tick. The next startup must keep the same occurrence.
+        else
+          let sup ← newRemoteJobSupervisor "decision-test" false
+          let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+            check (prompt == "go") "decision prompt preserved"
+            launched.modify (·.push mr.id)
+            return true
+          discard <| tickContinuationScheduler st none none none sup none root (some launch) (some due)
+          check ((← launched.get) == #["answer","timeout"]) "each unbound decision fires once across restarts"
+          check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE event_type='user_message';") == "2")
+            "pre-upgrade prompt not duplicated"
+          check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='reserved' AND trigger_kind='decision_pending' AND phase=1;") == "1")
+            "fresh decision remains pending"
+      finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
+private def verifyCompletedRetry : IO Unit := do
+  let root := s!"/tmp/orb-completed-retry-{← newUuidV4}"
+  try
+    let .ok first ← openCoreStore root | throw (IO.userError "completed store")
+    try
+      let db := first.missionsDb
+      sql db ("INSERT INTO missions(id,status,run_generation,terminal_reason) VALUES " ++
+        "('m','completed',1,''),('goal','completed',1,'remote_goal_complete')," ++
+        "('stop','cancelled',1,''),('bad','failed',1,''),('ack','acknowledged',1,'')," ++
+        "('bound','failed',1,''),('advanced','failed',2,'');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id," ++
+        "scheduler_generation,scheduler_prompt_after,prompt,dispatch_job_id) " ++
+        "SELECT id,id,run_generation,2,1,id,1,0,'go',CASE WHEN id='bound' THEN 'job' ELSE '' END " ++
+        "FROM missions WHERE id IN ('m','goal','stop','bad','ack','bound','advanced');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,due_epoch,request_id,trigger_kind,prompt) " ++
+        "VALUES('child','m',1,2,'r','child_mission_terminal','notice');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) " ++
+        "VALUES('folded','advanced',3,1,2000000000,'original','child_mission_terminal','notice')," ++
+        "('replaced-child','advanced',3,1,2000000000,'new','child_mission_terminal','replacement');")
+      let .ok _ ← appendMissionEvent first "advanced" "user_message"
+          (OrbBin.Json.renderCompact (.obj #[("source", .str "wakeup"), ("continuation_id", .str "advanced"),
+            ("wakeup_request_id", .str "advanced"), ("coalesced_continuation_ids", .arr #[.str "folded", .str "replaced-child"]),
+            ("coalesced_request_ids", .arr #[.str "original", .str "old"])])) "t1"
+        | throw (IO.userError "local wakeup receipt")
+      sql db "UPDATE missions SET run_generation=3 WHERE id='advanced';"
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('live','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id," ++
+        "scheduler_generation,reason,job_id) VALUES " ++
+        "('finished','goal',1,2,'finished',1,'remote_goal','')," ++
+        "('cancelled','stop',1,2,'cancelled',1,'remote_goal','')," ++
+        "('submitted','bad',1,2,'submitted',1,'remote_goal','job-B')," ++
+        "('current','live',1,2,'current',1,'remote_goal','');")
+    finally closeCoreStore first
+    let .ok st ← openCoreStore root | throw (IO.userError "completed reopen")
+    try
+      let db := st.missionsDb
+      for _ in [:2] do
+        let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "completed startup")
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='folded';") == "4")
+          "reserved companion cannot reappear after carry-forward"
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='replaced-child';") == "1")
+          "replacement request survives reservation recovery"
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='m';") == "1")
+          "ordinary completed owner recovers"
+        check ((← cellOf db ("SELECT COUNT(*) FROM mission_continuations WHERE phase=3 " ++
+          "AND id IN ('goal','stop','bad','ack');")) == "4") "terminal owners retire"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=2 AND id IN ('bound','advanced');") == "2")
+          "bound or advanced claims remain fenced"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=3 AND id IN ('finished','cancelled');") == "2")
+          "terminal unbound Goal claims retire"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=2 AND id IN ('submitted','current');") == "2")
+          "submitted and live Goal claims stay with the Goal scheduler"
+      let sup ← newRemoteJobSupervisor "completed-test" false
+      let prompts ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ prompt _ _ => do
+        prompts.modify (·.push prompt)
+        return (← prompts.get).size > 1
+      let tick := fun t => tickContinuationScheduler st none none none sup none root (some launch) (some t)
+      discard <| tick 100
+      check ((← cellOf db "SELECT error FROM mission_continuations WHERE id='m';") == "launch_retry:1")
+        "primary backs off after refusal"
+      discard <| tick 101
+      discard <| tick 159
+      -- A second scan can see a retry after it is claimed but before
+      -- launch settlement. Its companion still belongs to the same turn.
+      let .ok (.ok _) ← actOnContinuation st "m" "resume" "t2" 160 (some ("m",1)) (scheduler := true)
+        | throw (IO.userError "claim primary retry")
+      discard <| tick 160
+      let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "recover primary retry")
+      check ((← prompts.get) == #["go\n\nnotice"]) "child must wait for primary retry"
+      discard <| tick 160
+      discard <| tick 161
+      check ((← prompts.get) == #["go\n\nnotice","go\n\nnotice"]) "retry delivers exactly the saved prompt"
+      check ((← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='child';") == "4:coalesced:m")
+        "retry consumes the recorded child"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m' AND event_type='user_message';") == "1")
+        "retry has one transcript entry"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
+private def verifyPlanRetrySlot : IO Unit := do
+  let root := s!"/tmp/orb-retry-slot-{← newUuidV4}"
+  let due : UInt64 := 1700003600
+  try
+    let .ok first ← openCoreStore root | throw (IO.userError "retry store")
+    try
+      let db := first.missionsDb
+      sql db "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('m','active',7,'job-A');"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,due_epoch,request_id) " ++
+        "VALUES('later','m',7,2000000000,'later');")
+      sql db ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+        "VALUES('run-A','m',7,'running','job-A');")
+      check (← armPlanFailover first "m" "retry original" "t0" due ⟨7, "", "job-A"⟩) "arm plan retry"
+      sql db "UPDATE mission_runs SET execution_state='terminal' WHERE id='run-A';"
+      sql db "UPDATE missions SET status='awaiting_user' WHERE id='m';"
+      let id ← cellOf db "SELECT id FROM mission_continuations WHERE source='google-ai-plan-failover';"
+      let requestId ← cellOf db "SELECT request_id FROM mission_continuations WHERE source='google-ai-plan-failover';"
+      check (requestId.startsWith "orb-retry:" && requestId != id) "retry carries its own occurrence identity"
+      let .ok (.ok _) ← actOnContinuation first id "resume" "t1" due (some (requestId,7)) (scheduler := true)
+        | throw (IO.userError "claim plan retry")
+    finally closeCoreStore first
+    let .ok st ← openCoreStore root | throw (IO.userError "reopen retry store")
+    try
+      let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "retry startup fence")
+      let state := cellOf st.missionsDb "SELECT phase||':'||error FROM mission_continuations WHERE source='google-ai-plan-failover';"
+      check ((← state) == "1:") "the older timer cannot supersede the interrupted retry"
+      let sup ← newRemoteJobSupervisor "retry-test" false
+      let prompts ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ prompt _ _ => do
+        prompts.modify (·.push prompt)
+        return false
+      discard <| tickContinuationScheduler st none none none sup none root (some launch) (some due)
+      check ((← prompts.get) == #["retry original"] && (← state) == "1:launch_retry:1")
+        "failed launch of the recovered retry re-arms it independently"
+      check ((← cellOf st.missionsDb "SELECT phase||':'||due_epoch FROM mission_continuations WHERE id='later';") == "1:2000000000")
+        "the user timer remains armed at its original deadline"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
+private def verifyUnboundClaims : IO Unit := do
+  let root := s!"/tmp/orb-wakeup-claims-{← newUuidV4}"
+  let due : UInt64 := 1700003600
+  try
+    let .ok first ← openCoreStore root | throw (IO.userError "claim store")
+    try
+      for key in #["before","after","local","remote","stale","manual","replaced","decision","retry"] do
+        sql first.missionsDb "INSERT INTO missions(id,status,run_generation) VALUES(?1,'awaiting_user',1);" #[key]
+        sql first.missionsDb
+          ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) " ++
+           "VALUES(?1,?1,1,1,1,?1,?2,'wake up');")
+          #[key, if key == "decision" then "decision_answer" else "time"]
+        if key == "before" then
+          let .ok _ ← appendMissionEvent first key "user_message"
+              "{\"content\":\"old\",\"source\":\"wakeup\",\"continuation_id\":\"before\",\"wakeup_request_id\":\"before\"}" "t0"
+            | throw (IO.userError "past occurrence")
+        let .ok (.ok _) ← actOnContinuation first key "resume" "t1" due (some (key,1)) (scheduler := key != "manual")
+          | throw (IO.userError s!"claim {key}")
+      for key in #["changed","deleted"] do
+        sql first.missionsDb "INSERT INTO missions(id,status,run_generation) VALUES(?1,'awaiting_user',1);" #[key]
+        sql first.missionsDb ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,prompt) " ++
+          "VALUES(?1,?1,1,1,10,?1,'primary');") #[key]
+        let .ok (.ok _) ← actOnContinuation first key "resume" "t1" due (some (key,1)) (scheduler := true)
+          | throw (IO.userError "drift claim")
+        let .ok _ ← appendMissionEvent first key "user_message"
+            (OrbBin.Json.renderCompact (.obj #[("content", .str "primary\n\nold child"), ("source", .str "wakeup"),
+              ("continuation_id", .str key), ("wakeup_request_id", .str key),
+              ("coalesced_continuation_ids", .arr #[.str (key ++ "-child")]),
+              ("coalesced_request_ids", .arr #[.str "old"])])) "t1"
+          | throw (IO.userError "drift prompt")
+      sql first.missionsDb ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt,job_id) " ++
+        "VALUES('changed-child','changed',1,1,1,'new','child_mission_terminal','new child','job');")
+      -- Crash either side of prompt append, local generation advance, or remote bind.
+      sql first.missionsDb ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt,job_id) " ++
+        "VALUES('z-early','after',1,1,0,'req-early','child_mission_terminal','early child','child-c')," ++
+        "('prior','after',1,1,2,'req-prior','child_mission_terminal','prior child','child-a')," ++
+        "('late','after',1,1,0,'req-late','child_mission_terminal','late child','child-b');")
+      let .ok _ ← appendMissionEvent first "after" "user_message"
+          (OrbBin.Json.renderCompact (.obj #[("content", .str "wake up\n\nearly child\n\nprior child"), ("source", .str "wakeup"),
+            ("continuation_id", .str "after"), ("wakeup_request_id", .str "after"),
+            ("coalesced_continuation_ids", .arr #[.str "z-early", .str "prior"]),
+            ("coalesced_request_ids", .arr #[.str "req-early", .str "req-prior"])])) "t1"
+        | throw (IO.userError "wakeup event")
+      let .ok _ ← appendMissionEvent first "retry" "user_message"
+          "{\"content\":\"wake up\",\"source\":\"wakeup\",\"continuation_id\":\"retry\",\"wakeup_request_id\":\"retry\"}" "t1"
+        | throw (IO.userError "initial wakeup")
+      sql first.missionsDb "UPDATE mission_continuations SET phase=1,error='launch_retry:1' WHERE id='retry';"
+      let .ok (.ok _) ← actOnContinuation first "retry" "resume" "t2" due (some ("retry",1)) (scheduler := true)
+        | throw (IO.userError "retry claim")
+      sql first.missionsDb "UPDATE missions SET run_generation=2 WHERE id IN ('local','stale');"
+      sql first.missionsDb "UPDATE mission_continuations SET run_generation=2 WHERE id='local';"
+      sql first.missionsDb "UPDATE mission_continuations SET dispatch_job_id='bound' WHERE id='remote';"
+      sql first.missionsDb ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id) " ++
+        "VALUES('later','replaced',1,1,2000000000,'later');")
+    finally closeCoreStore first
+    let .ok st ← openCoreStore root | throw (IO.userError "reopen claim store")
+    try
+      let phase := fun id => cellOf st.missionsDb "SELECT phase FROM mission_continuations WHERE id=?1;" #[id]
+      check ((← phase "decision") == "2") "opening a store cannot steal a live decision"
+      for _ in [:2] do
+        let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "startup claim fence")
+        for id in #["before","after","decision","retry"] do
+          check ((← phase id) == "1") s!"recovered {id}"
+        for id in #["manual","local","remote"] do
+          check ((← phase id) == "2") s!"left bound or manual claim {id}"
+        for id in #["stale","replaced"] do
+          check ((← phase id) == "3") s!"superseded {id}"
+      -- The original child is still eligible but 255 unrelated, stale
+      -- timers now sort before it. They occupy page slots without launching.
+      sql st.missionsDb "INSERT INTO missions(id,status,run_generation) VALUES('unrelated','awaiting_user',2);"
+      sql st.missionsDb ("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<255) " ++
+        "INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id) " ++
+        "SELECT 'timer-'||i,'unrelated',1,1,1,'request-'||i FROM n;")
+      let sup ← newRemoteJobSupervisor "claim-test" false
+      let launched ← IO.mkRef (#[] : Array String)
+      let delivered ← IO.mkRef (#[] : Array String)
+      let replacements ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+        launched.modify (·.push mr.id)
+        if mr.id == "after" then delivered.modify (·.push prompt)
+        if mr.id == "changed" || mr.id == "deleted" then replacements.modify (·.push prompt)
+        return true
+      let tick := tickContinuationScheduler st none none none sup none root (some launch) (some due)
+      discard <| tick
+      check ((← launched.get).size == 4) "only unbound claims fire once"
+      check ((← cellOf st.missionsDb "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='unrelated' AND phase=1;").toNat?.getD 0 > 0)
+        "unrelated timers overflowed the first scheduler page"
+      for key in #["changed","deleted"] do
+        let .ok state ← continuationJsonForMission st key | throw (IO.userError "drift status")
+        check ((← phase key) == "3" && state.contains "wakeup_delivery_uncertain")
+          "missing or replaced child is visible and cannot replay a stale prompt"
+      let .ok summary ← listMissionsJson st | throw (IO.userError "drift summary")
+      check (summary.contains "wakeup_delivery_uncertain") "mission list shows uncertain wakeup"
+      check ((← delivered.get) == #["wake up\n\nearly child\n\nprior child"] && (← phase "late") == "1" &&
+          (← cellOf st.missionsDb "SELECT error FROM mission_continuations WHERE id='z-early';") == "coalesced:after" &&
+          (← cellOf st.missionsDb "SELECT error FROM mission_continuations WHERE id='prior';") == "coalesced:after")
+        "out-of-page recorded companion delivered exactly once by the recovered turn"
+      for id in #["before","after","decision","retry"] do
+        check ((← launched.get).contains id && (← cellOf st.missionsDb
+          "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='user_message';" #[id]) == (if id == "before" then "2" else "1"))
+          s!"one launch and one prompt for {id}"
+      discard <| tick
+      discard <| tick
+      check ((← replacements.get) == #["new child"] && (← phase "changed") == "3" && (← phase "deleted") == "3")
+        "an uncertain primary is never retried, a replacement child is delivered exactly once"
+      check ((← delivered.get) == #["wake up\n\nearly child\n\nprior child","late child"] && (← phase "late") == "4")
+        "a child becoming due during downtime gets a separate turn once"
+      check ((← cellOf st.missionsDb ("SELECT group_concat(body,'|') FROM (SELECT json_extract(payload,'$.content') AS body " ++
+        "FROM mission_events WHERE mission_id='after' AND event_type='user_message' ORDER BY seq);")) ==
+        String.intercalate "|" (← delivered.get).toList) "saved transcript matches delivered prompts"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
+private def verifyCompanionFencing : IO Unit := do
+  let root := s!"/tmp/orb-wakeup-companion-fence-{← newUuidV4}"
+  let due : UInt64 := 1700007200
+  let sup ← newRemoteJobSupervisor
+  try
+    let .ok st ← openCoreStore root | throw (IO.userError "companion fence store open")
+    try
+      let db := st.missionsDb
+      -- 1. B-01 & B-02: While primary `p-live` is actively claimed (`phase = 2`) with companion `c-live`:
+      --    - concurrent user cancellation on `c-live` loses cleanly (`continuation_cancel_race`),
+      --    - concurrent scheduler/snapshot claim (`resume`) on `c-live` loses (`continuation_resume_rejected`),
+      --    - an overlapping `tickContinuationScheduler` fires 0 duplicate turns for `c-live`.
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('m-live','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) VALUES " ++
+        "('p-live','m-live',1,1,10,'req-p-live','time','primary live')," ++
+        "('c-live','m-live',1,1,11,'req-c-live','child_mission_terminal','companion live');")
+      let inFlightChecked ← IO.mkRef false
+      let deliveredLive ← IO.mkRef (#[] : Array String)
+      let launchInFlight : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+        if mr.id == "m-live" then
+          deliveredLive.modify (·.push prompt)
+          let cancelRes ← actOnContinuation st "c-live" "cancel" "t1" due
+          check (match cancelRes with | .error "continuation_cancel_race" => true | _ => false)
+            s!"active phase-2 primary must fence concurrent companion cancel (B-01), got {reprStr cancelRes}"
+          let resumeRes ← actOnContinuation st "c-live" "resume" "t1" due (some ("req-c-live", 1)) (scheduler := true)
+          check (match resumeRes with | .error "continuation_resume_rejected" => true | _ => false)
+            s!"active phase-2 primary must fence overlapping snapshot resume (B-02), got {reprStr resumeRes}"
+          let overlapFired ← tickContinuationScheduler st none none none sup none root
+            (some fun _ _ _ _ => pure true) (some due)
+          check (overlapFired == 0) s!"overlapping scheduler tick must not fire held companion (B-02), got {overlapFired}"
+          inFlightChecked.set true
+        return true
+      let firedLive ← tickContinuationScheduler st none none none sup none root (some launchInFlight) (some due)
+      check (firedLive == 1 && (← inFlightChecked.get) &&
+        (← deliveredLive.get) == #["primary live\n\ncompanion live"] &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-live';") == "4:coalesced:p-live")
+        "coalesced companion is fenced while in flight and retired once on launch"
+
+      -- 2. B-01 defense-in-depth: `launchLocalWakeup` (and `settleWakeupClaimUnlocked`) refuses a
+      --    stale `WakeupClaim` whose companion was already cancelled (`phase = 4, error = 'revoked'`),
+      --    without advancing `missions.run_generation`, and transitions the primary to `phase = 3`.
+      let warmMgr ← OrbBin.ClaudeControl.newWarmHarnessManager
+      let app : CoreAppState := {
+        cfg := { workingDir := root }, store := st, searchIdx? := none, managedRef := ← IO.mkRef {},
+        chainsRef := ← IO.mkRef #[], proxyCooldownsRef := ← IO.mkRef #[], seqRef := ← IO.mkRef 0,
+        warmMgr? := some warmMgr, remoteSup? := some sup }
+      sql db ("INSERT INTO missions(id,title,status,backend,session_id,run_generation,created_at,updated_at) " ++
+        "VALUES('m-fenced-local','wakeup','awaiting_user',?1,'sess-1',1,'t0','t0');") #[s!"missing-cli-{← newUuidV4}"]
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt,scheduler_generation,scheduler_prompt_after) VALUES " ++
+        "('p-fenced','m-fenced-local',1,2,10,'req-p-fenced','time','p',1,0)," ++
+        "('c-revoked','m-fenced-local',1,4,11,'req-c-revoked','child_mission_terminal','revoked child',NULL,NULL);")
+      sql db "UPDATE mission_continuations SET error='revoked' WHERE id='c-revoked';"
+      let some mrFenced ← getMission? st "m-fenced-local" | throw (IO.userError "missing m-fenced-local")
+      let staleClaim : WakeupClaim := ⟨"p-fenced", "req-p-fenced", 1, #[("c-revoked", "req-c-revoked")]⟩
+      let localAllowed ← launchLocalWakeup app mrFenced "p\n\nrevoked child" (some "sess-1") staleClaim
+      check (!localAllowed &&
+        (← cellOf db "SELECT run_generation||':'||status FROM missions WHERE id='m-fenced-local';") == "1:awaiting_user")
+        "local launch reservation fences a claim whose companion was already cancelled (B-01)"
+
+      -- 3. B-03: A transient failure persisting the first `user_message` on `tries == 0` rolls back
+      --    the primary claim (`phase` remains 1, `tries == 0`), launches nothing, and preserves full
+      --    companion coalescing + backoff holding once persistence recovers.
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('m-evfail','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) VALUES " ++
+        "('p-ev','m-evfail',1,1,10,'req-p-ev','time','primary ev')," ++
+        "('c-ev','m-evfail',1,1,11,'req-c-ev','child_mission_terminal','companion ev');")
+      sql db ("CREATE TRIGGER fail_wakeup_user_msg BEFORE INSERT ON mission_events " ++
+        "WHEN NEW.mission_id='m-evfail' AND NEW.event_type='user_message' " ++
+        "BEGIN SELECT RAISE(ABORT, 'simulated_event_write_failure'); END;")
+      let evAttempts ← IO.mkRef (0 : Nat)
+      let evDelivered ← IO.mkRef (#[] : Array String)
+      let launchEv : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+        if mr.id == "m-evfail" then
+          let n ← evAttempts.modifyGet fun c => (c + 1, c + 1)
+          if n == 1 then return false
+          evDelivered.modify (·.push prompt)
+        return true
+      let firedWhileTrigger ← tickContinuationScheduler st none none none sup none root (some launchEv) (some due)
+      check (firedWhileTrigger == 0 && (← evAttempts.get) == 0 &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "1:" &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-ev';") == "1:" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "0")
+        "failed first transcript append rolls back claim without launching or advancing tries (B-03)"
+      sql db "DROP TRIGGER fail_wakeup_user_msg;"
+      -- Next tick: transcript persists durably, launch fails transiently (`n == 1`), primary re-arms `launch_retry:1`,
+      -- and companion `c-ev` stays held during backoff instead of firing independently!
+      let firedTransient ← tickContinuationScheduler st none none none sup none root (some launchEv) (some due)
+      check (firedTransient == 0 && (← evAttempts.get) == 1 &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "1:launch_retry:1" &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE id='c-ev';") == "1" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "1")
+        "recovered transcript append persists once and re-arms primary on transient launch failure"
+      let firedDuringBackoff ← tickContinuationScheduler st none none none sup none root (some launchEv) (some (due + 10))
+      check (firedDuringBackoff == 0 && (← evAttempts.get) == 1 &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE id='c-ev';") == "1")
+        "companion remains held during primary's retry backoff (B-03)"
+      let firedAfterBackoff ← tickContinuationScheduler st none none none sup none root (some launchEv) (some (due + 60))
+      check (firedAfterBackoff == 1 && (← evDelivered.get) == #["primary ev\n\ncompanion ev"] &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='p-ev';") == "4:" &&
+        (← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='c-ev';") == "4:coalesced:p-ev" &&
+        (← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-evfail' AND event_type='user_message';") == "1")
+        "retry after backoff delivers coalesced bundle once without duplicating transcript"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
 def run : IO Unit := do
+  verifyDecisionUpgrade
+  verifyUnboundClaims
+  verifyPlanRetrySlot
+  verifyCompletedRetry
   verifyBusyMissionDrain
+  verifyCompanionFencing
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600
   try
