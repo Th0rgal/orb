@@ -1,0 +1,116 @@
+name: Isolated CI gate check 20261214
+on:
+  pull_request:
+    branches: [probe/gate-20261214-base]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      selected: ${{ steps.plan.outputs.selected }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, pathlib
+          from scripts import ci_plan as c
+          pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          assert not pr["draft"] and pr["head"]["ref"] == "probe/gate-20261214-head"
+          paths = c.changed_paths(pr["base"]["sha"], os.environ["GITHUB_SHA"])
+          assert paths == ["orb/tests/isolated-gate.browser.spec.ts"]
+          mode = pathlib.Path(paths[0]).read_text().strip().removeprefix("// ")
+          assert mode in ("failure", "missing", "broken", "advisory")
+          selected = c.plan(paths, c.load_domains())["jobs"]
+          assert set(selected) == {"fmt","orb-unit","orb-browser"}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("mode="+mode, file=out)
+              print("selected="+json.dumps(selected), file=out)
+          print("PROBE", mode, os.environ["GITHUB_SHA"], pr["base"]["sha"], pr["head"]["sha"], selected)
+          PYTHON
+  fmt:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.plan.outputs.mode }}" != failure
+  orb-build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test -n "$GITHUB_SHA"
+  orb-unit:
+    needs: orb-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test -n "$GITHUB_SHA"
+  orb-browser:
+    needs: [plan, orb-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      shard_1: ${{ steps.passed.outputs.shard_1 }}
+      shard_2: ${{ steps.passed.outputs.shard_2 }}
+      shard_3: ${{ steps.passed.outputs.shard_3 }}
+      shard_4: ${{ steps.passed.outputs.shard_4 }}
+      shard_5: ${{ steps.passed.outputs.shard_5 }}
+      shard_6: ${{ steps.passed.outputs.shard_6 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - id: passed
+        if: needs.plan.outputs.mode != 'missing' || matrix.shard != 6
+        run: echo "shard_${{ matrix.shard }}=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+  advisory:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    steps:
+      - run: test "${{ needs.plan.outputs.mode }}" != advisory
+  aggregate:
+    name: CI OK (disposable 20261214)
+    needs: [plan, fmt, orb-build, orb-unit, orb-browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          test "${{ needs.plan.result }}" = success
+          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then exit 1; fi
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the real synthetic merge and all six matrix outputs
+        env:
+          CHECKS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          from scripts import ci_plan as c
+          pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          needs = json.loads(os.environ["CHECKS"])
+          plan = needs["plan"]["outputs"]
+          result = {**c.tree_inputs(), "jobs": json.loads(plan["selected"])}
+          print("SHARDS", needs["orb-browser"].get("outputs"))
+          c.check_candidate(result, needs, "ci", "pull_request", os.environ["GITHUB_SHA"], c.load_domains(), pr)
+          c.verification_receipt(result, needs, "ci", os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"], int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          if plan["mode"] == "broken":
+              raise RuntimeError("deliberate isolated gate malfunction")
+          print("VERIFIED", os.environ["GITHUB_SHA"])
+          PYTHON
