@@ -3234,8 +3234,14 @@ class OrbCore private constructor(context: Context) {
         explicitBaseURL: String? = null,
         explicitToken: String? = null,
         /** Re-post a follow-up while Core restarts (`OrbSendRetry`); off for the inner attempts. */
-        retryWhileRestarting: Boolean = true
+        retryWhileRestarting: Boolean = true,
+        /** Optional owner check, also applied to renewal and transport retries on IO threads. */
+        stillCurrent: (() -> Boolean)? = null
     ): Any? = withContext(Dispatchers.IO) {
+        fun checkOwner() {
+            if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
+        }
+        checkOwner()
         val upperMethod = method.uppercase()
         val effectiveHeaders = LinkedHashMap<String, String>(headers)
         if (effectiveHeaders.keys.none { it.equals("Idempotency-Key", ignoreCase = true) } &&
@@ -3247,7 +3253,7 @@ class OrbCore private constructor(context: Context) {
         if (retryWhileRestarting && upperMethod == "POST" && path == "/api/control/message") {
             return@withContext OrbSendRetry.untilCoreAnswers(onRestarting = { _coreRestarting.value = it }) {
                 request(path, method, body, effectiveHeaders, allowAuthRetry, rawBody, explicitBaseURL, explicitToken,
-                    retryWhileRestarting = false)
+                    retryWhileRestarting = false, stillCurrent = stillCurrent)
             }
         }
         val hasIdemKey = effectiveHeaders.entries.any {
@@ -3277,6 +3283,13 @@ class OrbCore private constructor(context: Context) {
             else -> null
         }
 
+        // A 503 with Retry-After: 0 can be retried inside one OkHttp Call.
+        // Check the owner at the network boundary, not just once per Call.
+        val client = if (stillCurrent == null) httpClient else httpClient.newBuilder()
+            .addNetworkInterceptor { chain ->
+                checkOwner()
+                chain.proceed(chain.request())
+            }.build()
         var code = 599
         var bytes = ByteArray(0)
         var lastIoError: IOException? = null
@@ -3284,6 +3297,7 @@ class OrbCore private constructor(context: Context) {
             val isLastCandidate = idx + 1 == candidates.size
             val maxAttempts = if (idempotent) 2 else 1
             for (attempt in 0 until maxAttempts) {
+                checkOwner()
                 val url = makeURL(path, explicitBase = base)
                 val reqBuilder = Request.Builder().url(url).header("Accept", "application/json")
                 if (cleanToken != null) {
@@ -3295,7 +3309,7 @@ class OrbCore private constructor(context: Context) {
                 reqBuilder.method(upperMethod, requestBody)
                 val startedNs = System.nanoTime()
                 try {
-                    val response = httpClient.newCall(reqBuilder.build()).execute()
+                    val response = client.newCall(reqBuilder.build()).execute()
                     code = response.code
                     bytes = response.body?.bytes() ?: ByteArray(0)
                     response.close()
@@ -3304,6 +3318,9 @@ class OrbCore private constructor(context: Context) {
                         OrbPerfMonitor.recordSlowRequest(upperMethod, path, elapsedMs, bytes.size)
                     }
                     lastIoError = null
+                    // A completed mutation must still reach its original journal.
+                    // A stale read or refusal must not advance it or renew a session.
+                    if (code !in 200..299 || upperMethod == "GET" || upperMethod == "HEAD") checkOwner()
                     if (idempotent && OrbConnection.isFastRetryableStatus(code)) {
                         if (attempt + 1 < maxAttempts) {
                             delay(250L)
@@ -3317,6 +3334,8 @@ class OrbCore private constructor(context: Context) {
                     if (code < 500) endpointCooldownUntilMs.remove(base)
                     break@outer
                 } catch (io: IOException) {
+                    if (io is OrbRequestSuperseded) throw io
+                    checkOwner()
                     lastIoError = io
                     if (!idempotent) throw io
                     if (attempt + 1 < maxAttempts) {
@@ -3344,7 +3363,8 @@ class OrbCore private constructor(context: Context) {
                     allowAuthRetry = false,
                     rawBody = rawBody,
                     explicitBaseURL = explicitBaseURL,
-                    retryWhileRestarting = false
+                    retryWhileRestarting = false,
+                    stillCurrent = stillCurrent
                 )
             }
         }
