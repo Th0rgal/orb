@@ -31,6 +31,13 @@ private def assertTrue (label : String) (cond : Bool) : IO Unit := do
   if !cond then
     throw (IO.userError s!"[MachineTransferTests] FAIL: {label}")
 
+private def clientRunSnapshot (db : SqliteDb) (forkId : String) : IO (Array (Array String)) := do
+  let .ok rows ← execParamQuery db
+      ("SELECT m.status,m.state_revision,r.id,r.execution_state,r.terminal_reason FROM missions m " ++
+       "JOIN mission_runs r ON m.id=r.mission_id WHERE m.id=?1 ORDER BY r.generation;") #[forkId]
+    | throw (IO.userError "read client runs")
+  return rows
+
 private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
     (beginJv resumeJv : JVal) (post : String → String → IO CoreHttpResponse) : IO Unit := do
   let settle := post "client-status"
@@ -40,12 +47,7 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
   let some newGen := resumeJv.fieldNat? "generation" | throw (IO.userError "missing resumed generation")
   let statusBody := fun (rid : String) (gen : Nat) (status : String) =>
     renderCompact (.obj #[("run_id", .str rid), ("generation", JVal.nat gen), ("status", .str status)])
-  let snapshot : IO (Array (Array String)) := do
-    let .ok rows ← execParamQuery db
-        ("SELECT m.status,m.state_revision,r.id,r.execution_state,r.terminal_reason FROM missions m " ++
-         "JOIN mission_runs r ON m.id=r.mission_id WHERE m.id=?1 ORDER BY r.generation;") #[forkId]
-      | throw (IO.userError "read client runs")
-    return rows
+  let snapshot := clientRunSnapshot db forkId
   let inspect := post "client-run"
     (renderCompact (.obj #[("op", .str "inspect"), ("client_id", .str clientUuid)]))
   let observed ← inspect
@@ -94,6 +96,14 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
   assertTrue "exact replay leaves revision unchanged" ((← settle stopBody).status == 200 && (← snapshot) == settled)
   assertTrue "a different result cannot overwrite the receipt" (
     (← settle (statusBody newId newGen "completed")).status == 409 && (← snapshot) == settled)
+
+private def checkIdleMonitor (db : SqliteDb) (forkId : String)
+    (notifyInbox : IO CoreHttpResponse) : IO Unit := do
+  let snapshot := clientRunSnapshot db forkId
+  let settled ← snapshot
+  assertTrue "queueing resume leaves the interrupted run terminal until the client begins"
+    (settled.back?.map (·[0]!) == some "interrupted" && settled.back?.map (·[3]!) == some "terminal" &&
+     settled.back?.map (·[4]!) == some "client_runner")
   assertTrue "a monitor notification can reopen an idle mission without a receipt" ((← notifyInbox).status == 200)
   let reopened ← snapshot
   assertTrue "the notification changes Inbox status without rewriting run history"
@@ -457,6 +467,11 @@ def run : IO Unit := do
     assertTrue "client-run inbox_all delivers the interrupted resume prompt"
       (rResumeInbox.status == 200 && resumeMsgs.size == 1 &&
        (((resumeMsgs[0]!.fieldStr? "content").getD "").splitOn "Your previous turn was interrupted").length > 1)
+    -- Reopening switches the default resume prompt to "Continue.". Exercise
+    -- this transition only after verifying delivery from the interrupted state.
+    checkIdleMonitor store.missionsDb forkId <|
+      dispatch "POST" s!"/api/control/missions/{forkId}/status" adminHdrs
+        (renderCompact (.obj #[("status", .str "awaiting_user")]))
   finally
     unsetenvVar "SANDBOXED_REMOTE_NODES_ENABLED"
     unsetenvVar "SANDBOXED_REMOTE_NODES"
