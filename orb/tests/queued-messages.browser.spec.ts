@@ -92,9 +92,16 @@ test('long queued prompts stay on one line with the full text available',async({
  await page.goto('/tests/queued-messages.html');
  const text='A long repository review request. '.repeat(100);
  const input=page.getByPlaceholder('Send follow-up');await input.fill(text);await input.press('Enter');
- const row=page.locator('.queue-text').last();
+ // The optimistic row and its stored replacement share a title. Only the
+ // stored row has Edit, so don't measure a node being detached at handoff.
+ const last=page.locator('.queue-row').last();
+ await expect(last.getByRole('button',{name:'Edit queued message: '+text.trim(),exact:true})).toBeAttached();
+ const row=last.locator('.queue-text');
  await expect(row).toHaveAttribute('title',text.trim());
- expect((await row.boundingBox())!.height).toBeLessThanOrEqual(24);
+ await expect(row).toBeVisible();
+ const height=await row.evaluate(el=>el.getBoundingClientRect().height);
+ expect(height).toBeGreaterThan(0);
+ expect(height).toBeLessThanOrEqual(24);
  await expect(page.getByRole('region',{name:'Queued messages'})).toContainText('3 Queued');
 });
 
