@@ -10,6 +10,11 @@ private def check (condition : Bool) (label : String) : IO Unit := do
 /-- Compare the complete parsed objects, including their key multiplicity.
     Looking up individual fields would miss first-vs-last duplicate key bugs. -/
 private def checkWireEvents : IO Unit := do
+  let wake := renderStoredMissionEventJson 1 "wake" 1 "mission_status_changed"
+    r#"{"status":"awaiting_user","reason":"awaiting_wakeup","metadata":{"reason":"old"}}"# "2026-01-03T10:00:00Z"
+  let .ok row := OrbBin.Json.parse wake | throw (IO.userError "invalid wake event")
+  check (row.fieldOrNull "metadata" == .obj #[("status", .str "awaiting_user"), ("reason", .str "awaiting_wakeup")])
+    "stored status must preserve the authoritative wake reason exactly once"
   let raw ← IO.FS.readFile "shared/orb-spec/fixtures/sync-wire-events.json"
   let .ok fixture := OrbBin.Json.parse raw | throw (IO.userError "invalid sync wire fixtures")
   let cases := (fixture.fieldArr? "cases").getD #[]

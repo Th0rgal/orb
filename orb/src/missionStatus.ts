@@ -185,7 +185,7 @@ type ActivityMission = { id?: string; status?: string | null; terminal_reason?: 
 
 /** Pending work survives a turn-end receipt. Never infer cancellation from time
  * passing: only Core removing the continuation clears it. */
-function pendingActivity(mission: NonNullable<ActivityMission>): MissionActivity | undefined {
+export function pendingActivity(mission: NonNullable<ActivityMission>): MissionActivity | undefined {
   if ((mission.live_children_count ?? 0) > 0 || mission.status === "waiting_background") {
     return { working: false, reason: "background", label: "Background work running" };
   }
@@ -195,6 +195,15 @@ function pendingActivity(mission: NonNullable<ActivityMission>): MissionActivity
   }
 }
 type ActivityItem = { kind: string; queued?: boolean };
+
+/** Apply the status and its cause together, before the next snapshot arrives. */
+export function statusEventPatch(status: string, reason: unknown, job: ActivityJob) {
+  return {
+    status,
+    terminal_reason: typeof reason === "string" ? reason : null,
+    ...(isLive(status) && job && remoteJobEnded(job) ? { remote_job: null } : {}),
+  };
+}
 
 /** "Waiting for a free slot (1/1 in use)" while Core has no parallel slot for a pending mission. */
 export function queueWaitLabel(mission: { status?: string | null; queue_wait?: ActivityQueueWait } | null | undefined): string | null {
@@ -246,7 +255,7 @@ export function remoteJobFailed(job: ActivityJob): boolean {
 /** A remote job that has ended, whatever the mission status still says. */
 export function remoteJobEnded(job: ActivityJob): boolean {
   if (!job) return false;
-  return job.phase === "finished" || !!job.finished_at || !!job.terminal_reason || TERMINAL_LEASES.has(job.lease_state ?? "") || FAILED_JOB_STATES.has(job.node_state ?? "");
+  return job.phase === "finished" || DONE_STATUSES.has(job.node_state ?? "") || !!job.finished_at || !!job.terminal_reason || TERMINAL_LEASES.has(job.lease_state ?? "") || FAILED_JOB_STATES.has(job.node_state ?? "");
 }
 
 function errorAfterLastUser(items: readonly ActivityItem[]): boolean {
