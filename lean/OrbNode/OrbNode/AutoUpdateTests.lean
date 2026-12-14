@@ -68,6 +68,8 @@ private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : 
   let exe := root ++ "/package/bin/codex"
   let python := (← IO.Process.run { cmd := "python3", args := #["-I", "-c", "import sys; print(sys.executable)"] }).trimAscii.toString
   IO.FS.createDirAll (root ++ "/package/bin")
+  IO.FS.createDirAll (root ++ "/tools-real")
+  let _ ← IO.Process.run { cmd := "ln", args := #["-s", "tools-real", tools] }
   -- Emulate the nonce contract of the real loopback probe. All candidates
   -- advertise the same version. The mutating candidate even passes the probe.
   let install (tag : String) : IO (Except String Unit) := do
@@ -85,11 +87,26 @@ if tag == 'mutating':
     with open(__file__, 'a') as f:
         f.write('# changed during probe')
 url = next(x.split('=', 1)[1].strip('"') for x in sys.argv if '.base_url=' in x)
+body = dict(model=sys.argv[sys.argv.index('-m') + 1])
+if tag == 'wrong-model':
+    body['model'] = 'other'
+def turn():
+    with urllib.request.urlopen(url + '/responses', data=json.dumps(body).encode(), timeout=5) as res:
+        events = [json.loads(line[6:]) for line in res if line.startswith(b'data: ')]
+        return events[-1]['response']['output'][0]['content'][0]['text']
 try:
-    urllib.request.urlopen(url + '/responses', data=b'{}', timeout=5)
+    text = turn()
 except urllib.error.HTTPError as e:
-    print(json.load(e)['error']['message'])
+    print(e.read())
     sys.exit(1)
+if tag == 'repeat':
+    turn()
+print(json.dumps(dict(type='turn.started')))
+print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text='wrong' if tag == 'wrong' else text))))
+if tag != 'unfinished':
+    print(json.dumps(dict(type='turn.completed')))
+if tag == 'late-crash':
+    sys.exit(132)
 "#)
     let _ ← chmod exe 0o755
     let _ ← IO.Process.run { cmd := "tar", args := #["-czf", archive, "-C", root, "package"] }
@@ -100,6 +117,11 @@ except urllib.error.HTTPError as e:
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
+  let #[initial] := (← (System.FilePath.mk tools / "codex").readDir)
+    | throw (IO.userError "expected one generation")
+  IO.FS.removeFile (initial.path / "bin" / "codex")
+  check "first repair keeps old helpers until a later boot even without a backup"
+    ((← install "first").isOk && (← initial.path.pathExists))
   let original ← IO.FS.readFile (bin ++ "/codex")
   -- Keep the first launcher's resolved path as an already admitted job would.
   let saved := root ++ "/admitted"
@@ -111,7 +133,7 @@ except urllib.error.HTTPError as e:
     check "concurrent promotion refused" (!(← install "busy").isOk && (← identity "") == "first")
   finally
     lock.unlock
-  for tag in #["broken", "mutating"] do
+  for tag in #["broken", "mutating", "wrong-model", "wrong", "repeat", "unfinished", "late-crash"] do
     let result ← install tag
     check s!"same-version {tag} rejected with previous executable intact"
       (!result.isOk && (← IO.FS.readFile (bin ++ "/codex")) == original && (← identity "") == "first")
@@ -127,7 +149,10 @@ except urllib.error.HTTPError as e:
   check "an admitted job can still use its helper path after two promotions"
     ((← IO.Process.run { cmd := saved, args := #["identity"] }).trimAscii.toString == "first" &&
       (← identity "") == "third" && (← identity ".prev") == "next")
-  let some retired := entries.find? (fun e => e.fileName.startsWith ".retired.")
+  let some retired := entries.find? (fun e =>
+      match e.fileName.splitOn "." with
+      | ["", "retired", id, _] => original.contains (".candidate-" ++ id)
+      | _ => false)
     | check "first generation marked for retirement" false; return
   let [_, _, id, boot] := retired.fileName.splitOn "."
     | check "retirement marker format" false; return
@@ -149,6 +174,30 @@ except urllib.error.HTTPError as e:
   check "later boot collects only the explicitly retired generation"
     ((← install "fourth").isOk && !(← first.pathExists) && (← pending.pathExists) &&
       (← identity "") == "fourth" && (← identity ".prev") == "third")
+
+  let entries ← parent.readDir
+  let active ← IO.FS.readFile (bin ++ "/codex")
+  let some current := entries.find? (fun entry => active.contains entry.fileName)
+    | throw (IO.userError "missing active generation")
+  IO.FS.removeFile (current.path / "bin" / "codex")
+  let launcher := System.FilePath.mk bin / "codex"
+  let pruned ← pruneBrokenManagedWrapper launcher "codex"
+  let missing ← IO.Process.output { cmd := launcher.toString, args := #["--version"] }
+  check "missing tested target fails closed without pruning the launcher" (!pruned && missing.exitCode == 127)
+  check "repair missing target without losing working rollback"
+    ((← install "repair").isOk && (← identity "") == "repair" && (← identity ".prev") == "third")
+
+  for tag in #["changed", "directory"] do
+    let repaired ← IO.FS.readFile (bin ++ "/codex")
+    let some repairedEntry := (← (System.FilePath.mk tools / "codex").readDir).find?
+        (fun entry => repaired.contains entry.fileName)
+      | throw (IO.userError "missing repaired generation")
+    let target := repairedEntry.path / "bin" / "codex"
+    if tag == "changed" then IO.FS.writeFile target "changed" else
+      IO.FS.removeFile target
+      IO.FS.createDir target
+    check s!"{tag} target never replaces known rollback"
+      ((← install "restored").isOk && (← identity "") == "restored" && (← identity ".prev") == "third")
 
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   testCodexCandidate check tmpRoot
