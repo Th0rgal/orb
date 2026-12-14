@@ -5682,6 +5682,17 @@ private fun OrbConversationComposerArea(
     }
 }
 
+/** A closed picker cannot authorize new requests, even if the same source reopens. */
+@Composable
+internal fun rememberTransferOwner(
+    visible: Boolean, journal: OrbTransferJournal?, account: String, core: OrbCore
+): () -> Boolean {
+    if (!visible || journal == null) return { false }
+    val attached = remember(journal) { AtomicBoolean(true) }
+    DisposableEffect(attached) { onDispose { attached.set(false) } }
+    return { attached.get() && account == core.accountKey }
+}
+
 @Composable
 private fun OrbConversationAgentSheetHost(
     showAgentPicker: Boolean,
@@ -5747,10 +5758,8 @@ private fun OrbConversationAgentSheetHost(
     // Cloud continuations do not archive the original or claim supersession.
     var transferRequest by remember(journal) { mutableStateOf<OrbDict?>(null) }
     var receipt by remember(journal) { mutableStateOf<OrbTransferReceipt?>(null) }
+    val active = rememberTransferOwner(showAgentPicker, journal, account, core)
     if (!showAgentPicker) return
-    // A transfer can outlive the sheet while Core renews or retries.
-    val attached = remember(journal) { AtomicBoolean(true) }
-    DisposableEffect(attached) { onDispose { attached.set(false) } }
 
     val activeCloudProvider = OrbAdminFormatting.normalizeCloudProvider(
         currentMission?.str("backend", "harness", "backend_id"),
@@ -5946,7 +5955,6 @@ private fun OrbConversationAgentSheetHost(
                 val source = currentMission.id
                 val server = endpoint
                 val token = bearer
-                fun active() = attached.get() && account == core.accountKey
                 scope.launch {
                     try {
                         if (!active() || journal == null || missionId != source) throw OrbError("Conversation changed.")
@@ -5956,7 +5964,8 @@ private fun OrbConversationAgentSheetHost(
                                 ?.let { mapOf("Idempotency-Key" to it) }.orEmpty()
                             val result = core.request("/api/control/missions/${core.encodeComponent(id)}$suffix",
                                 method = if (body == null) "GET" else "POST", body = body, headers = headers,
-                                explicitBaseURL = server, explicitToken = token, stillCurrent = ::active)
+                                explicitBaseURL = server, explicitToken = token, stillCurrent = active)
+                            if (body == null && !active()) throw OrbRequestSuperseded()
                             OrbJSON.dict(result) ?: throw OrbError("Transfer response unavailable. Retry to recover it.")
                         }
                         if (unreadable != null || obsolete != null) {
@@ -5985,7 +5994,7 @@ private fun OrbConversationAgentSheetHost(
                             if (id.isNullOrBlank() || id == source || fork["forked_from"] != source)
                                 throw OrbError("Cloud continuation not confirmed.")
                             OrbRow(id, fork)
-                        } else journal.transfer(targetBackend, targetModel, request) { receipt = it }
+                        } else journal.transfer(targetBackend, targetModel, request) { if (active()) receipt = it }
                         if (!active()) return@launch
                         onDismiss()
                         onMissionChanged(next)
