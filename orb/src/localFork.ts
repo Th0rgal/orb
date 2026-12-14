@@ -1,4 +1,5 @@
-import { connectionVersion, forkMission, getMission, type Mission } from "./api";
+import { forkMission } from "./forkApi";
+import { connectionVersion, getMission, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
 import { isHarness } from "./harnesses";
 import { supportsCoreAccounts } from "./localAccounts";
@@ -78,10 +79,11 @@ export async function checkLocalForkHarness(source: Mission, backend: string) {
 }
 
 /** All desktop conversation fork entry points attach the destination to its local workspace. */
-export async function forkWithLocalBinding(source: Mission, body: Parameters<typeof forkMission>[1]) {
+export async function forkWithLocalBinding(source: Mission, body: Parameters<typeof forkMission>[1], check?: () => void) {
   const version = connectionVersion();
   if (!body.remote_node_id) await checkLocalForkHarness(source, body.backend);
   if (version !== connectionVersion()) throw new Error("Connection changed before creating the fork.");
+  check?.();
   const child = await forkMission(source.id, body);
   if (isClientPlacement(source) && nativeInvoke() && version === connectionVersion()) {
     // Core's creation response can be a summary without ownership or placement fields.

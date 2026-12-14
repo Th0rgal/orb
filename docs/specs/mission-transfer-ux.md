@@ -49,8 +49,53 @@ preparing -> source_stopped -> destination_starting -> running
 | `preparing` | Operator selects target `(backend, model, effort, service_tier)` | Shows `Transferring…`; validates Codex speed support; calls `stopSource(sourceId)` and waits for confirmed stop. |
 | `source_stopped` | `stopSource` confirmed; durable receipt `{ sourceId, payload, idempotency_key }` stored | Submits `POST /api/control/missions/:sourceId/fork`. Uncertain network/5xx errors stay in `source_stopped` and retry with the **exact** `payload` and `idempotency_key` (never spawning duplicate writers). |
 | `destination_starting` | `POST /fork` returned `destination` | Navigates calmly to `destination` (`Starting <Harness> on <destination>…`). **Does not archive `sourceId` yet.** Both `MissionView` and a background watcher observe `destination`. |
-| `running` | `destination` confirms startup: first non-error agent activity (`tool`, `think`, or assistant `text`), live `mission_activity`, or clean `awaiting_user`/`completed` settlement | Atomically transitions `archiveState: idle -> archiving` (at most one `archiveMission(sourceId)` call across SSE, poll, and watcher races), then dispatches `orb:mission-archived`. Archive errors transition to `archiveState: "failed"` with non-destructive `Retry archiving` (never re-forking). |
-| `failed` | `destination` enters terminal failure/cancellation (`failed`, `not_feasible`, `interrupted`, `cancelled`, terminal error item, or failed remote job) **before** any agent activity | **Retains `sourceId` unarchived** in Core and the sidebar. Preserves the transfer receipt so selecting the identical broken target opens `destination` rather than spawning a duplicate failed writer, while allowing selection of a different target agent from `sourceId`. |
+| `running` | `destination` confirms startup: first non-error agent activity (`tool`, `think`, or live assistant `text`), live `mission_activity`, or clean `awaiting_user`/`completed` settlement | Atomically transitions `archiveState: idle -> archiving` (at most one `archiveMission(sourceId)` call across SSE, poll, and watcher races), then dispatches `orb:mission-archived`. Archive errors transition to `archiveState: "failed"` with non-destructive `Retry archiving` (never re-forking). |
+| `failed` | `destination` enters terminal failure/cancellation (`failed`, `not_feasible`, `interrupted`, `cancelled`, terminal error item, or failed remote job) even with copied output in the same snapshot | **Retains `sourceId` unarchived** in Core and the sidebar. Preserves the transfer receipt so selecting the identical broken target opens `destination` rather than spawning a duplicate failed writer, while allowing selection of a different target agent from `sourceId`. |
+
+Desktop persists a pending request by account, Core URL and source ID before
+launch. The explicit fork `id` and `idempotency_key` share one UUID. Core uses
+the explicit ID for uniqueness. After a lost response the same request may
+return `mission_already_exists`. Verify the authorized child, direct parent,
+fork tag, harness and requested model settings before opening its preview.
+After restart the operator resumes a saved transfer explicitly. A known
+destination is fetched by ID and verified against the same parent, tag and
+requested settings as a duplicate fork. Retrying an uncertain fork requires
+the original stopped source revision and generation. A conflict lets the user
+review both conversations and dismiss the receipt without stopping a new run.
+A missing destination (404 from that destination's detail read) or a mismatched
+duplicate is a reviewable conflict. Retain the known ID so retry cannot
+recreate it. A failed source read or a transient or forbidden destination
+read is not evidence that the destination disappeared.
+The first fork and retries apply a result only to their own transfer attempt.
+A delayed reply must never replace a newer saved destination or start an
+archive after the operator has moved on.
+A live startup watcher treats a missing destination as a conflict. After
+ten inconclusive reads, Check destination retries only the same child.
+Late startup remains observable. Before archive, re-stop or receipt cleanup,
+a different persisted handoff invalidates the old attempt.
+Stop and fork share one exclusive operation per source on the same origin.
+A contender with a stale picker cannot replace a stored handoff. Recheck
+it after acquisition, immediately before stopping or creating, and again
+after the stop. A single empty IndexedDB database serializes starts across
+the origin even with mixed Web Locks availability. A blocked or disposed
+picker cannot launch when the lock becomes free. If IndexedDB is unavailable,
+fail before stopping the source.
+If the picker closes or switches sources, never dispatch a new stop or fork
+from it. An in-flight stop may still acknowledge its fence, and an in-flight
+fork may still acknowledge its child ID, only for the original connected
+account and current handoff. Save those receipts without navigation or
+archive. Explicit retry verifies a known child before resuming.
+A pending archive replays its original fence and navigates to the saved child
+on success. Preview remains available on conflict.
+
+A local stop can flush pending events and advance the revision. If the run
+generation is unchanged and the local process has stopped, a still-active
+Core run is cancelled against the freshly read revision. This applies only
+during the original stop. Archive retries never adopt a new version this way.
+
+Core copies user and assistant messages into the fork. A settled assistant
+message alone cannot confirm startup. Terminal failure takes precedence over
+activity in the same snapshot.
 
 The archive step itself (successor, live child missions, wake-ups, the retry
 when the source was woken again) is specified in
@@ -120,8 +165,10 @@ when the source was woken again) is specified in
   **F2**): `onFork(destination)` commits `destination` into `ProjectFiles`
   synchronously on frame 0, `destination` leads immediately without ever
   flickering as a sub-mission (`version`) under `source` while `source` stops
-  or archives, and `retryTransferArchive` hides `source` optimistically at the
-  start of archiving (rolling back on failure); navigating to an earlier version
+  or archives. This startup preview is an explicit choice. It does not publish
+  a successor link or hide the original before Core confirms the handoff.
+  A failed fork can still be inspected through its preview button.
+  Navigating to an earlier version
   (`Open original conversation`) automatically expands its leader row in
   `ProjectFiles.tsx`.
 - Startup JS stays below `orb/scripts/check-bundle.mjs`'s `1150 kB` budget,
