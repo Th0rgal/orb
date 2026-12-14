@@ -1,3 +1,4 @@
+import { snapshotAdmitted } from "./missionSnapshot";
 import { harnessName } from "./harnesses";
 import { isArchivedMission, isWorking } from "./missionStatus";
 /** Missions launched by a mission are shown inside it, like files in a folder.
@@ -102,8 +103,12 @@ export function forkSource(mission: Omit<Linked, "id">): string | undefined {
  * Returns the same row objects when nothing changes. */
 export function linkSupersedeChains<M extends Linked>(rows: readonly M[], known: readonly Linked[] = rows): M[] {
   const byId = new Map<string, Linked>();
-  for (const m of known) byId.set(m.id, m);
-  for (const m of rows) byId.set(m.id, m);
+  for (const page of known === rows ? [rows] : [known, rows]) {
+    for (const m of page) {
+      const prev = byId.get(m.id);
+      if (!prev || snapshotAdmitted(prev, m)) byId.set(m.id, m);
+    }
+  }
   const versionSuccessor = (p: Linked): string | undefined => {
     const next = supersededSuccessorId(p);
     const x = next ? byId.get(next) : undefined;
@@ -135,12 +140,15 @@ export function latestVersionId(id: string, lookup: (id: string) => Linked | und
   const source = lookup(id);
   if (!source) return id;
   if (source.lineage === undefined) return legacyVersion(id, lookup);
+  return projectedVersion(source, id, lookup, new Set([id]));
+}
+
+function projectedVersion(source: Linked, id: string, lookup: (id: string) => Linked | undefined, seen: Set<string>): string {
   const lineage = source.lineage;
   const path = lineage?.path;
   if (source.id !== id || !transferArchived(source.status) || lineage?.kind !== "current" ||
       !Number.isSafeInteger(lineage.revision) || lineage.revision < 0 || lineage.revision !== source.state_revision ||
-      !Array.isArray(path) || !path.length || path.length > 15 || path[0]?.id !== supersededSuccessorId(source)) return id;
-  const seen = new Set([id]);
+      !Array.isArray(path) || !path.length || seen.size + path.length > 16 || path[0]?.id !== supersededSuccessorId(source)) return id;
   for (const [index, hop] of path.entries()) {
     if (typeof hop?.id !== "string" || !hop.id.trim() || seen.has(hop.id) ||
         !Number.isSafeInteger(hop.revision) || hop.revision < 0 ||
@@ -174,6 +182,16 @@ function legacyVersion(id: string, lookup: (id: string) => Linked | undefined): 
     const row = lookup(current);
     if (!row) return id;
     const next = supersededSuccessorId(row);
+    // A legacy prefix cannot override an explicit decision on the suffix.
+    if (row.lineage !== undefined) {
+      if (!next) {
+        const d = row.lineage;
+        return d?.kind === "current" && Number.isSafeInteger(d.revision) && d.revision >= 0 &&
+          d.revision === row.state_revision && (d.path === undefined || (Array.isArray(d.path) && !d.path.length)) ? current : id;
+      }
+      const head = projectedVersion(row, current, lookup, seen);
+      return head === current ? id : head;
+    }
     if (!next) return current;
     if (isWorking(row.status?.toLowerCase()) || seen.has(next)) return id;
     const successor = lookup(next);

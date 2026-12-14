@@ -20,7 +20,7 @@ for (const { name, missions, expected } of fixture.cases) {
     const worker = { id: "worker", parent_mission_id: "a" };
     const [linked] = linkSupersedeChains([worker], rows);
     expect(linked.parent_mission_id).toBe(expected);
-    if (rows[0].lineage) {
+    if (rows.some(m => m.lineage)) {
       const args = buildNativeChromeSyncArgs({
         scope:"test", selected:null, onSettings:false, isAdmin:false, inboxEnabled:false,
         inboxUnread:0, settingsBadge:0, settingsDots:[], projects:[], projectMissions:{},
@@ -70,4 +70,23 @@ it("does not accept an older refresh with a later wall clock timestamp", async (
   finish({...original,updated_at:"2099-01-01T00:00:00Z"});
   await Promise.resolve();
   expect(lookupMissionById("a",60003)).toMatchObject(reopened);
+});
+
+it("uses the freshest overlapping snapshot for native placement and worker routing", () => {
+  const rows = fixture.cases[0].missions as unknown as api.Mission[];
+  const worker = { id:"worker", parent_mission_id:"a" } as api.Mission;
+  for (const duplicate of [
+    { ...rows[1], state_revision:2 },
+    { ...rows[1], run_generation:1, state_revision:99 },
+  ]) {
+    for (const [first, last] of [[rows[1], duplicate], [duplicate, rows[1]]]) {
+      const args = buildNativeChromeSyncArgs({
+        scope:"test", selected:null, onSettings:false, isAdmin:false, inboxEnabled:false,
+        inboxUnread:0, settingsBadge:0, settingsDots:[], projects:[], projectMissions:{p:[last]},
+        missions:[worker], completedMissions:[rows[0], first, rows[2]],
+      }, 1);
+      expect(args.missions).toMatchObject([{parent_mission_id:"c"}]);
+    }
+  }
+  expect(linkSupersedeChains([worker], [reopened, ...rows])[0].parent_mission_id).toBe("a");
 });

@@ -113,7 +113,7 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
   return serializeProjectedMission(m, withHierarchy(m));
 }
 
-function serializeProjectedMission(m: Mission, placement: Mission): NativeChromeMissionWire {
+function serializeProjectedMission(m: Mission, placement: Mission, resolved = false): NativeChromeMissionWire {
   const forkOf = (forkSource(placement) ?? "").trim();
   const hasProject = m.project !== undefined;
   const hasFolder = m.folder !== undefined;
@@ -132,7 +132,7 @@ function serializeProjectedMission(m: Mission, placement: Mission): NativeChrome
     superseded: hasTypedSuperseded(placement),
     // Do not let the compatibility walker in older orb-locald reconstruct a
     // partial or conflicting path from a projected source.
-    superseded_by_mission_id: placement.lineage !== undefined ? "" : supersededSuccessorId(placement) ?? "",
+    superseded_by_mission_id: resolved || placement.lineage !== undefined ? "" : supersededSuccessorId(placement) ?? "",
     created_at_ms: wireTimestamp(m.created_at),
     updated_at_ms: wireTimestamp(m.updated_at || m.created_at),
   };
@@ -256,11 +256,14 @@ export function buildNativeChromeSyncArgs(
   ];
   // Resolve once over all loaded pages before splitting the wire into buckets.
   const enriched = allMissionsPool.map(m => withHierarchy(m));
-  const placements = enriched.some(m => m.lineage !== undefined && supersededSuccessorId(m))
+  // Mixed pages can have a legacy prefix before a projected conflict.
+  // Once resolved here, never let locald re-walk a truncated prefix.
+  const resolved = enriched.some(m => m.lineage !== undefined);
+  const placements = resolved
     ? linkSupersedeChains(enriched) : enriched;
   const projected = new Map<Mission, Mission>();
   allMissionsPool.forEach((m, i) => projected.set(m, placements[i]));
-  const serialize = (m: Mission) => serializeProjectedMission(m, projected.get(m) ?? withHierarchy(m));
+  const serialize = (m: Mission) => serializeProjectedMission(m, projected.get(m) ?? withHierarchy(m), resolved);
   const projectMissionsWire: Record<string, NativeChromeMissionWire[]> = {};
   for (const [slug, rows] of Object.entries(snap.projectMissions)) {
     projectMissionsWire[slug] = suppressShadowedOptimisticMissions(rows, allMissionsPool).map(serialize);
