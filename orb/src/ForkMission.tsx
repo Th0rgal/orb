@@ -1,4 +1,4 @@
-import { isForkOf, matchesForkDetail } from "./forkApi";
+import { ForkConflict, isForkOf, readExistingFork } from "./forkApi";
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
 import { localBinding } from "./localAgents";
@@ -16,6 +16,7 @@ import {
   isDefinitiveRefusal,
   observeTransferDestination,
   putTransfer,
+  recordForkConflict,
   restoreTransfer,
   sourceStopped,
   transferScope,
@@ -190,15 +191,13 @@ export function ForkMission(p: {
       const { forkWithLocalBinding } = await import("./localFork");
       if (!active() || !fence) return;
       const savedId = retryingUncertain ? current.destinationId : undefined;
-      const detail = (id: string) => getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
-      const child = savedId ? await detail(savedId) : undefined;
+      const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
       if (retryingUncertain) {
         const stillCurrent = () => active() && transferForSource(sourceId) === current;
         if (!stillCurrent()) return;
-        const stopped = await detail(sourceId);
+        const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
         if (!stillCurrent()) return;
-        if ((savedId && (!child || !matchesForkDetail(child, sourceId, payload))) ||
-            stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
+        if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
             stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
           const message = "The original or destination conversation changed. Review both before continuing.";
           putTransfer({ ...current, conflict: true, error: message });
@@ -227,6 +226,15 @@ export function ForkMission(p: {
       const message = (e instanceof Error ? e.message : String(e))
         .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
       const latest = transferForSource(p.mission.id);
+      if (e instanceof ForkConflict && latest?.stage === "source_stopped" && (!retryingUncertain || latest === current)) {
+        try {
+          recordForkConflict(latest, message);
+          setError(message);
+        } catch (error) {
+          setError(error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
       if (checkingReceipt || latest?.destinationId) { setError(message); return; }
       if (latest?.stage === "preparing" || (latest?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
         updateTransfer(p.mission.id, () => undefined);

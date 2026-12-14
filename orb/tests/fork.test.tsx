@@ -423,9 +423,9 @@ const restoredChild = { ...mission, id:"child", parent_mission_id:"source", tags
 async function resumeFixture(started: boolean, child: api.Mission = restoredChild, source = {...mission,status:"interrupted"}, known = true) {
   const { transferScope } = await import("../src/forkTransfer");
   localStorage.setItem(transferScope(mission.id), JSON.stringify({
-    sourceId: mission.id, targetSignature:"sig", fence:api.transferFence(mission), started,
-    destinationId: known ? "child" : undefined,
+    sourceId: mission.id, targetSignature:"sig",
     payload:{id:"child",idempotency_key:"child",backend:"grok",model_override:"grok-4.6",model_effort:"high"},
+    fence:api.transferFence(mission), started, destinationId: known ? "child" : undefined,
   }));
   vi.spyOn(api,"getMission").mockImplementation(async id => id === mission.id ? source : child);
   const archive=vi.spyOn(api,"archiveMission").mockResolvedValue(undefined);
@@ -482,4 +482,77 @@ it("requires fresh activity or settlement when Core copied an assistant answer",
   expect(destinationStartupOutcome(mission,copied)).toBe("pending");
   expect(destinationStartupOutcome(mission,[{...copied[0],live:true}])).toBe("running");
   expect(destinationStartupOutcome({...mission,status:"awaiting_user"},copied)).toBe("running");
+});
+
+it.each([404, 403, 503])("distinguishes a deleted saved destination from a failed read (%i)", async status => {
+  const { archive, fork, stop, opened } = await resumeFixture(false);
+  vi.mocked(api.getMission).mockRejectedValueOnce(new api.ApiError(status, '{"error":"mission_not_found"}'));
+  fireEvent.click(screen.getByText("Retry transfer"));
+  await waitFor(() => expect(screen.queryByText("Transferring…")).toBeNull());
+  expect(api.getMission).toHaveBeenNthCalledWith(1, "child", { fresh: true, coreOnly: true, includeHistory: false });
+  if (status === 404) {
+    fireEvent.click(screen.getByText("Dismiss this transfer"));
+    await waitFor(() => expect(transferForSource("source")).toBeUndefined());
+    expect(api.getMission).toHaveBeenLastCalledWith("source", { fresh: true, coreOnly: true, includeHistory: false });
+  } else {
+    expect(screen.queryByText("Dismiss this transfer")).toBeNull();
+    expect(transferForSource("source")?.destinationId).toBe("child");
+  }
+  expect(archive).not.toHaveBeenCalled();
+  expect(fork).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(opened).not.toHaveBeenCalled();
+});
+
+it("allows review and dismissal when a duplicate fork belongs to another parent", async () => {
+  const { archive, fork, stop, opened } = await resumeFixture(false, { ...restoredChild, parent_mission_id: "other" },
+    { ...mission, status: "interrupted" }, false);
+  fork.mockRestore();
+  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ error: "mission_already_exists" }, { status: 409 }));
+  fireEvent.click(screen.getByText("Retry transfer"));
+  await waitFor(() => expect(screen.queryByText("Transferring…")).toBeNull());
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(api.getMission).toHaveBeenLastCalledWith("child", { fresh: true, coreOnly: true, includeHistory: false });
+  expect(screen.getByText("Dismiss this transfer")).toBeTruthy();
+  cleanup();
+  resetTransfersForTest();
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={vi.fn()} onFork={opened} />);
+  expect(transferForSource("source")?.destinationId).toBe("child");
+  fireEvent.click(screen.getByText("Retry transfer"));
+  await waitFor(() => expect(screen.queryByText("Transferring…")).toBeNull());
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText("Dismiss this transfer"));
+  await waitFor(() => expect(transferForSource("source")).toBeUndefined());
+  expect(archive).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(opened).not.toHaveBeenCalled();
+});
+
+it("does not mistake a missing source for a missing destination", async () => {
+  const { archive, fork, stop } = await resumeFixture(false);
+  vi.mocked(api.getMission).mockResolvedValueOnce(restoredChild).mockRejectedValueOnce(new api.ApiError(404, "missing source"));
+  fireEvent.click(screen.getByText("Retry transfer"));
+  await waitFor(() => expect(screen.queryByText("Transferring…")).toBeNull());
+  expect(api.getMission).toHaveBeenLastCalledWith("source", { fresh: true, coreOnly: true, includeHistory: false });
+  expect(screen.queryByText("Dismiss this transfer")).toBeNull();
+  expect(archive).not.toHaveBeenCalled();
+  expect(fork).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+});
+
+it("does not overwrite a newer window's receipt on conflicting replay", async () => {
+  const { transferScope } = await import("../src/forkTransfer");
+  const { fork } = await resumeFixture(false, { ...restoredChild, parent_mission_id: "other" },
+    { ...mission, status: "interrupted" }, false);
+  fork.mockRestore();
+  const key = transferScope("source");
+  const newer = JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), fence: api.transferFence({ ...mission, state_revision: 21 }) });
+  vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    localStorage.setItem(key, newer);
+    return Response.json({ error: "mission_already_exists" }, { status: 409 });
+  });
+  fireEvent.click(screen.getByText("Retry transfer"));
+  await screen.findByText(/Saved transfer changed/);
+  expect(localStorage.getItem(key)).toBe(newer);
+  expect(screen.queryByText("Dismiss this transfer")).toBeNull();
 });
