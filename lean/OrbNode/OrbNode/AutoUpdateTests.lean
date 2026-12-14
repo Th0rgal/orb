@@ -85,11 +85,26 @@ if tag == 'mutating':
     with open(__file__, 'a') as f:
         f.write('# changed during probe')
 url = next(x.split('=', 1)[1].strip('"') for x in sys.argv if '.base_url=' in x)
+body = dict(model=sys.argv[sys.argv.index('-m') + 1])
+if tag == 'wrong-model':
+    body['model'] = 'other'
+def turn():
+    with urllib.request.urlopen(url + '/responses', data=json.dumps(body).encode(), timeout=5) as res:
+        events = [json.loads(line[6:]) for line in res if line.startswith(b'data: ')]
+        return events[-1]['response']['output'][0]['content'][0]['text']
 try:
-    urllib.request.urlopen(url + '/responses', data=b'{}', timeout=5)
+    text = turn()
 except urllib.error.HTTPError as e:
-    print(json.load(e)['error']['message'])
+    print(e.read())
     sys.exit(1)
+if tag == 'repeat':
+    turn()
+print(json.dumps(dict(type='turn.started')))
+print(json.dumps(dict(type='item.completed', item=dict(type='agent_message', text='wrong' if tag == 'wrong' else text))))
+if tag != 'unfinished':
+    print(json.dumps(dict(type='turn.completed')))
+if tag == 'late-crash':
+    sys.exit(132)
 "#)
     let _ ← chmod exe 0o755
     let _ ← IO.Process.run { cmd := "tar", args := #["-czf", archive, "-C", root, "package"] }
@@ -111,7 +126,7 @@ except urllib.error.HTTPError as e:
     check "concurrent promotion refused" (!(← install "busy").isOk && (← identity "") == "first")
   finally
     lock.unlock
-  for tag in #["broken", "mutating"] do
+  for tag in #["broken", "mutating", "wrong-model", "wrong", "repeat", "unfinished", "late-crash"] do
     let result ← install tag
     check s!"same-version {tag} rejected with previous executable intact"
       (!result.isOk && (← IO.FS.readFile (bin ++ "/codex")) == original && (← identity "") == "first")

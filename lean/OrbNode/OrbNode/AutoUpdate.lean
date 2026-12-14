@@ -899,28 +899,64 @@ def downloadAndStageBinaryUpdate
 /-- Exercise the runtime on this CPU before promotion. --version succeeds even
     when the first Responses request traps with SIGILL. No credentials or live API. -/
 private def codexRunProbe : String := r#"
-import http.server, os, subprocess, sys, tempfile, threading, secrets
+import http.server, json, os, resource, secrets, subprocess, sys, tempfile, threading
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 nonce = secrets.token_hex(16)
+model = 'gpt-6.3-astra'
+requests = []
 class Probe(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_POST(self):
-        if self.path != '/v1/responses':
-            self.send_error(404)
+        requests.append(False)
+        size = int(self.headers.get("Content-Length", "0"))
+        if self.path != '/v1/responses' or not 0 < size <= 4 * 1024 * 1024:
+            self.send_error(400)
             return
-        self.send_response(400)
+        body = json.loads(self.rfile.read(size))
+        if body.get('model') != model:
+            self.send_error(400)
+            return
+        item = dict(type='message', id='msg_probe', role='assistant', status='completed',
+                    content=[dict(type='output_text', text=nonce, annotations=[])])
+        response = dict(id='resp_probe', object='response', model=model)
+        events = [
+            dict(type='response.created', response=dict(response, status='in_progress', output=[])),
+            dict(type='response.output_item.done', output_index=0, item=item),
+            dict(type='response.completed', response=dict(response, status='completed', output=[item]))
+        ]
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
         self.end_headers()
-        self.wfile.write(('{"error":{"message":"' + nonce + '","type":"invalid_request_error"}}').encode())
-with tempfile.TemporaryDirectory() as home, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Probe) as srv:
+        requests[-1] = True
+        for event in events:
+            self.wfile.write(('event: ' + event['type'] + '\ndata: ' + json.dumps(event) + '\n\n').encode())
+with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(('127.0.0.1', 0), Probe) as srv:
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
-        '-m', 'gpt-6.3-astra', '-c', 'model_provider="orb_probe"',
-        '-c', 'model_providers.orb_probe.name="Probe"',
-        '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
-        '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
-        cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-    if run.returncode != 1 or nonce.encode() not in run.stdout:
-        sys.exit(f'Codex did not reach isolated Responses endpoint (exit {run.returncode})')
+    try:
+        run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
+            '-m', model, '-c', 'model_provider="orb_probe"',
+            '-c', 'model_providers.orb_probe.name="Probe"',
+            '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
+            '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
+            cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        sys.exit('Codex isolated turn timed out after 15s')
+    if run.returncode != 0 or requests != [True]:
+        sys.exit(f'Codex isolated turn failed (exit {run.returncode}, requests {len(requests)})')
+    trace = []
+    for line in run.stdout.splitlines():
+        event = json.loads(line)
+        kind = event.get('type')
+        item = event.get('item', {})
+        if kind in ('turn.failed', 'error') or item.get('type') == 'error':
+            sys.exit('Codex isolated turn reported an error')
+        if kind in ('turn.started', 'turn.completed'):
+            trace.append(kind)
+        elif kind == 'item.completed' and item.get('type') == 'agent_message':
+            trace.append(item.get('text'))
+    if trace != ['turn.started', nonce, 'turn.completed']:
+        sys.exit('Codex did not complete exactly one matching isolated turn')
 "#
 
 /-- The wrapper must use the tested root, and the executable digest must
