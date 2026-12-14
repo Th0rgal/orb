@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Core delivers this script and enroll.env through the provider file API. Run as
-# root inside a disposable guest, never on Core. Heavy tools belong in the image.
+# root inside a disposable guest, never on Core. Only the two explicit static
+# Codex modes below are intended for physical x86_64 workers. They exit before
+# enrollment. Heavy tools belong in the image.
 # Credentials are read by systemd from a private file, never passed in argv/logs.
 set -euo pipefail
 cd /
 umask 077
-[[ $(id -u) == 0 ]] || { printf '%s\n' 'guest provisioning requires root' >&2; exit 1; }
-[[ $(uname -m) == x86_64 ]] || { printf '%s\n' 'unsupported managed guest architecture' >&2; exit 1; }
+[[ $(id -u) == 0 ]] || { printf '%s\n' 'provisioning requires root' >&2; exit 1; }
+[[ $(uname -m) == x86_64 ]] || { printf '%s\n' 'unsupported provisioning architecture' >&2; exit 1; }
 
+node_user=orbnode
 as_node() {
-  if command -v setpriv >/dev/null; then setpriv --reuid=orbnode --regid=orbnode --init-groups "$@"
-  else runuser -u orbnode -- "$@"; fi
+  if command -v setpriv >/dev/null; then setpriv --reuid="$node_user" --regid="$node_user" --init-groups "$@"
+  else runuser -u "$node_user" -g "$node_user" -- "$@"; fi
 }
 
 CODEX_VERSION=0.177.3
@@ -29,21 +32,41 @@ fetch_pinned() {
   verify_sha256 "$3" "$2"
 }
 
-# The image builder and guest enrollment run this same public Codex install.
+# Image builds, guest enrollment and static workers use this same install.
 # Stage the new digest first. A private node generation and its predecessor
 # can then resolve different tested bytes without changing the public default.
 stage_public_codex() (
   set -euo pipefail
   umask 022
   local base=/opt/orb/codex bin=/opt/orb/bin target=/opt/orb/bin/codex
+  local profile=${2:-guest} probe="$bin/sandboxed-node"
   local pair=$CODEX_EXE_SHA256-$CODEX_HOST_SHA256
   local generation=$base/$pair
   # Publishing the managed root disables PATH fallback. On first install
   # publish it atomically with the approved pair, never before the probe.
   # Early staging and activation run before enrollment creates these parents.
+  if [[ $profile == static ]]; then
+    # Physical worker service identity is fixed by deploy/systemd/orb-node.service.
+    node_user=sandboxed-node
+    probe=/usr/local/bin/sandboxed-node
+    [[ $(id -u "$node_user") =~ ^[1-9][0-9]*$ && -x $probe && -f $probe ]] || {
+      echo 'missing static node executable or unprivileged service account' >&2
+      exit 1
+    }
+    # Validate ancestors before creating anything or opening the lock.
+    check_static_paths /opt /opt/orb "$bin" "$base.install.lock"
+    [[ ! -e $base.install.lock || -f $base.install.lock ]] || exit 1
+  fi
   mkdir -p "$bin"
-  exec 9>"$base.install.lock"
+  exec 9>>"$base.install.lock"
   flock -x 9
+  if [[ $profile == static ]]; then
+    # A previous installer may have changed the generation while we waited.
+    check_static_paths "$probe" "$base" "$generation" "$generation/bin" \
+      "$generation/bin/codex" "$generation/bin/codex-code-mode-host" \
+      "$generation/.orb-probe" "$target" "$target.prev"
+    [[ ! -e $target || -f $target ]] || exit 1
+  fi
   [[ ! -L $base && ( ! -e $base || -d $base ) ]] || exit 1
   local tmp
   tmp=$(mktemp -d "$base.stage.XXXXXXXX")
@@ -69,7 +92,7 @@ stage_public_codex() (
   verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
   verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
   local receipt
-  receipt=$(as_node env -i PATH=/usr/bin:/bin timeout 30 "$bin/sandboxed-node" --version --codex-probe "$candidate")
+  receipt=$(as_node env -i PATH=/usr/bin:/bin timeout 30 "$probe" --version --codex-probe "$candidate")
   [[ $receipt == "orb-codex-probe-v2 $pair" ]] || {
     echo 'Codex runtime probe failed or node too old, retaining public launcher' >&2
     exit 1
@@ -107,9 +130,26 @@ LAUNCH
   mv -Tf "$tmp/launcher" "$target"
 )
 
-case ${1:-} in
-  --stage-codex) stage_public_codex stage; exit 0 ;;
-  --activate-codex) stage_public_codex activate; exit 0 ;;
+check_static_paths() {
+  local path mode
+  for path in "$@"; do
+    [[ ! -L $path ]] || { echo "unexpected symlink: $path" >&2; exit 1; }
+    [[ -e $path ]] || continue
+    mode=$(stat -c %a "$path")
+    if [[ ! -O $path ]] || (( 8#$mode & 022 )); then
+      echo "unsafe owner or permissions: $path" >&2
+      exit 1
+    fi
+  done
+}
+
+case "$#:${1:-}" in
+  1:--stage-static-codex) stage_public_codex stage static; exit 0 ;;
+  1:--activate-static-codex) stage_public_codex activate static; exit 0 ;;
+  1:--stage-codex) stage_public_codex stage; exit 0 ;;
+  1:--activate-codex) stage_public_codex activate; exit 0 ;;
+  2:https://*) ;;
+  *) echo 'expected an explicit Codex mode or guest URL and machine ID' >&2; exit 1 ;;
 esac
 
 [[ -r /home/user/.orb/enroll.env ]] || { printf '%s\n' 'missing enrollment file' >&2; exit 1; }
