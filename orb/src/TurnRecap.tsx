@@ -2,7 +2,7 @@ import { createEffect, createMemo, For, Show } from "solid-js";
 import type { Mission } from "./api";
 import type { StreamItem } from "./transcriptModel";
 import { getCachedInboxDigest, requestInboxDigest, inboxDigestVersion } from "./inboxDigest";
-import { DONE_STATUSES, isFailedStatus } from "./missionStatus";
+import { DONE_STATUSES, isFailedStatus, isWorking, pendingActivity } from "./missionStatus";
 import { isTransientNodeNotice } from "./stream";
 import { missionResponseTimestampMs } from "./missionUnread";
 import { inboxConfig } from "./inboxSettings";
@@ -10,7 +10,7 @@ import { isMermaidLang, parseMarkdownRaw } from "./markdownAst";
 import { confirmedGoalRecap } from "./remoteGoal";
 import { shouldRequestInboxDigest } from "./inboxPolicy";
 
-const tone: Record<string, string> = { succeeded: "Done", failed: "Failed", interrupted: "Interrupted", waiting: "Waiting", needs_input: "Needs you" };
+const tone: Record<string, string> = { succeeded: "Done", failed: "Failed", interrupted: "Interrupted", waiting: "Waiting", needs_input: "Needs you", decision: "Automatic decision" };
 
 /** Core's fallback digest flattens reply lines and keeps at most 400 Unicode
  * characters. It can stop inside a diagram whose closing fence is still in the transcript. */
@@ -30,14 +30,20 @@ export function TurnRecap(p: { mission?: Mission; items: StreamItem[]; busy: boo
     return cfg.inboxEnabled !== false && cfg.aiSummary;
   });
   const updatedMs = createMemo(() => (p.mission ? missionResponseTimestampMs(p.mission) : 0));
-  const latestTurn = createMemo(() => {
-    let lastUser = -1;
+  const settled = createMemo(() => {
+    const m = p.mission;
+    if (!m || p.busy || isWorking(m.status)) return false;
+    const reason = m.terminal_reason ?? m.execution?.terminal_reason;
+    return isFailedStatus(m.status) || (!pendingActivity(m) && reason !== "remote_goal_continuation");
+  });
+  const lastUser = createMemo(() => {
     for (let i = p.items.length - 1; i >= 0; i--) {
       const it = p.items[i];
-      if (it.kind === "user" && !it.queued) { lastUser = i; break; }
+      if (it.kind === "user" && !it.queued) return i;
     }
-    return p.items.slice(lastUser + 1);
+    return -1;
   });
+  const latestTurn = createMemo(() => p.items.slice(lastUser() + 1));
   // Require real assistant prose in the latest turn: an error-only failed launch has no answer to recap.
   const answered = createMemo(() => latestTurn().some((i) => i.kind === "text" && !!i.text.trim()));
   const digest = createMemo(() => { inboxDigestVersion(); return enabled() && p.mission && updatedMs() ? getCachedInboxDigest(p.mission.id, updatedMs()) : undefined; });
@@ -62,18 +68,25 @@ export function TurnRecap(p: { mission?: Mission; items: StreamItem[]; busy: boo
     if (status === "interrupted" || status === "cancelled" || status === "canceled" || turn.some((i) => i.kind === "error" && i.cancelled)) return "interrupted";
     if (DONE_STATUSES.has(status)) return "succeeded";
     if (status === "blocked") return "needs_input";
-    return current()?.verdict ?? "waiting";
+    return current()?.verdict ?? "decision";
   });
   createEffect(() => {
     const cfg = inboxConfig();
     const ts = updatedMs();
-    if (!p.mission || p.busy || !answered() || !ts || !shouldRequestInboxDigest(cfg, "recap", false, ts)) return;
+    if (!p.mission || !settled() || !answered() || !ts || !shouldRequestInboxDigest(cfg, "recap", false, ts)) return;
     requestInboxDigest(p.mission, p.items, ts, 20, "recap");
   });
-  const decisions = createMemo(() => p.mission?.autonomous_decisions ?? []);
+  // Core returns the entire mission's decision history. A partial transcript
+  // without a dated turn boundary cannot attribute any of it to this reply.
+  const decisions = createMemo(() => {
+    const prompt = p.items[lastUser()];
+    if (prompt?.kind !== "user" || !prompt.at) return [];
+    const start = Date.parse(prompt.at);
+    return p.mission?.autonomous_decisions?.filter(d => Date.parse(d.timestamp) >= start) ?? [];
+  });
   const summary = createMemo(() => enabled() && answered() ? current() : undefined);
   return (
-    <Show when={!p.busy && (summary() || decisions().length > 0)}>
+    <Show when={settled() && (summary() || decisions().length > 0)}>
       <aside class={`turn-recap verdict-${verdict()}`} aria-label="Turn summary">
         <div class="turn-recap-head"><span class="turn-recap-dot" aria-hidden="true" />{tone[verdict()] ?? verdict()}</div>
         <Show when={decisions().length > 0}>

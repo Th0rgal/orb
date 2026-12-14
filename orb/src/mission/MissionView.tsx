@@ -112,7 +112,7 @@ import { Composer, floatingDock } from "../composer/Composer";
 import { createPinnedScroll } from "./pinnedScroll";
 import { JumpToLatest } from "./JumpToLatest";
 import { deliverInOrder } from "./sendQueue";
-import { missionActivity, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
+import { missionActivity, statusEventPatch, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
 import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
@@ -1213,8 +1213,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               }
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
-              setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}), status,
-                ...(isLive(status) && old?.remote_job && remoteJobEnded(old.remote_job) ? { remote_job: null, terminal_reason: null } : {}),
+              setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}),
+                ...statusEventPatch(status, ev.data.reason, old?.remote_job),
                 status_message: typeof ev.data.summary === "string" ? ev.data.summary : old?.status_message }));
               if (isArchived(status)) {
                 const snap = mission();
@@ -1442,7 +1442,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const remoteGoal = createMemo(() => {
     const m = mission();
     if (!m?.goal_mode || clientPlaced() || !missionNode(m)) return;
-    const phase = remoteGoalPhase(m.status, m.terminal_reason);
+    const phase = remoteGoalPhase(m.status, m.terminal_reason ?? m.execution?.terminal_reason);
     const live = liveGoal();
     const replaced = Boolean(live?.objective && m.goal_objective && live.objective !== m.goal_objective);
     const objective = replaced ? live!.objective : (m.goal_objective ?? live?.objective ?? "");

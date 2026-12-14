@@ -37,7 +37,7 @@ export function applyRemoteGoalEvent(previous: RemoteGoalProjection, value: unkn
 export function remoteGoalPhase(status: string | undefined, reason: string | null | undefined): RemoteGoalPhase {
   if (reason === "remote_goal_complete") return "complete";
   if (reason === "remote_goal_stopped" || status === "cancelled") return "stopped";
-  if (status === "active" || status === "pending" || reason === "remote_goal_continuation" || reason === "awaiting_wakeup") return "active";
+  if (status === "active" || status === "pending" || status === "awaiting_wakeup" || reason === "remote_goal_continuation" || reason === "awaiting_wakeup") return "active";
   return status === "paused" ? "paused" : "blocked";
 }
 
