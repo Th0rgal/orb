@@ -193,7 +193,11 @@ internal object OrbAnswerRecovery {
             val type = row.raw["event_type"]
             // The merged cache also contains untouched live rows. They are
             // not a replacement or evidence of an authoritative answer.
-            if (checkpoint && old.raw["id"] == null && old.raw == row.raw) return@all true
+            // Live sequences are Long. Disk JSON reads small numbers as Int.
+            // Compare their wire values without coercing strings or dropping fields.
+            if (checkpoint && old.raw["id"] == null && row.raw["id"] == null &&
+                (old.raw === row.raw || OrbJSON.toJsonElement(old.raw) == OrbJSON.toJsonElement(row.raw))
+            ) return@all true
             if (!stored(row)) return@all false
             val projection = history && old.raw["event_type"] == null
             if (projection) {

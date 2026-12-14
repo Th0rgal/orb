@@ -799,7 +799,7 @@ class OrbAnswerRecoveryTest {
     fun reloadedLiveRowDoesNotBlockAuthoritativeAnswer() = kotlinx.coroutines.runBlocking {
         val live = OrbLiveEventReducer.streamFrameToStoredRow("m", "user_message",
             mapOf("sequence" to 91, "id" to "user", "content" to "question"))!!
-        val copy = OrbRow(live.raw.toMutableMap())
+        val copy = OrbRow(OrbJSON.dict(OrbJSON.parse(OrbJSON.stringify(live.raw)))!!)
         val persisted = OrbRow(live.raw + ("id" to 10))
         assertEquals(emptyList<OrbRow>(), OrbAnswerRecovery.liveOverlay(listOf(persisted), listOf(copy)))
         assertEquals(listOf(persisted), OrbAnswerRecovery.liveOverlay(listOf(copy), listOf(persisted)))
