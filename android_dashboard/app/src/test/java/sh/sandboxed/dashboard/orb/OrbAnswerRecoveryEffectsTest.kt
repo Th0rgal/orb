@@ -169,6 +169,31 @@ class OrbAnswerRecoveryEffectsTest {
         assertNull(OrbAnswerRecovery.restore(account, "m", reopened, OrbDisk.read(key)))
         assertEquals(true, OrbReadCache.commitAnswer(account, "m", reopened, replay.rows, replay) { true })
         assertEquals(saved, OrbDisk.read(key))
-        assertNotSame(reopened, OrbReadCache.answerBase("m"))
+        val repaired = OrbReadCache.answerBase("m")
+        assertNotSame(reopened, repaired)
+
+        // A new sequence is a correction even after an identical replay.
+        val next = page(steps[5])
+        val corrected = rows(steps[5]).single() + mapOf(
+            "id" to 3, "sequence" to 95, "revision" to 3, "content" to "corrected"
+        )
+        val notice = OrbJSON.dict(next["recovery"])!! + mapOf(
+            "message" to "95", "terminal" to "96", "through" to "96"
+        )
+        val correction = OrbAnswerRecovery.recover(
+            account, "m", next + mapOf("recovery" to notice, "page_max_seq" to 96, "events" to listOf(corrected)),
+            durable, replay.observation, repaired, emptyList(), { true }
+        ) { _, _ -> error("the correction already contains its body") }!!
+        assertEquals(Action.COMPLETE, correction.observation.action)
+        assertEquals(true, correction.observation.commit)
+        assertEquals(corrected, correction.observation.body?.raw)
+        assertEquals(true, OrbReadCache.commitAnswer(
+            account, "m", repaired, repaired + correction.rows, correction
+        ) { true })
+        assertEquals(listOf(93, 95), OrbReadCache.answerBase("m").map { it.int("sequence") })
+        OrbReadCache.clearMemory()
+        val latest = OrbReadCache.answerBase("m")
+        assertEquals(listOf(repaired.single().raw, corrected), latest.map { it.raw })
+        assertEquals(96uL, OrbAnswerRecovery.restore(account, "m", latest, OrbDisk.read(key))!!.through)
     }
 }

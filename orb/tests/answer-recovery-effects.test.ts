@@ -64,7 +64,7 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
   win.__ORB_DESKTOP__ = { core: { invoke: async (cmd: string, args: Record<string, unknown>) => {
     if (args.mission_id !== "m") return null;
     commands.push(cmd);
-    if (cmd === "ui_cache_get_tail") return disk;
+    if (cmd === "ui_cache_get_tail") return disk && { ...disk, start_idx: 0, total_events: disk.events_raw.length };
     if (cmd !== "ui_cache_put_transcript") throw Error(cmd);
     disk = { head_raw: String(args.head_raw), events_raw: [...args.events_raw as string[]] };
     effects.push(`store:${JSON.parse(disk.head_raw).cursor}`);
@@ -116,6 +116,7 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
     expect(result.answerCheckpoint).toEqual({ scope: result.answerObservation!.scope, through: 94,
       terminal: "94", message: "93", outcome: "text", storedId: 2, retry: false });
     check(exact);
+    await vi.advanceTimersByTimeAsync(0); // Let the native readback finish before simulating process death.
     expect(JSON.parse(disk!.head_raw).answerObservation).toBeUndefined();
     expect(disk!.events_raw.map(e => JSON.parse(e))).toEqual(result.stream);
     dispose();
@@ -135,7 +136,7 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
       [undefined, undefined], [84, undefined], [92, undefined], [92, 1], [94, undefined],
     ]);
     check(duplicate);
-    expect(commands).toEqual(["ui_cache_put_transcript", "ui_cache_get_tail"]);
+    expect(commands).toEqual(["ui_cache_put_transcript", "ui_cache_get_tail", "ui_cache_get_tail"]);
 
     // Prove the reopened subscription and writer are both live. A correction
     // receives a fresh message sequence and must reach both boundaries.
@@ -157,3 +158,51 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it.each(["unavailable", "different head", "different event", "read error"])(
+  "retries an identical checkpoint until native readback confirms it (%s)", async failure => {
+    const win = window as unknown as { __ORB_DESKTOP__?: unknown };
+    const host = win.__ORB_DESKTOP__;
+    const snapshot = {
+      cursor: 94, stream: [stream.storedToStream(bundle(exact).events[0])!],
+      answerCheckpoint: { scope: "account", through: 94, terminal: "94", message: "93",
+        outcome: "text", storedId: 2, retry: false },
+    };
+    let disk: { head_raw: string; events_raw: string[]; start_idx: number; total_events: number } | null = null;
+    const commands: string[] = [];
+    let available = false;
+    win.__ORB_DESKTOP__ = { core: { invoke: async (cmd: string, args: Record<string, unknown>) => {
+      commands.push(cmd);
+      if (cmd === "ui_cache_get_tail") {
+        if (!available && failure === "read error") throw Error("offline");
+        return disk;
+      }
+      if (cmd !== "ui_cache_put_transcript") throw Error(cmd);
+      if (!available && failure === "unavailable") return null;
+      disk = { head_raw: String(args.head_raw), events_raw: [...args.events_raw as string[]],
+        start_idx: 0, total_events: 1 };
+      if (!available && failure === "different head") disk.head_raw = JSON.stringify({ cursor: 92 });
+      if (!available && failure === "different event") disk.events_raw = ["{}"];
+      return null;
+    } } };
+    persistence.resetPersistentCacheMemoryForTest();
+    const save = () => persistence.savePersistedTranscript("account", "m", snapshot);
+    try {
+      await save();
+      if (failure === "unavailable") expect(disk).toBeNull();
+      available = true;
+      await save();
+      expect(disk).toMatchObject({
+        head_raw: JSON.stringify({ cursor: 94, answerCheckpoint: snapshot.answerCheckpoint }),
+        events_raw: snapshot.stream.map(row => JSON.stringify(row)),
+      });
+      const attempt = ["ui_cache_put_transcript", "ui_cache_get_tail"];
+      expect(commands).toEqual([...attempt, ...attempt]);
+      await save();
+      expect(commands).toEqual([...attempt, ...attempt]);
+    } finally {
+      win.__ORB_DESKTOP__ = host;
+      persistence.resetPersistentCacheMemoryForTest();
+    }
+  },
+);

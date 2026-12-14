@@ -133,8 +133,8 @@ export type PersistedTranscriptSliceResult<TSnap = unknown, TEvent = unknown> = 
 
 const memSidebar = new Map<string, PersistedSidebarPayload>();
 const memTranscripts = new Map<string, PersistedTranscriptRecord>();
-// Only native reads and acknowledged writes prove that a full checkpoint
-// reached disk. Never suppress a retry based on the optimistic memory mirror.
+// Only complete native readbacks prove a checkpoint reached disk. Neither
+// the optimistic memory mirror nor a null write result confirms installation.
 const durableAnswers = new WeakMap<PersistedTranscriptRecord, { invoke: NativeInvoke; head: string; events: string[] }>();
 
 function answerHead(snapshot: Record<string, unknown>) {
@@ -357,6 +357,18 @@ export async function savePersistedSidebar<TMission = unknown, TProject = unknow
   });
 }
 
+async function readNativeTail(invoke: NativeInvoke, scope: string, missionId: string, tailLimit: number) {
+  return invoke<{
+    saved_at?: number;
+    total_events?: number;
+    start_idx?: number;
+    head_raw?: string;
+    events_raw?: string[];
+    spine_raw?: string[];
+    legacy_raw?: string;
+  } | null>("ui_cache_get_tail", { scope, mission_id: missionId, tail_limit: tailLimit });
+}
+
 export async function loadPersistedTranscriptTail<TSnap extends { stream?: unknown[]; items?: unknown[] }>(
   scope: string,
   missionId: string,
@@ -374,19 +386,7 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
   const slicedInvoke = activeLocaldSlicedCache();
   if (slicedInvoke) {
     try {
-      const res = await slicedInvoke<{
-        saved_at?: number;
-        total_events?: number;
-        start_idx?: number;
-        head_raw?: string;
-        events_raw?: string[];
-        spine_raw?: string[];
-        legacy_raw?: string;
-      } | null>("ui_cache_get_tail", {
-        scope,
-        mission_id: missionId,
-        tail_limit: tailLimit,
-      });
+      const res = await readNativeTail(slicedInvoke, scope, missionId, tailLimit);
       if (res && typeof res === "object") {
         if (typeof res.legacy_raw === "string" && res.legacy_raw) {
           const row = JSON.parse(res.legacy_raw) as PersistedTranscriptRecord<TSnap>;
@@ -426,7 +426,8 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
               snapshot,
             };
             memTranscripts.set(id, record);
-            if (head.answerCheckpoint && events.length === totalEvents)
+            if (head.answerCheckpoint && res.start_idx === 0 && events.length === res.total_events &&
+                events.length === res.events_raw.length)
               durableAnswers.set(record, { invoke: slicedInvoke, head: answerHead(head), events: res.events_raw });
             evictMemoryTranscripts();
           }
@@ -580,15 +581,27 @@ export async function savePersistedTranscript<TSnap = unknown>(
         durableAnswers.set(record, durable);
         return;
       }
+      const headRaw = JSON.stringify(headRest);
       await slicedInvoke("ui_cache_put_transcript", {
         scope,
         mission_id: missionId,
         saved_at: savedAt,
         start_idx: startIdx,
-        head_raw: JSON.stringify(headRest),
+        head_raw: headRaw,
         events_raw: events,
       });
-      if (head && record.tier === "hot") durableAnswers.set(record, { invoke: slicedInvoke, head, events });
+      // locald also returns null for stale writes and unavailable databases.
+      // Bypass the optimistic mirror. A failed verification must never trigger
+      // the write-error fallback below, which can replace the stored record.
+      if (head && events.length <= 2000 && memTranscripts.get(id) === record) {
+        const stored = await readNativeTail(slicedInvoke, scope, missionId, events.length).catch(() => null);
+        const rows = stored?.events_raw;
+        if (stored?.start_idx === 0 && stored.total_events === events.length && stored.head_raw === headRaw &&
+            Array.isArray(rows) && rows.length === events.length && events.every((event, i) => event === rows[i]) &&
+            record.tier === "hot" && memTranscripts.get(id) === record) {
+          durableAnswers.set(record, { invoke: slicedInvoke, head, events });
+        }
+      }
       return;
     } catch (err) {
       if (isUnsupportedCacheCommandError(err)) {
