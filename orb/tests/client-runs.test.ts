@@ -25,3 +25,32 @@ it("reports native permission failures without pretending the desktop is outdate
   await expect(beginClientRun("blocked", "hello", "/workspace")).rejects.toThrow("Could not identify this computer: local_machine_identity not allowed");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("never borrows a replacement permit for a receiptless completion or scheduled wakeup", async () => {
+  const { setClientMissionStatus } = await import("../src/api");
+  const { rememberClientRunReceipt } = await import("../src/clientRuns");
+  rememberClientRunReceipt("replacement", {run_id:"11111111-1111-4111-8111-111111111111", generation:3});
+  const fetch = vi.spyOn(globalThis, "fetch");
+  await setClientMissionStatus("replacement", "failed");
+  await setClientMissionStatus("missing", "interrupted", undefined, "scheduled");
+  await setClientMissionStatus("legacy", "interrupted", {run_id:"old",generation:0,legacy:true});
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("settles only the scheduled launch pair without copying native response fields", async () => {
+  const { setClientMissionStatus } = await import("../src/api");
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"ok":true}'));
+  const receipt = {run_id:"11111111-1111-4111-8111-111111111111",generation:Number.MAX_SAFE_INTEGER,status:"failed",delivered_prompt:"private"};
+  await setClientMissionStatus("scheduled", "awaiting_user", receipt, "wake-1");
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    status:"awaiting_user",scheduled_execution_id:"wake-1",run_id:receipt.run_id,generation:receipt.generation,
+  });
+});
+
+it.each([0,-1,1.5,2**53,NaN])("rejects inexact or invalid generation %s before settlement", async generation => {
+  const { setClientMissionStatus } = await import("../src/api");
+  const fetch = vi.spyOn(globalThis, "fetch");
+  await expect(setClientMissionStatus("scheduled", "failed", {run_id:"run",generation})).rejects.toThrow("Invalid local launch receipt");
+  expect(fetch).not.toHaveBeenCalled();
+});
