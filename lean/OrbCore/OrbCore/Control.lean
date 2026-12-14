@@ -7224,29 +7224,36 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return .ok (mkJson cCode cBody)
+      let .ok expected? := parseStopFence req.bodySlice.toByteArray
+        | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let remoteGoal := ((← getMission? st.store mid).map (·.goalMode)).getD false
-      if !remoteGoal then
+      if !remoteGoal && expected?.isNone then
         discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Mission stopped on Core"
       -- A stop request ends the session for its tethers and session-scoped grants even when no run is active.
-      revokeSessionScopedMacTethersForMission st.store st.macTether? mid nowEpochSec
-      match ← hostedStop st.store mid nowIso (if remoteGoal then "remote_goal_stopped" else "hosted_stop") with
-      | .ok gen =>
+      if expected?.isNone then revokeSessionScopedMacTethersForMission st.store st.macTether? mid nowEpochSec
+      let reason := if remoteGoal then "remote_goal_stopped" else "hosted_stop"
+      match ← hostedStopWithReceipt st.store mid nowIso reason false expected? nowEpochSec with
+      | .ok (gen, revision) =>
+        if expected?.isSome then
+          syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
+          discard <| bumpTetherGen st.macTether?
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
+          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (expected?.map Prod.snd)
         if remoteGoal then
-          discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
+          if expected?.isNone then discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
           let payload := renderCompact (.obj #[("status", .str "stopped"), ("run_generation", JVal.uint64 gen)])
           discard <| appendMissionEvent st.store mid "goal_status" payload nowIso
           if !(← isBroadcastHubBridged st.broadcastHub?) then
             publishControlEvent st.broadcastHub? "goal_status" payload (some mid)
         discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
-        return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen}}")
+        return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen},\"state_revision\":{revision}}")
+      | .error "transfer_source_changed" => return .ok (mkJson 409 "{\"error\":\"transfer_source_changed\"}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
       | .error "mission_terminal" =>
         -- The node observer may settle cancellation while the client is stopping
         -- the source. A repeated cancel is acknowledged for that stopped mission.
-        if cleanPath.endsWith "/cancel" then
+        if expected?.isNone && cleanPath.endsWith "/cancel" then
           if let some m ← getMission? st.store mid then
             if m.status == "cancelled" then
               return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{m.runGeneration}}")

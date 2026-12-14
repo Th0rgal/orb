@@ -455,7 +455,7 @@ def stepBlindRelayDatagram
 private def queryMissionsDb (st : CoreStore) (sql : String) (params : Array String := #[]) : IO (Except String (Array (Array String))) :=
   execParamQuery st.missionsDb sql params
 
-private def bumpTetherGen (rt? : Option MacTetherRuntime) : IO UInt64 := do
+def bumpTetherGen (rt? : Option MacTetherRuntime) : IO UInt64 := do
   match rt? with
   | none => return 0
   | some rt =>

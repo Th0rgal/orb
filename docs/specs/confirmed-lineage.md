@@ -88,3 +88,20 @@ Core and client adapters must share this decision, join the resolved ID to its
 generation-bound execution and compare list, header and send destination
 before replacing existing walkers. Preserve the existing sticky supersession
 guard for unrelated replacement attempts.
+
+### Stopping a source for transfer
+
+Send both numeric `expected_state_revision` and `expected_run_generation`
+to `POST /api/control/missions/:id/cancel`. Partial pairs are invalid.
+A stale pair, a successor or unresolved node submission returns 409 with
+no cancellation. The hosted transaction interrupts the source, records
+job-specific cancellation intents and revokes session tethers. A delayed
+warm-process stop cannot claim a newer generation. Match the returned
+`mission_id`, `state_revision` and `run_generation` against fresh stopped
+detail before proceeding. A job intent alone does not establish process exit.
+
+Cloud cancellation checks the same pair and execution revision in one
+transaction. Its acknowledgement means cancellation was requested. Wait
+for stopped detail before using its version. Ordinary operator stops without
+a version pair retain their prior semantics. Deploy Core before clients
+because older servers can ignore the version fields.
