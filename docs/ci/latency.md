@@ -396,3 +396,22 @@ invocation and `suite-*` rows for individual test programs. The aggregate
 `build` interval includes these measurements, staging and other overhead.
 Do not sum parent and child rows. A failed operation has no completed duration.
 Package times include dependency preparation, compilation and linking.
+
+## PR runner reliability for Policy Lint and Kernel ABI
+
+On 14 December a sample of 100 recent CI runs plus 20 manual runs
+(deduplicated, first attempts only, cancelled and skipped jobs excluded)
+showed 7/56 Policy Lint and 4/46 Kernel ABI failures on the 4c/8g pool.
+GitHub reported lost runner communication on all eleven jobs after 600–601s.
+One runner lost [Policy Lint](https://github.com/Th0rgal/orb/actions/runs/49184869049/job/151306180696)
+and [Kernel ABI](https://github.com/Th0rgal/orb/actions/runs/49187063467/job/151313528555)
+on different PRs.
+
+Hosted jobs had zero failures in 17 and 7 observations respectively.
+Successful median times from creation to completion were 291s vs 285s for
+Policy Lint and 368s vs 292.5s for Kernel ABI (hosted vs self-hosted).
+These are small, unmatched samples. Expect a possible slowdown for successful
+runs. Route PRs for both jobs to Ubuntu 24.04 and retain default-branch and
+manual runner controls. Keep the tests, cache checks and aggregate unchanged.
+Reconsider after the pool recovers using failure rate and time to green
+including retries.
