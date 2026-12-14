@@ -60,7 +60,8 @@ private def writeHttpChunkedResp (cfd : UInt32) (ctype : String) (chunks : Array
       let _ ← OrbNode.Posix.fdWriteAll cfd (s!"{hexLen}\r\n".toUTF8 ++ c ++ "\r\n".toUTF8)
   let _ ← OrbNode.Posix.fdWriteAll cfd "0\r\n\r\n".toUTF8
 
-private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
+def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String)
+    (checkPreparation : String → System.FilePath → System.FilePath → System.FilePath → IO Unit) : IO Unit := do
   let root := tmpRoot ++ "/.candidate-test/codex install's fixture"
   let tools := root ++ "/tools"
   let bin := tools ++ "/bin"
@@ -153,6 +154,10 @@ if tag == 'late-crash':
     | throw (IO.userError "matching confined Codex binding")
   check "confined binds public copy by digest even with shadow PATH"
     (confined.contains (shellSingleQuote publicExe.toString) && (← runShell confined) == "first")
+  let generations ← (System.FilePath.mk tools / "codex").readDir
+  let #[active] := generations.filter (fun d => d.fileName.startsWith ".candidate-" && d.path != initial.path)
+    | throw (IO.userError "expected one repaired generation")
+  checkPreparation root opt (active.path / "bin" / "codex") publicExe
   let prior ← IO.FS.readBinFile exe
   check "legacy public installation gates an unmatched private update"
     (!(← install "unstaged" opt).isOk && (← identity "") == "first" &&
@@ -273,7 +278,6 @@ if tag == 'late-crash':
     ((← install "metadata-repair").isOk && (← IO.FS.readFile (bin ++ "/codex.prev")) == rollback)
 
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
-  testCodexCandidate check tmpRoot
   let shaA := bytesToHexLower (sha256Bytes "binary-A".toUTF8)
   let shaB := bytesToHexLower (sha256Bytes "binary-B".toUTF8)
   let emptySt : AutoUpdateState := {}
