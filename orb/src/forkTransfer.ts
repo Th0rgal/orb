@@ -185,6 +185,20 @@ const archiveRefusal = (e: unknown) => e instanceof ApiError ? transferArchiveRe
 
 class SourceChanged extends Error {}
 
+function checkPending(expected: HarnessTransfer) {
+  // Another window may have recorded a newer stop for the very same fork.
+  if (localStorage.getItem(transferScope(expected.sourceId)) !== pendingReceipt(expected)) {
+    throw new Error("Saved transfer changed. Reload before continuing.");
+  }
+}
+
+export function recordForkConflict(expected: HarnessTransfer, message: string) {
+  checkPending(expected);
+  // A duplicate confirms the ID exists. Future retries must read it, never POST again.
+  if (!expected.destinationId) savePending({ ...expected, destinationId: expected.payload.id });
+  putTransfer({ ...expected, destinationId: expected.payload.id, conflict: true, error: message });
+}
+
 export async function dismissChangedTransfer(expected: HarnessTransfer) {
   const { sourceId } = expected;
   const active = () => transferForSource(sourceId) === expected;
@@ -192,10 +206,7 @@ export async function dismissChangedTransfer(expected: HarnessTransfer) {
   const source = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
   transferFence(source);
   if (!active() || source.id !== sourceId) return false;
-  // Another window may have recorded a newer stop for the very same fork.
-  if (localStorage.getItem(transferScope(sourceId)) !== pendingReceipt(expected)) {
-    throw new Error("Saved transfer changed. Reload before continuing.");
-  }
+  checkPending(expected);
   updateTransfer(sourceId, () => undefined);
   dismissToast(`transfer-archive:${sourceId}`);
   return true;

@@ -29,13 +29,22 @@ export function isForkOf(child: Mission, sourceId: string) {
   return child.parent_mission_id === sourceId && Array.isArray(child.tags) && child.tags.includes(`fork-of:${sourceId}`);
 }
 
-export function matchesForkDetail(child: Mission, sourceId: string, request: Parameters<typeof forkMission>[1]) {
+export class ForkConflict extends Error {}
+
+/** A confirmed or duplicate ID must never fall back to another creation attempt. */
+export async function readExistingFork(id: string, sourceId: string, request: Parameters<typeof forkMission>[1]) {
+  const child = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false }).catch(error => {
+    if (error instanceof ApiError && error.status === 404) throw new ForkConflict("The destination no longer exists.");
+    throw new Error("Could not verify the existing fork. Retry this transfer.");
+  });
   const model = request.model_override.trim();
   const effort = request.model_effort.trim().toLowerCase();
-  return child.id === request.id && isForkOf(child, sourceId) &&
+  const matches = child.id === request.id && isForkOf(child, sourceId) &&
     child.backend === request.backend && (!model || child.model_override === model) &&
     (!effort || child.model_effort === effort) && !isArchived(child.status) &&
     (child.superseded_by_mission_id ?? "") === "";
+  if (!matches) throw new ForkConflict("Existing mission does not match the requested fork.");
+  return child;
 }
 
 /** A conversation fork preserves the source workspace (or hands off a cloud conversation into a fresh workspace) and never switches the source harness. */
@@ -58,11 +67,8 @@ export async function forkMission(id: string, body: { id?: string; backend: stri
       let code: unknown;
       try { code = JSON.parse(e.detail)?.error; } catch { /* preserve the refusal */ }
       if (code === "mission_already_exists") {
-        const child = await getMission(body.id, { fresh: true, coreOnly: true, includeHistory: false })
-          .catch(() => { throw new Error("Could not verify the existing fork. Retry this transfer."); });
-        if (version !== connectionVersion() || !matchesForkDetail(child, id, body)) {
-          throw new Error("Existing mission does not match the requested fork.");
-        }
+        const child = await readExistingFork(body.id, id, body);
+        if (version !== connectionVersion()) throw new Error("Connection changed.");
         return child;
       }
     }

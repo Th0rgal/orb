@@ -62,6 +62,10 @@ destination is fetched by ID and verified against the same parent, tag and
 requested settings as a duplicate fork. Retrying an uncertain fork requires
 the original stopped source revision and generation. A conflict lets the user
 review both conversations and dismiss the receipt without stopping a new run.
+A missing destination (404 from that destination's detail read) or a mismatched
+duplicate is a reviewable conflict. Retain the known ID so retry cannot
+recreate it. A failed source read or a transient or forbidden destination
+read is not evidence that the destination disappeared.
 A pending archive replays its original fence and navigates to the saved child
 on success. Preview remains available on conflict.
 
