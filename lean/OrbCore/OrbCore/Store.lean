@@ -236,7 +236,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS mission_terminal_evidence (mission_id TEXT PRIMARY KEY, terminal_reason TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', artifact_ref TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 1, evidence TEXT NOT NULL DEFAULT '{}', recorded_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS effect_outbox (effect_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, state_revision INTEGER NOT NULL, intent_kind TEXT NOT NULL, payload_json TEXT NOT NULL, phase INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, attempt_epoch INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS dispatch_lease_intents (reservation_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, project_slug TEXT NOT NULL, track TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', authority_mode TEXT NOT NULL DEFAULT 'writer', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'preparing', boot_epoch INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS remote_log_offsets (job_id TEXT PRIMARY KEY, published_offset INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', terminal_code TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS remote_log_offsets (job_id TEXT PRIMARY KEY, published_offset INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', terminal_code TEXT NOT NULL DEFAULT '', answer_checkpoint TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_runs (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1, execution_state TEXT NOT NULL DEFAULT 'terminal', owner_actor_id TEXT NOT NULL DEFAULT '', scope_unit TEXT, terminal_reason TEXT NOT NULL DEFAULT '', remote_job_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_remote_waits (mission_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, failed_job_id TEXT NOT NULL, scheduled_origin_job_id TEXT NOT NULL DEFAULT '', retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 10, replays INTEGER NOT NULL DEFAULT 0, deadline_epoch INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_events (id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, sequence INTEGER NOT NULL DEFAULT 0, event_type TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', timestamp TEXT NOT NULL DEFAULT '', event_id TEXT, tool_call_id TEXT, tool_name TEXT, content TEXT, content_file TEXT, metadata TEXT);" ++
@@ -445,6 +445,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE missions ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE missions ADD COLUMN resume_intent INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_log_offsets ADD COLUMN terminal_code TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE remote_log_offsets ADD COLUMN answer_checkpoint TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_runs ADD COLUMN id TEXT;",
   "ALTER TABLE mission_runs ADD COLUMN owner_actor_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_runs ADD COLUMN scope_unit TEXT;",
@@ -5321,13 +5322,14 @@ def registerMissionEventListener
     return do
       ref.modify fun xs => xs.filter (fun (k, _) => k != uid)
 
-/-- Append one event row to `mission_events` with monotonically increasing `seq` & `sequence` per mission,
-    enqueue the notification in SQLite commit order before releasing `missionsDb.mu`, and drain
-    asynchronously on a single ordered dispatcher task so callers never block on listener or
-    socket backpressure while committed `seq` order is strictly preserved. -/
-def appendMissionEvent
-    (st : CoreStore) (missionId eventType payloadJson createdAt : String)
-    (generation? : Option UInt64 := none) : IO (Except String UInt64) := do
+/-- Prepare domain changes and their event under a single SQLite write lock.
+    Only use unlocked database operations in `prepare`. Returning no payload
+    rolls back the transaction and returns a previous result without notifying
+    listeners twice. Notifications are queued in commit order under the lock. -/
+def appendPreparedMissionEvent {α : Type}
+    (st : CoreStore) (missionId eventType createdAt : String)
+    (prepare : IO (Except String (Option String × α))) :
+    IO (Except String (UInt64 × String × α)) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5341,16 +5343,20 @@ def appendMissionEvent
         else
           set { s with queue := nextQ, draining := true }
           return true
-  let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
+  let txRes : Except String (UInt64 × Bool × String × α) ← st.missionsDb.mu.atomically do
+    if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
     | .error e => return .error s!"tx_begin_failed:{e}"
     | .ok () =>
-      if let some generation := generation? then
-        let owner ← execParamQueryUnlocked st.missionsDb
-          "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';" #[missionId, s!"{generation}"]
-        unless owner.toOption.any (·.size > 1) do
+      let prepared ← try prepare catch _ => pure (.error "mission_event_prepare_failed")
+      let (payload?, result) ← match prepared with
+        | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
-          return .error "event_generation_fenced"
+          return .error e
+        | .ok pair => pure pair
+      let some payloadJson := payload?
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .ok (0, false, "", result)
       let seqRes ← execParamQueryUnlocked st.missionsDb
         nextEventSeqSql #[missionId]
       let .ok srs := seqRes
@@ -5377,10 +5383,11 @@ def appendMissionEvent
             payloadJson := payloadJson
             createdAt := createdAt
           }
-          return .ok (nextSeq, shouldSpawn)
+          return .ok (nextSeq, shouldSpawn, payloadJson, result)
   match txRes with
   | .error e => return .error e
-  | .ok (committedSeq, shouldSpawn) =>
+  | .ok (committedSeq, shouldSpawn, payloadJson, result) =>
+    if committedSeq == 0 then return .ok (0, "", result)
     match st.eventListenersRef?, st.eventDispatchState? with
     | some ref, some dMu =>
       if shouldSpawn then
@@ -5390,7 +5397,20 @@ def appendMissionEvent
       for (_, cb) in listeners do
         try cb missionId committedSeq eventType payloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
-    return .ok committedSeq
+    return .ok (committedSeq, payloadJson, result)
+
+def appendMissionEvent
+    (st : CoreStore) (missionId eventType payloadJson createdAt : String)
+    (generation? : Option UInt64 := none) : IO (Except String UInt64) := do
+  let prepare : IO (Except String (Option String × Unit)) := do
+    if let some generation := generation? then
+      match ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';"
+          #[missionId, s!"{generation}"] with
+      | .error e => return .error e
+      | .ok rows => if rows.size ≤ 1 then return .error "event_generation_fenced"
+    return .ok (some payloadJson, ())
+  return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
 /-- Synthesize canonical `payload` JSON when reading legacy `mission_events` rows whose `payload`
     is `'{}'` or `''` and whose structured fields live in `event_id`, `tool_call_id`, `tool_name`,

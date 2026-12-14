@@ -1761,6 +1761,7 @@ def prepareRemoteHarnessCommand
 private structure RemoteStreamAcc where
   text             : String := ""
   sawPartialDeltas : Bool   := false
+  sawTool          : Bool   := false
   sessionId?       : Option String := none
   lastError?       : Option String := none
   lastMessageId?   : Option String := none
@@ -1770,6 +1771,15 @@ private structure RemoteStreamAcc where
   inputTokens?     : Option UInt64 := none
   outputTokens?    : Option UInt64 := none
   cacheReadTokens? : Option UInt64 := none
+
+/-- Retry only the idempotent database work, never the harness or a queue effect. -/
+private def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
+  for delay in #[(100 : UInt32), 500, 1500] do
+    match ← action with
+    | .error "event_generation_fenced" => return .error "event_generation_fenced"
+    | .error _ => IO.sleep delay
+    | .ok value => return .ok value
+  return ← action
 
 /-- Synchronize `claimed_generation` on an already-claimed (`phase = 1`) queue item after
     `activateRemoteGoalOnMission` or `submitRemoteMissionTurn` advances `missions.run_generation`,
@@ -1792,6 +1802,59 @@ def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UI
     if rows.size > 1 then return (cellNat rows[1]! 0).toUInt64
     return fallback
   | .error _ => return fallback
+
+/-- Match both the generation and the job. A legacy row without placement
+    needs a matching run, never just the current generation. Caller holds the lock. -/
+private def checkAnswerOwner (store : CoreStore) (mid job : String) (gen : UInt64) :
+    IO (Except String Unit) := do
+  match ← execParamQueryUnlocked store.missionsDb
+      ("SELECT 1 FROM missions m WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) " ++
+       "AND status IN ('active','pending') AND ?3<>'' AND (m.placement_job_id=?3 OR " ++
+       "(COALESCE(m.placement_job_id,'')='' AND EXISTS (SELECT 1 FROM mission_runs r " ++
+       "WHERE r.mission_id=m.id AND r.generation=m.run_generation AND r.remote_job_id=?3)));")
+      #[mid, toString gen, job] with
+  | .error e => return .error e
+  | .ok rows =>
+    if rows.size ≤ 1 then return .error "event_generation_fenced"
+    return .ok ()
+
+/-- Decimal strings preserve 64-bit identifiers. A replay after a crash can
+    reuse only the same immutable answer for this exact generation and job. -/
+def saveRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
+    (mid job text ts : String) (generation : UInt64) : IO (Except String UInt64) := do
+  let payload := renderCompact (.obj #[("content", .str text),
+    ("metadata", .obj #[("answer_generation", .str (toString generation)), ("answer_job", .str job)])])
+  let prepare : IO (Except String (Option String × UInt64)) := do
+    if let .error e ← checkAnswerOwner store mid job generation then return .error e
+    let .ok rows ← execParamQueryUnlocked store.missionsDb
+      ("SELECT seq,payload FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' " ++
+       "AND seq>0 AND CASE WHEN json_valid(payload) THEN " ++
+       "json_extract(payload,'$.metadata.answer_generation')=?2 AND json_extract(payload,'$.metadata.answer_job')=?3 END " ++
+       "ORDER BY seq DESC LIMIT 1;") #[mid, toString generation, job]
+      | return .error "answer_lookup_failed"
+    if let some row := rows[1]? then
+      if cell row 1 != payload then return .error "answer_conflict"
+      return .ok (none, (cellNat row 0).toUInt64)
+    return .ok (some payload, 0)
+  match ← appendPreparedMissionEvent store mid "assistant_message" ts prepare with
+  | .error e => return .error e
+  | .ok (seq, _, prior) =>
+    if seq == 0 then return .ok prior
+    if !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub "assistant_message" payload (some mid) (some seq)
+    return .ok seq
+
+private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
+    (gen : UInt64) (reason ts : String) : IO (Except String Unit) := do
+  if let .error e ← execParamQueryUnlocked store.missionsDb
+      ("UPDATE remote_log_offsets SET answer_checkpoint='' WHERE job_id=?1 AND CASE WHEN json_valid(answer_checkpoint) THEN " ++
+       "json_extract(answer_checkpoint,'$.generation')=?2 AND json_extract(answer_checkpoint,'$.mission')=?3 END;")
+      #[job, toString gen, mid] then return .error e
+  return (← execParamQueryUnlocked store.missionsDb
+    ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 " ++
+     "WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) " ++
+     "AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+    #[mid, reason, ts, job, toString gen]).map (fun _ => ())
 
 def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
@@ -1976,17 +2039,17 @@ def resumeRemoteGoal (store : CoreStore) (mid : String) (generation now : UInt64
     return .ok true
 
 /-- Settle the owning job and arm at most one intent under the same write lock as Stop. -/
-def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : String)
+private def settleRemoteGoalUnlocked (store : CoreStore) (missionId jobId objective finalText : String)
     (generation nowSec : UInt64) (hasSession drained : Bool) : IO (Except String (Option (String × String × Nat))) := do
   let cid ← newUuidV4
   let iso := formatEpochIso8601Utc nowSec
-  withImmediateTx store.missionsDb do
+  do
     let query := execParamQueryUnlocked store.missionsDb
     let .ok rows ← query
       ("SELECT (SELECT COUNT(*) FROM mission_continuations WHERE mission_id=m.id AND source='remote-goal'), " ++
        "EXISTS(SELECT 1 FROM mission_continuations WHERE mission_id=m.id AND phase=1) FROM missions m " ++
        "WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND placement_job_id=?3 AND goal_mode=1 " ++
-       "AND status='active' AND terminal_reason='remote_node_job';") #[missionId, s!"{generation}", jobId]
+       "AND status IN ('active','pending') AND terminal_reason='remote_node_job';") #[missionId, s!"{generation}", jobId]
       | return .error "remote_goal_owner_read_failed"
     let some row := rows[1]? | return .ok none
     let iteration := cellNat row 0
@@ -2017,6 +2080,64 @@ def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : 
            "AND COALESCE(run_generation,1)<=CAST(?2 AS INTEGER);")
           #[missionId, s!"{generation}", iso] then return .error e
     return .ok (some (status, reason, decision.state.continuations))
+
+/-- Standalone transition for callers with no transcript. Pollers use
+    `settleRemoteAnswer` to commit the status, continuation and notice together. -/
+def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : String)
+    (generation nowSec : UInt64) (hasSession drained : Bool) : IO (Except String (Option (String × String × Nat))) :=
+  withImmediateTx store.missionsDb
+    (settleRemoteGoalUnlocked store missionId jobId objective finalText generation nowSec hasSession drained)
+
+/-- A referenced answer must already exist when its terminal becomes visible.
+    Commit the owning run, mission status and event in one transaction. -/
+def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
+    (mid job : String) (gen nowSec : UInt64) (status reason text : String)
+    (answerSeq? : Option UInt64) (drained toolOnly : Bool)
+    (goal? : Option (String × Bool) := none) : IO (Except String (String × String × Nat)) := do
+  let ts := formatEpochIso8601Utc nowSec
+  let prepare : IO (Except String (Option String × (String × String × Nat))) := do
+    if let .error e ← checkAnswerOwner store mid job gen then return .error e
+    let query := execParamQueryUnlocked store.missionsDb
+    if let some seq := answerSeq? then
+      if !drained || text.isEmpty then return .error "answer_incomplete"
+      let .ok rows ← query
+        ("SELECT 1 FROM mission_events WHERE mission_id=?1 AND seq=CAST(?2 AS INTEGER) " ++
+         "AND event_type='assistant_message' AND json_valid(payload) " ++
+         "AND json_extract(payload,'$.metadata.answer_generation')=?3 " ++
+         "AND json_extract(payload,'$.metadata.answer_job')=?4 AND json_extract(payload,'$.content')=?5;")
+        #[mid,toString seq,toString gen,job,text] | return .error "answer_verify_failed"
+      if rows.size ≤ 1 then return .error "answer_reference_missing"
+    let (nextStatus, nextReason, iteration) ← match goal? with
+      | some (objective, hasSession) =>
+        match ← settleRemoteGoalUnlocked store mid job objective text gen nowSec hasSession drained with
+        | .error e => return .error e
+        | .ok none => return .error "event_generation_fenced"
+        | .ok (some decision) => pure decision
+      | none =>
+        if let .error e ← query
+            ("UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 " ++
+             "WHERE id=?1;") #[mid,status,reason,ts] then return .error e
+        pure (status, reason, 0)
+    let outcome := if answerSeq?.isSome then "text"
+      else if nextStatus == "failed" then "failed"
+      else if drained && toolOnly && text.isEmpty then "no_output"
+      else "incomplete"
+    if nextStatus == "completed" && outcome == "incomplete" then return .error "answer_incomplete"
+    if let .error e ← closeRemoteRunUnlocked store mid job gen nextReason ts then return .error e
+    let metadata : Array (String × JVal) := #[("answer_generation", .str (toString gen)),
+      ("answer_job", .str job), ("answer_outcome", .str outcome)]
+    let metadata := match answerSeq? with
+      | some seq => metadata.push ("answer_sequence", .str (toString seq))
+      | none => metadata
+    let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str text),
+      ("reason", .str nextReason), ("metadata", .obj metadata)])
+    return .ok (some payload, (nextStatus, nextReason, iteration))
+  match ← appendPreparedMissionEvent store mid "mission_status_changed" ts prepare with
+  | .error e => return .error e
+  | .ok (seq, payload, decision) =>
+    if !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub "mission_status_changed" payload (some mid) (some seq)
+    return .ok decision
 
 /-- Retries a turn gets after ending with no output before the mission is `failed`. -/
 def maxEmptyTurnRetries : Nat := 2
@@ -2308,6 +2429,7 @@ private def ingestClaudeStreamLine
     for blk in blocks do
       let bty := (blk.fieldStr? "type").getD ""
       if bty == "tool_use" then
+        next := { next with sawTool := true }
         let cid := (blk.fieldStr? "id").getD "tool"
         let nm := (blk.fieldStr? "name").getD "tool"
         let inp := (blk.field? "input").getD (.obj #[])
@@ -2325,6 +2447,7 @@ private def ingestClaudeStreamLine
     let blocks := (msg.fieldArr? "content").getD #[]
     for blk in blocks do
       if (blk.fieldStr? "type") == some "tool_result" then
+        next := { next with sawTool := true }
         let cid := (blk.fieldStr? "tool_use_id").getD "tool"
         let isErr := (blk.fieldBool? "is_error").getD false
         let outVal := (blk.field? "content").getD (.str "")
@@ -2393,6 +2516,7 @@ private def ingestRemoteHarnessLine
       emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
         (renderCompact (.obj #[("content", .str th)])) nowIso
     if let some act := parsed.activity? then
+      next := { next with sawTool := true }
       let evTy := if act.done then "tool_result" else "tool_call"
       let pl := act.toJVal
       emitMissionEventAndBroadcast store broadcastHub? missionId evTy (renderCompact pl) nowIso
@@ -2417,8 +2541,10 @@ def codexGoalFinalText (store : CoreStore) (missionId jobId raw : String) : IO S
   unless RemoteGoal.hasCompletionMarker raw do return raw
   let .ok rows ← execParamQuery store.missionsDb
       ("SELECT event_type,payload FROM mission_events WHERE mission_id=?1 AND event_type IN " ++
-       "('text_delta','user_message','tool_call','tool_result','thinking','assistant_message') ORDER BY id DESC LIMIT 2;")
-      #[missionId] | return raw
+       "('text_delta','user_message','tool_call','tool_result','thinking','assistant_message') " ++
+       "AND CASE WHEN event_type='assistant_message' AND json_valid(payload) THEN " ++
+       "json_extract(payload,'$.metadata.answer_job') IS NOT ?2 ELSE 1 END ORDER BY id DESC LIMIT 2;")
+      #[missionId,jobId] | return raw
   unless rows.size == 3 && cell rows[1]! 0 == "text_delta" && cell rows[2]! 0 == "text_delta" do return raw
   let .ok current := OrbBin.Json.parse (cell rows[1]! 1) | return raw
   let .ok previous := OrbBin.Json.parse (cell rows[2]! 1) | return raw
@@ -2506,11 +2632,33 @@ private def splitCompleteLines (buf : String) : Array String × String := Id.run
   let rem := parts.getLast!
   return (complete, rem)
 
+/-- The parser state and log cursor must survive together. A legacy offset
+    alone cannot establish that the text belongs to this job and generation. -/
+private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
+    (acc : RemoteStreamAcc) : String :=
+  renderCompact (.obj #[("mission", .str mid), ("job", .str job),
+    ("generation", .str (toString gen)), ("offset", .str (toString offset)),
+    ("text", .str acc.text), ("partial", .bool acc.sawPartialDeltas),
+    ("tool", .bool acc.sawTool), ("last_id", .str (acc.lastMessageId?.getD ""))])
+
+private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset : Nat)
+    (raw : String) : Option RemoteStreamAcc := do
+  let receipt ← (OrbBin.Json.parse raw).toOption
+  guard (receipt.fieldStr? "mission" == some mid && receipt.fieldStr? "job" == some job &&
+    receipt.fieldStr? "generation" == some (toString gen) && receipt.fieldStr? "offset" == some (toString offset))
+  let text ← receipt.fieldStr? "text"
+  let sawPartialDeltas ← receipt.fieldBool? "partial"
+  let sawTool ← receipt.fieldBool? "tool"
+  let lastId ← receipt.fieldStr? "last_id"
+  return { text, sawPartialDeltas, sawTool, sawActivity := sawTool || !text.isEmpty,
+           lastMessageId? := if lastId.isEmpty then none else some lastId }
+
 /-- Checkpoint only complete records, so recovery rereads any unfinished record.
     Only a verified terminal EOF can close a final record without a newline. -/
 private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option BroadcastHub)
     (backend missionId jobId : String) (goalJobId? : Option String) (acc : RemoteStreamAcc)
-    (remainder chunk : String) (nextOffset : Nat) (terminalEof : Bool) : IO (RemoteStreamAcc × String) := do
+    (remainder chunk : String) (nextOffset : Nat) (terminalEof : Bool)
+    (generation : UInt64) (intact : Bool) : IO (RemoteStreamAcc × String) := do
   if chunk.isEmpty && (!terminalEof || remainder.isEmpty) then return (acc, remainder)
   let (lines, tail) := splitCompleteLines (remainder ++ chunk)
   let mut next := acc
@@ -2521,11 +2669,15 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
   let tail := if terminalEof then "" else tail
   if !lines.isEmpty || terminalEof then
     let published := nextOffset - tail.utf8ByteSize
+    let checkpoint := if intact then answerCheckpoint missionId jobId generation published next else ""
     discard <| execParamQuery store.missionsDb
-      ("INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code) VALUES(?1,CAST(?2 AS INTEGER),?3,?4) " ++
-       "ON CONFLICT(job_id) DO UPDATE SET published_offset=excluded.published_offset,updated_at=excluded.updated_at,terminal_code=excluded.terminal_code;")
+      ("INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) " ++
+       "VALUES(?1,CAST(?2 AS INTEGER),?3,?4,?5) ON CONFLICT(job_id) DO UPDATE SET " ++
+       "published_offset=excluded.published_offset,updated_at=excluded.updated_at," ++
+       "terminal_code=excluded.terminal_code,answer_checkpoint=excluded.answer_checkpoint;")
       #[jobId, s!"{published}", formatEpochIso8601Utc (← nowEpoch),
-        if backend == "pi" && next.lastError? == some OrbBin.ClaudeControl.piOutputLimitError then "pi_output_limit" else ""]
+        if backend == "pi" && next.lastError? == some OrbBin.ClaudeControl.piOutputLimitError then "pi_output_limit" else "",
+        checkpoint]
   return (next, tail)
 
 private def validRemoteLogWindow (offset next len : Nat) (chunk : String) : Bool :=
@@ -3023,7 +3175,8 @@ partial def spawnRemoteJobPoller
   discard <| IO.asTask (prio := .dedicated) do
     let pollerOwnsGeneration : IO Bool := do
       let .ok gRows ← execParamQuery store.missionsDb
-          "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[missionId]
+          ("SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 " ++
+           "AND COALESCE(placement_job_id,'') IN ('',?2) LIMIT 1;") #[missionId,jobId]
         | return false
       if gRows.size ≤ 1 then return false
       return (cellNat gRows[1]! 0).toUInt64 == capturedGen
@@ -3035,25 +3188,14 @@ partial def spawnRemoteJobPoller
     let mut acc : RemoteStreamAcc := {}
     let mut unreachableNotified : Bool := false
     if initialOffset > 0 then
-      if backend == "pi" then
-        if let .ok rows ← execParamQuery store.missionsDb
-            "SELECT terminal_code FROM remote_log_offsets WHERE job_id=?1;" #[jobId] then
-          if rows.size > 1 && cell rows[1]! 0 == "pi_output_limit" then
+      if let .ok rows ← execParamQuery store.missionsDb
+          "SELECT terminal_code,answer_checkpoint FROM remote_log_offsets WHERE job_id=?1;" #[jobId] then
+        if let some row := rows[1]? then
+          if let some saved := restoreAnswerCheckpoint? missionId jobId capturedGen initialOffset (cell row 1) then
+            acc := saved
+            evidenceIntact := true
+          if backend == "pi" && cell row 0 == "pi_output_limit" then
             acc := { acc with lastError? := some OrbBin.ClaudeControl.piOutputLimitError }
-      if let .ok tdRows ← execParamQuery store.missionsDb
-          ("SELECT COALESCE(payload,''), COALESCE(content,'') FROM mission_events " ++
-           "WHERE mission_id=?1 AND event_type='text_delta' " ++
-           "AND id > COALESCE((SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message'),0) " ++
-           "ORDER BY id DESC LIMIT 1;") #[missionId] then
-        if tdRows.size > 1 then
-          let rawPl := cell tdRows[1]! 0
-          let rawCnt := cell tdRows[1]! 1
-          let prevTxt :=
-            match OrbBin.Json.parse rawPl with
-            | .ok jv => (jv.fieldStr? "content").getD rawCnt
-            | .error _ => rawCnt
-          if !prevTxt.isEmpty then
-            acc := { acc with text := prevTxt, sawActivity := true }
     let mut cancelSent : Bool := false
     let mut keepRunning : Bool := true
     let mut consecNetErrors : Nat := 0
@@ -3155,7 +3297,7 @@ partial def spawnRemoteJobPoller
                   if !valid then
                     drainedMore := false
                   else
-                    let (next, rem) ← consumeRemoteLogPage store broadcastHub? backend missionId jobId goalJobId? acc lineRem chunk nextOff false
+                    let (next, rem) ← consumeRemoteLogPage store broadcastHub? backend missionId jobId goalJobId? acc lineRem chunk nextOff false capturedGen evidenceIntact
                     acc := next
                     lineRem := rem
                     offset := nextOff
@@ -3266,7 +3408,7 @@ partial def spawnRemoteJobPoller
                   break
                 let eof := nextOff == logLen
                 backlog := !eof && nextOff > offset
-                let (next, rem) ← consumeRemoteLogPage store broadcastHub? backend missionId jobId goalJobId? acc lineRem chunk nextOff eof
+                let (next, rem) ← consumeRemoteLogPage store broadcastHub? backend missionId jobId goalJobId? acc lineRem chunk nextOff eof capturedGen evidenceIntact
                 acc := next
                 lineRem := rem
                 offset := nextOff
@@ -3326,9 +3468,11 @@ partial def spawnRemoteJobPoller
                 else if turnState == "cancelled" then "cancelled"
                 else if turnState == "failed" && piLimit then "pi_output_limit"
                 else "remote_job_failed"
-              discard <| execParamQuery store.missionsDb
-                "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
-                #[missionId, termReason, nowIso, jobId, s!"{capturedGen}"]
+              -- Keep a successful run reattachable until status and notice commit.
+              -- A process receipt by itself says nothing about answer durability.
+              let closeRun := withImmediateTx store.missionsDb
+                (closeRemoteRunUnlocked store missionId jobId capturedGen termReason nowIso)
+              if turnState == "cancelled" then discard <| closeRun
 
               -- Re-verify generation ownership BEFORE mutating mission transcript, retries, or queue (`FLT-07`)
               let mut curRunGen : UInt64 := 0
@@ -3338,9 +3482,18 @@ partial def spawnRemoteJobPoller
                 mRec? := some mr
                 curRunGen := mr.runGeneration
               if curRunGen != capturedGen then
-                -- Stale poller: its own `remote_node_jobs`/`remote_jobs`/`mission_runs` receipt
-                -- is recorded above; do NOT touch the newer run's transcript, status, or queue.
+                if mRec?.isSome then discard <| closeRun
                 break
+              if turnState != "cancelled" then
+                match ← retryAnswerWrite (withImmediateTx store.missionsDb
+                    (checkAnswerOwner store missionId jobId capturedGen)) with
+                | .ok _ => pure ()
+                | .error "event_generation_fenced" =>
+                  discard <| closeRun
+                  break
+                | .error _ =>
+                  IO.eprintln "[orb-core] remote ownership check failed, run retained for recovery"
+                  break
               let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
@@ -3364,9 +3517,16 @@ partial def spawnRemoteJobPoller
                 else ""
               let finalText ← if isGoal && backend == "codex" && turnState == "succeeded" then
                 codexGoalFinalText store missionId jobId finalText else pure finalText
-              if turnState == "succeeded" && !finalText.isEmpty then
-                emitMissionEventAndBroadcast store broadcastHub? missionId "assistant_message"
-                  (renderCompact (.obj #[("content", .str finalText)])) nowIso
+              let mut answerSeq? : Option UInt64 := none
+              if turnState == "succeeded" && finalDrained && !finalText.isEmpty then
+                match ← retryAnswerWrite (saveRemoteAnswer store broadcastHub? missionId jobId finalText nowIso capturedGen) with
+                | .ok seq => answerSeq? := some seq
+                | .error "event_generation_fenced" =>
+                  discard <| closeRun
+                  break
+                | .error _ =>
+                  IO.eprintln "[orb-core] final answer write failed, run retained for recovery"
+                  break
               else if turnState != "succeeded" && turnState != "cancelled" && planVerdict?.isNone then
                 let errMsg :=
                   acc.lastError?
@@ -3418,10 +3578,13 @@ partial def spawnRemoteJobPoller
                   (conversationId := acc.sessionId?.getD "")
 
               let nextQueued? ←
-                if turnState == "cancelled" || !(← pollerOwnsGeneration) || (isGoal && turnState == "succeeded" && !finalDrained) then pure none
+                if turnState == "cancelled" || !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
+                if let .error _ ← retryAnswerWrite closeRun then
+                  discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
+                  break
                 releasePolledJob sup jobId
                 let mut effNextPrompt := nextPrompt
                 let mut nextGoalDispatch? : Option (String × UInt64) := none
@@ -3506,9 +3669,10 @@ partial def spawnRemoteJobPoller
                 if !(← pollerOwnsGeneration) then break
                 if turnState == "succeeded" then
                   if let some goal := (mRec?.filter (·.goalMode)).map (·.goalObjective) then
-                    match ← settleRemoteGoal store missionId jobId goal finalText capturedGen nowSec
-                      (curSid?.any (resumableGoalSession backend)) finalDrained with
-                    | .ok (some (status, reason, iteration)) =>
+                    match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
+                        "" "" finalText answerSeq? finalDrained acc.sawTool
+                        (some (goal, curSid?.any (resumableGoalSession backend)))) with
+                    | .ok (_, reason, iteration) =>
                       let phase := if reason == "remote_goal_complete" then "complete"
                         else if reason == "remote_goal_continuation" || reason == "awaiting_wakeup" then "active"
                         else "blocked"
@@ -3516,12 +3680,9 @@ partial def spawnRemoteJobPoller
                         (if reason == "remote_goal_continuation" then "goal_iteration" else "goal_status")
                         (renderCompact (.obj #[("status", .str phase), ("objective", .str goal),
                           ("iteration", .num s!"{iteration}"), ("reason", .str reason)])) nowIso
-                      emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
-                        (renderCompact (.obj #[("status", .str status), ("reason", .str reason), ("content", .str finalText)])) nowIso
-                    | .ok none => pure ()
-                    | .error e =>
-                      emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                        (renderCompact (.obj #[("message", .str s!"Could not settle remote Goal: {e}")])) nowIso
+                    | .error "event_generation_fenced" => discard <| closeRun
+                    | .error _ =>
+                      IO.eprintln "[orb-core] goal settlement write failed, run retained for recovery"
                     break
                 -- Check if mission has an armed wakeup continuation (`phase = 1`):
                 -- `verifyWakeupContinuationAdmit` (`op=2`) requires `ownerTerminal == 0 && ownerBusy == 0` (`awaiting_user`).
@@ -3535,7 +3696,7 @@ partial def spawnRemoteJobPoller
                     decisionArmed := cellNat cRows[1]! 1 > 0
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
-                  if turnState == "succeeded" && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
+                  if turnState == "succeeded" && finalDrained && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
                     settleEmptyTurn store broadcastHub? missionId nowIso nowSec
                   else pure none
                 let transientErrHint? :=
@@ -3563,8 +3724,11 @@ partial def spawnRemoteJobPoller
                   if trRows.size > 1 then
                     curTermReason := (cell trRows[1]! 0).trimAscii.toString
                 let isProvErr := curTermReason == "provider_error" || (nodeErr?.map (· == "provider_error")).getD false
+                let incomplete := turnState == "succeeded" &&
+                  (!finalDrained || (finalText.isEmpty && !acc.sawTool && emptyVerdict?.isNone && !decisionArmed))
                 let nextMissionStatus :=
-                  if let some verdict := emptyVerdict? then verdict
+                  if incomplete then "interrupted"
+                  else if let some verdict := emptyVerdict? then verdict
                   else if let some (tStatus, _) := transientVerdict? then tStatus
                   else if turnState == "succeeded" then
                     if armedWakeups > 0 then "awaiting_user" else "completed"
@@ -3572,29 +3736,27 @@ partial def spawnRemoteJobPoller
                     if isProvErr then "interrupted" else "cancelled"
                   else "failed"
                 let nextTermReason :=
-                  if emptyVerdict?.isSome then (if nextMissionStatus == "failed" then "empty_turn" else "empty_turn_retry")
+                  if incomplete then "remote_answer_incomplete"
+                  else if emptyVerdict?.isSome then (if nextMissionStatus == "failed" then "empty_turn" else "empty_turn_retry")
                   else if let some (_, tReason) := transientVerdict? then tReason
                   else if nextMissionStatus == "awaiting_user" then "awaiting_wakeup"
                   else if turnState == "cancelled" && isProvErr then "provider_error"
                   else if turnState == "cancelled" && termReason.isEmpty then "remote_job_cancelled"
                   else termReason
-                if transientVerdict?.isSome then
-                  discard <| execParamQuery store.missionsDb
-                    "UPDATE mission_runs SET terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER);"
-                    #[missionId, nextTermReason, nowIso, jobId, s!"{capturedGen}"]
                 -- Only the observer that owns the current generation may settle
                 -- the mission. A stale poller still closes its own job ledger,
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
                 if turnState == "cancelled" then
                   discard <| applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat
-                else if let .ok updated ← execParamQuery store.missionsDb
-                  ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 " ++
-                   "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status NOT IN ('completed','awaiting_user','acknowledged','archived','cancelled','interrupted') RETURNING id;")
-                  #[missionId, nextMissionStatus, nextTermReason, nowIso, s!"{capturedGen}"] then
-                  if updated.size > 1 then
-                    emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
-                      (renderCompact (.obj #[("status", .str nextMissionStatus), ("content", .str finalText)])) nowIso
+                else
+                  match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
+                      nextMissionStatus nextTermReason finalText answerSeq? finalDrained
+                      (turnState == "succeeded" && acc.sawTool)) with
+                  | .ok _ => pure ()
+                  | .error "event_generation_fenced" => discard <| closeRun
+                  | .error _ =>
+                    IO.eprintln "[orb-core] settlement write failed, run retained for recovery"
     releasePolledJob sup jobId
 
 /-- Submit an asynchronous harness turn to `OrbNode` (`POST /jobs`), persist `mission_runs` + `remote_node_jobs`,
