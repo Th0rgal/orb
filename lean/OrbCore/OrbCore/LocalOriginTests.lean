@@ -84,6 +84,19 @@ def run (root : String) : IO Unit := do
     | throw (IO.userError "post-rollback retry failed")
   check (← published.get) "successful commit publishes the owner"
   IO.println "PASS local_origin_upsert_on_legacy_schema"
+  let .ok oldDb ← openSqliteDb s!"{root}/client-run-pre-heartbeat.db"
+      (legacyMissionsDdl.replace "heartbeat_at TEXT NOT NULL, " "")
+    | throw (IO.userError "local origin: pre-heartbeat db open failed")
+  try
+    let inserted ← insertMissionRun oldDb runId mid "1" "running" "" "" "2026-11-16T16:10:00Z" false "orb-client" "orb-client:owner"
+    check inserted.isOk "insert client permit without heartbeat column"
+    let .ok permits ← execParamQuery oldDb
+        "SELECT id,owner_actor_id,started_at,scope_unit FROM mission_runs WHERE run_id=?1;" #[runId]
+      | throw (IO.userError "local origin: pre-heartbeat permit read failed")
+    check (permits[1]? == some #[runId,"orb-client","2026-11-16T16:10:00Z","orb-client:owner"])
+      "pre-heartbeat permits retain the owner required by client-status"
+  finally
+    closeSqliteDb oldDb
   -- The mission records which device runs it (`docs/client-placement-device.md`).
   let cid := "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21"
   let tagsOf (xs : Array OrbBin.Json.JVal) := OrbCore.ResourcesAndSystem.localOriginTagsJson cid xs

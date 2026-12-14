@@ -31,6 +31,67 @@ private def assertTrue (label : String) (cond : Bool) : IO Unit := do
   if !cond then
     throw (IO.userError s!"[MachineTransferTests] FAIL: {label}")
 
+private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
+    (beginJv resumeJv : JVal) (post : String → String → IO CoreHttpResponse) : IO Unit := do
+  let settle := post "client-status"
+  let some oldId := beginJv.fieldStr? "run_id" | throw (IO.userError "missing first run id")
+  let some oldGen := beginJv.fieldNat? "generation" | throw (IO.userError "missing first generation")
+  let some newId := resumeJv.fieldStr? "run_id" | throw (IO.userError "missing resumed run id")
+  let some newGen := resumeJv.fieldNat? "generation" | throw (IO.userError "missing resumed generation")
+  let statusBody := fun (rid : String) (gen : Nat) (status : String) =>
+    renderCompact (.obj #[("run_id", .str rid), ("generation", JVal.nat gen), ("status", .str status)])
+  let snapshot : IO (Array (Array String)) := do
+    let .ok rows ← execParamQuery db
+        ("SELECT m.status,m.state_revision,r.id,r.execution_state,r.terminal_reason FROM missions m " ++
+         "JOIN mission_runs r ON m.id=r.mission_id WHERE m.id=?1 ORDER BY r.generation;") #[forkId]
+      | throw (IO.userError "read client runs")
+    return rows
+  let inspect := post "client-run"
+    (renderCompact (.obj #[("op", .str "inspect"), ("client_id", .str clientUuid)]))
+  let observed ← inspect
+  let .ok current := OrbBin.Json.parseBytes observed.body | throw (IO.userError "inspect client run")
+  assertTrue "inspect exposes the current permit only" (observed.status == 200 &&
+    current.fieldStr? "run_id" == some newId && current.fieldNat? "generation" == some newGen)
+  let active ← snapshot
+  assertTrue "two distinct client permits" (oldId != newId && newGen > oldGen &&
+    active.back?.map (·[2]!) == some newId && active.back?.map (·[3]!) == some "running")
+  for bad in #["{\"status\":\"interrupted\"}",
+               renderCompact (.obj #[("status", .str "interrupted"), ("run_id", .str newId)]),
+               renderCompact (.obj #[("status", .str "interrupted"), ("run_id", .str newId), ("generation", .str (toString newGen))])] do
+    assertTrue "missing or malformed receipt rejected" ((← settle bad).status == 400)
+  for (rid, gen) in #[(oldId,oldGen), (oldId,newGen), (newId,oldGen)] do
+    let stale ← settle (statusBody rid gen "failed")
+    assertTrue "late or mixed receipts conflict" (stale.status == 409 &&
+      ((String.fromUTF8? stale.body).getD "").contains "stale_receipt")
+  assertTrue "rejected settlements cannot alter history or replace the active run" ((← snapshot) == active)
+  let setActor := fun (owner : String) => execParamQuery db
+    "UPDATE mission_runs SET owner_actor_id=?2 WHERE id=?1;" #[newId, owner]
+  let .ok _ ← setActor "orb-core" | throw (IO.userError "model foreign run")
+  assertTrue "inspect does not hand out a Core permit" ((← inspect).status == 409)
+  let beginAgainstCore ← post "client-run"
+    (renderCompact (.obj #[("op", .str "begin"), ("client_id", .str clientUuid)]))
+  assertTrue "a client cannot supersede or settle a Core run" (beginAgainstCore.status == 409 &&
+    (← settle (statusBody newId newGen "failed")).status == 409 && (← snapshot) == active)
+  let .ok _ ← setActor "orb-client" | throw (IO.userError "restore client permit")
+  let stopBody := statusBody newId newGen "interrupted"
+  let .ok _ ← execParamQuery db
+      ("CREATE TRIGGER reject_client_status BEFORE UPDATE OF status ON missions " ++
+       "BEGIN SELECT RAISE(ABORT,'no status write'); END;") #[]
+    | throw (IO.userError "install client status failure")
+  let failed ← settle stopBody
+  let .ok _ ← execParamQuery db "DROP TRIGGER reject_client_status;" #[]
+    | throw (IO.userError "remove client status failure")
+  assertTrue "status write failure also rolls back the run" (failed.status == 500 && (← snapshot) == active)
+  let rSettleIdle ← settle stopBody
+  let settled ← snapshot
+  assertTrue "only the matching permit becomes terminal" (rSettleIdle.status == 200 &&
+    settled.back?.map (·[0]!) == some "interrupted" && settled.back?.map (·[3]!) == some "terminal" &&
+    settled.back?.map (·[4]!) == some "client_runner" && settled[1]![4]? == some "superseded_client_run")
+  assertTrue "inspect after settlement leaves all run history alone" ((← inspect).status == 409 && (← snapshot) == settled)
+  assertTrue "exact replay leaves revision unchanged" ((← settle stopBody).status == 200 && (← snapshot) == settled)
+  assertTrue "a different result cannot overwrite the receipt" (
+    (← settle (statusBody newId newGen "completed")).status == 409 && (← snapshot) == settled)
+
 def run : IO Unit := do
   let nonce ← IO.monoNanosNow
   let root := s!"/tmp/orb-core-machine-transfer-test-{nonce}"
@@ -337,9 +398,8 @@ def run : IO Unit := do
     -- 6. Client-placed messages & `resume` sent via Core queue in `remote_message_queue` and are
     --    served to the owning computer's `orb-locald` via `/api/control/client-inbox` and `client-run`.
     let otherUuid := "eeeeeeee-1111-4222-8333-444444444444"
-    let rSettleIdle ← dispatch "POST" s!"/api/control/missions/{forkId}/client-status" adminHdrs
-      "{\"status\":\"interrupted\"}"
-    assertTrue "settle fork to interrupted before remote message" (rSettleIdle.status == 200)
+    checkClientSettlement store.missionsDb forkId clientUuid beginJv resumeJv fun route =>
+      dispatch "POST" s!"/api/control/missions/{forkId}/{route}" adminHdrs
     discard <| execParamQuery store.missionsDb
       "UPDATE missions SET tags=?2 WHERE id=?1;"
       #[forkId, s!"[\"pr-writer\",\"placement:client\",\"client-device:{clientUuid}\"]"]
