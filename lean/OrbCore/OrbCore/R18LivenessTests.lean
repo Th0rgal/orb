@@ -887,7 +887,17 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       let gs ← mgr.activeGroupsRef.get
       pure ((gs.find? (fun p => p.1 == "m-drain")).map fun p => p.2.pid)
     let some drainPid := drainPid? | throw (IO.userError "r18 liveness: drain process not registered")
+    missionSql store.missionsDb "m-bg-drain" "waiting_background" "local" 4
+    -- Keep this unrelated fixture out of the subsequent same-boot watcher.
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET node_boot_epoch=0 WHERE id='m-bg-drain';" #[])
+    discard <| require (← mintMissionProxyToken store "m-bg-drain" "" (nowSec + 86400))
+    let .ok _ ← startHarnessTurn mgr "m-bg-drain" "codex" sleeperPath workDir "shutdown" 4 none none none .bypassPermissions "local"
+      | throw (IO.userError "r18 liveness: background drain fixture failed")
     let drained ← drainLocalHarnessRunsOnShutdown app
+    let bgLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-bg-drain' AND revoked=0;"
+    let bgStatus ← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-bg-drain';"
+    check (bgLive == 0 && bgStatus == "waiting_background") "RUN-01 drain revokes background tokens without changing status"
     check (drained == 1) s!"RUN-01 shutdown drained active local run (got {drained})"
     let drainReason ← queryCell store.missionsDb "SELECT terminal_reason FROM missions WHERE id='m-drain';"
     let drainRec ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-drain' AND event_type='recovery_receipt';"
@@ -942,8 +952,28 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       { unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost", startedSec := nowSec - 60, isNodeScope := false },
       { unitName := "orb-node-job-99.scope", missionId := "m-sc-done", startedSec := nowSec - 99999, isNodeScope := true }
     ]
-    let fakeStop (u : String) : IO Bool := do stoppedRef.modify (·.push u); return true
+    discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86400))
+    let fakeStop (u : String) : IO Bool := do
+      stoppedRef.modify (·.push u)
+      if u == "orb-mission-m-sc-done.scope" then
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE missions SET status='active',run_generation=2 WHERE id='m-sc-done';" #[])
+        discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86401))
+      return true
     let scReaped ← reapOrphanedCoreScopes app nowSec (some fakeScopes) (some fakeStop)
+    let live ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=0 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86401)]
+    let old ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=1 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86400)]
+    check (old == 1 && live == 1) "RUN-03 a delayed scope stop revokes only the old token"
+    discard <| require (← mintMissionProxyToken store "m-sc-ghost" "" (nowSec + 86400))
+    let missed ← reapOrphanedCoreScopes app nowSec
+      (some (pure #[{ unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost" }]))
+      (some (fun _ => pure false))
+    let ghostLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-ghost' AND revoked=0;"
+    check (missed == 0 && ghostLive == 0) "RUN-03 deleted scope disappearance cannot strand a token"
     let stopped ← stoppedRef.get
     check (scReaped == 3 && stopped.contains "orb-mission-m-sc-done.scope" && stopped.contains "orb-mission-m-sc-ghost.scope" &&
            stopped.contains "orb-mission-m-sc-zombie.scope" &&

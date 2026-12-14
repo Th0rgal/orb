@@ -3147,6 +3147,36 @@ def localHarnessVerdict? (procDead : Bool) (nowSec lastProg stuckSecs : UInt64)
   else if lastProg > 0 && nowSec ≥ lastProg + stuckSecs then some "local_harness_stuck"
   else none
 
+/-- Shutdown owns the interrupted generation regardless of status. The
+    scope reaper also checks its observed status, or continued absence.
+    Revoke before waiting for a child or systemd. A later launch can then
+    mint tokens without a delayed callback revoking them. -/
+private def retireRunTokens (store : CoreStore) (mid : String)
+    (gen? : Option UInt64) (status : String := "") : IO Bool := do
+  let result ← OrbCore.RemoteDispatch.retryAnswerWrite <| withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let .ok rows ← query
+        ("SELECT 1 WHERE (?2='' AND NOT EXISTS (SELECT 1 FROM missions WHERE id=?1)) " ++
+         "OR (?2<>'' AND EXISTS (SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) " ++
+         "AND (?3='' OR status=?3)));")
+        #[mid, (gen?.map toString).getD "", status] | return .error "cleanup_owner_read_failed"
+    if rows.size != 2 then return .ok false
+    let .ok _ ← query
+        "UPDATE mission_proxy_tokens SET revoked=1 WHERE mission_id=?1 AND revoked=0;" #[mid]
+      | return .error "cleanup_revocation_failed"
+    return .ok true
+  match result with
+  | .ok current => return current
+  | .error e =>
+    IO.eprintln s!"[orb-core] run cleanup failed after retries: {e}"
+    return false
+
+private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.WarmHarnessManager)
+    (mid : String) (gen : UInt64) (status : String) : IO Unit := do
+  -- Always reap the exact child, even if the DB is unavailable.
+  discard <| retireRunTokens store mid (some gen) status
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some gen.toNat)
+
 /-- Observe local harness processes (both one-shot `activeGroupsRef` and warm Claude
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
@@ -3188,8 +3218,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     if claimRows.size <= 1 then continue
     runRef.modify fun r => { r with done := true, error? := some reason }
     -- Stop/reap the stuck or zombie process group, revoke its proxy token, and clear its manager entry.
-    OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some run.generation.toNat)
-    revokeMissionProxyTokensForMission st.store mid
+    stopObservedRun st.store mgr mid run.generation "interrupted"
     discard <| execParamQuery st.store.missionsDb
       ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?4, updated_at=?2 " ++
        "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
@@ -3291,11 +3320,13 @@ def parseActiveEnterMonoToEpoch (monoUsecStr : String) (uptimeSecs : UInt64) (no
     else nowSec
 
 /-- Best-effort stop of Core-owned `orb-mission-<mid>.scope` / `sandboxed-mission-<mid>.scope` units. -/
-private def stopCoreMissionScopes (mid : String) : IO Unit := do
+private def stopCoreMissionScopes (store : CoreStore) (mid : String) (gen : UInt64) (status : String) : IO Unit := do
   let clean := mid.trimAscii.toString
   if clean.isEmpty then return ()
   if !(← (System.FilePath.mk "/usr/bin/systemctl").pathExists) then return ()
   for unit in #[s!"orb-mission-{clean}.scope", s!"sandboxed-mission-{clean}.scope"] do
+    let some mr ← getMission? store mid | return
+    unless mr.runGeneration == gen && mr.status == status do return
     discard <| (try IO.Process.output { cmd := "/usr/bin/systemctl", args := #["stop", "--no-block", unit] }
       catch _ => pure { exitCode := 1, stdout := "", stderr := "" })
 
@@ -3345,8 +3376,7 @@ def reapOrphanedCoreScopes
     for mid in mids do
       if let some mr ← getMission? st.store mid then
         if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some mr.runGeneration.toNat)
-          revokeMissionProxyTokensForMission st.store mid
+          stopObservedRun st.store mgr mid mr.runGeneration mr.status
           reaped := reaped + 1
   -- 2. Verified systemd `.scope` backstop (honors `SCOPE_REAPER_ENABLED`, default true).
   let enabledStr := ((← IO.getEnv "SCOPE_REAPER_ENABLED").getD "1").trimAscii.toString.toLower
@@ -3391,10 +3421,10 @@ def reapOrphanedCoreScopes
   let scopes ← listScopes?.getD defaultListScopes
   let doStop := stopScope?.getD defaultStopScope
   for sc in scopes do
-    if sc.isNodeScope || sc.unitName.isEmpty then continue
+    if sc.isNodeScope || sc.unitName.isEmpty || sc.missionId.isEmpty then continue
+    let current ← getMission? st.store sc.missionId
     let shouldReap ←
-      if sc.missionId.isEmpty then pure false
-      else match ← getMission? st.store sc.missionId with
+      match current with
         | none => pure true -- Old-boot / deleted mission scope
         | some mr =>
           if #["active", "running", "pending", "waiting_background"].contains mr.status then
@@ -3402,9 +3432,9 @@ def reapOrphanedCoreScopes
           else
             pure true
     if shouldReap then
+      unless ← retireRunTokens st.store sc.missionId (current.map (·.runGeneration))
+          ((current.map (·.status)).getD "") do continue
       if ← doStop sc.unitName then
-        if !sc.missionId.isEmpty then
-          revokeMissionProxyTokensForMission st.store sc.missionId
         reaped := reaped + 1
   return reaped
 
@@ -3414,10 +3444,10 @@ def reapOrphanedCoreScopes
 def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
   let some mgr := st.warmMgr? | return 0
   let nowIso := formatEpochIso8601Utc (← coreEpochSec)
-  let interrupted ← OrbBin.ClaudeControl.drainAllHarnessRuns mgr
+  let interrupted ← OrbBin.ClaudeControl.drainAllHarnessRuns mgr fun mid gen => do
+    discard <| retireRunTokens st.store mid (some gen)
   let mut recorded : Nat := 0
   for (mid, gen) in interrupted do
-    revokeMissionProxyTokensForMission st.store mid
     let .ok changed ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason='core_shutdown', " ++
          "state_revision=state_revision+1, updated_at=?2 " ++
@@ -12522,9 +12552,8 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
               if !(← store.closedRef.get) then
                 if let some mr ← getMission? store mid then
                   if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-                    OrbBin.ClaudeControl.stopHarnessRunThrough warmMgr mid (some mr.runGeneration.toNat)
-                    stopCoreMissionScopes mid
-                    revokeMissionProxyTokensForMission store mid
+                    stopObservedRun store warmMgr mid mr.runGeneration mr.status
+                    stopCoreMissionScopes store mid mr.runGeneration mr.status
     -- Only the process that owns the port fences receipts a previous process left
     -- open: such a spawn cannot be resumed or safely replayed.
     if let .error e ← ManagedSpawnActions.fenceInterrupted store then

@@ -1319,7 +1319,8 @@ def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit :=
 
 /-- Gracefully stop all active one-shot and warm local harness process groups during Core shutdown (`RUN-01`).
     Returns `(missionId, generation)` for runs that were still active (non-done) when drained. -/
-def drainAllHarnessRuns (mgr : WarmHarnessManager) : IO (Array (String × UInt64)) := do
+def drainAllHarnessRuns (mgr : WarmHarnessManager)
+    (beforeStop : String → UInt64 → IO Unit := fun _ _ => pure ()) : IO (Array (String × UInt64)) := do
   let runs ← mgr.runsRef.get
   let ws ← mgr.warmProcsRef.get
   let ag ← mgr.activeGroupsRef.get
@@ -1328,6 +1329,7 @@ def drainAllHarnessRuns (mgr : WarmHarnessManager) : IO (Array (String × UInt64
   for (mid, ref) in runs do
     let st ← ref.get
     if !st.done && !st.stopping then
+      beforeStop mid st.generation
       activeInterrupted := activeInterrupted.push (mid, st.generation)
     if !ids.contains mid then ids := ids.push mid
   for (mid, _) in ws do
