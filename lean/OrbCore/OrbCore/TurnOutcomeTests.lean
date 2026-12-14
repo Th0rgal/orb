@@ -1682,8 +1682,9 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
         ("email", .str "ben@example.test"), ("disabled", .bool false)
       ]))
       execute "INSERT INTO missions(id,status,title,backend,run_generation,created_at,updated_at) VALUES('m-agy-quota','active','Acier','antigravity',36,'2026-11-27T19:00:00Z','2026-11-27T19:00:00Z');"
+      execute "INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) VALUES('local-m-agy-quota-36','m-agy-quota',36,'running','local-core');"
       let failoverVerdict? ← OrbCore.RemoteDispatch.settleAntigravityQuotaFailover
-        store none none workRoot "m-agy-quota" "2026-11-27T19:33:00Z" 1000
+        store none none workRoot "m-agy-quota" "2026-11-27T19:33:00Z" 1000 ⟨36, "", ""⟩
         (some quotaDiag) (some "ag-ben") (some "antigravity-ben.json")
       check (failoverVerdict? == some ("awaiting_user", "antigravity_quota_failover"))
         s!"expected quota failover verdict, got {reprStr failoverVerdict?}"
@@ -1709,8 +1710,9 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
         store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-neon")
       check (neonBefore == some "antigravity-ben.json") s!"Neon starts on the priority-0 account, got {reprStr neonBefore}"
       execute "INSERT INTO missions(id,status,title,backend,model_override,run_generation,created_at,updated_at) VALUES('m-agy-neon','active','Neon','antigravity','gemini-4-neon',1,'2026-12-09T19:31:50Z','2026-12-09T19:31:50Z');"
+      execute "INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) VALUES('local-m-agy-neon-1','m-agy-neon',1,'running','local-core');"
       let neonVerdict? ← OrbCore.RemoteDispatch.settleAntigravityQuotaFailover
-        store none none workRoot "m-agy-neon" "2026-12-09T19:32:12Z" 1000
+        store none none workRoot "m-agy-neon" "2026-12-09T19:32:12Z" 1000 ⟨1, "", ""⟩
         (some "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h23m35s.")
         (some "ag-ben") (some "antigravity-ben.json")
       check (neonVerdict? == some ("awaiting_user", "antigravity_quota_failover"))

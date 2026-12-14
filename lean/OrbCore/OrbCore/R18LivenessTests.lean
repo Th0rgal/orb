@@ -2484,21 +2484,42 @@ private def localPlanAdmission (root : String) : IO Unit := do
       "UPDATE missions SET placement_job_id='new-job',run_generation=2 WHERE id='plan-remote';" #[])
     discard <| require (← execParamQuery store.missionsDb
       "UPDATE missions SET model_override='google-ai-ultra/gemini-4-neon' WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('plan-run','plan-remote',2,'running','new-job');" #[])
     let verdict := settlePlanFailover store root "plan-remote" "2026-12-11T00:00:00Z" now
       (some "You've reached your monthly Google AI Ultra allowance in third-party apps.") false true
-    check ((← verdict 1 "new-job").isNone) "stale generation cannot report plan exhaustion"
-    check ((← verdict 2 "old-job").isNone) "stale placement cannot report plan exhaustion"
-    check ((← verdict 2 "new-job").any (·.1 == "failed")) "current owner sees the missing next account"
+    check ((← verdict ⟨1, owner, "new-job"⟩).isNone) "stale generation cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "old-job"⟩).isNone) "stale placement cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "new-job"⟩).any (·.1 == "failed")) "current owner sees the missing next account"
     let arm := armPlanFailover store "plan-remote" "retry me" "2026-12-11T00:00:00Z" now
-    check (!(← arm 1 "new-job")) "late failure cannot adopt a new generation"
-    check (!(← arm 2 "old-job")) "late failure cannot adopt a replacement job"
-    check (← arm 2 "new-job") "matching failure arms a retry"
+    check (!(← arm ⟨1, owner, "new-job"⟩)) "late failure cannot adopt a new generation"
+    check (!(← arm ⟨2, owner, "old-job"⟩)) "late failure cannot adopt a replacement job"
+    check (!(← arm ⟨2, owner, ""⟩)) "a local callback cannot arm work for a node"
+    check (!(← arm ⟨2, "previous-owner", "new-job"⟩)) "ownership changed before insertion"
+    check ((← verdict ⟨2, "previous-owner", "new-job"⟩).isNone) "ownership changed before routing"
+    check (← arm ⟨2, owner, "new-job"⟩) "matching failure arms a retry"
     discard <| require (← execParamQuery store.missionsDb
       "UPDATE missions SET status='cancelled' WHERE id='plan-remote';" #[])
-    check (!(← arm 2 "new-job")) "cancellation prevents a retry"
+    check (!(← arm ⟨2, owner, "new-job"⟩)) "cancellation prevents a retry"
     let rows ← require (← execParamQuery store.missionsDb
       "SELECT run_generation FROM mission_continuations WHERE mission_id='plan-remote';" #[])
     check (rows.size == 2 && rows[1]?.bind (·[0]?) == some "2") "only the current job enqueued work"
+    missionSql store.missionsDb "plan-host" "active" "managed" 3
+    let db := store.missionsDb
+    let host : RetryTurn := ⟨3, "", ""⟩
+    let empty := settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host
+    check ((← empty).isNone) "no host retry without a reservation"
+    addRun db "local-plan-host-3" "plan-host" "3" "running"
+    discard <| require (← execParamQuery db
+      "UPDATE mission_runs SET owner_actor_id='local-core' WHERE id='local-plan-host-3';" #[])
+    check ((← empty) == some "awaiting_user") "a reserved host run can arm one retry"
+    let total := count db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='plan-host';"
+    let notices := count db "SELECT COUNT(*) FROM mission_events WHERE mission_id='plan-host';"
+    check ((← total) == 1 && (← notices) == 1) "retry and notice committed together"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=4 WHERE id='plan-host';" #[])
+    check ((← empty).isNone && (← total) == 1 && (← notices) == 1)
+      "an obsolete completion cannot arm or announce a retry"
   finally
     closeCoreStore store
 

@@ -3470,11 +3470,7 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
 /-- The host reserves a single local-core row before launching a harness.
     Recheck it under the event transaction even after a successful preflight. -/
 private def hostTurnOwnerSql : String :=
-  "SELECT 1 FROM missions m JOIN mission_runs r ON m.id=r.mission_id AND m.run_generation=r.generation " ++
-  "WHERE m.id=?1 AND m.status='active' AND m.run_generation=CAST(?2 AS INTEGER) AND COALESCE(m.owner_user_id,'')=?3 " ++
-  "AND r.id=?4 AND r.owner_actor_id='local-core' AND r.remote_job_id='' AND r.execution_state='running' " ++
-  "AND NOT EXISTS (SELECT 1 FROM mission_runs other WHERE other.mission_id=m.id AND other.generation=r.generation " ++
-  "AND other.id<>r.id AND other.execution_state='running');"
+  "SELECT 1" ++ OrbCore.RemoteDispatch.retryTurnFromSql
 
 private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : MissionRecord)
     (snap : OrbBin.ClaudeControl.LocalRunState) (nextStatus reason ts : String) (nowSec : UInt64)
@@ -3485,7 +3481,7 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
   let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str snap.text)])
   let prepare : IO (Except String (Option String × Bool)) := do
     let query := execParamQueryUnlocked st.store.missionsDb
-    let .ok rows ← query hostTurnOwnerSql #[missionId, gen, owner.ownerUserId, rid]
+    let .ok rows ← query hostTurnOwnerSql #[missionId, gen, owner.ownerUserId, ""]
       | return .error "host_owner_read_failed"
     if rows.size != 2 then return .ok (none, false)
     let .ok changed ← query
@@ -3545,8 +3541,9 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     let some owner ← getMission? st.store missionId | return
     if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
     if generation?.any (· != finalSnap.generation) || launchOwner?.any (· != owner.ownerUserId) then return
+    let retryTurn : OrbCore.RemoteDispatch.RetryTurn := ⟨finalSnap.generation, owner.ownerUserId, ""⟩
     let .ok rows ← execParamQuery st.store.missionsDb hostTurnOwnerSql
-        #[missionId,toString finalSnap.generation,owner.ownerUserId,s!"local-{missionId}-{finalSnap.generation}"] | return
+        #[missionId,toString finalSnap.generation,owner.ownerUserId,""] | return
     if rows.size != 2 then return
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
     let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
@@ -3572,12 +3569,12 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- Exit 0 with no text and no tool call is not a finished turn: retry, then fail.
     let emptyVerdict? ←
       if !isErr && finalSnap.text.trimAscii.toString.isEmpty && !decisionArmed then
-        OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec (retryable := !isSideQ)
+        OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec retryTurn (retryable := !isSideQ)
       else pure none
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := !finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn finalSnap.generation ""
+      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
@@ -3594,14 +3591,14 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
         let oauth? := acct?.bind fun a => (hydrated.find? (·.id == a)).map (·.boundOauthFile)
         OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
-          st.cfg.workingDir missionId ts nowSec finalSnap.error? acct? oauth?
+          st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
       else pure none
     let transientVerdict? ←
       if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
       else if let some v := agyQuotaVerdict? then pure (some v)
       else if isErr then
-        OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec finalSnap.error? (retryable := !isSideQ)
+        OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec retryTurn finalSnap.error? (retryable := !isSideQ)
       else pure none
     let nextStatus :=
       if let some verdict := emptyVerdict? then verdict

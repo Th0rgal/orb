@@ -1238,19 +1238,48 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
   | .ok rs => return ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD 1 > 0
   | .error _ => return true
 
-/-- A new launch or cancellation can race account selection. Recheck ownership in
-    the write itself. A successful statement matching zero rows armed nothing. -/
-def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowSec expectedGen : UInt64)
-    (expectedJob : String) : IO Bool := do
-  let cid ← newUuidV4
-  let armed ← execParamQuery store.missionsDb
+/-- The caller captures these at launch or poller attachment, before callbacks.
+    An empty job means one specific Core run, never an arbitrary job. -/
+structure RetryTurn where
+  generation : UInt64
+  owner : String
+  job : String
+
+/-- All retry sources share the same ownership check, including the final
+    INSERT after asynchronous account discovery. Refuse ambiguous live runs. -/
+def retryTurnFromSql : String :=
+  " FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+  "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND m.owner_user_id=?3 " ++
+  "AND r.execution_state='running' AND r.remote_job_id=?4 AND (" ++
+  "(?4='' AND m.status='active' AND COALESCE(m.placement_job_id,'')='' AND r.owner_actor_id='local-core' " ++
+  "AND r.id='local-'||m.id||'-'||m.run_generation) OR " ++
+  "(?4<>'' AND m.status IN ('active','pending') AND COALESCE(m.placement_job_id,'') IN ('',?4))) " ++
+  "AND NOT EXISTS (SELECT 1 FROM mission_runs other WHERE other.mission_id=m.id AND other.generation=r.generation " ++
+  "AND other.id<>r.id AND other.execution_state='running')"
+
+private structure TurnRetry where
+  id : String
+  source : String
+  reason : String
+  prompt : String
+  due : UInt64
+
+private def insertRetryUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn)
+    (nowIso : String) (retry : TurnRetry) : IO (Except String Bool) := do
+  let rows ← execParamQueryUnlocked store.missionsDb
     ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','google_ai_plan_failover',?4,?1,'','google-ai-plan-failover','','',1,?5,?5 FROM missions " ++
-     "WHERE id=?2 AND COALESCE(run_generation,1)=CAST(?6 AS INTEGER) AND status IN ('active','pending') " ++
-     "AND (?7='' OR placement_job_id=?7) RETURNING id;")
-    #[cid, missionId, s!"{nowSec}", prompt, nowIso, toString expectedGen, expectedJob]
-  let .ok rows := armed | return false
-  return rows.size > 1
+     "SELECT ?5,m.id,m.run_generation,1,CAST(?6 AS INTEGER),'time',?7,?8,?5,'',?9,'','',1,?10,?10" ++
+     retryTurnFromSql ++ " RETURNING id;")
+    #[missionId, toString turn.generation, turn.owner, turn.job, retry.id, toString retry.due,
+      retry.reason, retry.prompt, retry.source, nowIso]
+  return rows.map fun rs => rs.size == 2
+
+def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowSec : UInt64)
+    (turn : RetryTurn) : IO Bool := do
+  let cid ← newUuidV4
+  let .ok armed ← withImmediateTx store.missionsDb (insertRetryUnlocked store missionId turn nowIso
+    ⟨cid, "google-ai-plan-failover", "google_ai_plan_failover", prompt, nowSec⟩) | return false
+  return armed
 
 /-- A Google AI Ultra plan turn that Google refused on its sign-in (monthly allowance used, sign in
     again, not eligible: `GoogleAiPlan.switchesAccount`) before it produced anything runs again at
@@ -1262,14 +1291,13 @@ def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowS
     `finish`. Returns the mission status to write and the error to show instead of the turn's own,
     or `none` when this is not such a turn. One rule for Core-host and node turns. -/
 def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
-    (err? : Option String) (produced wasPlanTurn : Bool) (expectedGen : UInt64) (expectedJob : String) : IO (Option (String × Option String)) := do
+    (err? : Option String) (produced wasPlanTurn : Bool) (turn : RetryTurn) : IO (Option (String × Option String)) := do
   if !wasPlanTurn || produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
   -- Read routing inputs and placement in one snapshot. MissionRecord omits
   -- placement_job_id. The insert checks this ownership again after selection.
   let .ok rows ← execParamQuery store.missionsDb
-      ("SELECT COALESCE(model_override,''),backend,COALESCE(owner_user_id,'') FROM missions " ++
-       "WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status IN ('active','pending') " ++
-       "AND (?3='' OR placement_job_id=?3);") #[missionId, toString expectedGen, expectedJob]
+      ("SELECT COALESCE(m.model_override,''),m.backend,m.owner_user_id" ++ retryTurnFromSql)
+      #[missionId, toString turn.generation, turn.owner, turn.job]
     | return none
   if rows.size != 2 then return none
   let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel (cell rows[1]! 0)
@@ -1287,7 +1315,7 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     | .ok rs => (((rs[1]?.bind (·[0]?)).bind fun p => (OrbBin.Json.parse p).toOption).bind (·.fieldStr? "content")).getD ""
     | .error _ => ""
   if prompt.trimAscii.isEmpty then return none
-  if ← armPlanFailover store missionId prompt nowIso nowSec expectedGen expectedJob then
+  if ← armPlanFailover store missionId prompt nowIso nowSec turn then
     return some ("awaiting_user", none)
   return none
 
@@ -2282,6 +2310,28 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
       publishControlEvent hub "mission_status_changed" payload (some mid) (some seq)
     return .ok decision
 
+/-- Commit the retry and its notice together. A stale completion must not
+    announce a retry or a terminal failure on the replacement turn. -/
+private def recordRetryEvent (store : CoreStore) (hub : Option BroadcastHub)
+    (missionId : String) (turn : RetryTurn) (retry? : Option TurnRetry)
+    (kind payload nowIso : String) : IO Bool := do
+  let prepare : IO (Except String (Option String × Bool)) := do
+    let owned ← match retry? with
+      | some retry => insertRetryUnlocked store missionId turn nowIso retry
+      | none => do
+        let rows ← execParamQueryUnlocked store.missionsDb ("SELECT 1" ++ retryTurnFromSql)
+          #[missionId, toString turn.generation, turn.owner, turn.job]
+        pure (rows.map fun rs => rs.size == 2)
+    return owned.map fun ok => (if ok then some payload else none, ok)
+  match ← retryAnswerWrite (appendPreparedMissionEvent store missionId kind nowIso prepare) with
+  | .error _ =>
+    IO.eprintln "[orb-core] retry transaction failed"
+    return false
+  | .ok (seq, _, applied) =>
+    if applied && !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub kind payload (some missionId) (some seq)
+    return applied
+
 /-- Retries a turn gets after ending with no output before the mission is `failed`. -/
 def maxEmptyTurnRetries : Nat := 2
 
@@ -2292,7 +2342,7 @@ def maxEmptyTurnRetries : Nat := 2
     one-shot retry armed (at most `maxEmptyTurnRetries` per user message), else `failed`.
     The retry is a `mission_continuations` row, so it survives a Core restart. -/
 def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
-    (missionId nowIso : String) (nowSec : UInt64) (retryable : Bool := true) : IO (Option String) := do
+    (missionId nowIso : String) (nowSec : UInt64) (turn : RetryTurn) (retryable : Bool := true) : IO (Option String) := do
   let produced := match ← execParamQuery store.missionsDb
       ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type IN ('tool_call','tool_result','assistant_message') " ++
        "AND id > COALESCE((SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message'),0);") #[missionId] with
@@ -2307,19 +2357,19 @@ def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
     | .error _ => maxEmptyTurnRetries
   if retryable && prior < maxEmptyTurnRetries then
     let cid ← newUuidV4
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','empty-turn-retry','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + 20 * (prior.toUInt64 + 1)}", s!"empty_turn_retry:{prior + 1}",
-        "Your previous turn ended without any output or tool call. Continue the task from where you left off.", nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    let retry : TurnRetry := ⟨cid, "empty-turn-retry",
+      s!"empty_turn_retry:{prior + 1}",
+      "Your previous turn ended without any output or tool call. Continue the task from where you left off.", (nowSec + 20 * (prior.toUInt64 + 1))⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "error"
         (renderCompact (.obj #[("message", .str s!"The model returned no output. Retrying ({prior + 1} of {maxEmptyTurnRetries})."),
           ("code", .str "empty_turn"), ("retryable", .bool true)])) nowIso
+    if armed then
       return some "awaiting_user"
-  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    return none
+  let applied ← recordRetryEvent store broadcastHub? missionId turn none "error"
     (renderCompact (.obj #[("message", .str s!"The model returned no output after {prior + 1} attempt(s). The turn failed."),
       ("code", .str "empty_turn"), ("retryable", .bool false)])) nowIso
+  unless applied do return none
   return some "failed"
 
 /-- Retries a turn gets after a transient failure (stream cut, idle timeout, provider outage,
@@ -2359,7 +2409,7 @@ def settleTransientTurnFailure
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId nowIso : String)
-    (nowSec : UInt64)
+    (nowSec : UInt64) (turn : RetryTurn)
     (errText? : Option String := none)
     (retryable : Bool := true) : IO (Option (String × String)) := do
   let mut reason? := errText?.bind classifyTransientTurnFailureText?
@@ -2387,13 +2437,10 @@ def settleTransientTurnFailure
   if verifyTransientTurnRecovery reasonCode priorU8 retryFlag == 1 then
     let cid ← newUuidV4
     let backoffSec := 20 * (prior.toUInt64 + 1)
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','transient-turn-retry','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + backoffSec}", s!"transient_turn_retry:{prior + 1}:{reasonStr}",
-        s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
+    let retry : TurnRetry := ⟨cid, "transient-turn-retry",
+      s!"transient_turn_retry:{prior + 1}:{reasonStr}",
+      s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", (nowSec + backoffSec)⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
           ("message", .str s!"Transient upstream failure ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
           ("reason", .str reasonStr),
@@ -2404,14 +2451,17 @@ def settleTransientTurnFailure
           ("continuation_id", .str cid),
           ("retryable", .bool true)
         ])) nowIso
+    if armed then
       return some ("awaiting_user", "transient_turn_retry")
-  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    return none
+  let applied ← recordRetryEvent store broadcastHub? missionId turn none "error"
     (renderCompact (.obj #[
       ("message", .str s!"Turn failed after {prior + 1} transient upstream failure(s) ({reasonStr})."),
       ("reason", .str reasonStr),
       ("code", .str reasonStr),
       ("retryable", .bool false)
     ])) nowIso
+  unless applied do return none
   return some ("failed", reasonStr)
 
 /-- How long Core parks an Antigravity account after relaying Google's answer to a Cloud Code
@@ -2465,17 +2515,18 @@ def settleAntigravityQuotaFailover
     (hub? : Option ProviderRuntimeHub)
     (broadcastHub? : Option BroadcastHub)
     (coreWorkDir missionId nowIso : String)
-    (nowSec : UInt64)
+    (nowSec : UInt64) (turn : RetryTurn)
     (errText? : Option String)
     (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
   let some errText := errText? | return none
   let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
-  let missionModel ← match ← execParamQuery store.missionsDb
-      "SELECT COALESCE(model_override,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId] with
-    | .ok rs => pure (((rs[1]?.bind (·[0]?)).getD "").trimAscii.toString)
-    | .error _ => pure ""
+  let .ok models ← execParamQuery store.missionsDb
+      ("SELECT COALESCE(m.model_override,'')" ++ retryTurnFromSql)
+      #[missionId, toString turn.generation, turn.owner, turn.job] | return none
+  if models.size != 2 then return none
+  let missionModel := (cell models[1]! 0).trimAscii.toString
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
     (model := if banned || needsVerification then "" else missionModel)
@@ -2501,15 +2552,12 @@ def settleAntigravityQuotaFailover
   if prior < maxAntigravityQuotaFailovers then
     let cid ← newUuidV4
     let backoffSec : UInt64 := 5
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','antigravity-quota-failover','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + backoffSec}", s!"antigravity_quota_failover:{prior + 1}",
-        (if banned then "Your previous Antigravity turn used an account that Google has disabled and was switched to another Antigravity account. Continue the task from where you left off."
+    let retry : TurnRetry := ⟨cid, "antigravity-quota-failover",
+      s!"antigravity_quota_failover:{prior + 1}",
+      (if banned then "Your previous Antigravity turn used an account that Google has disabled and was switched to another Antigravity account. Continue the task from where you left off."
          else if needsVerification then "Your previous Antigravity turn used an account that Google wants verified and was switched to another Antigravity account. Continue the task from where you left off."
-         else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
+         else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), (nowSec + backoffSec)⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
           ("message", .str (if banned
             then s!"Google has disabled this Antigravity account (terms of service); failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."
@@ -2524,6 +2572,7 @@ def settleAntigravityQuotaFailover
           ("continuation_id", .str cid),
           ("retryable", .bool true)
         ])) nowIso
+    if armed then
       return some ("awaiting_user", "antigravity_quota_failover")
   return none
 
@@ -3451,6 +3500,8 @@ partial def spawnRemoteJobPoller
         "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[missionId] then
       if gRows.size > 1 then capturedGen := (cellNat gRows[1]! 0).toUInt64
   if capturedGen == 0 then capturedGen := 1
+  let initialMission? ← getMission? store missionId
+  let retryTurn : RetryTurn := ⟨capturedGen, (initialMission?.map (·.ownerUserId)).getD "", jobId⟩
   discard <| IO.asTask (prio := .dedicated) do
     let pollerOwnsGeneration : IO Bool := do
       let .ok gRows ← execParamQuery store.missionsDb
@@ -3460,7 +3511,7 @@ partial def spawnRemoteJobPoller
       if gRows.size ≤ 1 then return false
       return (cellNat gRows[1]! 0).toUInt64 == capturedGen
     let mut offset : Nat := initialOffset
-    let isGoal := (← getMission? store missionId).any (·.goalMode)
+    let isGoal := initialMission?.any (·.goalMode)
     let goalJobId? := if isGoal then some jobId else none
     let mut terminalReadFailures := 0
     let mut evidenceIntact := initialOffset == 0
@@ -3823,7 +3874,7 @@ partial def spawnRemoteJobPoller
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome capturedGen jobId
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
@@ -4004,7 +4055,7 @@ partial def spawnRemoteJobPoller
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
                   if turnState == "succeeded" && finalDrained && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
-                    settleEmptyTurn store broadcastHub? missionId nowIso nowSec
+                    settleEmptyTurn store broadcastHub? missionId nowIso nowSec retryTurn
                   else pure none
                 let transientErrHint? :=
                   match acc.lastError? with
@@ -4016,14 +4067,14 @@ partial def spawnRemoteJobPoller
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec transientErrHint? agyAcctId? agyOauthFile?
+                    settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
                   if let some (planStatus, _) := planVerdict? then
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec transientErrHint?
+                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn transientErrHint?
                   else pure none
                 let incomplete := turnState == "succeeded" &&
                   (!finalDrained || (finalText.isEmpty && !acc.sawTool && emptyVerdict?.isNone && !decisionArmed))
