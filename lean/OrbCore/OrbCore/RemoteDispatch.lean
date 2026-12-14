@@ -1795,7 +1795,7 @@ private structure RemoteStreamAcc where
   cacheReadTokens? : Option UInt64 := none
 
 /-- Retry only the idempotent database work, never the harness or a queue effect. -/
-private def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
+def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
   for delay in #[(100 : UInt32), 500, 1500] do
     match ← action with
     | .error e =>

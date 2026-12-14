@@ -297,3 +297,14 @@ cannot rule out masks, overlays with `pointer-events: none`, subpixel
 clipping or occlusion between probes. The caller must report the pane
 inactive when a known overlay obscures it. This is a conservative layout
 signal, never a delivery receipt or proof that every pixel was painted.
+
+## Completion on the Core host
+
+Host completion requires the launch owner, active generation and sole running
+local-core reservation. In the status event transaction, settle that exact row,
+update the session, record eligible direct usage and revoke mission proxy
+tokens. A missing insert rolls back the transaction. Replaying a committed
+callback cannot publish a second status or charge the turn twice. Retry the
+transaction alone on temporary storage errors. External account maintenance
+and the scheduler's retry decisions have separate lifetimes and are outside
+this transaction.

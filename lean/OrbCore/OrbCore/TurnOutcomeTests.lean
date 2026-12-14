@@ -1872,6 +1872,70 @@ private def verifyConcurrentResumeFenced
   | .ok jid =>
     throw (IO.userError s!"direct submitRemoteMissionTurn must not launch competing job {jid} while active job exists")
 
+private def reserveHostFixture (db : SqliteDb) (mid : String) : IO Unit := do
+  let .ok () ← withImmediateTx db (reserveLocalRunUnlocked db mid 1 "t0")
+    | throw (IO.userError s!"host fixture reservation failed for {mid}")
+
+private def relaunchHostFixture (db : SqliteDb) (mid : String) (gen : UInt64)
+    (claim? : Option WakeupClaim := none) : IO Unit := do
+  let next := gen + 1
+  let advance : IO (Except String Unit) := do
+    let query := execParamQueryUnlocked db
+    if let some claim := claim? then
+      let .ok rs ← query
+        ("UPDATE mission_continuations SET run_generation=?5 WHERE id=?1 AND request_id=?2 " ++
+         "AND phase=2 AND mission_id=?3 AND run_generation=?4 RETURNING id;")
+        #[claim.id, claim.requestId, mid, toString gen, toString next] | return .error "claim"
+      if rs.size != 2 then return .error "stale claim"
+    let .ok rows ← query
+      ("UPDATE missions SET status='active',terminal_reason='',run_generation=?3,state_revision=state_revision+1 " ++
+       "WHERE id=?1 AND run_generation=?2 AND status IN ('awaiting_user','failed') RETURNING id;")
+      #[mid, toString gen, toString next] | return .error "advance"
+    if rows.size != 2 then return .error "stale generation"
+    reserveLocalRunUnlocked db mid next "t1"
+  let .ok () ← withImmediateTx db advance | throw (IO.userError s!"host retry failed for {mid}")
+
+private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
+  let db := app.store.missionsDb
+  let sql := usageFixtureSql app.store
+  sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_kind) " ++
+       "VALUES('host-receipt','active','grok','alice',1,'managed');")
+  reserveHostFixture db "host-receipt"
+  let cb := buildCoreHarnessCallbacks app "host-receipt" (some 1) (launchOwner? := some "alice")
+  let finish := cb.onTurnFinished {
+    runId := "host-receipt", generation := 1, harness := "grok", cwd := app.store.rootDir,
+    text := "done", done := true, exitCode? := some 0, model? := some "model", sessionId? := some "sid",
+    inputTokens? := some 7, outputTokens? := some 3, cacheReadTokens? := some 2 }
+  let state := cellOf db
+    ("SELECT status||':'||COALESCE(session_id,'')||':'||r.execution_state||':'||" ++
+     "(SELECT COUNT(*) FROM mission_events WHERE mission_id=m.id AND event_type='mission_status_changed')||':'||" ++
+     "(SELECT COUNT(*) FROM proxy_usage WHERE mission_id=m.id) FROM missions m JOIN mission_runs r ON r.mission_id=m.id " ++
+     "WHERE m.id='host-receipt';")
+  sql "UPDATE missions SET owner_user_id='bob' WHERE id='host-receipt';"
+  finish
+  check ((← state) == "active::running:0:0") "finish billed or settled a different owner"
+  sql "UPDATE missions SET owner_user_id='alice' WHERE id='host-receipt';"
+  sql "UPDATE mission_runs SET remote_job_id='other',owner_actor_id='node' WHERE mission_id='host-receipt';"
+  finish
+  check ((← state) == "active::running:0:0") "finish settled a same-generation replacement"
+  sql "UPDATE mission_runs SET remote_job_id='',owner_actor_id='local-core' WHERE mission_id='host-receipt';"
+  sql "CREATE TRIGGER ignore_host BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(IGNORE); END;"
+  finish
+  check ((← state) == "active::running:0:0") "lost host ledger insert still committed completion"
+  sql "DROP TRIGGER ignore_host;"
+  sql ("CREATE TRIGGER ignore_status BEFORE INSERT ON mission_events WHEN NEW.event_type='mission_status_changed' " ++
+       "BEGIN SELECT RAISE(IGNORE); END;")
+  finish
+  check ((← state) == "active::running:0:0") "lost host notice still committed usage"
+  sql "DROP TRIGGER ignore_status;"
+  finish
+  check ((← state) == "awaiting_user:sid:terminal:1:1") "retry did not settle host usage with status"
+  finish
+  check ((← state) == "awaiting_user:sid:terminal:1:1") "duplicate host callback committed twice"
+  check ((← cellOf db
+    ("SELECT COUNT(*) FROM proxy_usage WHERE mission_id='host-receipt' AND owner_user_id='alice' " ++
+     "AND input_tokens=7 AND output_tokens=3 AND cache_read_tokens=2;")) == "1") "incorrect host usage"
+
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
   -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
@@ -1911,6 +1975,7 @@ def run : IO Unit := do
       }
       let db := store.missionsDb
       verifyPollResumeUsage store
+      verifyHostUsageFence app
       let newMission := fun (mid tags : String) => do
         let .ok _ ← execParamQuery db
             ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
@@ -1920,6 +1985,7 @@ def run : IO Unit := do
       -- Use the production setup and finish callback, without spawning Codex.
       for (mid, port) in #[("m-local-codex-direct", (0 : UInt16)), ("m-local-codex-router", 3123)] do
         newMission mid "[]"
+        reserveHostFixture db mid
         let .ok _ ← execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
           | throw (IO.userError "local Codex backend fixture")
         let minted ← IO.mkRef (none : Option String)
@@ -1941,9 +2007,10 @@ def run : IO Unit := do
             "SELECT COUNT(*) FROM proxy_usage WHERE mission_id=?1 AND provider='openai' AND account_id='native:openai' AND input_tokens=20 AND cache_read_tokens=80 AND output_tokens=7;"
             #[mid]) == "1") "direct Codex stores disjoint usage buckets"
       -- What every local harness reports when it exits 0 having said and done nothing.
-      let finishEmpty := fun (mid : String) =>
-        (buildCoreHarnessCallbacks app mid).onTurnFinished
-          { runId := "r", generation := 1, harness := "claudecode", cwd := root, done := true, exitCode? := some 0 }
+      let finishEmpty := fun (mid : String) => do
+        let some mr ← getMission? store mid | throw (IO.userError "missing host fixture")
+        (buildCoreHarnessCallbacks app mid (some mr.runGeneration)).onTurnFinished
+          { runId := "r", generation := mr.runGeneration, harness := "claudecode", cwd := root, done := true, exitCode? := some 0 }
       let statusOf := fun (mid : String) => cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]
       let retries := fun (mid : String) =>
         cellOf db "SELECT COALESCE(group_concat(reason || '/' || phase, ','),'') FROM (SELECT reason,phase FROM mission_continuations WHERE mission_id=?1 ORDER BY rowid);" #[mid]
@@ -2055,6 +2122,7 @@ def run : IO Unit := do
         #[answerMid]) == "no_output") "tool-only success needs no invented answer"
 
       newMission "m-empty" "[]"
+      reserveHostFixture db "m-empty"
       finishEmpty "m-empty"
       check ((← retries "m-empty") == "empty_turn_retry:1/1") s!"an empty turn arms one retry, got '{← retries "m-empty"}'"
       check ((← statusOf "m-empty") == "awaiting_user" && (← emptyErrors "m-empty") == "1") "the empty turn is reported as an error"
@@ -2062,10 +2130,10 @@ def run : IO Unit := do
       -- The durable scheduler relaunches it; each relaunch that is empty again counts.
       let launches ← IO.mkRef (0 : Nat)
       let prompts ← IO.mkRef (#[] : Array String)
-      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ _ => do
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr prompt _ claim => do
         launches.modify (· + 1)
         prompts.modify (·.push prompt)
-        discard <| execParamQuery db "UPDATE missions SET status='active' WHERE id=?1;" #[mr.id]
+        relaunchHostFixture db mr.id claim.generation (some claim)
         return true
       let tick := fun (now : UInt64) =>
         discard <| tickContinuationScheduler store none none none sup none root (some launch) (some now)
@@ -2332,7 +2400,7 @@ def run : IO Unit := do
       check ((← launches.get) == 2) "a failed mission is not relaunched"
 
       -- A new instruction from the user starts a fresh count.
-      discard <| execParamQuery db "UPDATE missions SET status='active' WHERE id='m-empty';" #[]
+      relaunchHostFixture db "m-empty" 3
       discard <| appendMissionEvent store "m-empty" "user_message" "{\"content\":\"try again\"}" "t1"
       finishEmpty "m-empty"
       check ((← statusOf "m-empty") == "awaiting_user" && ((← retries "m-empty").splitOn "empty_turn_retry:1/1").length == 2)
@@ -2341,6 +2409,7 @@ def run : IO Unit := do
 
       -- A turn that only called tools did work: not empty.
       newMission "m-tools" "[]"
+      reserveHostFixture db "m-tools"
       discard <| appendMissionEvent store "m-tools" "tool_call" "{\"tool_name\":\"Bash\"}" "t0"
       finishEmpty "m-tools"
       check ((← statusOf "m-tools") == "awaiting_user" && (← retries "m-tools").isEmpty && (← emptyErrors "m-tools") == "0")
@@ -2348,18 +2417,21 @@ def run : IO Unit := do
 
       -- A side question is answered once: empty means failed, never completed.
       newMission "m-side" "[\"side-question\"]"
+      reserveHostFixture db "m-side"
       finishEmpty "m-side"
       check ((← statusOf "m-side") == "failed" && (← retries "m-side").isEmpty) s!"empty side question, got {← statusOf "m-side"}"
 
       -- R28: Transient turn failure recovery (`stream_incomplete` and `idle_timeout`).
       -- (1) Forced stream cut recovers once and completes on the next turn.
-      let finishStreamCut := fun (mid errMsg : String) =>
-        (buildCoreHarnessCallbacks app mid).onTurnFinished
-          { runId := "r-cut", generation := 1, harness := "opencode", cwd := root, done := true,
+      let finishStreamCut := fun (mid errMsg : String) => do
+        let some mr ← getMission? store mid | throw (IO.userError "missing host fixture")
+        (buildCoreHarnessCallbacks app mid (some mr.runGeneration)).onTurnFinished
+          { runId := "r-cut", generation := mr.runGeneration, harness := "opencode", cwd := root, done := true,
             exitCode? := some 1, error? := some errMsg }
-      let finishSuccessWithText := fun (mid txt : String) =>
-        (buildCoreHarnessCallbacks app mid).onTurnFinished
-          { runId := "r-ok", generation := 1, harness := "opencode", cwd := root, text := txt, done := true,
+      let finishSuccessWithText := fun (mid txt : String) => do
+        let some mr ← getMission? store mid | throw (IO.userError "missing host fixture")
+        (buildCoreHarnessCallbacks app mid (some mr.runGeneration)).onTurnFinished
+          { runId := "r-ok", generation := mr.runGeneration, harness := "opencode", cwd := root, text := txt, done := true,
             exitCode? := some 0 }
       let recoveredEvents := fun (mid : String) =>
         cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='recovered';" #[mid]
@@ -2367,6 +2439,7 @@ def run : IO Unit := do
         cellOf db "SELECT COALESCE(terminal_reason,'') FROM missions WHERE id=?1;" #[mid]
 
       newMission "m-r28-recover" "[]"
+      reserveHostFixture db "m-r28-recover"
       finishStreamCut "m-r28-recover" "JSON parsing failed: [DONE]data: {\"error\":{\"message\":\"upstream stream ended without a finish_reason\",\"code\":\"stream_incomplete\"}}"
       check ((← statusOf "m-r28-recover") == "awaiting_user")
         s!"r28 first stream cut parks mission in awaiting_user for retry, got '{← statusOf "m-r28-recover"}'"
@@ -2385,6 +2458,7 @@ def run : IO Unit := do
 
       -- (2) Third consecutive cut (`stream_incomplete` / `idle_timeout`) ends `failed` with the reason.
       newMission "m-r28-three-cuts" "[]"
+      reserveHostFixture db "m-r28-three-cuts"
       finishStreamCut "m-r28-three-cuts" "[orb:stream_incomplete] stream_incomplete: upstream stream ended without a finish_reason"
       check ((← retries "m-r28-three-cuts") == "transient_turn_retry:1:stream_incomplete/1" && (← recoveredEvents "m-r28-three-cuts") == "1")
         "r28 cut #1 arms retry 1 and emits recovered #1"
