@@ -537,6 +537,7 @@ it('removing an already delivered message drops the card without an error or raw
   await new Promise(r => setTimeout(r, 20));
   expect(screen.queryByText('Delivered already')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
+  expect(cancel).toHaveBeenCalledWith("done");
   expect(document.body.textContent).not.toMatch(/already_delivered|queue_admit/);
 });
 
@@ -609,7 +610,8 @@ it("reserves before delete and never resurrects an already removed row after a p
   expect(steps).toEqual(["prepare one","delete one","release one","prepare two","delete two"]);
   expect(screen.queryByText("one")).toBeNull();
   expect(screen.getByText("two")).toBeTruthy();
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenLastCalledWith([expect.objectContaining({ id: "one" })]);
 });
 
 it("does not release a transfer on a foreign removal receipt", async () => {
@@ -633,4 +635,28 @@ it("uses the mission state before the preview changes it", async () => {
   await fireEvent.click(await screen.findByRole("button", { name: "Send now: First" }));
   await waitFor(() => expect(backend.api).toHaveBeenCalledWith("/api/control/queue/one", { method: "DELETE" }));
   expect(backend.api).toHaveBeenCalledTimes(1);
+});
+
+it("reports a consumed DELETE without dispatching the reserved replacement", async () => {
+  backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
+  backend.api.mockRejectedValue(new Error("409 already_claimed_or_delivered"));
+  const release = vi.fn(), send = vi.fn(), settle = vi.fn();
+  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => release}
+    onSendImmediate={send} onRows={() => {}} onCancel={settle} />);
+  await fireEvent.click(await screen.findByRole("button", { name: "Send now: First" }));
+  await waitFor(() => expect(settle).toHaveBeenCalledWith("one"));
+  expect(release).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1); // preview only
+  expect(send.mock.calls[0][0]).toEqual([]);
+});
+
+it("does not settle a cancellation for a different source", async () => {
+  backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
+  backend.api.mockResolvedValue({ ok: true, id: "other" });
+  const settle = vi.fn();
+  render(() => <RemoteQueue mission="remote" onRows={() => {}} onCancel={settle} />);
+  await fireEvent.click(await screen.findByRole("button", { name: "Remove queued message: First" }));
+  await screen.findByRole("alert");
+  expect(settle).not.toHaveBeenCalled();
+  expect(screen.getByText("First")).toBeTruthy();
 });

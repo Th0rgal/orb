@@ -49,6 +49,7 @@ export function RemoteQueue(p: {
   onTransferSettled?: () => void;
   prepareImmediate?: (row: PendingRemoteQueueItem) => Promise<() => Promise<PendingRemoteQueueItem>>;
   onSendImmediate?: (ordered: {id: string; content: string; attached?: boolean}[], liveInjected?: {id: string; content: string; attached?: boolean}[]) => Promise<void>;
+  onPoll?: (claimed: string[] | undefined) => void;
   onRows: (ids: string[]) => void;
   onCancel: (id: string) => void;
   /** Called only when a queued message is explicitly removed (`DELETE`), not when promoted via `Send now`. */
@@ -161,7 +162,7 @@ export function RemoteQueue(p: {
     serverQueueRev = 1;
     hasExplicitServerRev = false;
     clearObservedMissionQueueRevision(scopeKey);
-    untrack(() => { setSettledPollEpoch(0); setRows([]); setLiveEdits(new Map()); setQueueError(""); p.onRows([]); });
+    untrack(() => { setSettledPollEpoch(0); setRows([]); setLiveEdits(new Map()); setQueueError(""); p.onPoll?.(undefined); p.onRows([]); });
     let disposed = false, loading = false;
     const applyFetchedRows = (fetched: QueuedMessage[], pollEpoch: number, started: number) => {
       const pending = fetched.filter(row => !row.inflight && !deletedIds.has(row.id) && (row.source === "remote-queue" || row.source?.startsWith("host-queue:api:")));
@@ -189,6 +190,7 @@ export function RemoteQueue(p: {
         setRows(pending);
       });
       p.onRows(pending.filter(row => !sent.has(row.id)).map(row => row.id));
+      if (!untrack(working)) p.onPoll?.(fetched.filter(row => row.inflight === true && row.mission_id === mission).map(row => row.id));
     };
     const refresh = async () => {
       if (loading || !mission) return;
@@ -241,6 +243,14 @@ export function RemoteQueue(p: {
     // `queue_admit:2:5` / `:3:5` is the pre-`already_delivered` Core answer for the same state.
     return status409 && /already_delivered|already_claimed|queue_admit:[123]:5/.test(detail);
   };
+  const remove = async (id: string, mission: string) => {
+    const receipt = await api<{ ok?: boolean; id?: string; mission_id?: string }>(
+      `/api/control/queue/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (receipt?.ok !== true || (receipt.id !== undefined && receipt.id !== id) ||
+        (receipt.mission_id !== undefined && receipt.mission_id !== mission)) {
+      throw new Error("Queue removal was not confirmed.");
+    }
+  };
   const cancel = async (id: string) => {
     setError("");
     const version = connectionVersion(), mission = p.mission;
@@ -252,7 +262,7 @@ export function RemoteQueue(p: {
     setRows(remaining);
     setCancelling(id);
     try {
-      await api(`/api/control/queue/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await remove(id, mission);
       if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
       p.onRows(rows().map(row => row.id));
       p.onRemove?.(id);
@@ -268,7 +278,10 @@ export function RemoteQueue(p: {
       }
       if (isQueueMessageConsumed(e)) {
         // Already sent to the agent: drop the card silently (the transcript owns it now).
-        if (!destroyed && version === connectionVersion() && mission === p.mission) p.onRows(rows().map(row => row.id));
+        if (!destroyed && version === connectionVersion() && mission === p.mission) {
+          p.onRows(rows().map(row => row.id));
+          p.onCancel(id);
+        }
         return;
       }
       const msg = "Couldn't remove the queued message. Try again.";
@@ -301,6 +314,8 @@ export function RemoteQueue(p: {
     const removed = new Set<string>();
     let removing = target.id;
     let transferring = false;
+    const ready: PendingRemoteQueueItem[] = [];
+    const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission;
     // One reactive batch: the row leaves the queue and the message enters the
     // transcript together, so no frame shows it in neither place.
     batch(() => {
@@ -343,8 +358,6 @@ export function RemoteQueue(p: {
         return { id: r.id, content: isBtwWrappedPrompt(r.content) ? r.content : presented.text, attached: r.attached || presented.attached || undefined };
       });
       if (!p.onSendImmediate) throw new Error("Cannot dispatch a queued message here.");
-      const ready: PendingRemoteQueueItem[] = [];
-      const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission;
       for (const row of payload) {
         if (stale()) return;
         removing = row.id;
@@ -352,12 +365,7 @@ export function RemoteQueue(p: {
         transferring ||= !!release;
         if (stale()) return;
         try {
-          const receipt = await api<{ ok?: boolean; id?: string; mission_id?: string }>(
-            `/api/control/queue/${encodeURIComponent(row.id)}`, { method: "DELETE" });
-          if (receipt?.ok !== true || (receipt.id !== undefined && receipt.id !== row.id) ||
-              (receipt.mission_id !== undefined && receipt.mission_id !== mission)) {
-            throw new Error("Queue removal was not confirmed.");
-          }
+          await remove(row.id, mission);
         } catch (err) {
           if (!isQueueMessageGone(err)) throw err;
         }
@@ -370,9 +378,8 @@ export function RemoteQueue(p: {
         p.onRows(rows().map(item => item.id));
         p.onCancel(row.id);
       }
-      await p.onSendImmediate(ready);
     } catch (e) {
-      if (version === connectionVersion() && mission === p.mission) {
+      if (!stale()) {
         if (isQueueMessageConsumed(e) || isQueueMessageGone(e)) {
           // Already claimed or delivered while Send now was in flight: the transcript owns it now.
           revision++;
@@ -400,7 +407,15 @@ export function RemoteQueue(p: {
         });
       }
     } finally {
-      if (transferring) p.onTransferSettled?.();
+      // Each confirmed removal transfers ownership independently. A later
+      // failure must not strand the released prefix or repost the failed row.
+      if (ready.length && !stale()) {
+        try { await p.onSendImmediate!(ready); }
+        catch (e) {
+          if (!stale()) setQueueError(e instanceof Error ? e.message : String(e), target.id);
+        }
+      }
+      if (transferring && !stale()) p.onTransferSettled?.();
       setWorking(false);
     }
   };

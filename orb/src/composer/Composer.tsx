@@ -60,6 +60,14 @@ function OptimisticMessage(p: {draft:{text:string; images:DraftImage[]}}) {
   return <div class="optimistic-message" aria-label="Pending message"><div class="user"><Show when={p.draft.images.length}><div class="message-images"><For each={p.draft.images}>{(image,index)=><button type="button" class="message-image" aria-label={`Open image #${image.reference ?? index()+1}`} onClick={()=>setViewing(index())}><img src={image.dataUrl} alt={`Image #${image.reference ?? index()+1}`}/><span>#{image.reference ?? index()+1}</span></button>}</For></div></Show><Show when={viewing()!==null}><Suspense><Lightbox items={draftLightbox(p.draft.images)} index={viewing()!} onClose={()=>setViewing(null)}/></Suspense></Show><span>{skillPreview(p.draft.text)}</span></div><span class="composer-pending-status" role="status">Waiting for confirmation…</span></div>;
 }
 
+type DetachedSend = {
+  id: ReturnType<typeof crypto.randomUUID>;
+  text: string;
+  images: DraftImage[];
+  mode: ComposerMode | null;
+  uploads: UploadedFile[];
+};
+
 export function Composer(p: {
   revision?: { text: string; append?: boolean };
   onBtw?: (question: string, images?: DraftImage[], files?: UploadedFile[]) => boolean | Promise<boolean>;
@@ -93,7 +101,8 @@ export function Composer(p: {
   backend?: string;
   onDraft?: (text: string, hasAttachments: boolean) => void;
   onSendBusy?: (busy:boolean)=>void;
-  onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
+  onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void; replaces?:DetachedSend["id"]} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
+  onDetachedFailure?: (id: DetachedSend["id"], text: string, images: DraftImage[], retry: () => void) => void;
   onSendError?: (error:string)=>void;
   projectSlug?: string;
   /** Reports what the draft currently mentions; the draft text is the source. */
@@ -775,27 +784,27 @@ export function Composer(p: {
     setCaret(next.caret);
   };
   const sendWarning = () => p.launchUnavailable || ((mode() === "goal" || goalDraft(text()).kind !== "none") ? p.goalUnavailable : undefined);
-  const send = async () => {
-    if (sendWarning() || p.editingQueued?.pending) return;
+  const send = async (replay?: DetachedSend) => {
+    if (replay ? !!p.editingQueued : (sendWarning() || p.editingQueued?.pending)) return;
     // A direct upload stays attached even if its token was edited out of the draft.
     const missingTokens = p.directFileUpload ? uploaded.map(file => uploadToken(file.path)).filter(token => !text().includes(token)) : [];
-    const original = missingTokens.length ? `${text().trimEnd()}${text().trim() ? "\n\n" : ""}${missingTokens.join(" ")}` : text();
-    let payload = draftOf(original);
-    if (!payload && !images().length && p.onEmptySubmit && !p.disabled && !sending()) { p.onEmptySubmit(); return; }
-    if (p.disabled || (!payload && !images().length) || sendingLocked() || uploading() || readingImages()) return;
+    const original = replay ? replay.text : missingTokens.length ? `${text().trimEnd()}${text().trim() ? "\n\n" : ""}${missingTokens.join(" ")}` : text();
+    const sentImages = replay?.images ?? images();
+    const originalMode = replay ? replay.mode : mode();
+    const originalUploads = replay?.uploads ?? uploaded;
+    let payload = draftOf(original, originalMode);
+    if (!payload && !sentImages.length && p.onEmptySubmit && !p.disabled && !sending()) { p.onEmptySubmit(); return; }
+    if (p.disabled || (!payload && !sentImages.length) || sendingLocked() || uploading() || readingImages()) return;
     if (folderBusy()) { setUploadError("Wait for the folder upload to finish, or cancel it. Your draft is kept."); return; }
     const skillError = validateSkillSelection(payload, backend(), availableSkills());
     if (skillError) { setUploadError(`${skillError}. Your draft is kept.`); return; }
-    if (!p.textOnly && !p.imagesOnly && (mode() === "plan" || /^\/plan(?:\s|$)/.test(payload)) && !modes().some(m => m.id === "plan")) {
+    if (!p.textOnly && !p.imagesOnly && (originalMode === "plan" || /^\/plan(?:\s|$)/.test(payload)) && !modes().some(m => m.id === "plan")) {
       setUploadError("Plan mode is not supported by this harness on this machine. Your draft is kept.");
       return;
     }
-    const sideMode = !p.editingQueued && !p.textOnly && !p.imagesOnly && (mode() === "btw" || /^\/btw(?:\s|$)/.test(payload));
+    const sideMode = !p.editingQueued && !p.textOnly && !p.imagesOnly && (originalMode === "btw" || /^\/btw(?:\s|$)/.test(payload));
     if (sideMode && !p.onBtw) { setUploadError("Side questions require an existing conversation."); return; }
     if (sideMode && !payload.replace(/^\/btw\s*/, "").trim() && !images().length && !uploaded.length) { setMode(null); p.onOpenBtw?.(); return; }
-    const sentImages = images();
-    const originalMode = mode();
-    const originalUploads = uploaded;
     const draftScope = p.scope;
     const editKey = p.editingQueued?.key;
     const project = p.projectSlug;
@@ -825,16 +834,17 @@ export function Composer(p: {
         uploaded = originalUploads; bumpUploads(n => n + 1);
         setText(original); setImages(sentImages); setMode(originalMode); void send();
       } };
-      if (p.missionId) p.onPending?.({ ...draft, stored }, id);
+      if (p.missionId) p.onPending?.({ ...draft, stored, ...(replay && { replaces: replay.id }) }, id);
       else p.onPending?.(draft);
     }
     batch(() => {
       setSendingCount(c => c + 1);
+      if (replay) return;
       uploaded = []; bumpUploads(n => n + 1);
       setText(""); setImages([]); setMode(null);
       setPendingSend(intent);
     });
-    ta.value=""; resize();
+    if (!replay) { ta.value=""; resize(); }
     let accepted = false, retained = false;
     // What a failed send puts back; an unavailable attachment drops only its own mention.
     let restoreText = original, restoreUploads = originalUploads;
@@ -887,6 +897,16 @@ export function Composer(p: {
           setMode(originalMode); setText(restoreText); setImages(sentImages);
         });
         ta.value=restoreText;resize();
+      }
+      else if (!accepted && !retained && !sideMode && !editKey && currentScope() && !p.editingQueued &&
+          project === p.projectSlug && destination === attachmentTarget()) {
+        // A later edit owns the editor. Retry the refused or never-dispatched
+        // snapshot with a fresh ID without ever assigning it to the editor.
+        p.onDetachedFailure?.(id, draftOf(restoreText, originalMode), sentImages, () => {
+          if (currentScope() && project === p.projectSlug && destination === attachmentTarget()) {
+            void send({ ...intent, text: restoreText, uploads: restoreUploads });
+          }
+        });
       }
       if (pendingSend() === intent) setPendingSend(null);
       if (!accepted && !sideMode) {
@@ -1138,7 +1158,7 @@ export function Composer(p: {
   const sendBtn = (
     <div class="send-slot">
       <Show when={(text().trim() || images().length) && !slash() && !voiceActive()}>
-        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={send} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
+        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={() => void send()} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
           <Ic.ArrowUpIcon size={14} />
         </button>
       </Show>

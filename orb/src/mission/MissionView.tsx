@@ -115,7 +115,7 @@ import { deliverInOrder } from "./sendQueue";
 import { missionActivity, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
-import { type RemoteSend, prepareQueueTransfer, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
+import { type RemoteSend, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
 import { createOptimisticList } from "./optimisticList";
 import { followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
@@ -792,10 +792,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setRevertingCheckpoint(false);
     }
   };
-  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];waiting:boolean;postedAt:number;failed?:boolean;staged?:string;journal?:string;stored?:()=>Promise<boolean>;retry?:()=>void}>();
+  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];waiting:boolean;postedAt:number;failed?:boolean;staged?:string;journal?:string;stored?:()=>Promise<boolean>;detached?:boolean;retry?:()=>void}>();
   const optimisticList = drafts.items;
   const failedDraft = () => optimisticList().find(item => item.failed);
-  const preparing = new Set<string>();
+  const composerOwned = new Set<string>();
   // Only an observed identity can override an ambiguous HTTP failure.
   // Removing a projection (including explicit cancellation) proves nothing.
   const activeSends = new Map<string, { confirmed: boolean }>();
@@ -805,10 +805,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     for (const item of items()) if (item.kind === "user" && !item.queued) count++;
     return count;
   };
-  const beginSend = (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>} | null, id?: ReturnType<typeof crypto.randomUUID>) => {
+  const beginSend = (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; replaces?:ReturnType<typeof crypto.randomUUID>} | null, id?: ReturnType<typeof crypto.randomUUID>) => {
     if (!id) return;
     if (!draft) {
-      if (preparing.delete(id)) {
+      if (composerOwned.delete(id) && !drafts.find(id)?.journal) {
         drafts.remove(id);
         if (p.id) endHandoff(p.id, id);
       }
@@ -824,7 +824,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       alreadyDelivered: items().some(i => i.kind === "user" && !i.queued && i.messageId === id),
     });
     if (!enqueueStep.admitted) return;
-    preparing.add(id);
+    if (draft.replaces) drafts.remove(draft.replaces);
+    composerOwned.add(id);
     setSendError(null);
     const waiting = busy() || drafts.inFlightOtherThan(id);
     drafts.upsert({ ...draft, id, waiting, postedAt });
@@ -1829,7 +1830,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   // Reloads cannot distinguish a lost receipt from a request that never
   // left this machine. Restore retry controls, never automatically post.
   const [unresolved, setUnresolved] = createSignal<RemoteSend[]>([]);
-  const unresolvedTransfer = () => unresolved().find(row => row.sourceId && !remoteQueuedIds().includes(row.sourceId));
+  const [claims, setClaims] = createSignal<string[]>();
+  const unresolvedTransfer = () => claims() && unresolved().find(row => row.sourceId && !remoteQueuedIds().includes(row.sourceId));
   const [recoveryTick, reloadTransfers] = createSignal(0);
   createEffect(on([createMemo(() => remoteSendScope(p.id)), recoveryTick], ([scope]) => {
     drafts.retain(row => !row.journal || row.journal === scope);
@@ -1851,10 +1853,26 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
     }).catch(swallow("mission.recoverSends"));
   }));
+  const settleSource = (id: string) => {
+    const scope = remoteSendScope(p.id);
+    if (!scope) return;
+    void retireQueueTransferBySource(scope, id).then(retired => {
+      if (retired && !staleMission() && scope === remoteSendScope(p.id)) reloadTransfers(n => n + 1);
+    }).catch(swallow("mission.retireQueueTransfer"));
+  };
+  createEffect(() => {
+    // Absence from the queue cannot prove what happened to a lost DELETE.
+    // The optimistic Send now injection also carries a local receipt.
+    const claimed = claims() ?? [];
+    for (const { sourceId } of unresolved()) {
+      if (sourceId && (claimed.includes(sourceId) || items().some(item =>
+        item.kind === "user" && !item.queued && !item.receipt && item.messageId === sourceId))) settleSource(sourceId);
+    }
+  });
   const discardFailed = async (id: string) => {
     const row = drafts.find(id);
-    if (!row?.failed || !row.journal) return;
-    await retireRemoteSend(row.journal, row.id, null);
+    if (!row?.failed) return;
+    if (row.journal) await retireRemoteSend(row.journal, row.id, null);
     drafts.remove(row.id);
     setSendError(null);
   };
@@ -2184,7 +2202,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               }}>Discard copy</button>
             </div>}
           </Show>
-          <Show keyed when={!sendError() && !!failedDraft()?.journal && failedDraft()}>{row =>
+          <Show keyed when={!sendError() && (!!failedDraft()?.journal || failedDraft()?.detached) && failedDraft()}>{row =>
             <div class="resend-status" role="status">Send unconfirmed · {row.text.slice(0, 100)}
               <button type="button" onClick={() => row.retry?.()}>Retry</button>
               <button type="button" onClick={() => void discardFailed(row.id).catch(e => setSendError(errorText(e)))}>Discard</button>
@@ -2213,7 +2231,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               setItems(previous=>mapUsers(previous,item=>item.queued&&item.messageId===id?{...item,text:content}:item));
               liveEvents=liveEvents.map(event=>event.type==="user_message"&&event.data?.queued&&event.data?.id===id?{...event,data:{...event.data,content}}:event);
             }}
-            onRows={reconcileRemoteQueue} onCancel={id=>{
+            onPoll={setClaims} onRows={reconcileRemoteQueue} onCancel={id=>{
+            settleSource(id);
             setItems(previous=>removeUsers(previous,item=>!!item.queued&&item.messageId===id));
             liveEvents=liveEvents.filter(event=>event.type!=="user_message"||!event.data?.queued||event.data?.id!==id);
           }}/>
@@ -2246,14 +2265,24 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             picker={false}
             busy={busy()}
             onPending={beginSend}
+            onDetachedFailure={(id, text, images, retry) => {
+              if (!composerOwned.delete(id)) return;
+              if (drafts.find(id)?.journal) { drafts.setFailed(id, true); return; }
+              endHandoff(p.id, id);
+              drafts.upsert({ id, text, images, retry, detached: true, failed: true, waiting: false, postedAt: Date.now() });
+            }}
             onSendError={setSendError}
             onSend={async (text,images,_files,attemptId)=>{
-              if (attemptId) preparing.delete(attemptId);
               const id=editingQueued();
               if (!id) {
-                if (attemptId && !drafts.has(attemptId)) return false;
+                if (attemptId && !drafts.has(attemptId)) {
+                  composerOwned.delete(attemptId);
+                  return false;
+                }
                 const accepted = await sendMsg(text, images, followAttach(), attemptId);
-                return !accepted && attemptId && drafts.has(attemptId) ? "retained" as const : accepted;
+                const retained = !accepted && attemptId && drafts.has(attemptId);
+                if (attemptId && (accepted || retained)) composerOwned.delete(attemptId);
+                return retained ? "retained" as const : accepted;
               }
               usageTelemetry.action("message_edit","queue");
               if(queuedEdit.editingRemote()&&remoteQueue){

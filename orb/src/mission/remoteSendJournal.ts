@@ -59,6 +59,17 @@ export async function retireRemoteSend(scope: string, id: string, evidence: stri
 }
 
 
+/** A delivery or cancellation of the original cannot settle a released replacement. */
+export async function retireQueueTransferBySource(scope: string, sourceId: string) {
+  let retired = false;
+  await update(scope, rows => {
+    const next = rows.filter(row => !row.awaitingRemoval || row.sourceId !== sourceId);
+    retired = next.length !== rows.length;
+    return retired ? next : undefined;
+  });
+  return retired;
+}
+
 /** An edited queue row needs a new dispatch ID. Keep that ID stable across
  * retries and crashes. A prepared copy is never sendable until DELETE returns. */
 export async function prepareQueueTransfer(scope: string, sourceId: string, text: string, chips: AttachChip[]) {

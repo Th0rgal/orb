@@ -1,3 +1,4 @@
+export { isMermaidLang } from "./markdownAst";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { Dialog } from "./Dialog";

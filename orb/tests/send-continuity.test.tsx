@@ -867,3 +867,56 @@ it('keeps an ordinary send and its original key while a queued edit is requested
   expect(send).toHaveBeenCalledOnce();
  }finally{prepare.mockRestore();}
 });
+
+it.each(["busy","preparation"])("retains a detached %s failure and retries without replacing newer typing",async failure=>{
+ installDraftStore();
+ const {ApiError,sendMissionMessage,getMission}=await import('../src/api');
+ const uploads=await import('../src/uploads');
+ const {fireEvent}=await import('@solidjs/testing-library');
+ const mission:Mission={id:'detached-'+failure,status:'active',history:[],created_at:'',updated_at:''};
+ vi.mocked(getMission).mockResolvedValue(mission);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ const gate=Promise.withResolvers<never>();
+ const prepare=vi.spyOn(uploads,'prepareUploads');
+ const send=vi.mocked(sendMissionMessage).mockReset().mockImplementation(async(_mission,_text,_attachments,id)=>({id:id!,queued:true}));
+ if(failure==="busy") send.mockReturnValueOnce(gate.promise);
+ else prepare.mockReturnValueOnce(gate.promise);
+ try {
+  render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+  fireEvent.input(input,{target:{value:'Original question'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await waitFor(()=>expect(failure==="busy"?send:prepare).toHaveBeenCalledOnce());
+  fireEvent.input(input,{target:{value:'Keep typing'}});
+  gate.reject(failure==="busy"?new ApiError(409,JSON.stringify({error:'local_run_busy',message_accepted:false,queued:false})):new Error('Preparation failed'));
+  await fireEvent.click(await screen.findByRole('button',{name:'Retry'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(failure==="busy"?2:1));
+  expect(send.mock.calls.at(-1)?.[1]).toBe('Original question');
+  if(failure==="busy")expect(send.mock.calls[0][3]).not.toBe(send.mock.calls[1][3]);
+  expect(input.value).toBe('Keep typing');
+ } finally { prepare.mockRestore(); }
+});
+
+it.each(["claimed","delivered","unknown"])("waits for the initial poll and settles blocked transfers only on evidence (%s)",async outcome=>{
+ installDraftStore();
+ const {getMission}=await import('../src/api');
+ const journal=await import('../src/mission/remoteSendJournal');
+ const mission:Mission={id:'blocked-'+outcome,status:'active',history:[],created_at:'',updated_at:''};
+ const scope=journal.remoteSendScope(mission.id)!;
+ await journal.prepareQueueTransfer(scope,"source","Original",[]);
+ vi.mocked(getMission).mockResolvedValue(mission);
+ const poll=Promise.withResolvers<Response>();
+ vi.stubGlobal('fetch',vi.fn(async url=>String(url).includes('/queue?')?poll.promise:Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+ await waitFor(()=>expect(state.event).toBeDefined());
+ expect(screen.queryByText(/Queue removal unconfirmed/)).toBeNull();
+ poll.resolve(Response.json(outcome==="claimed"?[{id:"source",mission_id:mission.id,source:"remote-queue",content:"Original",inflight:true}]:[]));
+ if(outcome!=="claimed")await screen.findByText(/Queue removal unconfirmed/);
+ if(outcome==="unknown"){
+  expect(await journal.recoverRemoteSends(scope)).toHaveLength(1);
+  return;
+ }
+ if(outcome==="delivered")state.event!({type:"user_message",sequence:1,eventId:"source",data:{id:"source",content:"Original"}});
+ await waitFor(async()=>expect(await journal.recoverRemoteSends(scope)).toEqual([]));
+ await waitFor(()=>expect(screen.queryByText(/Queue removal unconfirmed/)).toBeNull());
+});
