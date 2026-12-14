@@ -1108,4 +1108,28 @@ class OrbAnswerRecoveryTest {
             emptyList(), inbox(kind, mapOf("metadata" to mapOf("success" to false)))!!, contiguous = false
         ))
     }
+
+    @Test
+    fun coreSyncFramesMatchStoredMessageProjections() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/sync-wire-events.json")["cases"])
+        assertEquals(true, cases.map { it["name"] }.containsAll(listOf(
+            "explicit-sequence-id", "generated-sequence-id", "event-id-only", "inbox", "non-object",
+            "top-level-preview", "conflicting-copies", "nested-preview"
+        )))
+        for (case in cases) {
+            val frame = OrbJSON.dict(case["frame"])!!
+            val stored = OrbJSON.dict(case["stored"])!!
+            val live = OrbLiveEventReducer.streamFrameToStoredRow(
+                frame["mission_id"] as String, frame["type"] as String, frame
+            )!!
+            assertNull(live.raw["id"])
+            val cached = OrbJSON.dict(OrbJSON.parse(OrbJSON.stringify(live.raw)))!!
+            for (key in listOf(
+                "mission_id", "sequence", "event_type", "timestamp", "event_id", "content", "metadata",
+                "partial", "truncated", "inbox_preview", "completion_evidence", "bubble_id", "revision", "success"
+            )) {
+                assertEquals("${case["name"]} $key", stored[key], cached[key])
+            }
+        }
+    }
 }
