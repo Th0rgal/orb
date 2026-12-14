@@ -42,6 +42,8 @@ android {
         applicationId = "md.thomas.orb"
         minSdk = 33
         targetSdk = 36
+        // AndroidX ships 32-bit libraries too. Only advertise ABIs that can load OrbKernel.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         // Single source: android_dashboard/gradle.properties. CI may override
         // the code with -PorbVersionCode=<n> or ORB_VERSION_CODE=<n>.
         versionCode = (providers.gradleProperty("orbVersionCode").orNull

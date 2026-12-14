@@ -1451,6 +1451,7 @@ export interface Mission {
   authority_mode?: string | null;
   placement_kind?: string | null;
   superseded_by_mission_id?: string | null;
+  lineage?: import("./missionTree").MissionLineage;
   track?: string | null;
   github_pr?: string | null;
   tags?: string[];

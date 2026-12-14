@@ -18,7 +18,7 @@ import projectHistoryRules from "./projectHistoryRules.json";
  */
 import { createSignal } from "solid-js";
 import { isArchivedMission } from "./missionStatus";
-import { forkSource, hasTypedSuperseded } from "./missionTree";
+import { forkSource, hasTypedSuperseded, transferArchived } from "./missionTree";
 import { orbHierarchyMergeStep, orbPlacementMergeStep, type PlacementSourceKind } from "./orbKernel";
 import { shallowEqual } from "./poll";
 import { isOptimisticMissionId, persistableMissionRows } from "./persistableState";
@@ -37,6 +37,7 @@ export type HierarchyFields = {
   folder?: string | null;
   placement_revision?: number;
   superseded_by_mission_id?: string | null;
+  lineage?: import("./missionTree").MissionLineage;
   status?: string;
 };
 
@@ -333,7 +334,7 @@ export const isHierarchyTag = (tag: string) =>
 
 const isDirectBtwTag = (tag: string) => tag.startsWith("btw-parent:") || tag === "btw-subagent";
 
-type Link = { parent?: string; parentRevision?: number; callback?: string; supersededBy?: string; superseded?: boolean; tags: string[] };
+type Link = { archivedLink?: boolean; lineage?: HierarchyFields["lineage"]; parent?: string; parentRevision?: number; callback?: string; supersededBy?: string; superseded?: boolean; tags: string[] };
 type Seen = { title?: string | null; metadata_updated_at?: string; project?: string | null; folder?: string; status?: string };
 
 const links = new Map<string, Link>();
@@ -373,15 +374,31 @@ function observeHierarchyFactsOnly(m: HierarchyFields | null | undefined): void 
   const supersededBy = nonEmpty(m.superseded_by_mission_id);
   const superseded = hasTypedSuperseded(m);
   const tags = (m.tags ?? []).filter(isHierarchyTag);
-  if (parent || callback || supersededBy || superseded || tags.length) {
+  const decision = m.lineage?.revision === m.state_revision && Number.isSafeInteger(m.state_revision) &&
+    m.superseded_by_mission_id !== undefined ? m.lineage : undefined;
+  if (parent || callback || supersededBy || superseded || tags.length || decision) {
     const link = links.get(m.id) ?? { tags: [] };
     if (parent && parentRevision(m) >= (link.parentRevision ?? 0)) {
       link.parent = parent;
       link.parentRevision = parentRevision(m);
     }
     if (callback) link.callback = callback;
-    if (supersededBy) link.supersededBy = supersededBy;
-    if (superseded) link.superseded = true;
+    const old = link.lineage;
+    if (decision && (!old || decision.revision >= old.revision)) {
+      if (old && decision.revision === old.revision && (old.kind === "conflict" || link.supersededBy !== supersededBy)) {
+        link.lineage = { kind: "conflict", revision: old.revision };
+      } else if (supersededBy || !link.superseded || (link.archivedLink &&
+                 decision.kind === "current" && !decision.path && !superseded)) {
+        link.archivedLink = !!supersededBy && (transferArchived(m.status) ||
+          link.archivedLink && link.supersededBy === supersededBy);
+        link.lineage = decision;
+        link.supersededBy = supersededBy;
+        link.superseded = superseded;
+      }
+    } else if (!old) {
+      if (supersededBy) link.supersededBy = supersededBy;
+      if (superseded) link.superseded = true;
+    }
     for (const tag of tags) if (!link.tags.includes(tag)) link.tags.push(tag);
     links.set(m.id, link);
   }
@@ -438,7 +455,10 @@ export function withHierarchy<M extends HierarchyFields>(m: M): M {
       set("hierarchy_parent_revision", link.parentRevision ?? 0);
     }
     if (link.callback && !nonEmpty(m.callback_parent_mission_id)) set("callback_parent_mission_id", link.callback);
-    if (link.supersededBy && !nonEmpty(m.superseded_by_mission_id)) set("superseded_by_mission_id", link.supersededBy);
+    if (link.lineage) {
+      if (m.lineage !== link.lineage) set("lineage", link.lineage);
+      if (nonEmpty(m.superseded_by_mission_id) !== link.supersededBy) set("superseded_by_mission_id", link.supersededBy ?? "");
+    } else if (link.supersededBy && !nonEmpty(m.superseded_by_mission_id)) set("superseded_by_mission_id", link.supersededBy);
     if (link.tags.length) {
       const tags = m.tags ?? [];
       const missing = link.tags.filter(t => !tags.includes(t));
@@ -469,6 +489,9 @@ export function stickHierarchy<M extends HierarchyFields>(m: M): M { observeMiss
  */
 export function mergeMission<M extends HierarchyFields>(prev: M | undefined, incoming: Partial<M> & { id: string }, mode: "full" | "partial" = "full"): M {
   if (prev) observeHierarchyFactsOnly(prev);
+  if (prev?.lineage && incoming.state_revision != null && incoming.state_revision < prev.lineage.revision) {
+    return withHierarchy(prev);
+  }
   const nextIsProjected = Boolean((incoming as Record<symbol, unknown>)[Symbol.for("orb.projectedMove")]);
   if (nextIsProjected) {
     observeHierarchyFactsOnly(incoming as HierarchyFields);
@@ -479,7 +502,8 @@ export function mergeMission<M extends HierarchyFields>(prev: M | undefined, inc
   const curParentOrd = internParentOrd(prevLink?.parent ?? nonEmpty(prev?.parent_mission_id));
   const incParent = nonEmpty(incoming.parent_mission_id);
   const incParentOrd = internParentOrd(incParent);
-  const curSuperseded = Boolean(prevLink?.superseded || hasTypedSuperseded(prev));
+  const curSuperseded = prevLink?.lineage ? Boolean(prevLink.superseded)
+    : Boolean(prevLink?.superseded || hasTypedSuperseded(prev));
   const incSupersede = curSuperseded || hasTypedSuperseded(incoming);
   const curArchived = curSuperseded || prev?.status === "completed" || prev?.status === "acknowledged";
   const incArchive = incSupersede || incoming.status === "completed" || incoming.status === "acknowledged";
