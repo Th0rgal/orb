@@ -22,6 +22,23 @@ missions. A caller seeking an older view must retain the facts for that view.
   and a partial status update supply no fact. A generic retry supersession
   is not a harness transfer.
 
+## Core transfer writes
+
+The status route accepts optional numeric `expected_state_revision` and
+`expected_run_generation` when archiving with `successor_mission_id`. Send
+both from one snapshot. A malformed fence returns 400. A mismatch returns
+409 `transfer_source_changed` before moving workers or reminders. Refetch
+before retrying. Legacy requests omit these fields and cannot distinguish a
+stale request after a reopen.
+
+Inside the write transaction, Core checks the direct authorized fork and
+resolves the proposed two-row view. The only acceptable terminal ID is the
+named successor. An already committed competing link, a cycle or an unresolved
+third row returns 409 `transfer_lineage_conflict`. An identical retry can still
+repair retained workers. Only a new link advances the source revision, even if
+its status was already acknowledged. The transaction can still roll back on
+a live worker or an unsettled receipt. See `testTransferArchiveSuccessor`.
+
 ## Review card
 
 The executable definitions are in `lean/Orb/Lineage.lean`. The following
@@ -50,8 +67,8 @@ claims and concrete traces are in `lean/Orb/LineageSpec.lean`.
   repairing a tie with a newer clear and detecting a cycle at the budget bound.
 
 The kernel ABI workflow compiles these modules and runs the axiom, structural
-and tightness audits. This is a pure reference implementation before adapter
-cutover. The proofs do not establish completeness of a received snapshot,
+and tightness audits. Core uses the reducer on transfer writes. Client read adapters
+still need to adopt it. The proofs do not establish completeness of a received snapshot,
 Core storage atomicity, identity interning, ABI decoding or live UI behavior.
 Core and client adapters must share this decision, join the resolved ID to its
 generation-bound execution and compare list, header and send destination

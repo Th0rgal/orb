@@ -7304,7 +7304,12 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       -- Transfer-archive (`docs/specs/harness-transfer-archive.md`): the caller names the fork that replaces `mid`.
       let successorId := ((jv.fieldStr? "successor_mission_id").getD "").trimAscii.toString
       let transfer := !successorId.isEmpty
+      let revision? := jv.fieldNat? "expected_state_revision"
+      let generation? := jv.fieldNat? "expected_run_generation"
       if transfer then
+        if (jv.field? "expected_state_revision").isSome != revision?.isSome ||
+            (jv.field? "expected_run_generation").isSome != generation?.isSome then
+          return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
         if nextStatus != "acknowledged" then
           return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
         if (← authorizeMissionOp st caller successorId true).isSome then
@@ -7326,7 +7331,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           mgr.launchGenerations.modify (·.erase targetId)
           return true
         return if admitted then #[] else #[targetId]
-      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) with
+      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) revision? generation? with
       | .ok changedIds =>
         if !changedIds.isEmpty then
           for changedId in changedIds do
@@ -7348,6 +7353,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 409 (
           "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"," ++
           s!"\"blocking_mission_ids\":{idsJson},\"blocking_count\":{blocked.size},\"source_blocking\":{sourceBlocking}}"))
+      | .error "transfer_source_changed" => return .ok (mkJson 409 "{\"error\":\"transfer_source_changed\"}")
+      | .error "transfer_lineage_conflict" => return .ok (mkJson 409 "{\"error\":\"transfer_lineage_conflict\"}")
       | .error "successor_not_found" => return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       | .error "successor_owner_mismatch" => return .ok (mkJson 403 "{\"error\":\"successor_owner_mismatch\"}")
       | .error "successor_not_fork" => return .ok (mkJson 400 "{\"error\":\"successor_not_fork\"}")

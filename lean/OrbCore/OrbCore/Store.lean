@@ -8,6 +8,7 @@ import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanSys
 import Orb.Kernel
+import Orb.Lineage
 import Orb.Lifecycle
 import Orb.LifecycleEffectFence
 import OrbBin.Json
@@ -3825,6 +3826,23 @@ def archiveTreeForkFilterSql (skipForks : Bool) : String :=
   " AND m.id <> t.superseded_by" ++
   if skipForks then " AND instr(COALESCE(m.tags,''), '\"fork-of:' || t.id || '\"')=0" else ""
 
+/-- Transfer writes authorize precisely two distinct rows. A proposed new edge may
+    replace a clear, never a committed link. Resolve a retry against the stored
+    link. Any third ID lacks a row in this snapshot and must remain unresolved.
+    No fact from the prospective snapshot is published before commit. -/
+private def admitsTransferEdge (source target : String) (src dst : Array String) : Bool := Id.run do
+  let some revision := src[6]?.bind String.toNat? | return false
+  let some targetRevision := dst[6]?.bind String.toNat? | return false
+  let some previous := src[7]? | return false
+  let some onward := dst[7]? | return false
+  let ids := #[source, target, previous, onward]
+  let next := if previous.isEmpty then target else previous
+  let proposed := if previous.isEmpty then revision + 1 else revision
+  let facts : List Orb.Lineage.Fact := [
+    .confirmed 0 proposed (some (ids.idxOf next)),
+    .confirmed 1 targetRevision (if onward.isEmpty then none else some (ids.idxOf onward))]
+  return Orb.Lineage.resolve facts (fun id => if id == 0 then proposed else targetRevision) 0 2 == .current 1
+
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
     `successorId` replaces `sourceId`: it must be a conversation fork of it (`fork-of:<sourceId>`),
@@ -3833,9 +3851,10 @@ def archiveTreeForkFilterSql (skipForks : Bool) : String :=
     source's armed child-completion and time wake-ups move to the successor at its
     `run_generation`, and the source records `superseded_by_mission_id`. -/
 private def adoptTransferSuccessorUnlocked
-    (st : CoreStore) (sourceId successorId updatedAt : String) : IO (Except String Unit) := do
+    (st : CoreStore) (sourceId successorId updatedAt : String)
+    (expectedRevision? expectedGeneration? : Option Nat) : IO (Except String Unit) := do
   let q ← execParamQueryUnlocked st.missionsDb
-    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,'') " ++
+    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,''),state_revision,COALESCE(superseded_by_mission_id,'') " ++
      "FROM missions WHERE id IN (?1,?2);")
     #[sourceId, successorId]
   match q with
@@ -3853,6 +3872,11 @@ private def adoptTransferSuccessorUnlocked
       return .error "successor_not_fork"
     if Orb.LifecycleEffectFence.isArchivedMissionStatus ((succ[1]?).getD "").trimAscii.toString then
       return .error "successor_archived"
+    if expectedRevision?.any (fun n => src[6]?.bind String.toNat? != some n) ||
+        expectedGeneration?.any (fun n => src[4]?.bind String.toNat? != some n) then
+      return .error "transfer_source_changed"
+    if !admitsTransferEdge sourceId successorId src succ then
+      return .error "transfer_lineage_conflict"
     let succGen := ((succ[4]?).bind String.toNat?).getD 1
     let reparent ← execParamQueryUnlocked st.missionsDb
       ("WITH RECURSIVE sub(root,id,superseded_by) AS (" ++
@@ -3885,8 +3909,12 @@ private def adoptTransferSuccessorUnlocked
       #[sourceId, successorId, s!"{succGen}", updatedAt]
     if let .error e := moveTimeWake then return .error e
     let link ← execParamQueryUnlocked st.missionsDb
-      "UPDATE missions SET superseded_by_mission_id=?2 WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')<>?2;"
-      #[sourceId, successorId]
+      -- The cascade bumps the revision for every newly archived row. An
+      -- already acknowledged source still needs a fresh revision on first link.
+      ("UPDATE missions SET superseded_by_mission_id=?2," ++
+       "state_revision=state_revision+(status='acknowledged'),updated_at=?3 " ++
+       "WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')='';")
+      #[sourceId, successorId, updatedAt]
     return link.map (fun _ => ())
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
@@ -3903,7 +3931,8 @@ def setMissionStatusFromClientCascade
     (st : CoreStore) (missionId nextStatus updatedAt : String)
     (fenceArchiveFor : String → IO (Array String) := fun _ => pure #[])
     (successorId : String := "")
-    (blockedBy? : Option (IO.Ref (Array String)) := none) : IO (Except String (Array String)) :=
+    (blockedBy? : Option (IO.Ref (Array String)) := none)
+    (expectedRevision? expectedGeneration? : Option Nat := none) : IO (Except String (Array String)) :=
   withImmediateTx st.missionsDb do
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
@@ -3934,7 +3963,7 @@ def setMissionStatusFromClientCascade
     else
       let transfer := !successorId.isEmpty
       if transfer then
-        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt with
+        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt expectedRevision? expectedGeneration? with
         | .error e => return .error e
         | .ok () => pure ()
       let q ← execParamQueryUnlocked st.missionsDb
