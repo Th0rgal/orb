@@ -1307,9 +1307,10 @@ def missionDetailJson
     "COALESCE(m.history_json,'[]')," ++
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ " " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
+    missionLineageSql (callerUserId?.map fun _ => 2) ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id " ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;"
-  let rows ← execParamQuery st.missionsDb sql #[missionId]
+  let rows ← execParamQuery st.missionsDb sql (#[missionId] ++ callerUserId?.toArray)
   match rows with
   | .error e => return .error e
   | .ok rs =>
@@ -1424,6 +1425,7 @@ def missionDetailJson
       s!"\"authority_mode\":{jsonEscape authMode},\"placement_kind\":{jsonEscape place}," ++
       s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orph},\"reserved_disk_gib\":{diskGib}," ++
       s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
+      s!"\"lineage\":{missionLineageJson (cell r 0) superBy (cell r 14) (cell r 54)}," ++
       s!"\"state_revision\":{cellNat r 14},\"not_before\":{cellNat r 17},\"resume_intent\":{cellNat r 18}," ++
       s!"\"run_generation\":{cellNat r 19},\"health_verdict\":{jsonEscape verdict}," ++
       s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++

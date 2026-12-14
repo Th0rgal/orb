@@ -82,13 +82,37 @@ claims and concrete traces are in `lean/Orb/LineageSpec.lean`.
   repairing a tie with a newer clear and detecting a cycle at the budget bound.
 
 The kernel ABI workflow compiles these modules and runs the axiom, structural
-and tightness audits. Core uses the reducer on transfer writes. Client read adapters
-still need to adopt it. The proofs do not establish completeness of a received snapshot,
-Core storage atomicity, identity interning, ABI decoding or live UI behavior.
-Core and client adapters must share this decision, join the resolved ID to its
-generation-bound execution and compare list, header and send destination
-before replacing existing walkers. Preserve the existing sticky supersession
-guard for unrelated replacement attempts.
+and tightness audits. Core uses the reducer on transfer writes and reads.
+The proofs do not establish completeness of a received snapshot, Core
+storage atomicity, identity interning, ABI decoding or live UI behavior.
+
+## Read projection
+
+List, detail and open read the source and up to 15 subsequent rows in
+one SQLite statement. Only archived or acknowledged sources can yield
+edges. Every destination needs the same owner, a matching parent and
+`fork-of:` tag, and access for the viewer. An unlinked source skips the
+recursive query. A missing row, denied hop or exhausted budget yields
+`incomplete`. A cycle yields `conflict`. Neither includes a path.
+The pre-existing direct supersession field still identifies replacement
+attempts and cannot independently authorize a redirect.
+
+`lineage.revision` belongs to the source. When `lineage.kind` is
+`current`, an absent path denotes an explicit clear and a nonempty
+`lineage.path` contains the successive destination IDs, each with its
+own revision and generation. Its final ID identifies the current version.
+This is a navigation result. Selecting another version must load its own
+execution, transcript and controls. A write still needs its own fences.
+
+Desktop and Android validate wire shape and reject contradictory cached
+versions without deriving a partial destination. When a cached hop also
+carries a decision, it must confirm the same remaining path, including
+each revision and generation. An explicit conflict or incomplete decision
+keeps navigation on the viewed mission until refresh. A missing page alone
+does not contradict Core. The native sidebar receives the projected worker
+parents and superseded flags. Readers keep a bounded compatibility walk
+for servers predating this field. `shared/orb-spec/fixtures/confirmed-lineage.json`
+exercises both readers, including the case of a missing intermediate page.
 
 ### Stopping a source for transfer
 

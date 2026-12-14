@@ -1922,7 +1922,7 @@ fun OrbInboxView(
     }
 
     val chainedMissionsById = remember(missions) {
-        OrbMissionTree.linkSupersedeChains(missions).associateBy { it.id }
+        OrbMissionTree.snapshotIndex(OrbMissionTree.linkSupersedeChains(missions))
     }
 
     fun openLatestMission(mission: OrbRow, project: OrbRow) {
