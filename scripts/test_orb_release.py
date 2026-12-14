@@ -2,6 +2,8 @@
 """Offline tests for scripts/orb_release.py (no network, no GitHub)."""
 import io
 import json
+import platform
+import subprocess
 import struct
 import sys
 import tempfile
@@ -67,8 +69,49 @@ class FakeGitHub(r.GitHub):
         dest.write_bytes(self.zip_path.read_bytes())
 
 
+@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "Linux x86-64 ELF")
+class InstructionChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.binary = Path(tmp.name) / "probe"
+
+    def compile(self, source):
+        subprocess.run(["cc", "-march=x86-64", "-mtune=generic", "-O2",
+                        "-nostdlib", "-Wl,-e,main", "-Wl,-z,x86-64-baseline", "-x", "c", "-", "-o", self.binary],
+                       check=True, text=True, input=source)
+
+    def test_baseline_note_does_not_hide_unconditional_bmi(self):
+        self.compile("int main(void) { return 0; }")
+        r.check_release_isa("portable", self.binary)
+        self.compile('int main(void) { __asm__ volatile ("blsr %edi, %eax"); return 0; }')
+        notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
+        self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
+        with self.assertRaisesRegex(r.ReleaseError, "node.*main.*blsr"):
+            r.check_release_isa("node", self.binary)
+
+    def test_dispatch_exception_is_scoped_to_library_variant(self):
+        for symbol in ("__memcpy_avx_unaligned_erms", "__gmpn_mul_1_zen", "orb_unsafe_avx2"):
+            self.compile('void ' + symbol + '(void) { __asm__ volatile ("mulx %eax, %edi, %esi"); }'
+                         'int main(void) { return 0; }')
+            if symbol.startswith("orb"):
+                with self.assertRaisesRegex(r.ReleaseError, symbol + ".*mulx"):
+                    r.check_release_isa("node", self.binary)
+            else:
+                r.check_release_isa("node", self.binary)
+
+    def test_missing_or_empty_disassembly_fails_closed(self):
+        self.binary.write_bytes(x86_elf())
+        with self.assertRaisesRegex(r.ReleaseError, "objdump"):
+            r.check_release_isa("empty", self.binary)
+        with patch.dict("os.environ", {"PATH": ""}), self.assertRaisesRegex(r.ReleaseError, "objdump"):
+            r.check_release_instructions("missing", self.binary)
+
+
 class PackageRoundTrip(unittest.TestCase):
     def setUp(self):
+        # Synthetic PT_NOTE fixtures have no executable sections.
+        self.enterContext(patch.object(r, "check_release_instructions"))
         self.tmp = Path(tempfile.mkdtemp())
         self.root = fake_root(self.tmp)
         self.out = self.tmp / "out"

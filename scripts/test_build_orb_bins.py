@@ -30,6 +30,7 @@ class BuildOrbBinsTests(unittest.TestCase):
                     "ORB_ALLOW_RAW_LAKE_FALLBACK": "1"}
         self.write("uname", '#!/bin/sh\ncase "$1" in -m) echo "$MOCK_ARCH";; *) echo Linux;; esac\n')
         shutil.copy2(SCRIPT.with_name("orb_release.py"), self.root / "scripts")
+        self.write("objdump", '#!/bin/sh\necho "  10:\tret"\n')
         self.write("readelf", '#!/bin/sh\necho "Machine: X86-64"\necho "x86 ISA needed: $MOCK_ISA"\n')
         self.env["MOCK_ISA"] = "x86-64-baseline"
         self.write("lean", '#!/bin/sh\necho "$FIXTURE_ROOT"\n')
@@ -40,7 +41,7 @@ root = pathlib.Path(os.environ['FIXTURE_ROOT'])
 if os.environ.get('CHECK_CC'):
     import subprocess
     for compiler in (os.environ['LEAN_CC'], 'cc'):
-        subprocess.run([compiler, '-O3', '-c', 'shim.c'], check=True)
+        subprocess.run([compiler, '-mavx2', '-mbmi', '-mbmi2', '-mfma', '-c', 'shim.c'], check=True)
 with (root / 'build.log').open('a') as log:
     log.write(str(pathlib.Path.cwd().name) + ' ' + ' '.join(sys.argv[1:]) + '\\n')
 for target in sys.argv[2:]:
@@ -103,13 +104,18 @@ for target in sys.argv[2:]:
         self.env.update(LEAN_CC=str(self.bin / "custom"), CHECK_CC="1")
         for name in ("custom", "cc"):
             self.write(name, '#!/bin/sh\necho "$@" >> "$FIXTURE_ROOT/' + name + '.log"\n')
-        for arch, machine, flags in [("x86_64", "62", " -march=x86-64 -mtune=generic"),
-                                     ("aarch64", "183", "")]:
+        for arch, machine in [("x86_64", "62"), ("aarch64", "183")]:
             self.env.update(MOCK_ARCH=arch, MOCK_ELF_ARCH=machine)
             self.run_build("--target-arch", arch, "--only", "sandboxed-node")
             for name in ("custom", "cc"):
                 calls = (self.root / (name + ".log")).read_text().splitlines()
-                self.assertEqual(calls[-1], "-O3 -c shim.c" + flags)
+                original = "-mavx2 -mbmi -mbmi2 -mfma -c shim.c"
+                if arch == "aarch64":
+                    self.assertEqual(calls[-1], original)
+                else:
+                    self.assertTrue(calls[-1].startswith(original + " -march=x86-64 -mtune=generic "))
+                    for feature in ("avx", "avx2", "avx512f", "bmi", "bmi2", "fma", "lzcnt", "movbe", "f16c"):
+                        self.assertIn("-mno-" + feature, calls[-1].split())
 
     def test_native_aarch64(self):
         self.env.update(MOCK_ARCH='aarch64', MOCK_ELF_ARCH='183')
@@ -307,6 +313,9 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
             path.write_text(FAKE)
             path.chmod(0o755)
         shutil.copy2(SCRIPT.with_name("orb_release.py"), self.root / "scripts")
+        objdump = self.bin / "objdump"
+        objdump.write_text('#!/bin/sh\necho "  10:\tret"\n')
+        objdump.chmod(0o755)
         readelf = self.bin / "readelf"
         readelf.write_text('#!/bin/sh\necho "Machine: X86-64"\n')
         readelf.chmod(0o755)

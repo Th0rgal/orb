@@ -430,6 +430,29 @@ def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray)
     discard <| (IO.FS.removeFile tmpNew).toBaseIO
     return .error s!"atomic binary swap failed: {e}"
 
+private def probeNodeStartup (path : String) : IO (Except String Unit) := do
+  -- Some older nodes treat unknown options as daemon startup. Keep those
+  -- processes away from the boot journal, enrollment and the live ledger.
+  let runProbe := fun (flag : String) => IO.Process.output {
+    cmd := "timeout", args := #["-k", "2s", "10s", path, flag]
+    env := #[("SANDBOXED_NODE_AUTO_UPDATE", some "0"),
+             ("SANDBOXED_NODE_DIAL_CORE_URL", none), ("SANDBOXED_NODE_TOKEN", none)]
+  }
+  try
+    let mut out ← runProbe "--preflight-startup"
+    let unsupported := (out.stderr.splitOn "\n").any fun line =>
+      let msg := ((line.toLower.replace "'" "").replace "\"" "").trimAscii.toString
+      #["unrecognized option", "unknown option", "unrecognized arguments:"].any fun phrase =>
+        let diagnostic := phrase ++ " --preflight-startup"
+        msg == diagnostic || msg.endsWith (": " ++ diagnostic)
+    if (out.exitCode == 1 || out.exitCode == 2) && unsupported then
+      out ← runProbe "--version"
+    if out.exitCode != 0 then
+      return .error s!"node startup probe failed with exit {out.exitCode}"
+    return .ok ()
+  catch e =>
+    return .error s!"node startup probe failed: {e}"
+
 /-- Atomically install executable file `srcPath` with mode `0755` to `dstPath` in constant memory,
     backing up any existing `dstPath` to `prevPath`. -/
 def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String)
@@ -451,28 +474,22 @@ def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String)
   -- bootAttempts write. Probe the actual executable on its destination
   -- filesystem before touching either the live node or its rollback copy.
   if probeNode then
-    let result ← (IO.Process.output {
-      cmd := "timeout", args := #["-k", "2s", "10s", tmpNew.toString, "--version"]
-    }).toBaseIO
-    match result with
-    | .error e =>
+    if let .error e ← probeNodeStartup tmpNew.toString then
       discard <| (IO.FS.removeFile tmpNew).toBaseIO
-      return .error s!"node startup probe failed: {e}"
-    | .ok out =>
-      if out.exitCode != 0 then
-        discard <| (IO.FS.removeFile tmpNew).toBaseIO
-        return .error s!"node startup probe failed with exit {out.exitCode}"
-  -- Preserve previous binary as `.prev` backup before replacing `dst`.
+      return .error e
+  -- A partial backup must never replace .prev or permit promotion.
   if ← dst.pathExists then
     let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
-    if let .ok () ← streamCopyFile dst tmpPrev then
-      let _ ← chmod tmpPrev.toString 0o755
-      if let .error e ← (IO.FS.rename tmpPrev prev).toBaseIO then
-        discard <| (IO.FS.removeFile tmpPrev).toBaseIO
-        discard <| (IO.FS.removeFile tmpNew).toBaseIO
-        return .error s!"backup .prev rename failed: {e}"
-    else
+    try
+      if let .error e ← streamCopyFile dst tmpPrev then
+        throw (IO.userError s!"copy failed: {e}")
+      if (← chmod tmpPrev.toString 0o755) != 0 then
+        throw (IO.userError "chmod failed")
+      IO.FS.rename tmpPrev prev
+    catch e =>
       discard <| (IO.FS.removeFile tmpPrev).toBaseIO
+      discard <| (IO.FS.removeFile tmpNew).toBaseIO
+      return .error s!"backup .prev failed: {e}"
   match ← (IO.FS.rename tmpNew dst).toBaseIO with
   | .ok () => return .ok ()
   | .error e =>

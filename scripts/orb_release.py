@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -123,8 +124,68 @@ def write_json(path: Path, doc: dict) -> None:
 
 # --------------------------------------------------------------------------- package
 
+# Match instruction fields only, never branch destinations or symbol names.
+# Reject all VEX vector and AVX-512 mask operations on the baseline path.
+_FORBIDDEN = re.compile(
+    rb"(?:(?:data16|addr32|lock|rep\w*|rex\S*)\s+)*"
+    rb"(?:v\w+|k\w+|(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|"
+    rb"sarx|shlx|shrx|tzcnt|lzcnt|movbe|adcx|adox)[bwlq]?)\b"
+)
+# Only exempt named variants of libraries that select implementations at
+# runtime. A suffix such as _avx2 on an ordinary application function is not
+# dispatch evidence. Lean's static GMP uses its own CPU family names.
+_DISPATCH = re.compile(
+    rb"(?:__gmpn_\w+_(?:coreihwl|coreibwl|zen)|"
+    rb"(?:__(?:mem|str|wmem|wcs|sin|cos|exp|log|pow|atan|ieee754)|"
+    rb"(?:aes|sha|chacha|poly1305|gcm|openssl)_)[\w.]*_"
+    rb"(?:avx\w*|fma\w*|bmi\w*|evex\w*|haswell|skylake)(?:_\w+)?)",
+    re.IGNORECASE,
+)
+# These baseline Lean runtime routines use REP BSF for nonzero inputs.
+# objdump calls that encoding TZCNT even when built without BMI1. No other
+# instructions in these functions are exempt.
+_REP_BSF = re.compile(
+    rb"__gmpn_gcd_(?:11_bt2|22)$|_Z(?:L?\d+_?mi_(?:b?bitmap_|bchunk_|theap_area_visit_blocks)|"
+    rb"NKSt3__17num_get.*__do_get_integral|NSt3__118__bitset_partition)"
+)
+
+
+def check_release_instructions(name: str, path: Path) -> None:
+    """Stream disassembly because orb-core-test alone is over 100 MiB."""
+    cmd = ["objdump", "-d", "-w", "--no-show-raw-insn", str(path)]
+    symbol = b""
+    seen = False
+    try:
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            cmd, env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=errors,
+        ) as proc:
+            for line in proc.stdout:
+                if line.endswith(b">:\n"):
+                    symbol = line.partition(b"<")[2][:-3]
+                    continue
+                address, _, instruction = line.partition(b"\t")
+                if not instruction or not address.endswith(b":"):
+                    continue
+                seen = True
+                hit = _FORBIDDEN.match(instruction)
+                if not hit and b"%zmm" not in instruction:
+                    continue
+                if _DISPATCH.fullmatch(symbol):
+                    continue
+                if instruction.startswith(b"tzcnt") and _REP_BSF.match(symbol):
+                    continue
+                detail = (symbol + b" " + line.strip()).decode(errors="replace")
+                raise ReleaseError(f"{name} has a non-baseline x86 instruction: {detail}")
+            if proc.wait() or errors.tell() or not seen:
+                errors.seek(0)
+                detail = errors.read(512).decode(errors="replace").strip()
+                raise ReleaseError(f"cannot disassemble {name} with objdump: {detail or 'no instructions'}")
+    except OSError as exc:
+        raise ReleaseError(f"cannot disassemble {name} with objdump: {exc}") from exc
+
+
 def check_release_isa(name: str, path: Path) -> None:
-    """Reject loader requirements above the fleet's Ivy Bridge (x86-64-v2) floor."""
+    """Check both declared loader requirements and actual machine code."""
     try:
         result = subprocess.run(
             ["readelf", "--file-header", "--notes", str(path)],
@@ -144,6 +205,7 @@ def check_release_isa(name: str, path: Path) -> None:
         if marker and any(level.strip() not in {"x86-64-baseline", "x86-64-v2"} for level in levels.split(",")):
             raise ReleaseError(f"{name} requires {levels.strip()}, incompatible with Ivy Bridge. "
                                "Rebuild with an x86-64-v2 compatible toolchain and sysroot.")
+    check_release_instructions(name, path)
 
 
 def package(out: Path, tree: str, commit: str, root: Path = ROOT,

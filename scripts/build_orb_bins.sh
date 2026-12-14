@@ -201,7 +201,8 @@ if [[ "$TARGET_ARCH" == x86_64 && "$(uname -s)" == Linux ]]; then
     {
       printf '#!%s\nexec' "$BASH"
       printf ' %q' "${args[@]}"
-      printf ' "$@" -march=x86-64 -mtune=generic\n'
+      # The CPU target alone does not reset earlier explicit feature switches.
+      printf ' "$@" -march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-avx512f -mno-bmi -mno-bmi2 -mno-fma -mno-f16c -mno-lzcnt -mno-movbe\n'
     } > "$output"
     chmod 755 "$output"
   }

@@ -2,6 +2,7 @@
 import hashlib
 import io
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -24,6 +25,23 @@ class CodexProvision(unittest.TestCase):
         result = subprocess.run(["bash", "-ec", 'as_node() { "$@"; }; setpriv() { :; }; node_tmp=$1\n' + stage,
                                  "test", candidate], capture_output=True, text=True)
         self.assertEqual(result.returncode, 132, result.stderr)
+        self.assertEqual(live.read_text(), "working")
+
+    def test_missing_privilege_tools_blocks_promotion_and_removes_candidate(self):
+        live = self.bin / "sandboxed-node"
+        live.write_text("working")
+        tools = self.opt / "tools"
+        tools.mkdir()
+        for cmd in ("mktemp", "chmod", "wc", "sha256sum", "cut", "mv", "rm"):
+            (tools / cmd).symlink_to(shutil.which(cmd))
+        start = SCRIPT.index("node_tmp=$(mktemp")
+        setup = SCRIPT[start:SCRIPT.index("curl --fail", start)]
+        stage = SCRIPT[SCRIPT.index('chmod 0755 "$node_tmp"'):SCRIPT.index("install -d -m 1777")]
+        result = subprocess.run(["/bin/bash", "-ec", (setup + stage).replace("/opt", str(self.opt))],
+                                env={"PATH": str(tools)}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("setpriv or runuser is required", result.stderr)
+        self.assertFalse(list(self.bin.glob(".sandboxed-node.*")))
         self.assertEqual(live.read_text(), "working")
 
     def test_pins_and_image(self):

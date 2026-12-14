@@ -204,14 +204,16 @@ node_sha256=$(sha256sum "$node_tmp" | cut -d' ' -f1)
 printf '%s\n' "[orb-node-provision] node path=/opt/orb/bin/sandboxed-node bytes=$node_bytes sha256=$node_sha256"
 # Catch a loader failure or SIGILL as the service user before replacing
 # a working installation. Keep the minimal guest path free of Python.
-if command -v setpriv >/dev/null || command -v runuser >/dev/null; then
-  as_node env -i PATH=/usr/bin:/bin timeout -k 2s 10s "$node_tmp" --version >/dev/null || {
-    status=$?
-    printf 'bootstrap node startup failed as orbnode (exit %s)\n' "$status" >&2
-    { namei -l "$node_tmp"; findmnt -T /opt/orb/bin -no TARGET,OPTIONS; } >&2 2>&1 || true
-    exit "$status"
-  }
+if ! command -v setpriv >/dev/null && ! command -v runuser >/dev/null; then
+  echo 'cannot probe bootstrap node as orbnode: setpriv or runuser is required' >&2
+  exit 1
 fi
+as_node env -i PATH=/usr/bin:/bin timeout -k 2s 10s "$node_tmp" --version >/dev/null || {
+  status=$?
+  printf 'bootstrap node startup failed as orbnode (exit %s)\n' "$status" >&2
+  { namei -l "$node_tmp"; findmnt -T /opt/orb/bin -no TARGET,OPTIONS; } >&2 2>&1 || true
+  exit "$status"
+}
 mv -f "$node_tmp" /opt/orb/bin/sandboxed-node
 trap - EXIT
 

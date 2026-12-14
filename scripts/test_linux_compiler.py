@@ -42,9 +42,25 @@ class NativeCompiler(unittest.TestCase):
         self.assertTrue(clang.startswith("/usr/bin/clang -fbracket-depth=4096 "))
         self.assertTrue(cc.startswith("/usr/bin/cc "))
         for call in (clang, cc):
-            self.assertIn("-march=x86-64 -mtune=generic -x c - -o ", call)
+            self.assertIn("-x c - -o ", call)
+            self.assertIn("-march=x86-64 -mtune=generic", call)
+            self.assertGreater(call.index("-march="), call.index("-o "))
         self.assertEqual((self.root / "env").read_text().strip(), f"LEAN_CC={self.root}/orb-cc/clang")
         self.assertEqual((self.root / "path").read_text().strip(), f"{self.root}/orb-cc/path")
+
+    @unittest.skipUnless(platform.machine() == "x86_64" and Path("/usr/bin/clang").exists(),
+                         "requires the Linux CI compilers")
+    def test_feature_overrides_cannot_survive_the_wrapper(self):
+        (self.root / "ccache").write_text('#!/bin/sh\nexec "$@"\n')
+        result = self.setup_compilers()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for driver in ("clang", "path/cc"):
+            macros = subprocess.check_output(
+                [self.root / "orb-cc" / driver, "-mavx2", "-mavx512f", "-mbmi", "-mbmi2",
+                 "-mfma", "-mf16c", "-mlzcnt", "-mmovbe", "-dM", "-E", "-x", "c", "-"],
+                env=self.env, input="", text=True)
+            self.assertIn("#define __SSE2__ 1", macros)
+            self.assertNotRegex(macros, r"#define __(?:AVX\w*|BMI2?|FMA|F16C|LZCNT|MOVBE)__")
 
     def test_optional_isa_used_is_not_a_loader_requirement(self):
         self.env["NOTE"] = "x86 ISA needed: x86-64-baseline\nx86 ISA used: x86-64-v3"
