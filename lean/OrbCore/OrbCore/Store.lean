@@ -8,6 +8,7 @@ import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanSys
 import Orb.Kernel
+import Orb.Lineage
 import Orb.Lifecycle
 import Orb.LifecycleEffectFence
 import OrbBin.Json
@@ -217,6 +218,9 @@ def missionsSchemaSql : String :=
   remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
+  "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
+  "request_revision INTEGER,request_generation INTEGER,committed_revision INTEGER NOT NULL,committed_generation INTEGER NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','member')), unix_username TEXT UNIQUE, session_epoch INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, daily_spend_cap_cents INTEGER, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', password_seeded INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS auth_refresh_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_epoch INTEGER NOT NULL, token_sha256 TEXT NOT NULL, prev_token_sha256 TEXT NOT NULL DEFAULT '', rotated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, client TEXT NOT NULL DEFAULT '', revoked_at INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_auth_refresh_sessions_user ON auth_refresh_sessions(user_id);" ++
@@ -3825,17 +3829,36 @@ def archiveTreeForkFilterSql (skipForks : Bool) : String :=
   " AND m.id <> t.superseded_by" ++
   if skipForks then " AND instr(COALESCE(m.tags,''), '\"fork-of:' || t.id || '\"')=0" else ""
 
+/-- Transfer writes authorize precisely two distinct rows. A proposed new edge may
+    replace a clear, never a committed link. Resolve a retry against the stored
+    link. Any third ID lacks a row in this snapshot and must remain unresolved.
+    No fact from the prospective snapshot is published before commit. -/
+private def admitsTransferEdge (source target : String) (src dst : Array String) : Bool := Id.run do
+  let some revision := src[6]?.bind String.toNat? | return false
+  let some targetRevision := dst[6]?.bind String.toNat? | return false
+  let some previous := src[7]? | return false
+  let some onward := dst[7]? | return false
+  let ids := #[source, target, previous, onward]
+  let next := if previous.isEmpty then target else previous
+  let proposed := if previous.isEmpty then revision + 1 else revision
+  let facts : List Orb.Lineage.Fact := [
+    .confirmed 0 proposed (some (ids.idxOf next)),
+    .confirmed 1 targetRevision (if onward.isEmpty then none else some (ids.idxOf onward))]
+  return Orb.Lineage.resolve facts (fun id => if id == 0 then proposed else targetRevision) 0 2 == .current 1
+
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
     `successorId` replaces `sourceId`: it must be a conversation fork of it (`fork-of:<sourceId>`),
     have the same owner and not be archived. The source's direct children that are still live
     (busy, an open run or an armed wake-up anywhere below them) move under the successor, the
     source's armed child-completion and time wake-ups move to the successor at its
-    `run_generation`, and the source records `superseded_by_mission_id`. -/
+    `run_generation`, and the source records `superseded_by_mission_id`.
+    Returns true only for a replay of an already committed transfer. -/
 private def adoptTransferSuccessorUnlocked
-    (st : CoreStore) (sourceId successorId updatedAt : String) : IO (Except String Unit) := do
+    (st : CoreStore) (sourceId successorId updatedAt : String)
+    (expectedRevision? expectedGeneration? : Option Nat) : IO (Except String Bool) := do
   let q ← execParamQueryUnlocked st.missionsDb
-    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,'') " ++
+    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,''),state_revision,COALESCE(superseded_by_mission_id,'') " ++
      "FROM missions WHERE id IN (?1,?2);")
     #[sourceId, successorId]
   match q with
@@ -3853,6 +3876,27 @@ private def adoptTransferSuccessorUnlocked
       return .error "successor_not_fork"
     if Orb.LifecycleEffectFence.isArchivedMissionStatus ((succ[1]?).getD "").trimAscii.toString then
       return .error "successor_archived"
+    if !admitsTransferEdge sourceId successorId src succ then
+      return .error "transfer_lineage_conflict"
+    let stale := expectedRevision?.any (fun n => src[6]?.bind String.toNat? != some n) ||
+                 expectedGeneration?.any (fun n => src[4]?.bind String.toNat? != some n)
+    if src[7]? == some successorId && src[1]? == some "acknowledged" then
+      -- A stale precondition may only acknowledge an identical committed
+      -- request, never authorize writes. Missing receipts predate this fence
+      -- and still need the legacy retained-worker repair below.
+      let prior ← execParamQueryUnlocked st.missionsDb
+        ("SELECT request_revision,request_generation,committed_revision,committed_generation " ++
+         "FROM mission_handoff_receipts WHERE source_id=?1 AND successor_id=?2;")
+        #[sourceId, successorId]
+      let .ok receipts := prior | return .error "transfer_receipt_read_failed"
+      if let some receipt := receipts[1]? then
+        if stale && !(expectedRevision?.isSome && expectedGeneration?.isSome &&
+            receipt[0]?.bind String.toNat? == expectedRevision? &&
+            receipt[1]?.bind String.toNat? == expectedGeneration? &&
+            receipt[2]? == src[6]? && receipt[3]? == src[4]?) then
+          return .error "transfer_source_changed"
+        return .ok true
+    if stale then return .error "transfer_source_changed"
     let succGen := ((succ[4]?).bind String.toNat?).getD 1
     let reparent ← execParamQueryUnlocked st.missionsDb
       ("WITH RECURSIVE sub(root,id,superseded_by) AS (" ++
@@ -3885,9 +3929,13 @@ private def adoptTransferSuccessorUnlocked
       #[sourceId, successorId, s!"{succGen}", updatedAt]
     if let .error e := moveTimeWake then return .error e
     let link ← execParamQueryUnlocked st.missionsDb
-      "UPDATE missions SET superseded_by_mission_id=?2 WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')<>?2;"
-      #[sourceId, successorId]
-    return link.map (fun _ => ())
+      -- The cascade bumps the revision for every newly archived row. An
+      -- already acknowledged source still needs a fresh revision on first link.
+      ("UPDATE missions SET superseded_by_mission_id=?2," ++
+       "state_revision=state_revision+(status='acknowledged'),updated_at=?3 " ++
+       "WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')='';")
+      #[sourceId, successorId, updatedAt]
+    return link.map (fun _ => false)
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     When `nextStatus == "acknowledged"`, atomically cascades to all `parent_mission_id` descendants,
@@ -3903,8 +3951,9 @@ def setMissionStatusFromClientCascade
     (st : CoreStore) (missionId nextStatus updatedAt : String)
     (fenceArchiveFor : String → IO (Array String) := fun _ => pure #[])
     (successorId : String := "")
-    (blockedBy? : Option (IO.Ref (Array String)) := none) : IO (Except String (Array String)) :=
-  withImmediateTx st.missionsDb do
+    (blockedBy? : Option (IO.Ref (Array String)) := none)
+    (expectedRevision? expectedGeneration? : Option Nat := none) : IO (Except String (Array String)) := do
+  let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -3918,7 +3967,7 @@ def setMissionStatusFromClientCascade
         let liveRuns := ((rows[1]?.bind (·[1]?)).bind String.toNat?).getD 0
         if liveRuns > 0 then
           return .error "mission_running"
-        if curStatus == nextStatus then return .ok #[]
+        if curStatus == nextStatus then return .ok (#[], false)
         let upd ← execParamQueryUnlocked st.missionsDb
           ("UPDATE missions SET status=?2,state_revision=state_revision+1,updated_at=?3," ++
            "superseded_by_mission_id=CASE WHEN status IN ('acknowledged','archived') AND EXISTS(" ++
@@ -3930,13 +3979,14 @@ def setMissionStatusFromClientCascade
         if isDeadContinuationOwnerStatus nextStatus then
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st missionId updatedAt then
             return .error e
-        return .ok #[missionId]
+        return .ok (#[missionId], false)
     else
       let transfer := !successorId.isEmpty
       if transfer then
-        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt with
+        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt expectedRevision? expectedGeneration? with
         | .error e => return .error e
-        | .ok () => pure ()
+        | .ok true => return .ok (#[], false)
+        | .ok false => pure ()
       let q ← execParamQueryUnlocked st.missionsDb
         ("WITH RECURSIVE tree(id,superseded_by) AS (" ++
          "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
@@ -3995,7 +4045,24 @@ def setMissionStatusFromClientCascade
           -- archived missions' remaining armed continuations can never fire.
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st id updatedAt then
             return .error e
-        return .ok toArchive
+        if transfer then
+          let receipt ← execParamQueryUnlocked st.missionsDb
+            ("INSERT OR REPLACE INTO mission_handoff_receipts " ++
+             "(source_id,successor_id,request_revision,request_generation,committed_revision,committed_generation) " ++
+             "SELECT id,?2,NULLIF(?3,''),NULLIF(?4,''),state_revision,run_generation FROM missions WHERE id=?1;")
+            #[missionId, successorId, (expectedRevision?.map toString).getD "",
+              (expectedGeneration?.map toString).getD ""]
+          if let .error e := receipt then return .error e
+        return .ok (toArchive, transfer)
+  match result with
+  | .error e => return .error e
+  | .ok (changed, adopted) =>
+    -- A new edge can leave both statuses unchanged. Invalidate both views
+    -- after commit without emitting a spurious archive for the successor.
+    if adopted then
+      emitMissionPresentationNotice st missionId "mission_updated"
+      emitMissionPresentationNotice st successorId "mission_updated"
+    return .ok changed
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     Returns `false` when the mission already has that status. A mission with a live run is refused:
