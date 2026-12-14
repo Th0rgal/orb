@@ -292,8 +292,11 @@ runs:
       with:
         path: ${{ runner.temp }}/orb-ci-cache/native-objects
         key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        # Standalone Harness builds orb-core. After its own objects, try Test's
+        # before a more recent desktop or parity cache with little Core overlap.
         restore-keys: |
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          ${{ github.job == 'harness-contract' && format('orb-cc-v2-{0}-{1}-{2}-{3}-test-', runner.os, runner.arch, hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh'), hashFiles('lean/lean-toolchain')) || '' }}
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
     # actions/cache@v5 only exposes cache-hit. A prefix hit is the string
     # 'false', while a miss leaves the output unset.

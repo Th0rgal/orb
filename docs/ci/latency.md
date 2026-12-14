@@ -327,6 +327,11 @@ change what builds, links or runs. Check `ccache-restore` in the timing
 artifact and the delegated compilation list in `native.jsonl` on a later
 PR. A partial-key restore by itself does not demonstrate a compiler hit.
 
+When Test did not run, Harness Contract Tests still builds Core and runs
+all contracts. On read-only restores it tries its own compiler objects, then
+Test's, then any matching job. A newer parity or desktop cache can otherwise
+displace the Core objects. A miss still compiles locally.
+
 The clang out-of-memory fallback (ENOMEM spawning `clang` in OrbBin's native
 step) happened once in seven Test runs, so clang concurrency stays as it is.
 
