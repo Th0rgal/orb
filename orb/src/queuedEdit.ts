@@ -7,12 +7,14 @@ type Revision={text:string;append:boolean};
 export function createQueuedEdit(o:{setRevision:(revision:Revision)=>void;onError:(message:string)=>void}){
  const [editing,setEditing]=createSignal<string>();
  const [editingRemote,setEditingRemote]=createSignal(false);
+ const [sendBusy,setSendBusy]=createSignal(false);
  const [acquiring,setAcquiring]=createSignal<number>();
  let draft='',before='',revision=0;
  type Hold=Awaited<ReturnType<typeof holdQueuedMessage>>;
  let active:Hold|undefined;
  const drop=(hold:Hold)=>hold.release().catch(swallow("queuedEdit.release",{message:hold.id}));
  const start=async(row:{id:string;text:string;remote?:boolean})=>{
+  if(sendBusy())return;
   const owner=++revision;
   if(editing()===row.id&&editingRemote()===!!row.remote){setAcquiring(undefined);return;}
   setAcquiring(row.remote?undefined:owner);
@@ -63,5 +65,5 @@ export function createQueuedEdit(o:{setRevision:(revision:Revision)=>void;onErro
   if(pending!==undefined)return {key:`pending:${pending}`,pending:true,onCancel:()=>finish(true)};
   return id?{key:active?.holdId??id,onCancel:()=>finish(true)}:undefined;
  };
- return {editing,editingRemote,start,finish,saveLocal,composerEdit,trackDraft:(text:string)=>{revision++;draft=text;}};
+ return {editing,editingRemote,sendBusy,setSendBusy,start,finish,saveLocal,composerEdit,trackDraft:(text:string)=>{revision++;draft=text;}};
 }

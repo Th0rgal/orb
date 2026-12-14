@@ -117,3 +117,11 @@ scope before forwarding. Each copy precedes retirement in the old scope.
 The two writes are separate, so a crash can expose both copies. Cross-scope
 atomic recovery requires a Core transaction. A side question still uses
 its own send path. The shared queue receipt checks apply to both paths.
+
+## Editing while sending
+
+Main and side composers keep queue editing unavailable until every
+outstanding composer submit settles, including attachment preparation
+and draft restoration. Another ordinary send may still overlap. Changing
+the edit target cannot reroute an earlier submit. Inside a queue edit,
+`/btw` is part of the submitted text and never opens a new side question.

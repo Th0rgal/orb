@@ -130,9 +130,9 @@ it("keeps the second identical send pending when the first reply arrives", async
   vi.mocked(readComposerDraft).mockResolvedValue(undefined);
   const replies: ((ok: boolean) => void)[] = [];
   const send = vi.fn((..._args: unknown[]) => new Promise<boolean>(resolve => replies.push(resolve)));
-  const pending = vi.fn();
+  const pending = vi.fn(), busy = vi.fn();
   render(() => <Composer scope="m:two" missionId="two" placeholder="Reply" busy={false}
-    allowConcurrentSend onPending={pending} onSend={send} />);
+    allowConcurrentSend onSendBusy={busy} onPending={pending} onSend={send} />);
   const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
   for (let i = 0; i < 2; i++) {
     fireEvent.input(input, { target: { value: "same" } });
@@ -144,8 +144,10 @@ it("keeps the second identical send pending when the first reply arrives", async
   expect(send.mock.calls[0][3]).not.toBe(send.mock.calls[1][3]);
   replies[0](true);
   await vi.waitFor(() => expect(saveComposerDraft).toHaveBeenLastCalledWith("m:two", expect.objectContaining({ text: "same" })));
+  expect(busy).toHaveBeenLastCalledWith(true);
   replies[1](false);
   await vi.waitFor(() => expect(input.value).toBe("same"));
+  expect(busy).toHaveBeenLastCalledWith(false);
 });
 
 it("restores the draft when the consumer throws before taking retry ownership", async () => {
@@ -195,4 +197,19 @@ it("cannot submit a new message or drain the queue while waiting for an edit hol
   expect(send).not.toHaveBeenCalled();
   setPending(false);
   expect(input.readOnly).toBe(false);
+});
+
+it.each(['/btw','/btw edited text'])('keeps %s in the queued edit instead of routing a side question',async text=>{
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const send=vi.fn().mockResolvedValue(true),ask=vi.fn(),open=vi.fn();
+  render(()=><Composer scope="m:btw-edit" missionId="btw-edit" placeholder="Reply" busy
+    editingQueued={{key:"hold",onCancel:()=>{}}} onSend={send} onBtw={ask} onOpenBtw={open}/>);
+  const input=screen.getByPlaceholderText('Reply') as HTMLTextAreaElement;
+  fireEvent.input(input,{target:{value:text}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(open).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).toBe(text);
 });

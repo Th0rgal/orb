@@ -92,6 +92,7 @@ export function Composer(p: {
   /** Follow-up: the mission's harness. New agent uses the picker. */
   backend?: string;
   onDraft?: (text: string, hasAttachments: boolean) => void;
+  onSendBusy?: (busy:boolean)=>void;
   onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
   onSendError?: (error:string)=>void;
   projectSlug?: string;
@@ -319,6 +320,10 @@ export function Composer(p: {
   const [viewing, setViewing] = createSignal<number | null>(null);
   const [sendingCount, setSendingCount] = createSignal(0);
   const sending = () => sendingCount() > 0;
+  // Reserve the ordinary draft until every concurrent send has settled.
+  // A queue edit must not take its slot while attachments are being prepared.
+  createEffect(() => p.onSendBusy?.(sending()));
+  onCleanup(() => p.onSendBusy?.(false));
   const sendingLocked = () => !!p.editingQueued?.pending || (sending() && (!p.allowConcurrentSend || !!p.editingQueued));
   let nextRevision = 0n;
   const [pendingSend, setPendingSend] = createSignal<(SendIntent & {
@@ -520,7 +525,7 @@ export function Composer(p: {
     }
     else if (connected && target && target !== "side") void refreshNodeAntigravityModels(target);
   });
-  const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
+  const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw && !p.editingQueued ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
   const resolvedLocalCwd = () =>
     p.uploadTarget === "local"
       ? p.localCwd?.trim() || (p.missionId ? localBinding(p.missionId)?.cwd : undefined) || ""
@@ -785,7 +790,7 @@ export function Composer(p: {
       setUploadError("Plan mode is not supported by this harness on this machine. Your draft is kept.");
       return;
     }
-    const sideMode = !p.textOnly && !p.imagesOnly && (mode() === "btw" || /^\/btw(?:\s|$)/.test(payload));
+    const sideMode = !p.editingQueued && !p.textOnly && !p.imagesOnly && (mode() === "btw" || /^\/btw(?:\s|$)/.test(payload));
     if (sideMode && !p.onBtw) { setUploadError("Side questions require an existing conversation."); return; }
     if (sideMode && !payload.replace(/^\/btw\s*/, "").trim() && !images().length && !uploaded.length) { setMode(null); p.onOpenBtw?.(); return; }
     const sentImages = images();
@@ -1291,7 +1296,7 @@ export function Composer(p: {
             setAtOff(false);
             setCaret(e.currentTarget.selectionStart ?? next.length);
             if (!e.isComposing) {
-              if (!mode() && /^\/btw(?:\s|$)/.test(next) && p.onBtw) { enterMode('btw', next.replace(/^\/btw\s*/,'')); return; }
+              if (!mode() && /^\/btw(?:\s|$)/.test(next) && p.onBtw && !p.editingQueued) { enterMode('btw', next.replace(/^\/btw\s*/,'')); return; }
               if (!mode() && /^\/plan(?:\s|$)/.test(next) && modes().some(m=>m.id==='plan')) {
                 enterMode('plan', next.replace(/^\/plan\s*/,'')); return;
               }
