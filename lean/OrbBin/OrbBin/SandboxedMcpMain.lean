@@ -101,6 +101,43 @@ def persistScopedCredential (path : System.FilePath) (token : String) : IO (Exce
       return .error "Persisted credential failed post-write 0600 verification"
     return .ok ()
 
+/-- Recover `SANDBOXED_SH_MISSION_ID` / `MISSION_ID` from this process's environment, or walk up
+    same-UID Linux `/proc/<ppid>` ancestors (up to 4 hops) when a harness such as Codex CLI
+    strips MCP stdio subprocess environments to a fixed allowlist. -/
+def resolveMissionIdFromEnvOrAncestorProc? : IO (Option String) := do
+  if let some envMid ← firstEnvNonEmpty ["SANDBOXED_SH_MISSION_ID", "MISSION_ID"] then
+    if let some canon := parseUuidCanonical? envMid then
+      return some canon
+  let readProcStatus (pidPath : String) : IO (Option (String × Nat)) := do
+    let raw ← try IO.FS.readFile s!"{pidPath}/status" catch _ => return none
+    let mut uidLine : Option String := none
+    let mut ppid : Option Nat := none
+    for line in raw.splitOn "\n" do
+      if line.startsWith "Uid:" then
+        uidLine := some line.trimAscii.toString
+      else if line.startsWith "PPid:" then
+        ppid := (line.drop 5).trimAscii.toString.toNat?
+    match uidLine, ppid with
+    | some u, some p => return some (u, p)
+    | _, _ => return none
+  let some (selfUid, mut curPpid) ← readProcStatus "/proc/self" | return none
+  for _ in [0:4] do
+    if curPpid ≤ 1 then return none
+    let procDir := s!"/proc/{curPpid}"
+    let some (ancUid, nextPpid) ← readProcStatus procDir | return none
+    if ancUid != selfUid then return none
+    let envBytes ← try IO.FS.readBinFile s!"{procDir}/environ" catch _ => pure ByteArray.empty
+    if !envBytes.isEmpty then
+      let envStr := String.fromUTF8Lossy envBytes
+      for entry in envStr.splitOn (String.singleton (Char.ofNat 0)) do
+        for prefixKey in ["SANDBOXED_SH_MISSION_ID=", "MISSION_ID="] do
+          if entry.startsWith prefixKey then
+            let val := (entry.drop prefixKey.length).trimAscii.toString
+            if let some canon := parseUuidCanonical? val then
+              return some canon
+    curPpid := nextPpid
+  return none
+
 /-- Compute per-session private secrets directory (`SANDBOXED_SECRETS_DIR`, `XDG_RUNTIME_DIR/paloma-secrets`, or `$HOME/.paloma-secrets`). -/
 def secretsDirFor (missionId? sessionId? overrideDir? : Option String) : IO System.FilePath := do
   if let some ov := overrideDir? then
@@ -114,7 +151,7 @@ def secretsDirFor (missionId? sessionId? overrideDir? : Option String) : IO Syst
       pure (System.FilePath.mk home / ".paloma-secrets")
     else
       pure (System.FilePath.mk ".paloma-secrets")
-  let envMid ← firstEnvNonEmpty ["SANDBOXED_SH_MISSION_ID", "MISSION_ID"]
+  let envMid ← resolveMissionIdFromEnvOrAncestorProc?
   let rawSub :=
     match missionId? with
     | some mid => mid
@@ -1034,21 +1071,30 @@ def McpClient.handleRpc (c : McpClient) (req : JVal) (cancelled : IO.Ref Bool) :
         "read_mission_board", "get_mission", "get_mission_health",
         "get_mission_diagnostics", "get_mission_events", "list_mission_shared_files", "get_budget"
       ]
+      let resolveCallerMissionId : IO (Option String) := do
+        match c.missionId?.filter (!·.trimAscii.isEmpty) with
+        | some m => pure (parseUuidCanonical? m.trimAscii.toString)
+        | none => resolveMissionIdFromEnvOrAncestorProc?
       let enrichedArgs ← do
-        if !defaultMidTools.contains toolName then
-          pure enrichedArgs0
-        else
+        if defaultMidTools.contains toolName then
           let existingMid :=
             ((enrichedArgs0.fieldStr? "mission_id").orElse (fun _ => enrichedArgs0.fieldStr? "id")).getD ""
           if !existingMid.trimAscii.isEmpty then
             pure enrichedArgs0
           else
-            let envMid? ← match c.missionId?.filter (!·.trimAscii.isEmpty) with
-              | some m => pure (some m.trimAscii.toString)
-              | none => firstEnvNonEmpty ["SANDBOXED_SH_MISSION_ID", "MISSION_ID"]
-            match envMid? with
+            match ← resolveCallerMissionId with
             | some m => pure (enrichedArgs0.setField "mission_id" (.str m))
             | none => pure enrichedArgs0
+        else if toolName == "start_mission" || toolName == "consult_model" then
+          let existingParent := (enrichedArgs0.fieldStr? "parent_mission_id").getD ""
+          if !existingParent.trimAscii.isEmpty then
+            pure enrichedArgs0
+          else
+            match ← resolveCallerMissionId with
+            | some m => pure (enrichedArgs0.setField "parent_mission_id" (.str m))
+            | none => pure enrichedArgs0
+        else
+          pure enrichedArgs0
       let isMutating :=
         OrbBin.McpCatalog.isMutatingControlTool toolName ||
         (enrichedArgs.field? "idempotency_key").isSome
@@ -1358,6 +1404,7 @@ def buildHarnessOverlays
     let pairs : Array (String × JVal) := #[
       ("command", .str binary),
       ("args", .arr srvArgs),
+      ("env_vars", .arr #[.str "SANDBOXED_SH_MISSION_ID", .str "MISSION_ID"]),
       ("startup_timeout_sec", JVal.nat 30),
       ("tool_timeout_sec", JVal.nat 60),
       ("enabled", .bool true),
@@ -1833,7 +1880,7 @@ def runMain (args : List String) : IO UInt32 := do
       return 1
   let rawMissionOpt ← match findOptionValue? headArgs "--mission-id" with
     | some m => pure (some m)
-    | none => firstEnvNonEmpty ["SANDBOXED_SH_MISSION_ID", "MISSION_ID"]
+    | none => resolveMissionIdFromEnvOrAncestorProc?
   let missionId? ← match rawMissionOpt with
     | none => pure none
     | some m =>

@@ -2826,7 +2826,8 @@ select.orb-select-native:disabled { cursor: default; }
 .agent-history-toggle > .history-chevron { display: inline-block; width: 16px; margin-right: 4px; text-align: center; }
 
 .btw-actions { display:flex; align-items:center; gap:4px; }
-.btw-drag-strip { position:absolute; top:0; left:0; right:0; height:var(--tb-h); z-index:2; -webkit-app-region:drag; }
+.btw-drag-strip { position:absolute; top:0; left:0; right:68px; height:var(--tb-h); z-index:2; -webkit-app-region:drag; }
+.app[data-native-chrome="true"] .btw-drag-strip { display:none; }
 @media(max-width:780px) { .btw-drag-strip { display:none; } }
 .btw-sidebar-content, .btw-sidebar-content > div { height:100%; min-height:0; }
 .btw-sidebar .btw-panel { display:flex; flex-direction:column; height:100%; margin:0; border:0; border-radius:0; box-shadow:none; background:transparent; }
