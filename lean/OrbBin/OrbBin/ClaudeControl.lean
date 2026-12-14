@@ -1259,8 +1259,16 @@ def setSessionPermissionMode
     writeWarmStdinLine entry (encodeSetPermissionModeRequest s!"orb-mode-{reqId}" mode)
 
 /-- Stop any active run or warm Claude process for `id`, signalling the entire process group (`SIGTERM` then `SIGKILL`). -/
-def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit := do
-  let (groups, stateRef?) ← mgr.registration.atomically <| mgr.mu.atomically do
+def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
+    (through? : Option Nat) : IO Unit := do
+  -- Core publishes launch generations under registration before committing
+  -- the new run. A delayed stop may never claim a replacement's group.
+  let replaced : IO Bool := do
+    let some gen := through? | return false
+    if ((← mgr.launchGenerations.get).getD id 0).toNat > gen then return true
+    return (← getRunState? mgr id).any (fun st => st.generation.toNat > gen)
+  let result ← mgr.registration.atomically <| mgr.mu.atomically do
+    if ← replaced then return none
     mgr.stopEpochs.modify fun epochs => epochs.insert id (epochs.getD id 0 + 1)
     let ws ← mgr.warmProcsRef.get
     let w? := (ws.find? (fun (k, _) => k == id)).map Prod.snd
@@ -1275,25 +1283,31 @@ def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit := do
     for g in claimed do g.claimStop
     let pending ← mgr.stoppingGroupsRef.get
     mgr.stoppingGroupsRef.set (pending ++ (claimed.map fun g => (id, g)).toArray)
-    pure (claimed ++ (pending.filterMap fun (k, g) => if k == id then some g else none).toList, r?)
-  if let some stRef := stateRef? then
-    stRef.modify fun s =>
-      if s.done then s else { s with stopping := true, done := true, exitCode? := some 143 }
+    let output? ← match r? with
+      | none => pure none
+      | some stRef => do
+        stRef.modify fun s =>
+          if s.done then s else { s with stopping := true, done := true, exitCode? := some 143 }
+        pure (some (← stRef.get, ← getCallbacksFor mgr id))
+    return some (claimed ++ (pending.filterMap fun (k, g) => if k == id then some g else none).toList, output?)
+  let some (groups, output?) := result | return ()
   -- The warm reader owns both pipe descriptors; Stop only signals and waits.
   for g in groups do
     g.finishStop
     mgr.registration.atomically do
       let pending ← mgr.stoppingGroupsRef.get
       mgr.stoppingGroupsRef.set (← pending.filterM fun (_, h) => return !(← g.state.ptrEq h.state))
-  removePersistedRunManifest mgr id
-  if let some stRef := stateRef? then
-    let finalSt ← stRef.get
-    let cb ← getCallbacksFor mgr id
+  mgr.registration.atomically do
+    unless ← replaced do removePersistedRunManifest mgr id
+  if let some (finalSt, cb) := output? then
     cb.onOutputEvent (.obj #[
       ("text", .str finalSt.text),
       ("reset", .bool false),
       ("state", finalSt.toPollJVal)
     ])
+
+def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit :=
+  stopHarnessRunThrough mgr id none
 
 /-- Gracefully stop all active one-shot and warm local harness process groups during Core shutdown (`RUN-01`).
     Returns `(missionId, generation)` for runs that were still active (non-done) when drained. -/

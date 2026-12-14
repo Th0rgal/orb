@@ -894,16 +894,32 @@ private def applyMissionInterrupt
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     return .ok ()
 
+/-- Empty bodies and objects without a version pair are legacy stops.
+    A partial or malformed request must never degrade to an unfenced one. -/
+def parseStopFence (body : ByteArray) : Except String (Option (Nat × Nat)) := do
+  if body.isEmpty then return none
+  let .ok jv := OrbBin.Json.parseBytes body | throw "invalid_json"
+  let .obj _ := jv | throw "invalid_transfer_fence"
+  if (jv.field? "expected_state_revision").isNone && (jv.field? "expected_run_generation").isNone then
+    return none
+  let some rev := jv.fieldNat? "expected_state_revision" | throw "invalid_transfer_fence"
+  let some gen := jv.fieldNat? "expected_run_generation" | throw "invalid_transfer_fence"
+  return some (rev, gen)
+
 /-- Hosted Stop: interrupt + run-generation fence + continuation/outbox/queue revocation inside ONE `BEGIN IMMEDIATE` transaction. -/
-def hostedStop (st : CoreStore) (missionId nowAt : String)
-    (terminalReason : String := "hosted_stop")
-    (onlyWhenRunning : Bool := false) : IO (Except String UInt64) :=
+def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
+    (terminalReason : String) (onlyWhenRunning : Bool)
+    (expected? : Option (Nat × Nat)) (nowSec : UInt64) : IO (Except String (UInt64 × UInt32)) :=
   withImmediateTx st.missionsDb do
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT status,superseded_by_mission_id,COALESCE(owner_epoch,1),COALESCE(state_revision,0),COALESCE(not_before,0),COALESCE(resume_intent,0),COALESCE(run_generation,1) FROM missions WHERE id=?1;"
       #[missionId]
     let .ok rs := rows | return .error "interrupt_select_failed"
     if rs.size ≤ 1 then return .error "mission_not_found"
+    if let some (revision, generation) := expected? then
+      if !(cell rs[1]! 1).isEmpty || (cell rs[1]! 3).toNat? != some revision ||
+          (cell rs[1]! 6).toNat? != some generation then
+        return .error "transfer_source_changed"
     let status := cell (rs[1]!) 0
     if onlyWhenRunning && status != "active" && status != "pending" then
       return .error s!"interrupt_rejected:{status}"
@@ -934,12 +950,35 @@ def hostedStop (st : CoreStore) (missionId nowAt : String)
     let .ok crs := ch | return .error "interrupt_changes_failed"
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     let isoNow := normalizeContinuationIso8601 nowAt
-    let _ ← execParamQueryUnlocked st.missionsDb
+    let runs ← execParamQueryUnlocked st.missionsDb
       "UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
       #[missionId, isoNow, effReason]
+    if let .error e := runs then return .error e
+    if expected?.isSome then
+      let .ok pending ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
+        | return .error "interrupt_jobs_failed"
+      if pending.size > 1 then return .error "transfer_source_changed"
+      -- FLT-06 pollers deliver each intent by job ID. Never look up the
+      -- latest job after committing the stop. FLT-05 owns uncertain rows.
+      let jobs ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
+         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+        #[missionId, isoNow]
+      if let .error e := jobs then return .error e
+      let leases ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE mac_tether_requests SET state='revoked', lease_token='', revoked_at=?2, updated_at=?2 " ++
+         "WHERE mission_id=?1 AND session_scoped=1 AND state IN ('pending','approved');")
+        #[missionId, toString nowSec]
+      if let .error e := leases then return .error e
     match ← revokeContinuationsUnlocked st missionId nowAt true with
     | .error e => return .error e
-    | .ok _ => return .ok nextGen
+    | .ok _ => return .ok (nextGen, nextRev)
+
+def hostedStop (st : CoreStore) (missionId nowAt : String)
+    (terminalReason : String := "hosted_stop")
+    (onlyWhenRunning : Bool := false) : IO (Except String UInt64) := do
+  return (← hostedStopWithReceipt st missionId nowAt terminalReason onlyWhenRunning none 0).map Prod.fst
 
 def reportLocalInterrupt (st : CoreStore) (missionId nowAt : String) : IO (Except String Unit) :=
   applyMissionInterrupt st missionId nowAt "local_process_interrupted"

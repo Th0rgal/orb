@@ -1907,6 +1907,70 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
     closeCoreStore store
     discard <| (IO.FS.removeDirAll workDir).toBaseIO
 
+/-- A transfer stop must bind the job and warm process before any cancellation
+    effects. The successful reply is a receipt for the resulting version. -/
+def testTransferSourceStop (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root | throw (IO.userError "r18 liveness: open transfer stop store")
+  try
+    let db := store.missionsDb
+    let mgr ← newWarmHarnessManager
+    let (app, adminId, jwt) ← mkTestApp store root (warmMgr? := some mgr)
+    let exec (sql : String) (params : Array String) : IO Unit := do
+      discard <| require (← execParamQuery db sql params)
+    let mid := "transfer-stop"
+    let path := s!"/api/control/missions/{mid}/transfer-stop"
+    missionSql db mid "active" "managed" 9
+    exec "UPDATE missions SET owner_user_id=?1,state_revision=60 WHERE id='transfer-stop';" #[adminId]
+    addRun db "stop-run" mid "9" "running"
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('stop-job','transfer-stop','unknown','running','2026-01-01');" #[]
+    exec "INSERT INTO mac_tether_requests(id,mission_id,session_scoped,state) VALUES('stop-lease','transfer-stop',1,'approved');" #[]
+    let intact : IO Unit := do
+      check ((← queryCell db "SELECT status FROM missions WHERE id='transfer-stop';") == "active" &&
+        (← queryCell db "SELECT execution_state FROM mission_runs WHERE id='stop-run';") == "running" &&
+        (← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='stop-job';") == "running" &&
+        (← queryCell db "SELECT state FROM mac_tether_requests WHERE id='stop-lease';") == "approved" &&
+        (← mgr.stopEpochs.get).getD mid 0 == 0) "refused stop leaves execution, jobs, tethers and warm launch alone"
+    for body in #["{}", "{\"expected_state_revision\":60}", "{\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":null,\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":60,\"expected_run_generation\":\"9\"}"] do
+      let (code, _) ← sendRest app jwt "POST" path body
+      check (code == 400) "partial or malformed transfer cancellation"
+      intact
+    for body in #["{\"expected_state_revision\":59,\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":60,\"expected_run_generation\":8}"] do
+      let (code, detail) ← sendRest app jwt "POST" path body
+      check (code == 409 && detail.contains "transfer_source_changed") "stale transfer cancellation"
+      intact
+    let stop := "{\"expected_state_revision\":60,\"expected_run_generation\":9}"
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,state) VALUES('inflight','transfer-stop','submitting');" #[]
+    let (busy, _) ← sendRest app jwt "POST" path stop
+    check (busy == 409) "do not claim a stop while submission is unresolved"
+    intact
+    exec "DELETE FROM remote_node_jobs WHERE job_id='inflight';" #[]
+    exec "CREATE TRIGGER reject_cancel BEFORE UPDATE ON remote_node_jobs BEGIN SELECT RAISE(ABORT,'no intent'); END;" #[]
+    let (failed, _) ← sendRest app jwt "POST" path stop
+    check (failed == 500) "an undurable job intent must roll back cancellation"
+    intact
+    exec "DROP TRIGGER reject_cancel;" #[]
+    -- Model a newly registered harness racing the delayed post-commit stop.
+    mgr.launchGenerations.modify (·.insert mid 11)
+    let (code, reply) ← sendRest app jwt "POST" path stop
+    let .ok body := OrbBin.Json.parse reply | throw (IO.userError reply)
+    let revision ← count db "SELECT state_revision FROM missions WHERE id='transfer-stop';"
+    check (code == 200 && body.fieldBool? "ok" == some true && body.fieldStr? "mission_id" == some mid &&
+      body.fieldNat? "state_revision" == some revision && revision > 60 && body.fieldNat? "run_generation" == some 10)
+      s!"committed stop versions: {reply}"
+    check ((← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='stop-job';") == "cancel_requested" &&
+      (← queryCell db "SELECT state FROM mac_tether_requests WHERE id='stop-lease';") == "revoked" &&
+      (← mgr.stopEpochs.get).getD mid 0 == 0) "stop targets committed job, never a later warm generation"
+    exec "UPDATE missions SET status='active',run_generation=11,state_revision=state_revision+1 WHERE id='transfer-stop';" #[]
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('new-job','transfer-stop','unknown','running','2026-01-02');" #[]
+    let (late, _) ← sendRest app jwt "POST" path stop
+    check (late == 409 && (← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='new-job';") == "running")
+      "late retry cannot cancel replacement"
+  finally
+    closeCoreStore store
+
 /-- Transfer-archive (`docs/specs/harness-transfer-archive.md`), replaying the production order:
     the source is stopped, the destination starts as its child, a worker completes and its
     notify-parent wake-up re-wakes the source, then the client archives the source. -/
@@ -1976,7 +2040,11 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "refused requests leave the source unchanged"
     let revision ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
     let generation ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
-    let transfer := fun (rev gen : String) => sendRest app jwt "POST" statusPath
+    let transferPath := "/api/control/missions/t-src/transfer-archive"
+    let (missing, _) ← sendRest app jwt "POST" transferPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (missing == 400) "the transfer-specific route always requires both version fields"
+    let transfer := fun (rev gen : String) => sendRest app jwt "POST" transferPath
       ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
        rev ++ ",\"expected_run_generation\":" ++ gen ++ "}")
     let notices ← IO.mkRef (#[] : Array String)
@@ -2057,6 +2125,14 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
     let (replay, replayBody) ← transfer revision generation
     check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
+    -- Drain the ordered queue before legacy repair can mask an extra
+    -- source hint from the dedicated route's success or replay.
+    emitMissionPresentationNotice store "t-replay-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-replay-barrier" then break
+      IO.sleep 10
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier"])
+      s!"the dedicated handoff and replay refresh each endpoint exactly once (got {← notices.get})"
     let currentGeneration ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
     for (rev, gen) in #[(revision, currentGeneration), (committed, generation)] do
       let (rejected, _) ← transfer rev gen
@@ -2132,7 +2208,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     stopNotices
     -- Two transfer pairs, plain ancestor archive, source reopen and a
     -- fresh pair. No extra source hint on replay or repeated pause.
-    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst",
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier", "t-src", "t-dst",
         "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
       s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
@@ -2262,6 +2338,7 @@ def runAll (root : String) : IO Unit := do
   testContinuationsAndTelemetry s!"{root}/r18-cont-telem"
   testMcpAndQueueContracts s!"{root}/r18-mcp-queue"
   testCategoryC2LifecycleFencing s!"{root}/r18-c2-fencing"
+  testTransferSourceStop s!"{root}/r18-transfer-stop"
   testTransferArchiveSuccessor s!"{root}/r18-transfer-archive"
   testTransferArchiveLostReceipt s!"{root}/r18-transfer-lost-receipt"
   IO.println "[PASS] R18LivenessTests: all 16 R18 runtime liveness checks passed"

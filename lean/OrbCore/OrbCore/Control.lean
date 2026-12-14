@@ -7218,35 +7218,45 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       return .ok (← handleLocalWakeupDiscard st caller cid nowEpochSec reqOrigin?)
 
   -- Hosted Stop / Cancel vs Local Interrupt (`POST /api/control/missions/:id/stop`, `/cancel`, `/interrupt`, `SM-07`)
-  if let some params := (matchRoutePattern? "/api/control/missions/:id/stop" rawTarget).orElse
+  let transferStop? := matchRoutePattern? "/api/control/missions/:id/transfer-stop" rawTarget
+  if let some params := (transferStop?.orElse (fun _ => matchRoutePattern? "/api/control/missions/:id/stop" rawTarget)).orElse
        (fun _ => matchRoutePattern? "/api/control/missions/:id/cancel" rawTarget) then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return .ok (mkJson cCode cBody)
+      let .ok expected? := parseStopFence req.bodySlice.toByteArray
+        | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if transferStop?.isSome && expected?.isNone then
+        return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let remoteGoal := ((← getMission? st.store mid).map (·.goalMode)).getD false
-      if !remoteGoal then
+      if !remoteGoal && expected?.isNone then
         discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Mission stopped on Core"
       -- A stop request ends the session for its tethers and session-scoped grants even when no run is active.
-      revokeSessionScopedMacTethersForMission st.store st.macTether? mid nowEpochSec
-      match ← hostedStop st.store mid nowIso (if remoteGoal then "remote_goal_stopped" else "hosted_stop") with
-      | .ok gen =>
+      if expected?.isNone then revokeSessionScopedMacTethersForMission st.store st.macTether? mid nowEpochSec
+      let reason := if remoteGoal then "remote_goal_stopped" else "hosted_stop"
+      match ← hostedStopWithReceipt st.store mid nowIso reason false expected? nowEpochSec with
+      | .ok (gen, revision) =>
+        if expected?.isSome then
+          syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
+          discard <| bumpTetherGen st.macTether?
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
+          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (expected?.map Prod.snd)
         if remoteGoal then
-          discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
+          if expected?.isNone then discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
           let payload := renderCompact (.obj #[("status", .str "stopped"), ("run_generation", JVal.uint64 gen)])
           discard <| appendMissionEvent st.store mid "goal_status" payload nowIso
           if !(← isBroadcastHubBridged st.broadcastHub?) then
             publishControlEvent st.broadcastHub? "goal_status" payload (some mid)
         discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
-        return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen}}")
+        return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen},\"state_revision\":{revision}}")
+      | .error "transfer_source_changed" => return .ok (mkJson 409 "{\"error\":\"transfer_source_changed\"}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
       | .error "mission_terminal" =>
         -- The node observer may settle cancellation while the client is stopping
         -- the source. A repeated cancel is acknowledged for that stopped mission.
-        if cleanPath.endsWith "/cancel" then
+        if expected?.isNone && cleanPath.endsWith "/cancel" then
           if let some m ← getMission? st.store mid then
             if m.status == "cancelled" then
               return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{m.runGeneration}}")
@@ -7291,7 +7301,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
 
   -- Client status change (`POST /api/control/missions/:id/status`): archive (`acknowledged`),
   -- reopen (`paused`, `awaiting_user`) or mark a stopped mission. Never applied over a live run.
-  if let some params := matchRoutePattern? "/api/control/missions/:id/status" rawTarget then
+  let transferArchive? := matchRoutePattern? "/api/control/missions/:id/transfer-archive" rawTarget
+  if let some params := transferArchive?.orElse (fun _ => matchRoutePattern? "/api/control/missions/:id/status" rawTarget) then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid true) then
@@ -7306,7 +7317,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let transfer := !successorId.isEmpty
       let revision? := jv.fieldNat? "expected_state_revision"
       let generation? := jv.fieldNat? "expected_run_generation"
-      if (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
+      if transferArchive?.isSome || (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
         if !transfer || revision?.isNone || generation?.isNone then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       if transfer then
@@ -11336,9 +11347,9 @@ def dispatchCoreRequest (st : CoreAppState) (req : HttpRequest) (nowEpochSec : U
           let isCollectionAction :=
             mid == "search" || (segs.length == 4 && (mid == "reconcile" || mid == "reconcile-pending"))
           let isBtwContextOnly := sub == ["btw", "context"]
-          -- POST status owns its notifications. A successful response may
-          -- also be a replay, which must not invalidate either view.
-          let handledStatus := req.method == "POST" && sub == ["status"]
+          -- Both routes use the same status handler. Only it knows whether
+          -- the store committed a change or replayed a previous success.
+          let handledStatus := req.method == "POST" && (sub == ["status"] || sub == ["transfer-archive"])
           if !mid.isEmpty && !isCollectionAction && !isBtwContextOnly && !handledStatus then
             let kind :=
               if sub == ["settings"] || sub == ["cyber"] || sub == ["permission-mode"] || sub == ["budget"] then
