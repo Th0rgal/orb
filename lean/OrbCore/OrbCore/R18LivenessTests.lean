@@ -1979,6 +1979,16 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let transfer := fun (rev gen : String) => sendRest app jwt "POST" statusPath
       ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
        rev ++ ",\"expected_run_generation\":" ++ gen ++ "}")
+    let notices ← IO.mkRef (#[] : Array String)
+    let stopNotices ← registerMissionEventListener store fun mid _ kind payload _ => do
+      if kind == "__presentation__" && payload.contains "mission_updated" then
+        notices.modify (·.push mid)
+    for invalid in #[
+        "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":1}",
+        "{\"status\":\"paused\",\"expected_state_revision\":1,\"expected_run_generation\":1}"] do
+      let (code, body) ← sendRest app jwt "POST" statusPath invalid
+      check (code == 400 && body.contains "invalid_transfer_fence")
+        "an incomplete transfer fence or one used on plain status changes cannot be ignored"
     let (malformed, _) ← transfer "null" generation
     check (malformed == 400) "a malformed source revision must not silently disable the fence"
     for (rev, gen) in #[("1" ++ revision, generation), (revision, "1" ++ generation)] do
@@ -1994,6 +2004,15 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "refused handoffs preserve workers and reminders"
+    exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
+      "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
+    let (failed, _) ← transfer revision generation
+    exec "DROP TRIGGER reject_handoff;" #[]
+    check (failed == 500 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "interrupted|" &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
     let (stOk, bodyOk) ← transfer revision generation
     check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
@@ -2032,13 +2051,26 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (competing == 409 && conflict.contains "transfer_lineage_conflict" &&
         (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-dst")
       "a second valid fork cannot replace the confirmed successor"
+    -- A later child and reminder are not part of the committed handoff.
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) " ++
+      "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
+    let (replay, replayBody) ← transfer revision generation
+    check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
+    let currentGeneration ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
+    for (rev, gen) in #[(revision, currentGeneration), (committed, generation)] do
+      let (rejected, _) ← transfer rev gen
+      check (rejected == 409) "mixed original and current fences cannot replay a committed transfer"
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
     check (committed != revision && (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';") == committed)
       "only the first successful transfer increments the source revision"
-    -- A pre-fix transfer left acknowledged workers under the acknowledged source.
-    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-old';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-late';") == "t-src")
+      "neither fenced nor legacy clients can replay worker or reminder movement"
+    -- A pre-fix transfer has no handoff receipt and left an acknowledged worker under the source.
+    exec "DELETE FROM mission_handoff_receipts WHERE source_id='t-src';" #[]
     let refuseOld := fun (id : String) => pure (if id == "t-old" then #[id] else #[])
     let refused ← setMissionStatusFromClientCascade store "t-src" "acknowledged" cursor refuseOld "t-dst"
     check ((match refused with | .error e => e == "mission_running" | .ok _ => false) &&
@@ -2078,6 +2110,15 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (relinked == 200 && archived.isSome && linked == archived.map (· + 1) &&
         (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-other")
       "a new handoff on an already acknowledged source advances its revision once"
+    -- Wait for the ordered dispatcher, so the exact sequence also detects
+    -- notifications leaked from the rollback, replays or fenced refusal.
+    emitMissionPresentationNotice store "t-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-barrier" then break
+      IO.sleep 10
+    stopNotices
+    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst", "t-src", "t-other", "t-barrier"])
+      s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
 
 /-- Transfer-archive blocked by a receipt nobody settles (`docs/specs/harness-transfer-archive.md`,

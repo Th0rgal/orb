@@ -7306,10 +7306,10 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let transfer := !successorId.isEmpty
       let revision? := jv.fieldNat? "expected_state_revision"
       let generation? := jv.fieldNat? "expected_run_generation"
-      if transfer then
-        if (jv.field? "expected_state_revision").isSome != revision?.isSome ||
-            (jv.field? "expected_run_generation").isSome != generation?.isSome then
+      if (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
+        if !transfer || revision?.isNone || generation?.isNone then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if transfer then
         if nextStatus != "acknowledged" then
           return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
         if (← authorizeMissionOp st caller successorId true).isSome then

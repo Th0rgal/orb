@@ -24,20 +24,31 @@ missions. A caller seeking an older view must retain the facts for that view.
 
 ## Core transfer writes
 
-The status route accepts optional numeric `expected_state_revision` and
-`expected_run_generation` when archiving with `successor_mission_id`. Send
-both from one snapshot. A malformed fence returns 400. A mismatch returns
-409 `transfer_source_changed` before moving workers or reminders. Refetch
-before retrying. Legacy requests omit these fields and cannot distinguish a
-stale request after a reopen.
+For a transfer archive, send numeric `expected_state_revision` and
+`expected_run_generation` from the same source snapshot with
+`successor_mission_id`. Partial, null or malformed fences and fences on a
+plain status change return 400. Legacy callers may omit both and cannot
+distinguish a stale request after a reopen. Core's schema and additive
+migration require a non-null revision. Never guess a missing revision.
 
 Inside the write transaction, Core checks the direct authorized fork and
 resolves the proposed two-row view. The only acceptable terminal ID is the
-named successor. An already committed competing link, a cycle or an unresolved
-third row returns 409 `transfer_lineage_conflict`. An identical retry can still
-repair retained workers. Only a new link advances the source revision, even if
-its status was already acknowledged. The transaction can still roll back on
-a live worker or an unsettled receipt. See `testTransferArchiveSuccessor`.
+named successor. A competing link, cycle or unresolved third row returns
+409 `transfer_lineage_conflict`. A stale precondition cannot authorize any
+writes. Refetch on 409 `transfer_source_changed`.
+
+Core saves one handoff receipt per source with the request and committed
+version pairs in the archive transaction. While the acknowledged link and
+committed version still match, a retry with the exact original pair can
+return success without moving workers or reminders again. A current or
+unfenced retry of a receipted link also has no effects. An old link without
+a receipt can still repair retained workers under the normal archive fences.
+The repair creates a receipt. A refused fence or failed receipt rolls back
+the entire handoff.
+
+Only a new link advances the source revision, even if the source was
+already acknowledged. After commit, Core invalidates both presentations
+without changing the successor's status. See `testTransferArchiveSuccessor`.
 
 ## Review card
 
