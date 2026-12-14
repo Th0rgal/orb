@@ -731,7 +731,9 @@ private def verifyPlanRetrySlot : IO Unit := do
       sql db "UPDATE mission_runs SET execution_state='terminal' WHERE id='run-A';"
       sql db "UPDATE missions SET status='awaiting_user' WHERE id='m';"
       let id ← cellOf db "SELECT id FROM mission_continuations WHERE source='google-ai-plan-failover';"
-      let .ok (.ok _) ← actOnContinuation first id "resume" "t1" due (some (id,7)) (scheduler := true)
+      let requestId ← cellOf db "SELECT request_id FROM mission_continuations WHERE source='google-ai-plan-failover';"
+      check (requestId.startsWith "orb-retry:" && requestId != id) "retry carries its own occurrence identity"
+      let .ok (.ok _) ← actOnContinuation first id "resume" "t1" due (some (requestId,7)) (scheduler := true)
         | throw (IO.userError "claim plan retry")
     finally closeCoreStore first
     let .ok st ← openCoreStore root | throw (IO.userError "reopen retry store")
