@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sqlite3
 import subprocess
 import tempfile
 import textwrap
@@ -35,7 +36,7 @@ PULL = dict(status="pulled", source="cas", tree=TREE, imported_actions=482, impo
 
 
 class Readback(unittest.TestCase):
-    def replay(self, replies, *, push=PUSH, pull=PULL, status=0):
+    def replay(self, replies, *, push=PUSH, pull=PULL, status=0, compare=False, change=None):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('cat "$stage/push.json"\n', 1)[1].split("\n\n  fmt:", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +44,24 @@ class Readback(unittest.TestCase):
             (root / "push.json").write_text(json.dumps(push) if isinstance(push, dict) else push)
             for i, reply in enumerate(replies):
                 (root / str(i)).write_text(reply)
+            if compare:
+                (root / "scope.json").write_text(json.dumps({"actions": ["A", "B"]}))
+                for directory, domain in (("publish", "trusted"), ("pull", "untrusted")):
+                    (root / directory).mkdir()
+                    with sqlite3.connect(root / directory / "state.db") as db:
+                        db.executescript("""
+                            CREATE TABLE actions(action_key,toolchain_githash,kind,status,trust_domain,duration_ms);
+                            CREATE TABLE action_outputs(action_key,rel_path,blob_hash);
+                            CREATE TABLE blobs(blob_hash,kind,size_bytes,trust_domain);
+                        """)
+                        for key in ("A", "B"):
+                            db.execute("INSERT INTO actions VALUES (?, 'tool', 'module_unit', 'completed', ?, ?)",
+                                       (key, domain, 20 if directory == "publish" else 10))
+                            db.execute("INSERT INTO action_outputs VALUES (?, ?, ?)",
+                                       (key, f".lake/build/lib/lean/{key}.olean", key.lower() * 64))
+                            db.execute("INSERT INTO blobs VALUES (?, 'olean', 123, ?)", (key.lower() * 64, domain))
+                        if directory == "pull" and change:
+                            db.execute(change)
             client = root / "client"
             client.write_text("""#!/usr/bin/env bash
 set -eu
@@ -50,6 +69,7 @@ echo pull >> calls
 [[ "$*" == *"cache pull "*"--trust-domain untrusted" ]]
 [[ -z ${ACTIONS_ID_TOKEN_REQUEST_TOKEN+x} && -z ${ACTIONS_ID_TOKEN_REQUEST_URL+x} ]]
 [[ "$TURBO_LEAN_HOME" == "$RUNNER_TEMP"/orb-readback-* && -d "$TURBO_LEAN_HOME" ]]
+if [[ -d pull ]]; then cp pull/state.db "$TURBO_LEAN_HOME/"; fi
 echo "$REPORT"
 exit "$STATUS"
 """)
@@ -68,7 +88,7 @@ curl() {
 }
 """
             env = dict(PATH=os.environ["PATH"], HEAD_TREE=TREE, INDEX=INDEX,
-                       RUNNER_TEMP=tmp, CACHE_CLIENT=str(client), STATUS=str(status),
+                       RUNNER_TEMP=tmp, GITHUB_WORKSPACE=str(ROOT), CACHE_CLIENT=str(client), STATUS=str(status),
                        ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture", ACTIONS_ID_TOKEN_REQUEST_URL="fixture",
                        REPORT=json.dumps(pull) if isinstance(pull, dict) else pull)
             result = subprocess.run(["bash", "-c", shell + textwrap.dedent(script)],
@@ -98,9 +118,39 @@ curl() {
             with self.subTest(changes=changes):
                 self.assertNotEqual(self.replay([self.current], **changes), 0)
 
-    def test_different_immutable_manifest_with_matching_counts(self):
+    def test_conflict_without_store_evidence_fails_even_with_matching_counts(self):
         conflict = dict(PUSH, cas=dict(PUSH["cas"], already_published=True))
         self.assertNotEqual(self.replay([self.current], push=conflict), 0)
+
+    def test_conflict_requires_equivalent_action_outputs(self):
+        push = dict(PUSH, exported_actions=2, exported_blobs=2,
+                    cas=dict(modules=2, blobs=2, already_published=True))
+        pull = dict(PULL, imported_actions=2, imported_blobs=2,
+                    cas=dict(manifest_modules=2, selected_modules=2, needed_blobs=2,
+                             downloaded_blobs=2, reused_local_blobs=0))
+
+        def check(change=None, report=pull):
+            return self.replay([self.current], push=push, pull=report, compare=True, change=change)
+
+        self.assertEqual(check(), 0)
+        self.assertNotEqual(check(report=dict(pull, imported_actions=1)), 0)
+        for change in (
+            "UPDATE action_outputs SET blob_hash=(SELECT b.blob_hash FROM blobs b "
+            "WHERE b.blob_hash != action_outputs.blob_hash)",
+            "UPDATE action_outputs SET action_key=CASE action_key WHEN 'A' THEN 'B' ELSE 'A' END",
+            "UPDATE action_outputs SET rel_path='other.olean'",
+            "UPDATE actions SET toolchain_githash='other'",
+            "UPDATE blobs SET size_bytes=124",
+            "UPDATE blobs SET trust_domain='trusted'",
+            "DELETE FROM action_outputs WHERE action_key='A'",
+        ):
+            with self.subTest(change=change):
+                self.assertNotEqual(check(change), 0)
+
+    def test_conflict_flag_is_required_and_boolean(self):
+        for flag in (None, 0, "false", "true"):
+            push = dict(PUSH, cas=dict(PUSH["cas"], already_published=flag))
+            self.assertNotEqual(self.replay([self.current], push=push), 0)
 
     def test_require_complete_clean_pull(self):
         for report, template, fields in (

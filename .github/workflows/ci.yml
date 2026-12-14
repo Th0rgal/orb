@@ -477,6 +477,7 @@ jobs:
               break
             fi
           done
+          publisher_home=$TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
@@ -491,8 +492,7 @@ jobs:
             $pushes[0] as $push | $pulls[0] as $pull |
             ($pushes | length == 1) and ($pulls | length == 1) and
             $push.status == "pushed" and $push.transport == "cas" and $push.tree == $tree and
-            # The pinned client reports a different immutable manifest (409) as pushed.
-            $push.cas.already_published == false and
+            ($push.cas.already_published | type == "boolean") and
             $pull.status == "pulled" and $pull.source == "cas" and $pull.tree == $tree and
             $pull.cas.reused_local_blobs == 0 and
             ([$push.cas.modules, $push.exported_actions, $pull.cas.manifest_modules,
@@ -500,6 +500,12 @@ jobs:
             ([$push.cas.blobs, $push.exported_blobs, $pull.cas.needed_blobs,
               $pull.cas.downloaded_blobs, $pull.imported_blobs] | complete)
           '
+          # A 409 can be a different commit or build timing for identical outputs.
+          # Counts alone cannot distinguish that from an actual artifact mismatch.
+          conflict=$(jq -r '.cas.already_published' "$stage/push.json")
+          if [[ $conflict == true ]]; then
+            python3 "$GITHUB_WORKSPACE/scripts/ci_cas_outputs.py" "$stage" "$publisher_home" "$TURBO_LEAN_HOME"
+          fi
 
   fmt:
     name: Format & Hygiene
