@@ -103,3 +103,59 @@ it("preserves caret position on mid-string edits and toggles has-value without c
 });
 
 
+
+it.each([true, false])("persists new typing before and after a delayed send resolves %s", async accepted => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const pending = vi.fn();
+  const view = render(() => <Composer scope="m:slow" missionId="slow" placeholder="Reply" busy={false}
+    allowConcurrentSend onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "outgoing" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  fireEvent.input(input, { target: { value: "new draft" } });
+  await vi.waitFor(() => expect(saveComposerDraft).toHaveBeenLastCalledWith("m:slow", expect.objectContaining({ text: "new draft" })));
+  finish(accepted);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  pending.mock.calls[0][0].retry();
+  expect(input.value).toBe("new draft");
+  expect(send).toHaveBeenCalledTimes(1);
+  view.unmount();
+  expect(saveComposerDraft).toHaveBeenLastCalledWith("m:slow", expect.objectContaining({ text: "new draft" }));
+});
+
+it("keeps the second identical send pending when the first reply arrives", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const replies: ((ok: boolean) => void)[] = [];
+  const send = vi.fn((..._args: unknown[]) => new Promise<boolean>(resolve => replies.push(resolve)));
+  const pending = vi.fn();
+  render(() => <Composer scope="m:two" missionId="two" placeholder="Reply" busy={false}
+    allowConcurrentSend onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  for (let i = 0; i < 2; i++) {
+    fireEvent.input(input, { target: { value: "same" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+  await vi.waitFor(() => expect(replies).toHaveLength(2));
+  expect(send.mock.calls[0][3]).toBe(pending.mock.calls[0][1]);
+  expect(send.mock.calls[1][3]).toBe(pending.mock.calls[1][1]);
+  expect(send.mock.calls[0][3]).not.toBe(send.mock.calls[1][3]);
+  replies[0](true);
+  await vi.waitFor(() => expect(saveComposerDraft).toHaveBeenLastCalledWith("m:two", expect.objectContaining({ text: "same" })));
+  replies[1](false);
+  await vi.waitFor(() => expect(input.value).toBe("same"));
+});
+
+it("restores the draft when the consumer throws before taking retry ownership", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const error = vi.fn();
+  render(() => <Composer scope="m:throw" missionId="throw" placeholder="Reply" busy={false}
+    onPending={() => {}} onSendError={error} onSend={() => { throw new Error("stage failed"); }} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "keep me" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(error).toHaveBeenCalledWith("stage failed"));
+  expect(input.value).toBe("keep me");
+});

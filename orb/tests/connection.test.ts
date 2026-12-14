@@ -323,3 +323,9 @@ it.each(['paused', 'acknowledged'])('transitions a %s mission to awaiting_user b
  ]);
 });
 
+
+it.each([{ id: "other" }, { id: "sent", mission_id: "other" }])("refuses a foreign message receipt %j", async fields => {
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) =>
+    Response.json(init?.method === "POST" ? { ...fields, queued: false, message_accepted: true } : { id: "mission" })));
+  await expect(sendMissionMessage("mission", "same", undefined, "sent")).rejects.toThrow("Invalid message receipt");
+});

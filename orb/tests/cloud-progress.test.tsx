@@ -77,7 +77,7 @@ it('keeps an optimistic "yes" follow-up across historical "yes" turns and unrela
     if (url === '/api/control/message') {
       sentBody = JSON.parse(String(opts?.body ?? '{}'));
       await new Promise<void>(resolve => { releasePost = resolve; });
-      return { ok: true };
+      return { id: sentBody?.client_message_id, mission_id: "m", queued: true, message_accepted: true };
     }
     return { missions: [] };
   });
@@ -91,32 +91,23 @@ it('keeps an optimistic "yes" follow-up across historical "yes" turns and unrela
   // Both the historical 'yes' turn and the optimistic 'yes' bubble are rendered while in-flight.
   expect(screen.getAllByText('yes')).toHaveLength(2);
 
-  // An unrelated concurrent turn arrives at turnSeq=2 with different prompt/key: must NOT retire our 'yes'.
-  state = {
-    ...state,
-    revision: 2,
-    turns: [
-      ...state.turns,
-      turn('response_complete', { key: 'other-client', prompt: 'unrelated note', result: 'Other done' }),
-    ],
-  };
+  // Neither a different prompt nor identical text sent by another client
+  // can retire the optimistic bubble.
+  state = { ...state, revision: 2, turns: [...state.turns,
+    turn('response_complete', { key: 'other-client', prompt: 'unrelated note', result: 'Other done' }),
+    turn('response_complete', { key: 'other-yes', prompt: 'yes', result: 'Another yes' })] };
   releasePost();
   await sendPromise;
   await screen.findByText('Other done');
-  expect(screen.getAllByText('yes')).toHaveLength(2);
+  await screen.findByText('Another yes');
+  expect(screen.getAllByText('yes')).toHaveLength(3);
 
-  // Now the provider reports our exact turn at turnSeq=3; optimistic bubble retires cleanly to 2 total ('hist-1' + 'turn-3').
-  state = {
-    ...state,
-    revision: 3,
-    turns: [
-      ...state.turns,
-      turn('running', { key: sentBody!.client_message_id, prompt: 'yes', result: 'Working on yes…' }),
-    ],
-  };
+  // The actual echo replaces exactly one optimistic bubble.
+  state = { ...state, revision: 4, turns: [...state.turns,
+    turn('running', { key: sentBody!.client_message_id, prompt: 'yes', result: 'Working on yes…' })] };
   document.dispatchEvent(new Event('visibilitychange'));
   await screen.findByText('Working on yes…');
-  expect(screen.getAllByText('yes')).toHaveLength(2);
+  expect(screen.getAllByText('yes')).toHaveLength(3);
 });
 
 it('suspends CloudConversation background polling while its keep-alive slot is hidden and reconciles on return', async () => {
@@ -143,4 +134,29 @@ it('suspends CloudConversation background polling while its keep-alive slot is h
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps independent retry payloads when two cloud sends fail", async () => {
+  const { api } = await import('../src/api');
+  const { cloudAccounts } = await import('../src/cloudAgentApi');
+  vi.mocked(cloudAccounts).mockResolvedValue([{ id: "cursor-default", provider: "cursor_cloud", label: "Cursor",
+    status: "connected", capabilities: { follow_up: true } } as never]);
+  fakes.execution.mockResolvedValue(execution(turn("response_complete", { result: "First done" })));
+  const bodies: string[] = [];
+  vi.mocked(api).mockImplementation(async (url, opts) => {
+    if (url !== "/api/control/message") return {};
+    bodies.push(String(opts?.body));
+    if (bodies.length <= 2) throw new Error("offline");
+    return { id: JSON.parse(String(opts?.body)).client_message_id, queued: true };
+  });
+  render(() => <CloudConversation id="m" />);
+  await screen.findByText("First done");
+  await Promise.all([composerHook.send!("first"), composerHook.send!("second")]);
+  expect(screen.getByText("first")).toBeTruthy();
+  expect(screen.getByText("second")).toBeTruthy();
+  for (const index of [0, 1]) {
+    (await screen.findByText("Retry")).click();
+    await vi.waitFor(() => expect(bodies[index + 2]).toBe(bodies[index]));
+  }
+  expect(bodies).toHaveLength(4);
 });

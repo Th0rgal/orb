@@ -135,7 +135,7 @@ test("an existing Goal-capable remote harness offers and sends /goal follow-ups"
  const followups:any[]=[];
  await page.route("**/api/control/message",async route=>{
   followups.push(route.request().postDataJSON());
-  return route.fulfill({json:{id:"goal-followup-1",queued:false,message_accepted:true}});
+  return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,queued:false,message_accepted:true}});
  });
  await page.getByRole("button",{name:"Test",exact:true}).click();
  await page.getByRole("button",{name:/Remote task/}).click();

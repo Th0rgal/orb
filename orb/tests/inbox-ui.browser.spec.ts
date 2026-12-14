@@ -270,7 +270,7 @@ test("T focuses an open Peek follow-up and Enter sends it once", async ({page})=
  const sent:unknown[]=[];
  await page.route('**/api/control/message',async route=>{
   sent.push(route.request().postDataJSON());
-  await route.fulfill({json:{id:'reply',queued:false,message_accepted:true}});
+  await route.fulfill({json:{id:route.request().postDataJSON().client_message_id,queued:false,message_accepted:true}});
  });
  const row=page.locator('[data-inbox-id="design"]'), title=row.locator('.inbox-row-title-btn');
  await title.focus();

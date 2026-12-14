@@ -12,7 +12,6 @@ import {
   stepFollowupEditCas,
   stepFollowupEnqueueOptimistic,
   stepFollowupPollReconcile,
-  stepFollowupTurnReconcile,
 } from "./followupQueueState";
 import * as Ic from "./icons";
 
@@ -44,6 +43,10 @@ export function RemoteQueue(p: {
   pending?: PendingRemoteQueueItem | PendingRemoteQueueItem[];
   editing?: string;
   onEdit?: (row: {id: string; text: string; remote: true}) => void;
+  /** A replacement dispatch is distinct from the original queue identity.
+   * Reserve it before DELETE. Release only removed rows for retry. */
+  onTransferSettled?: () => void;
+  prepareImmediate?: (row: PendingRemoteQueueItem) => Promise<() => Promise<PendingRemoteQueueItem>>;
   onSendImmediate?: (ordered: {id: string; content: string; attached?: boolean}[], liveInjected?: {id: string; content: string; attached?: boolean}[]) => Promise<void>;
   onRows: (ids: string[]) => void;
   onCancel: (id: string) => void;
@@ -77,28 +80,15 @@ export function RemoteQueue(p: {
     return Array.isArray(p.pending) ? p.pending : [p.pending];
   };
   const delivered = () => new Set(p.delivered ?? []);
-  const isRowRetiredByTurn = (id: string, sent: ReadonlySet<string>): boolean => {
-    if (!sent.has(id)) return false;
-    return stepFollowupTurnReconcile({
-      serverRev: serverQueueRev,
-      clientMsgId: id,
-      deliveredMsgId: id,
-      postedAfterSeq: 0,
-      turnSeq: 1,
-      contentMatched: true,
-      serverListed: true,
-      alreadyDelivered: false,
-    }).retiredNow;
-  };
   const visibleRows = () => {
     const sent = delivered();
     const known = new Map<string,QueuedMessage & {attached?:boolean}>();
-    for (const row of rows()) if (!deletedIds.has(row.id) && !isRowRetiredByTurn(row.id, sent)) known.set(row.id, row);
+    for (const row of rows()) if (!deletedIds.has(row.id) && !sent.has(row.id)) known.set(row.id, row);
     // A live edit newer than the last inbox poll wins until the next poll.
     // An older confirmed copy must not hide an edit another client already
     // wrote into the inbox.
     for (const [id, edit] of liveEdits()) {
-      if (deletedIds.has(id) || isRowRetiredByTurn(id, sent) || edit.epoch <= settledPollEpoch()) continue;
+      if (deletedIds.has(id) || sent.has(id) || edit.epoch <= settledPollEpoch()) continue;
       const current = known.get(id);
       if (current) known.set(id, { ...current, content: edit.content });
       else known.set(id, { id, mission_id: p.mission, content: edit.content, source: "remote-queue" });
@@ -109,7 +99,7 @@ export function RemoteQueue(p: {
     // consumed or cancelled): a stale receipt never resurrects a card.
     const settled = settledPollEpoch();
     for (const row of p.confirmed ?? []) {
-      if (deletedIds.has(row.id) || isRowRetiredByTurn(row.id, sent) || known.has(row.id)) continue;
+      if (deletedIds.has(row.id) || sent.has(row.id) || known.has(row.id)) continue;
       let seenAt = confirmedSeenAt.get(row.id);
       if (seenAt === undefined) { seenAt = inboxClock; confirmedSeenAt.set(row.id, seenAt); }
       if (settled > seenAt) continue;
@@ -197,7 +187,7 @@ export function RemoteQueue(p: {
         setSettledPollEpoch(pollEpoch);
         setRows(pending);
       });
-      p.onRows(pending.filter(row => !isRowRetiredByTurn(row.id, sent)).map(row => row.id));
+      p.onRows(pending.filter(row => !sent.has(row.id)).map(row => row.id));
     };
     const refresh = async () => {
       if (loading || !mission) return;
@@ -305,6 +295,11 @@ export function RemoteQueue(p: {
     // the later receipt dedupes); it returns to the queue only if Core refuses.
     const injected = { id: target.id, content: messagePresentation(target.content).text, attached: target.attached || messagePresentation(target.content).attached || undefined };
     const before = rows();
+    // The optimistic injection itself can flip a completed mission to active.
+    const terminal = !!p.terminal;
+    const removed = new Set<string>();
+    let removing = target.id;
+    let transferring = false;
     // One reactive batch: the row leaves the queue and the message enters the
     // transcript together, so no frame shows it in neither place.
     batch(() => {
@@ -313,14 +308,21 @@ export function RemoteQueue(p: {
       void p.onSendImmediate?.([], [injected]);
     });
     try {
-      if (!p.terminal) {
+      if (!terminal) {
         // A network error or timeout does not prove the message was not delivered:
         // it must never fall through to delete-and-resend. Only an explicit
         // `delivered: false` from Core means "no live injection, stop then send".
         // `interrupt=true`: when there is no live injection, Core stops the turn and
         // delivers THIS queued message next under its same id (`promoted`).
-        const live = await api<{ ok?: boolean; delivered?: boolean; promoted?: boolean }>(`/api/control/queue/${encodeURIComponent(target.id)}/send-now?interrupt=true`, { method: "POST" });
-        if (live?.delivered || live?.promoted) {
+        const live = await api<{ mission_id?: string; ok?: boolean; delivered?: boolean; promoted?: boolean }>(`/api/control/queue/${encodeURIComponent(target.id)}/send-now?interrupt=true`, { method: "POST" });
+        if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
+        if (!live || (live.mission_id !== undefined && live.mission_id !== mission) ||
+            (live.ok !== undefined && live.ok !== true) ||
+            (live.promoted !== undefined && typeof live.promoted !== "boolean") ||
+            typeof live.delivered !== "boolean") {
+          throw new Error("Send now was not confirmed. The queue will refresh.");
+        }
+        if (live.delivered || live.promoted) {
           if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
           p.onSendNowAccepted?.(target.id, !!live.delivered);
           revision++;
@@ -339,26 +341,44 @@ export function RemoteQueue(p: {
         const presented = messagePresentation(r.content);
         return { id: r.id, content: isBtwWrappedPrompt(r.content) ? r.content : presented.text, attached: r.attached || presented.attached || undefined };
       });
-      await Promise.all(ordered.map(async r => {
+      if (!p.onSendImmediate) throw new Error("Cannot dispatch a queued message here.");
+      const ready: PendingRemoteQueueItem[] = [];
+      const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission;
+      for (const row of payload) {
+        if (stale()) return;
+        removing = row.id;
+        const release = await p.prepareImmediate?.(row);
+        transferring ||= !!release;
+        if (stale()) return;
         try {
-          await api(`/api/control/queue/${encodeURIComponent(r.id)}`, { method: "DELETE" });
+          const receipt = await api<{ ok?: boolean; id?: string; mission_id?: string }>(
+            `/api/control/queue/${encodeURIComponent(row.id)}`, { method: "DELETE" });
+          if (receipt?.ok !== true || (receipt.id !== undefined && receipt.id !== row.id) ||
+              (receipt.mission_id !== undefined && receipt.mission_id !== mission)) {
+            throw new Error("Queue removal was not confirmed.");
+          }
         } catch (err) {
           if (!isQueueMessageGone(err)) throw err;
         }
-      }));
-      if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
-      revision++;
-      for (const r of ordered) deletedIds.add(r.id);
-      setRows([]); p.onRows([]);
-      for (const r of ordered) p.onCancel(r.id);
-      await p.onSendImmediate?.(payload);
+        removed.add(row.id);
+        ready.push(release ? await release() : row);
+        if (stale()) return;
+        revision++;
+        deletedIds.add(row.id);
+        setRows(rows => rows.filter(item => item.id !== row.id));
+        p.onRows(rows().map(item => item.id));
+        p.onCancel(row.id);
+      }
+      await p.onSendImmediate(ready);
     } catch (e) {
       if (version === connectionVersion() && mission === p.mission) {
         if (isQueueMessageConsumed(e) || isQueueMessageGone(e)) {
           // Already claimed or delivered while Send now was in flight: the transcript owns it now.
           revision++;
+          deletedIds.add(removing);
+          setRows(rows => rows.filter(row => row.id !== removing));
           p.onRows(rows().map(row => row.id));
-          p.onCancel(target.id);
+          p.onCancel(removing);
           return;
         }
         const detail = e instanceof ApiError ? e.detail : (e instanceof Error ? e.message : String(e));
@@ -367,8 +387,9 @@ export function RemoteQueue(p: {
         // looks sent that was not. The next queue read reconciles a late delivery.
         batch(() => {
           p.onRetract?.(target.id);
-          deletedIds.delete(target.id);
-          setRows(before);
+          if (!removed.has(target.id)) deletedIds.delete(target.id);
+          setRows(before.filter(row => !removed.has(row.id)));
+          p.onRows(rows().map(item => item.id));
           setQueueError(
             interruptUnsupported
               ? "Couldn’t interrupt the current turn; your message stays queued for the next turn."
@@ -378,6 +399,7 @@ export function RemoteQueue(p: {
         });
       }
     } finally {
+      if (transferring) p.onTransferSettled?.();
       setWorking(false);
     }
   };
