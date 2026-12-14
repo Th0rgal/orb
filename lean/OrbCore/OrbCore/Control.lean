@@ -7322,12 +7322,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       let targetBackend? := (jv.fieldStr? "expected_successor_backend").map (fun b => b.trimAscii.toString.toLower)
       let targetModel? := (jv.fieldStr? "expected_successor_model").map (fun m => m.trimAscii.toString)
+      let targetEffort? := (jv.fieldStr? "expected_successor_effort").map (fun e => e.trimAscii.toString.toLower)
+      let hasEffort := (jv.field? "expected_successor_effort").isSome
       let hasModel := (jv.field? "expected_successor_model").isSome
-      if hasModel || (jv.field? "expected_successor_backend").isSome then
+      if hasModel || hasEffort || (jv.field? "expected_successor_backend").isSome then
         if transferArchive?.isNone || (targetBackend?.getD "").isEmpty ||
-            (hasModel && (targetModel?.getD "").isEmpty) then
+            (hasModel && (targetModel?.getD "").isEmpty) ||
+            (hasEffort && (targetEffort?.getD "").isEmpty) then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_target\"}")
-      let target? := targetBackend?.map (fun b => OrbCore.Store.TransferTarget.mk b targetModel?)
+      let target? := targetBackend?.map (fun b => OrbCore.Store.TransferTarget.mk b targetModel? targetEffort?)
       if transfer then
         if nextStatus != "acknowledged" then
           return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
