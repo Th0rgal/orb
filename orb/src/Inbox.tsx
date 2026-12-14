@@ -1207,7 +1207,7 @@ export function InboxPage(p: {
                     const curM = untrack(() => currentItem().mission);
                     p.onMissionUpdated?.({
                       ...curM,
-                      ...statusEventPatch(nextStatus, ev.data.reason, curM.remote_job),
+                      ...statusEventPatch(nextStatus, ev.data.reason, curM.remote_job, curM.execution),
                       status_message:
                         typeof ev.data?.summary === "string"
                           ? ev.data.summary
