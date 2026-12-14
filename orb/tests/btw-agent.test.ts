@@ -900,6 +900,14 @@ it('bases every queued follow-up on delivered context so deleting or promoting a
  expect(edited).toContain('<main_conversation_update>\ndelta 5->8\n</main_conversation_update>');
  expect(edited).toContain('Current request:\nEdited follow-up one');
  expect(edited).not.toContain('Follow-up one');
+ const prior=btwSession('q-parent')!.queuedCursors![0];
+ const {rekeyBtwQueuedCursor}=await import('../src/btwAgent');
+ rekeyBtwQueuedCursor('q-parent','q-side','msg-2','replacement');
+ await stopBtw('q-parent','q-side');
+ expect(btwSession('q-parent')?.queuedCursors).toEqual([{...prior,id:'replacement'}]);
+ expect(btwSession('q-parent')?.conversationCursor?.sequence).toBe(5);
+ await stopBtw('q-parent');
+ expect(btwSession('q-parent')?.queuedCursors).toBeUndefined();
 });
 
 it('transitions watchBtw from Turn 1 to dequeued Turn 2, merges concurrent queuedCursors, and polls incrementally with since',async()=>{
@@ -945,7 +953,7 @@ it('preserves existing Attachment trailer and imagePaths when editing a local qu
  const draftsMod=await import('../src/composerDrafts');
  const readSpy=vi.spyOn(draftsMod,'readSideThread').mockImplementation(async(k:string)=>structuredClone(draftsStore.get(k)) as any);
  const saveSpy=vi.spyOn(draftsMod,'saveSideThread').mockImplementation(async(k:string,v:unknown)=>{draftsStore.set(k,structuredClone(v));});
- const {queuedLocalMessages}=await import('../src/localMessageQueue');
+ const {queuedLocalMessages,holdQueuedMessage}=await import('../src/localMessageQueue');
  const {queueBtwFollowUp}=await import('../src/btwAgent');
  const uploadsMod=await import('../src/uploads');
  const uploadSpy=vi.spyOn(uploadsMod,'transferFile').mockResolvedValue({path:'/tmp/staged/diagram.png',name:'diagram.png'} as any);
@@ -959,7 +967,7 @@ it('preserves existing Attachment trailer and imagePaths when editing a local qu
   expect(queuedLocalMessages('local-side')[0]?.request.imagePaths).toEqual(['/tmp/staged/diagram.png']);
   expect(queuedLocalMessages('local-side')[0]?.request.prompt).toContain('Attachment: /tmp/staged/diagram.png');
   // Edit only the question text without re-uploading attachments:
-  const edited=await queueBtwFollowUp('local-parent','Inspect the updated screenshot caption','ctx',[], [],msgId,true);
+  const edited=await queueBtwFollowUp('local-parent','Inspect the updated screenshot caption','ctx',[], [],msgId,await holdQueuedMessage(msgId));
   expect(edited.prompt).toContain('Current request:\nInspect the updated screenshot caption\nAttachment: /tmp/staged/diagram.png');
   expect(queuedLocalMessages('local-side')[0]?.request.imagePaths).toEqual(['/tmp/staged/diagram.png']);
  }finally{uploadSpy.mockRestore();readSpy.mockRestore();saveSpy.mockRestore();}

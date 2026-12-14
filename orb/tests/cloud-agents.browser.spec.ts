@@ -61,7 +61,7 @@ test('reopening Orb retains the provider identity, result and follow-up target',
  await page.route('**/api/**',async route => {
   const request=route.request(),path=new URL(request.url()).pathname;
   if(path==='/api/control/stream')return route.fulfill({contentType:'text/event-stream',body:''});
-  if(path==='/api/control/message'){followups.push(request.postDataJSON());return route.fulfill({json:{message_accepted:true,queued:true,mission_id:id}});}
+  if(path==='/api/control/message'){followups.push(request.postDataJSON());return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,message_accepted:true,queued:true,mission_id:id}});}
   let json:unknown={};
   if(path==='/api/projects')json={projects:[{slug:'demo',title:'Demo'}]};
   else if(path==='/api/control/missions')json=[mission];
@@ -191,7 +191,7 @@ test('Hermes approvals, turn-only stop and reload retain the same conversation',
    actions.push({path,body:request.postData()?request.postDataJSON():null});
    if(path.endsWith('/approval'))phase='running';
    if(path.endsWith('/cancel'))phase='cancelled';
-   return route.fulfill({json:{message_accepted:true,queued:true,mission_id:id}});
+   return route.fulfill({json:{...(path==='/api/control/message'?{id:request.postDataJSON().client_message_id}:{}),message_accepted:true,queued:true,mission_id:id}});
   }
   let json:unknown={};
   if(path==='/api/projects')json={projects:[{slug:'demo',title:'Demo'}]};
@@ -255,7 +255,7 @@ test('Hermes cloud agent supports custom router model selection and image attach
   }
   if(path==='/api/control/message'&&request.method()==='POST'){
    followups.push(request.postDataJSON());
-   return route.fulfill({json:{message_accepted:true,queued:true,mission_id:id}});
+   return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,message_accepted:true,queued:true,mission_id:id}});
   }
   let json:unknown={};
   if(path==='/api/projects')json={projects:[{slug:'demo',title:'Demo'}]};
@@ -328,7 +328,7 @@ test('Hermes supports router catalog models, effort switching mid-mission withou
    followups.push(body);
    if(body.cloud_model!==undefined)currentModel=body.cloud_model;
    if(body.cloud_model_params!==undefined)currentParams=body.cloud_model_params;
-   return route.fulfill({json:{message_accepted:true,queued:true,mission_id:id}});
+   return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,message_accepted:true,queued:true,mission_id:id}});
   }
   if(path==='/api/cloud/hermes/settings'&&request.method()==='PUT'){
    const body=request.postDataJSON();

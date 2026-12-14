@@ -1,8 +1,7 @@
 /**
  * Shared Lean WASM follow-up queue reconciliation adapter (`SM-24`, `G-ORB-8`).
  *
- * Keeps all admission, CAS revision checking, duplicate suppression, and
- * `(client_msg_id, posted_after_seq)` turn retirement delegated to
+ * Admission, CAS revision checking and poll merging are delegated to
  * `orbFollowupQueueStep` (`orb_followup_queue_step` in `orb_kernel.wasm`)
  * without importing `./api` (preserving partial `../src/api` test mocks).
  */
@@ -11,7 +10,6 @@ import { orbFollowupQueueStep } from "./orbKernel";
 export const FOLLOWUP_OP_POLL_RECONCILE = 0;
 export const FOLLOWUP_OP_EDIT_CAS = 1;
 export const FOLLOWUP_OP_ENQUEUE_OPTIMISTIC = 2;
-export const FOLLOWUP_OP_TRANSCRIPT_TURN_RECONCILE = 3;
 
 export const FOLLOWUP_REASON_MALFORMED = 0;
 export const FOLLOWUP_REASON_APPLIED = 1;
@@ -172,35 +170,5 @@ export function stepFollowupEnqueueOptimistic(params: {
     serverListed: false,
     contentMatched: false,
     alreadyDelivered: params.alreadyDelivered,
-  });
-}
-
-/** Stepper wrapper for transcript / cloud turn retirement (`op = 3`). */
-export function stepFollowupTurnReconcile(params: {
-  serverRev?: number;
-  clientMsgId: string;
-  deliveredMsgId?: string | null;
-  postedAfterSeq: number | bigint;
-  turnSeq: number | bigint;
-  contentMatched: boolean;
-  serverListed?: boolean;
-  alreadyDelivered?: boolean;
-}) {
-  const idHash = hashFollowupMsgIdU64(params.clientMsgId);
-  const deliveredHash = params.deliveredMsgId ? hashFollowupMsgIdU64(params.deliveredMsgId) : 0n;
-  return orbFollowupQueueStep({
-    op: FOLLOWUP_OP_TRANSCRIPT_TURN_RECONCILE,
-    serverRev: normalizeFollowupRev(params.serverRev, 1),
-    incomingServerRev: normalizeFollowupRev(params.serverRev, 1),
-    expectedServerRev: normalizeFollowupRev(params.serverRev, 1),
-    clientMsgId: idHash,
-    trackedMsgId: idHash,
-    deliveredMsgId: deliveredHash,
-    postedAfterSeq: params.postedAfterSeq,
-    turnSeq: params.turnSeq,
-    optimisticSending: false,
-    serverListed: Boolean(params.serverListed),
-    contentMatched: params.contentMatched,
-    alreadyDelivered: Boolean(params.alreadyDelivered),
   });
 }

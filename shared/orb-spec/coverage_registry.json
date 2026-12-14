@@ -11191,7 +11191,17 @@
       ],
       "blockers": [
         "Proof-to-export, authoritative caller and executed adapter-test links require explicit review."
-      ]
+      ],
+      "consumer_sources": {
+        "orb/src/sendReconciliation.ts": "kernelAbi.orb_send_reconcile_step(",
+        "orb/src/api.ts": "confirmsSend(",
+        "orb/src/CloudAgents.tsx": "confirmsSend(",
+        "orb/src/composer/Composer.tsx": "reconcileSend(",
+        "orb/src/mission/MissionView.tsx": "sendMissionMessage(",
+        "orb/tests/send-reconciliation.test.ts": "reconcileSend(",
+        "orb/tests/composer-draft-lifecycle.test.tsx": "keeps the second identical send pending",
+        "orb/tests/tree-queue-tasks.browser.spec.ts": "explicit retry keeps its ID"
+      }
     }
   ]
 }

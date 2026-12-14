@@ -9,7 +9,7 @@ async function setup(page: Page, mixed = false) {
   const mission = {id:"active",title:"Queue and task review",status:"active",project:"test",backend:"codex",history:[],created_at:"",updated_at:""};
   const done = Array.from({length:6},(_,i)=>({...mission,id:`done-${i}`,title:`Finished mission ${i+1}`,status:"completed"}));
   let reject: boolean | string = false, loseReply = false, sequence = 5;
-  const pending: Array<{id:string;content:string;mission_id:string}> = [];
+  const pending: Array<{id:string;content:string;mission_id:string;source?:string}> = [];
   const posts: Array<Record<string,any>> = [];
   const events: StoredEvent[] = [
     {id:1,event_id:"initial",sequence:1,event_type:"user_message",content:"Review this work",timestamp:"",metadata:{queued:false}},
@@ -188,5 +188,146 @@ test("remote queue appears while the message request is still pending",async({pa
   await expect(queue.getByRole("button",{name:"Edit queued message: Continue overnight despite a slow connection",exact:true})).toBeVisible();
   await expect(queue.getByRole("button",{name:"Send now: Continue overnight despite a slow connection",exact:true})).toBeVisible();
   await expect(queue.getByRole("button",{name:"Remove queued message: Continue overnight despite a slow connection",exact:true})).toBeVisible();
+  await expect(queue.getByRole("button",{name:"Remove queued message: Continue overnight despite a slow connection",exact:true})).toBeEnabled();
   expect(state.posts).toHaveLength(1);
+});
+
+test("explicit retry keeps its ID and leaves replacement typing intact", async ({ page }) => {
+  const state = await setup(page, true);
+  state.releaseSlow();
+  await page.getByRole("button", { name: "Queue and task review", exact: true }).click();
+  const field = page.getByPlaceholder("Send follow-up");
+  let lostId = "";
+  await page.route("**/api/control/message", async route => {
+    lostId = route.request().postDataJSON().client_message_id;
+    await route.fulfill({ json: { id: "another-client", queued: true, message_accepted: true } });
+  }, { times: 1 });
+  await field.fill("same text");
+  await field.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Invalid message receipt");
+  await field.fill("newer draft");
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => state.posts.length).toBe(1);
+  expect(state.posts[0]).toMatchObject({ content: "same text", client_message_id: lostId });
+  await expect(field).toHaveValue("newer draft");
+  await expect(page.locator(".followup-queue .queue-row")).toHaveCount(1);
+});
+
+test("retyping a rejected message creates a fresh identity", async ({ page }) => {
+  const state = await setup(page, true);
+  state.releaseSlow();
+  await page.getByRole("button", { name: "Queue and task review", exact: true }).click();
+  const field = page.getByPlaceholder("Send follow-up");
+  state.setReject(true);
+  await field.fill("same text");
+  await field.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("not accepted");
+  state.setReject(false);
+  await field.fill("same text");
+  await field.press("Enter");
+  await expect.poll(() => state.posts.length).toBe(2);
+  expect(state.posts[1].client_message_id).not.toBe(state.posts[0].client_message_id);
+});
+
+test("late keyed echo clears only the failed projection and preserves a new draft", async ({ page }) => {
+  const state = await setup(page, true);
+  state.releaseSlow();
+  await page.getByRole("button", { name: "Queue and task review", exact: true }).click();
+  const field = page.getByPlaceholder("Send follow-up");
+  let id = "";
+  await page.route("**/api/control/message", async route => {
+    id = route.request().postDataJSON().client_message_id;
+    await route.fulfill({ json: { id: "foreign", queued: true } });
+  }, { times: 1 });
+  await field.fill("same text");
+  await field.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Invalid message receipt");
+  await field.fill("newer draft");
+  const bubbles = page.locator(".scroll .user").filter({ hasText: "same text" });
+  state.pending.push({ id: "foreign", mission_id: "active", content: "same text" });
+  state.deliver();
+  await expect(bubbles).toHaveCount(2, { timeout: 8000 });
+  await expect(page.getByRole("alert")).toContainText("Invalid message receipt");
+  state.pending.push({ id, mission_id: "active", content: "same text" });
+  state.deliver();
+  await expect(page.getByRole("alert")).toHaveCount(0, { timeout: 8000 });
+  await expect(bubbles).toHaveCount(2);
+  await expect(field).toHaveValue("newer draft");
+  expect(state.posts).toHaveLength(0);
+});
+
+async function reopenMission(page: Page) {
+  // Restoration can open this mission before the project tree hydrates.
+  const opened = page.getByRole("button", { name: "Session details: Queue and task review", exact: true });
+  const project = page.getByRole("button", { name: "test", exact: true });
+  const mission = page.getByRole("button", { name: "Queue and task review", exact: true });
+  await expect(project).toBeVisible();
+  if (!await opened.isVisible() && await project.getAttribute("aria-expanded") !== "true") await project.click();
+  await expect(opened.or(mission).first()).toBeVisible();
+  if (!await opened.isVisible()) await mission.click();
+  await expect(opened).toBeVisible();
+}
+
+test("reload recovers each unconfirmed remote attachment once without replaying on its own", async ({ page }) => {
+  const state = await setup(page, true);
+  state.releaseSlow();
+  await page.getByRole("button", { name: "Queue and task review", exact: true }).click();
+  const field = page.getByPlaceholder("Send follow-up");
+  state.setReject(true);
+  await field.fill("@README");
+  await page.getByRole("option", { name: "README.md", exact: true }).click();
+  await field.fill("retry @README.md");
+  await field.press("Escape");
+  await field.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("not accepted");
+  expect(state.posts[0].attachments).toEqual([{ kind: "path", path: "README.md" }]);
+  state.setReject(false);
+  await page.reload();
+  await reopenMission(page);
+  const status = page.getByRole("status").filter({ hasText: "Send unconfirmed" });
+  await expect(status).toContainText("retry @README.md");
+  await expect(field).toHaveValue("");
+  expect(state.posts).toHaveLength(1);
+  await field.fill("a different draft");
+  await status.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => state.posts.length).toBe(2);
+  expect(state.posts[1]).toEqual(state.posts[0]);
+  await expect(field).toHaveValue("a different draft");
+  await expect(status).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Edit queued message: retry/ })).toBeEnabled();
+  await page.reload();
+  await reopenMission(page);
+  await expect(page.locator(".followup-queue .queue-row")).toHaveCount(1);
+  await expect(status).toHaveCount(0);
+  expect(state.posts).toHaveLength(2);
+});
+
+test("Send now retries the replacement ID after a rejected dispatch and reload", async ({ page }) => {
+  const state = await setup(page, true);
+  state.releaseSlow();
+  state.pending.push({ id: "original-queue-id", content: "release this", mission_id: "active", source: "remote-queue" });
+  state.setStatus("completed");
+  state.setReject(true);
+  let removed = 0;
+  await page.route("**/api/control/queue/original-queue-id", async route => {
+    expect(route.request().method()).toBe("DELETE");
+    removed++;
+    state.pending.length = 0;
+    await route.fulfill({ json: { ok: true, id: "original-queue-id", mission_id: "active" } });
+  });
+  await page.getByRole("button", { name: "Queue and task review", exact: true }).click();
+  await expect(page.locator(".queue-count")).toHaveText("1 Not delivered");
+  await page.getByRole("button", { name: "Send now: release this", exact: true }).click();
+  await expect.poll(() => state.posts.length).toBe(1);
+  expect(state.posts[0].client_message_id).not.toBe("original-queue-id");
+  await expect(page.getByRole("alert").first()).toContainText("not accepted");
+  state.setReject(false);
+  await page.reload();
+  await reopenMission(page);
+  const status = page.getByRole("status").filter({ hasText: "Send unconfirmed" });
+  await expect(status).toContainText("release this");
+  await status.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => state.posts.length).toBe(2);
+  expect(state.posts[1]).toEqual(state.posts[0]);
+  expect(removed).toBe(1);
 });

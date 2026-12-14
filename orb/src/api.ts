@@ -1,3 +1,4 @@
+import { confirmsSend } from "./sendReconciliation";
 import { observeCoreMissionTitle } from "./renames";
 import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
@@ -2676,6 +2677,7 @@ export async function editQueuedMessage(id: string, content: string, expectedRev
 export class MessageRejectedError extends Error {}
 
 export interface MessageReceipt {
+  mission_id?: string;
   id: string;
   queued: boolean;
   message_accepted?: boolean;
@@ -2873,7 +2875,7 @@ export async function sendMissionMessage(
     // receipt from Core's durable queue without re-posting behind the user's back.
     if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError || isCoreRestarting(error)) && connectionVersion() === version) {
       const queued = await listQueuedMessages(id).catch(() => null);
-      const found = queued?.find(row => row.id === clientMessageId);
+      const found = queued?.find(row => row.mission_id === id && confirmsSend(id, clientMessageId, row.id));
       if (found) return { id: clientMessageId, queued: !found.inflight, message_accepted: true };
     }
     if (
@@ -2911,7 +2913,10 @@ export async function sendMissionMessage(
     }
   }
   if (receipt?.message_accepted === false) throw new MessageRejectedError("Message was not accepted. Your draft is kept.");
-  if (!receipt || typeof receipt.id !== "string" || !receipt.id || typeof receipt.queued !== "boolean") throw new Error("Invalid message receipt. Your draft is kept.");
+  if (!receipt || (receipt.message_accepted !== undefined && receipt.message_accepted !== true) ||
+      (receipt.mission_id !== undefined && receipt.mission_id !== id) || !confirmsSend(id, clientMessageId, receipt.id) || typeof receipt.queued !== "boolean") {
+    throw new Error("Invalid message receipt. Your draft is kept.");
+  }
   return receipt;
 }
 

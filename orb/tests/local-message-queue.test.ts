@@ -5,7 +5,8 @@ vi.mock('../src/api',()=>({connectionVersion:()=>mocks.version,getApiUrl:()=>'ht
 vi.mock('../src/sideQuestionStorage',()=>({sideQuestionKey:()=>`account:${mocks.version}`}));
 vi.mock('../src/composerDrafts',()=>({readSideThread:async(k:string)=>structuredClone(mocks.store.get(k)),saveSideThread:async(k:string,v:unknown)=>{mocks.save();mocks.store.set(k,structuredClone(v));}}));
 vi.mock('../src/localAgents',()=>({recoverLocalLaunch:mocks.recover,recordLocalFailure:mocks.failure,restoreLocalBindings:async()=>{},localBinding:()=>({cwd:'/work',sessionId:'latest',planMode:false}),pollLocal:mocks.poll,reconcileLocalRun:async()=>{},startLocal:mocks.launch,followLocal:mocks.follow,stopLocal:mocks.stopNative}));
-import {enqueueLocalMessage,queuedLocalMessages,startLocalQueueWorker,removeQueuedMessage,takeQueuedMessage,sendQueuedNow,retryQueuedMessage,resumedPrompt,holdQueuedMessage,releaseQueuedMessage,prioritizeQueuedMessage,cancelQueuedWakeups,captureWakeupFences,confirmWakeupStops,replayWakeupStops,cutByConnection} from '../src/localMessageQueue';
+import {enqueueLocalMessage,queuedLocalMessages,startLocalQueueWorker,removeQueuedMessage,takeQueuedMessage,sendQueuedNow,retryQueuedMessage,resumedPrompt,holdQueuedMessage,prioritizeQueuedMessage,cancelQueuedWakeups,captureWakeupFences,confirmWakeupStops,replayWakeupStops,cutByConnection} from '../src/localMessageQueue';
+import {createQueuedEdit} from '../src/queuedEdit';
 const request={id:'mission',harness:'claudecode',bin:'claude',cwd:'/work',prompt:'first'};
 let stop:(()=>void)|undefined;
 beforeEach(()=>{mocks.effort=undefined;vi.useFakeTimers();mocks.poll.mockReset().mockImplementation(async()=>({done:!mocks.active}));mocks.stopNative.mockReset().mockImplementation(async()=>{mocks.active=false;});mocks.acknowledged=false;mocks.reopen.mockReset().mockResolvedValue(undefined);mocks.store.clear();mocks.recover.mockReset().mockResolvedValue(undefined);mocks.failure.mockReset();mocks.version=1;mocks.active=true;mocks.launch.mockReset().mockResolvedValue({run_id:'r',generation:1});mocks.follow.mockReset().mockResolvedValue({done:true,text:'Done',exit_code:0});mocks.save.mockReset();mocks.status.mockReset();mocks.append.mockReset().mockResolvedValue(undefined);Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(_key:string,options:unknown,fn?: (lock:unknown)=>unknown)=>fn?fn({name:_key}):(options as ()=>unknown)()}});});
@@ -259,13 +260,128 @@ it('surfaces a persisted unconfirmed claim after restart without launching it ag
  expect(mocks.launch).not.toHaveBeenCalled();
 });
 
+function makeEditor() {
+ return createRoot(dispose=>{
+  const revisions:string[]=[];
+  const edit=createQueuedEdit({
+   setRevision:({text})=>{revisions.push(text);edit.trackDraft(text);},
+   onError:message=>{throw Error(message);},
+  });
+  edit.trackDraft('prior draft');
+  return {edit,dispose,revisions};
+ });
+}
+it('only holds the latest requested local edit and restores the original draft',async()=>{
+ Object.defineProperty(navigator,'locks',{configurable:true,value:undefined});
+ const first=await enqueueLocalMessage(request,'first');
+ const second=await enqueueLocalMessage(request,'second');
+ const {edit,dispose,revisions}=makeEditor();
+ try{
+  await Promise.all([edit.start({id:first,text:'first'}),edit.start({id:second,text:'second'})]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(queuedLocalMessages('mission').filter(row=>row.heldAt).map(row=>row.id)).toEqual([second]);
+  expect(edit.editing()).toBe(second);
+  edit.finish(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(revisions).toEqual(['second','prior draft']);
+  expect(queuedLocalMessages('mission').some(row=>row.heldAt)).toBe(false);
+ }finally{dispose();}
+});
+it.each(['dispose','cancel','replacement','typing'] as const)('abandons a pending local hold on %s',async change=>{
+ const id=await enqueueLocalMessage(request,'first');
+ const {edit,dispose,revisions}=makeEditor();
+ const pending=edit.start({id,text:'first'});
+ expect(edit.composerEdit()?.pending).toBe(true);
+ if(change==='dispose')dispose();
+ if(change==='cancel')edit.finish(true);
+ if(change==='replacement')await edit.start({id:'remote',text:'remote text',remote:true});
+ if(change==='typing')edit.trackDraft('new draft');
+ await pending;
+ await vi.advanceTimersByTimeAsync(0);
+ expect(edit.composerEdit()?.pending).toBeUndefined();
+ expect(revisions).toEqual(change==='replacement'?['remote text']:[]);
+ expect(edit.editing()).toBe(change==='replacement'?'remote':undefined);
+ expect(queuedLocalMessages('mission')[0].heldAt).toBeUndefined();
+ if(change!=='dispose')dispose();
+});
+it('releases only the owning hold in its original account even at equal timestamps',async()=>{
+ const id=await enqueueLocalMessage(request,'first');
+ const old=await holdQueuedMessage(id);
+ const newer=await holdQueuedMessage(id);
+ await old.release();
+ expect(queuedLocalMessages('mission')[0].heldAt).toBe(Date.now());
+ mocks.version=2;
+ await enqueueLocalMessage(request,'other',{id});
+ const other=await holdQueuedMessage(id);
+ expect(newer.current()).toBe(false);
+ await newer.release();
+ expect(queuedLocalMessages('mission')[0].heldAt).toBe(Date.now());
+ expect(mocks.store.get('followups:account:1')).toEqual([expect.not.objectContaining({heldAt:expect.any(Number)})]);
+ await other.release();
+ expect(queuedLocalMessages('mission')[0].heldAt).toBeUndefined();
+});
+it('never publishes or commits a stale save over a newer hold on the same row',async()=>{
+ const id=await enqueueLocalMessage(request,'first');
+ const stale=await holdQueuedMessage(id);
+ const newer=await holdQueuedMessage(id);
+ const saved=queuedLocalMessages('mission')[0];
+ const attempt=enqueueLocalMessage({...request,prompt:'stale'},'stale',{id,replace:stale});
+ const immediate=queuedLocalMessages('mission')[0];
+ await expect(attempt).rejects.toThrow('edit changed');
+ expect(immediate).toEqual(saved);
+ expect(queuedLocalMessages('mission')[0]).toEqual(saved);
+ await enqueueLocalMessage({...request,prompt:'correct'},'correct',{id,replace:newer});
+ expect(queuedLocalMessages('mission')[0].text).toBe('correct');
+ expect(queuedLocalMessages('mission')[0].heldAt).toBeUndefined();
+ await expect(enqueueLocalMessage(request,'again',{id,replace:newer})).rejects.toThrow('edit changed');
+});
+it('does not close the new editor when the previous save completes',async()=>{
+ const a=await enqueueLocalMessage(request,'first'),b=await enqueueLocalMessage(request,'second');
+ const {edit,dispose,revisions}=makeEditor();
+ try{
+  await edit.start({id:a,text:'first'});
+  const saved=Promise.withResolvers<boolean>();
+  const pending=edit.saveLocal(async replace=>{
+   await enqueueLocalMessage({...request,prompt:'edited'},'edited',{id:a,replace});
+   return saved.promise;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(queuedLocalMessages('mission')[0].text).toBe('edited');
+  await edit.start({id:b,text:'second'});
+  saved.resolve(true);
+  await pending;
+  expect(edit.editing()).toBe(b);
+  expect(revisions).toEqual(['first','second']);
+  expect(queuedLocalMessages('mission')[1].heldAt).toBeDefined();
+  edit.finish(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(revisions.at(-1)).toBe('prior draft');
+  expect(queuedLocalMessages('mission')[1].heldAt).toBeUndefined();
+ }finally{dispose();}
+});
+it('checks editor ownership inside the queue lock after a later input',async()=>{
+ const id=await enqueueLocalMessage(request,'first');
+ const {edit,dispose}=makeEditor();
+ try{
+  await edit.start({id,text:'first'});
+  const pending=edit.saveLocal(async replace=>{
+   await enqueueLocalMessage({...request,prompt:'stale'},'stale',{id,replace});
+   return true;
+  });
+  edit.trackDraft('new input');
+  await expect(pending).rejects.toThrow('edit changed');
+  expect(queuedLocalMessages('mission')[0].text).toBe('first');
+  expect(edit.editing()).toBe(id);
+ }finally{dispose();}
+});
 it('edits a queued message in place while holding the queue, then sends in the new order',async()=>{
  await enqueueLocalMessage(request,'message 1');await enqueueLocalMessage({...request,prompt:'message 2'},'message 2');await enqueueLocalMessage({...request,prompt:'message 3'},'message 3');
  const [first,second,third]=queuedLocalMessages('mission');
- expect(await holdQueuedMessage(second.id)).toBe('message 2');
+ const edit=await holdQueuedMessage(second.id);
+ expect(edit.text).toBe('message 2');
  stop=startLocalQueueWorker();mocks.active=false;window.dispatchEvent(new Event('orb:queue-wake'));await vi.advanceTimersByTimeAsync(2500);
  expect(mocks.launch).not.toHaveBeenCalled(); // the queue waits while a message is edited
- await enqueueLocalMessage({...request,prompt:'message 2 (edited)'},'message 2 (edited)',{id:second.id,replace:true});
+ await enqueueLocalMessage({...request,prompt:'message 2 (edited)'},'message 2 (edited)',{id:second.id,replace:edit});
  await prioritizeQueuedMessage(third.id);
  expect(queuedLocalMessages('mission').map(r=>r.text)).toEqual(['message 3','message 1','message 2 (edited)']);
  await vi.advanceTimersByTimeAsync(4000);
@@ -274,10 +390,10 @@ it('edits a queued message in place while holding the queue, then sends in the n
 });
 it('refuses an edit once the message was sent, and a released hold no longer blocks the queue',async()=>{
  await enqueueLocalMessage(request,'only');const [row]=queuedLocalMessages('mission');
- await holdQueuedMessage(row.id);await releaseQueuedMessage(row.id);
+ const hold=await holdQueuedMessage(row.id);await hold.release();
  stop=startLocalQueueWorker();mocks.active=false;window.dispatchEvent(new Event('orb:queue-wake'));await vi.advanceTimersByTimeAsync(2500);
  expect(mocks.launch).toHaveBeenCalledTimes(1);
- await expect(enqueueLocalMessage(request,'too late',{id:row.id,replace:true})).rejects.toThrow('already sent');
+ await expect(enqueueLocalMessage(request,'too late',{id:row.id,replace:hold})).rejects.toThrow('already sent');
 });
 it('an abandoned hold expires instead of blocking the queue forever',async()=>{
  await enqueueLocalMessage(request,'first');const [row]=queuedLocalMessages('mission');
@@ -294,9 +410,9 @@ it('an in-place edit keeps images whose marker is still in the text',async()=>{
  await enqueueLocalMessage({...request,prompt:text,imagePaths:['/work/.paloma/images/a.png']},text);
  const [row]=queuedLocalMessages('mission');
  const edited='look closer [Image #1] [Uploaded: /work/.paloma/images/a.png]';
- await enqueueLocalMessage({...request,prompt:edited,imagePaths:[]},edited,{id:row.id,replace:true});
+ await enqueueLocalMessage({...request,prompt:edited,imagePaths:[]},edited,{id:row.id,replace:await holdQueuedMessage(row.id)});
  expect(queuedLocalMessages('mission')[0].request.imagePaths).toEqual(['/work/.paloma/images/a.png']);
- await enqueueLocalMessage({...request,prompt:'no image',imagePaths:[]},'no image',{id:row.id,replace:true});
+ await enqueueLocalMessage({...request,prompt:'no image',imagePaths:[]},'no image',{id:row.id,replace:await holdQueuedMessage(row.id)});
  expect(queuedLocalMessages('mission')[0].request.imagePaths).toEqual([]);
 });
 it('continues a turn cut by the connection once Core accepts its result, without asking',async()=>{

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearConnection, setConnection } from "../src/api";
 import { HermesSettings, hermesRuntimeLine } from "../src/HermesSettings";
 import { CloudAgentPage, CloudConversation } from "../src/CloudAgents";
+import * as uploads from "../src/uploads";
 import { CloudModelPicker } from "../src/CloudModelPicker";
 import type { CloudAccount, CloudExecution, HermesSettingsState } from "../src/cloudAgentApi";
 
@@ -196,6 +197,49 @@ describe("Hermes CloudAgentPage & CloudConversation end-to-end (H1)", () => {
       detailed_events: true,
       artifacts: false,
     },
+  });
+
+  it("retries a detached Hermes upload failure without overwriting the next draft", async () => {
+    setConnection("http://hermes.test", "test-token");
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/cloud/accounts")) return Response.json([hermesAccount(true)]);
+      if (url.endsWith("/missions/m-upload")) return Response.json({ id: "m-upload", backend: "cloud_hermes", status: "active", history: [], created_at: "", updated_at: "" });
+      if (url.endsWith("/cloud")) return Response.json({
+        mission_id: "m-upload", revision: 1, selection: { provider: "hermes", account: "paloma" },
+        turns: [{ key: "t", prompt: "Earlier", phase: "response_complete", result: "Done", artifacts: [], branches: [] }],
+      });
+      if (url.endsWith("/api/control/message")) {
+        const body = JSON.parse(String(init?.body));
+        posted.push(body.content);
+        return Response.json({ id: body.client_message_id, queued: true });
+      }
+      return Response.json({ missions: [] });
+    });
+    let fail!: (e: Error) => void;
+    const prepare = vi.spyOn(uploads, "prepareUploads")
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockRejectedValueOnce(new Error("Still offline"));
+    render(() => <CloudConversation id="m-upload" />);
+    const input = await screen.findByPlaceholderText("Send follow-up") as HTMLTextAreaElement;
+    fireEvent.input(input, { target: { value: "First question" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    fireEvent.input(input, { target: { value: "New draft" } });
+    fail(new Error("Offline"));
+    for (const count of [1, 2]) {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(prepare).toHaveBeenCalledTimes(count);
+      expect(screen.getAllByText("First question")).toHaveLength(1);
+      expect(posted).toEqual([]);
+      expect(input.value).toBe("New draft");
+      fireEvent.click(retry);
+    }
+    await waitFor(() => expect(posted).toEqual(["First question"]));
+    expect(input.value).toBe("New draft");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getAllByText("First question")).toHaveLength(1);
   });
 
   it("isolates members when paloma is unavailable (no options fetch, launch disabled)", async () => {

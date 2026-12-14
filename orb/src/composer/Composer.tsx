@@ -1,3 +1,4 @@
+import { reconcileSend, type SendIntent } from "../sendReconciliation";
 import { swallow } from "../log";
 import {CodexSpeedPicker} from '../CodexSpeedPicker';
 import {
@@ -29,7 +30,7 @@ import { localAccountSource } from "../localAccounts";
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
 const Lightbox = lazy(() => import("../Lightbox").then(m => ({ default: m.Lightbox })));
-import { For, Show, Suspense, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount } from "solid-js";
+import { batch, For, Show, Suspense, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount } from "solid-js";
 import type { JSX } from "solid-js";
 import * as Ic from "../icons";
 import { defaultEffortLabel, effortLabel, harnessSupportsEffort, normalizeEffort, supportedEfforts } from "../effort";
@@ -59,6 +60,14 @@ function OptimisticMessage(p: {draft:{text:string; images:DraftImage[]}}) {
   return <div class="optimistic-message" aria-label="Pending message"><div class="user"><Show when={p.draft.images.length}><div class="message-images"><For each={p.draft.images}>{(image,index)=><button type="button" class="message-image" aria-label={`Open image #${image.reference ?? index()+1}`} onClick={()=>setViewing(index())}><img src={image.dataUrl} alt={`Image #${image.reference ?? index()+1}`}/><span>#{image.reference ?? index()+1}</span></button>}</For></div></Show><Show when={viewing()!==null}><Suspense><Lightbox items={draftLightbox(p.draft.images)} index={viewing()!} onClose={()=>setViewing(null)}/></Suspense></Show><span>{skillPreview(p.draft.text)}</span></div><span class="composer-pending-status" role="status">Waiting for confirmation…</span></div>;
 }
 
+type DetachedSend = {
+  id: ReturnType<typeof crypto.randomUUID>;
+  text: string;
+  images: DraftImage[];
+  mode: ComposerMode | null;
+  uploads: UploadedFile[];
+};
+
 export function Composer(p: {
   revision?: { text: string; append?: boolean };
   onBtw?: (question: string, images?: DraftImage[], files?: UploadedFile[]) => boolean | Promise<boolean>;
@@ -66,7 +75,7 @@ export function Composer(p: {
   onOpenBtw?: () => void;
   placeholder: string;
   busy: boolean;
-  onSend: (t: string, images: DraftImage[], files?: UploadedFile[]) => void | boolean | Promise<void | boolean>;
+  onSend: (t: string, images: DraftImage[], files?: UploadedFile[], id?: ReturnType<typeof crypto.randomUUID>) => void | boolean | "retained" | Promise<void | boolean | "retained">;
   onStop?: () => void;
   keepStopVisible?: boolean;
   launchUnavailable?: string;
@@ -91,15 +100,16 @@ export function Composer(p: {
   /** Follow-up: the mission's harness. New agent uses the picker. */
   backend?: string;
   onDraft?: (text: string, hasAttachments: boolean) => void;
-  onPending?: (draft: {text:string; images:DraftImage[]; retry?:()=>void} | null) => void;
+  onSendBusy?: (busy:boolean)=>void;
+  onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void; replaces?:DetachedSend["id"]} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
+  onDetachedFailure?: (id: DetachedSend["id"], text: string, images: DraftImage[], retry: () => void, error?: string) => void | "retained";
   onSendError?: (error:string)=>void;
-  retainFailedMessage?:boolean;
   projectSlug?: string;
   /** Reports what the draft currently mentions; the draft text is the source. */
   onAttachments?: (next: AttachChip[]) => void;
   uploadTarget?: string;
   /** Editing a queued follow-up in place: shows the chip, × cancels. */
-  editingQueued?: { onCancel: () => void };
+  editingQueued?: { key: string; pending?: boolean; onCancel: () => void };
   /** Enter on an empty draft (e.g. send the queued follow-ups now). */
   onEmptySubmit?: () => void;
   /** Right arrow on an empty draft edits the first queued message. */
@@ -319,9 +329,23 @@ export function Composer(p: {
   const [viewing, setViewing] = createSignal<number | null>(null);
   const [sendingCount, setSendingCount] = createSignal(0);
   const sending = () => sendingCount() > 0;
-  const sendingLocked = () => sending() && (!p.allowConcurrentSend || !!p.editingQueued);
-  const [pendingSend, setPendingSend] = createSignal<{text:string; images:DraftImage[]} | null>(null);
+  // Reserve the ordinary draft until every concurrent send has settled.
+  // A queue edit must not take its slot while attachments are being prepared.
+  createEffect(() => p.onSendBusy?.(sending()));
+  onCleanup(() => p.onSendBusy?.(false));
+  const sendingLocked = () => !!p.editingQueued?.pending || (sending() && (!p.allowConcurrentSend || !!p.editingQueued));
+  let nextRevision = 0n;
+  const [pendingSend, setPendingSend] = createSignal<(SendIntent & {
+    text: string; images: DraftImage[]; mode: ComposerMode | null; uploads: UploadedFile[];
+  }) | null>(null);
   const [mode, setMode] = createSignal<ComposerMode | null>(null);
+  // Once a replacement is started, even deleting it must not resurrect the
+  // submitted draft. The pending snapshot owns the slot only until that edit.
+  createEffect(() => {
+    if (pendingSend() && (text() || images().length || mode() || fileChips().length)) setPendingSend(null);
+  });
+  const [storedId, setStoredId] = createSignal<string>();
+  const backup = () => pendingSend()?.id === storedId() ? null : pendingSend();
   const [draftReady, setDraftReady] = createSignal(false);
   const draftSignature = (d: {
     text: string;
@@ -351,7 +375,7 @@ export function Composer(p: {
   onCleanup(flushDraftSave);
   createEffect(on(() => p.scope, (scope, previous) => {
     if (previous !== undefined && previous !== scope) {
-      setText(""); setImages([]); setMode(null); setMultiline(false);
+      setPendingSend(null); setText(""); setImages([]); setMode(null); setMultiline(false);
       uploaded = []; bumpUploads(n => n + 1);
       folderUploads().forEach(upload => { upload.cancel(); dropFolder(upload); });
       setPendingFolder(null); setStaleFiles([]);
@@ -373,10 +397,10 @@ export function Composer(p: {
       // effect. Flush typed content without clearing an untouched disk draft,
       // and skip redundant IndexedDB writes when switching untouched sessions.
       const closeDraft = {
-        text: pendingSend()?.text ?? text(),
-        images: pendingSend()?.images ?? images(),
-        mode: mode(),
-        uploads: uploaded.map(file => ({ ...file, source: file.source })),
+        text: backup()?.text ?? text(),
+        images: backup()?.images ?? images(),
+        mode: backup()?.mode ?? mode(),
+        uploads: (backup()?.uploads ?? uploaded).map(file => ({ ...file, source: file.source })),
       };
       const closeSig = draftSignature(closeDraft);
       if (
@@ -394,7 +418,7 @@ export function Composer(p: {
       lastSavedSig = draft
         ? draftSignature({ text: draft.text, images: draft.images, mode: draft.mode ?? null, uploads: draft.uploads })
         : EMPTY_DRAFT_SIG;
-      if (draft && !text() && !images().length) {
+      if (draft && !pendingSend() && !text() && !images().length) {
         uploaded = (draft.uploads ?? []).map(file => ({...file, connection: file.endpoint === getApiUrl() ? connectionVersion() : -1})); bumpUploads(n => n + 1);
         setText(draft.text);setImages(draft.images);
         if(draft.mode) setMode(draft.mode);
@@ -405,16 +429,16 @@ export function Composer(p: {
   createEffect(() => {
     const scope = p.scope;
     const ready = draftReady();
-    const curText = pendingSend()?.text ?? text();
-    const curImages = pendingSend()?.images ?? images();
-    const curMode = mode();
+    const curText = backup()?.text ?? text();
+    const curImages = backup()?.images ?? images();
+    const curMode = backup()?.mode ?? mode();
     uploadTick();
     if (!ready || !scope) return;
     const draft = {
       text: curText,
       images: curImages,
       mode: curMode,
-      uploads: uploaded.map((file) => ({ ...file, source: file.source })),
+      uploads: (backup()?.uploads ?? uploaded).map((file) => ({ ...file, source: file.source })),
     };
     const sig = draftSignature(draft);
     if (lastSavedScope === scope && sig === lastSavedSig) {
@@ -510,7 +534,7 @@ export function Composer(p: {
     }
     else if (connected && target && target !== "side") void refreshNodeAntigravityModels(target);
   });
-  const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
+  const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw && !p.editingQueued ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
   const resolvedLocalCwd = () =>
     p.uploadTarget === "local"
       ? p.localCwd?.trim() || (p.missionId ? localBinding(p.missionId)?.cwd : undefined) || ""
@@ -760,83 +784,142 @@ export function Composer(p: {
     setCaret(next.caret);
   };
   const sendWarning = () => p.launchUnavailable || ((mode() === "goal" || goalDraft(text()).kind !== "none") ? p.goalUnavailable : undefined);
-  const send = async () => {
-    if (sendWarning()) return;
+  const send = async (replay?: DetachedSend) => {
+    if (replay ? !!p.editingQueued : (sendWarning() || p.editingQueued?.pending)) return;
     // A direct upload stays attached even if its token was edited out of the draft.
     const missingTokens = p.directFileUpload ? uploaded.map(file => uploadToken(file.path)).filter(token => !text().includes(token)) : [];
-    const original = missingTokens.length ? `${text().trimEnd()}${text().trim() ? "\n\n" : ""}${missingTokens.join(" ")}` : text();
-    let payload = draftOf(original);
-    if (!payload && !images().length && p.onEmptySubmit && !p.disabled && !sending()) { p.onEmptySubmit(); return; }
-    if (p.disabled || (!payload && !images().length) || sendingLocked() || uploading() || readingImages()) return;
+    const original = replay ? replay.text : missingTokens.length ? `${text().trimEnd()}${text().trim() ? "\n\n" : ""}${missingTokens.join(" ")}` : text();
+    const sentImages = replay?.images ?? images();
+    const originalMode = replay ? replay.mode : mode();
+    const originalUploads = replay?.uploads ?? uploaded;
+    let payload = draftOf(original, originalMode);
+    if (!payload && !sentImages.length && p.onEmptySubmit && !p.disabled && !sending()) { p.onEmptySubmit(); return; }
+    if (p.disabled || (!payload && !sentImages.length) || sendingLocked() || uploading() || readingImages()) return;
     if (folderBusy()) { setUploadError("Wait for the folder upload to finish, or cancel it. Your draft is kept."); return; }
     const skillError = validateSkillSelection(payload, backend(), availableSkills());
     if (skillError) { setUploadError(`${skillError}. Your draft is kept.`); return; }
-    if (!p.textOnly && !p.imagesOnly && (mode() === "plan" || /^\/plan(?:\s|$)/.test(payload)) && !modes().some(m => m.id === "plan")) {
+    if (!p.textOnly && !p.imagesOnly && (originalMode === "plan" || /^\/plan(?:\s|$)/.test(payload)) && !modes().some(m => m.id === "plan")) {
       setUploadError("Plan mode is not supported by this harness on this machine. Your draft is kept.");
       return;
     }
-    const sideMode = !p.textOnly && !p.imagesOnly && (mode() === "btw" || /^\/btw(?:\s|$)/.test(payload));
+    const sideMode = !p.editingQueued && !p.textOnly && !p.imagesOnly && (originalMode === "btw" || /^\/btw(?:\s|$)/.test(payload));
     if (sideMode && !p.onBtw) { setUploadError("Side questions require an existing conversation."); return; }
     if (sideMode && !payload.replace(/^\/btw\s*/, "").trim() && !images().length && !uploaded.length) { setMode(null); p.onOpenBtw?.(); return; }
-    const sentImages = images();
-    const originalMode = mode();
-    const originalUploads = uploaded;
     const draftScope = p.scope;
-    const retainFailed = Boolean(p.retainFailedMessage);
+    const editKey = p.editingQueued?.key;
     const project = p.projectSlug;
     const destination = attachmentTarget();
-    setPendingSend({text:original,images:sentImages});
-    if(!sideMode)p.onPending?.({text:payload,images:sentImages,retry:()=>{uploaded=originalUploads;bumpUploads(n => n + 1);setText(original);setImages(sentImages);setMode(originalMode);void send();}});
-    setSendingCount(c => c + 1);
-    setText(""); setImages([]); ta.value=""; resize();
-    let accepted = false;
+    const id = crypto.randomUUID();
+    const version = connectionVersion();
+    const intent = { id, scope: JSON.stringify([version, draftScope]), revision: ++nextRevision,
+      text: original, images: sentImages, mode: originalMode, uploads: originalUploads };
+    const currentScope = () => !disposed && draftScope === p.scope && version === connectionVersion();
+    if (!sideMode) {
+      const stored = async () => {
+        // The journal now owns the immutable payload. Do not recover its
+        // old editor backup as a new user-authored draft after a crash.
+        if (pendingSend() !== intent || !draftScope) return true;
+        if (!currentScope()) return false;
+        if (draftTimer !== undefined) clearTimeout(draftTimer);
+        draftTimer = undefined;
+        pendingDraftSave = null;
+        lastSavedScope = draftScope;
+        lastSavedSig = EMPTY_DRAFT_SIG;
+        setStoredId(id);
+        await saveComposerDraft(draftScope, {text:"", images:[]});
+        return true;
+      };
+      const draft = { text: payload, images: sentImages, retry: () => {
+        if (!currentScope() || sending() || text() || images().length || uploaded.length || mode()) return;
+        uploaded = originalUploads; bumpUploads(n => n + 1);
+        setText(original); setImages(sentImages); setMode(originalMode); void send();
+      } };
+      if (p.missionId) p.onPending?.({ ...draft, stored, ...(replay && { replaces: replay.id }) }, id);
+      else p.onPending?.(draft);
+    }
+    batch(() => {
+      setSendingCount(c => c + 1);
+      if (replay) return;
+      uploaded = []; bumpUploads(n => n + 1);
+      setText(""); setImages([]); setMode(null);
+      setPendingSend(intent);
+    });
+    if (!replay) { ta.value=""; resize(); }
+    let accepted = false, retained = false;
+    let failure: string | undefined;
     // What a failed send puts back; an unavailable attachment drops only its own mention.
     let restoreText = original, restoreUploads = originalUploads;
     try {
       if (/@\S/.test(original)) await attachmentLoad;
-      if (project !== p.projectSlug || draftScope !== p.scope || destination !== attachmentTarget()) return;
+      if (project !== p.projectSlug || !currentScope() || destination !== attachmentTarget()) return;
       const resolved = (p.textOnly || p.imagesOnly) ? {text: original, files: [], unavailable: []} : await prepareUploads(original, originalUploads, destination);
-      if (project !== p.projectSlug || draftScope !== p.scope || destination !== attachmentTarget()) return;
+      if (project !== p.projectSlug || !currentScope() || destination !== attachmentTarget()) return;
       if (resolved.unavailable.length) {
         // Keep the draft and every other attachment; let the user re-attach or just send again.
         restoreText = resolved.text; restoreUploads = resolved.files;
         setStaleFiles(resolved.unavailable.map(file => file.folder ? `${file.source.name}/` : file.source.name));
         return;
       }
-      uploaded = resolved.files; bumpUploads(n => n + 1);
-      payload = draftOf(resolved.text);
+      // Attachment preparation can outlive an edit, even on the same row.
+      if (editKey !== p.editingQueued?.key || (editKey && pendingSend() !== intent)) return;
+      payload = draftOf(resolved.text, originalMode);
       p.onAttachments?.(mentionedChips(resolved.text,[...atItems(), ...resolved.files.filter(file => file.destination.startsWith("context:")).map(file => ({id:`upload:${file.path}`,kind:"context" as const,label:file.source.name,path:file.path,project:file.destination.slice("context:".length),section:"Files" as const}))]));
-      accepted = sideMode
+      const outcome = sideMode
         ? await p.onBtw!(payload.replace(/^\/btw\s*/, "").trim() || "Please look at the attachments.", sentImages, resolved.files)
-        : await (p.sideQuestion ? p.onSend(payload || "Please look at the attached images.", sentImages, resolved.files) : p.onSend(payload || "Please look at the attached images.", sentImages)) !== false;
-      if (accepted) {
+        : p.missionId && !p.sideQuestion
+        ? await p.onSend(payload || "Please look at the attached images.", sentImages, undefined, id)
+        : await (p.sideQuestion ? p.onSend(payload || "Please look at the attached images.", sentImages, resolved.files) : p.onSend(payload || "Please look at the attached images.", sentImages));
+      // Only a per-attempt acknowledgement can transfer retry ownership.
+      retained = outcome === "retained";
+      accepted = outcome !== false && !retained;
+      if (accepted && currentScope() && reconcileSend(intent, "pending",
+          { kind: "confirmed", key: intent }, pendingSend() ?? undefined).clear) {
         if (sideMode) p.onAttachments?.([]);
-        if (uploaded === resolved.files) { uploaded = []; bumpUploads(n => n + 1); }
         setUploadError(null);
         if (draftTimer !== undefined) {
           clearTimeout(draftTimer);
           draftTimer = undefined;
         }
         pendingDraftSave = null;
-        if (sendingCount() <= 1) setPendingSend(null);
-        if (draftScope && !text() && !images().length) {
-          if (lastSavedScope === draftScope) lastSavedSig = EMPTY_DRAFT_SIG;
+        if (lastSavedScope === draftScope) lastSavedSig = EMPTY_DRAFT_SIG;
+        setPendingSend(null);
+        if (draftScope) {
           await saveComposerDraft(draftScope, {text:"",images:[]}).catch(swallow("composer.clearDraft", { scope: draftScope }));
         }
-        if (!text()) setMode(null);
       }
-    } catch (error) { const message=error instanceof Error ? error.message : String(error); if (p.onSendError) p.onSendError(message); else setUploadError(message); }
-    finally {
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    } finally {
       setSendingCount(c => Math.max(0, c - 1));
-      const retainFailedNow = retainFailed && Boolean(p.retainFailedMessage);
-      const keep = staleFiles().length > 0 && restoreText !== original;
-      if (!accepted && (!retainFailedNow || keep) && draftScope === p.scope && !text() && !images().length) {
-        uploaded = restoreUploads; bumpUploads(n => n + 1);
-        setMode(originalMode);setText(restoreText);setImages(sentImages);
+      if (!accepted && !retained && currentScope() && editKey === p.editingQueued?.key && pendingSend() === intent) {
+        // Publish one restored draft. An intermediate empty upload list
+        // would notify onDraft before goal mode returns and clear its error.
+        batch(() => {
+          uploaded = restoreUploads; bumpUploads(n => n + 1);
+          setMode(originalMode); setText(restoreText); setImages(sentImages);
+        });
         ta.value=restoreText;resize();
       }
-      if (sendingCount() === 0) setPendingSend(null);
-      if (!accepted && !sideMode) p.onPending?.(null);
+      else if (!accepted && !retained && !sideMode && !editKey && currentScope() && !p.editingQueued &&
+          project === p.projectSlug && destination === attachmentTarget()) {
+        // A later edit owns the editor. Retry the refused or never-dispatched
+        // snapshot with a fresh ID without ever assigning it to the editor.
+        const owner = p.onDetachedFailure?.(id, draftOf(restoreText, originalMode), sentImages, () => {
+          if (currentScope() && project === p.projectSlug && destination === attachmentTarget()) {
+            void send({ ...intent, text: restoreText, uploads: restoreUploads });
+          }
+        }, failure);
+        if (owner === "retained") failure = undefined;
+      }
+      if (failure !== undefined && currentScope()) {
+        if (p.onSendError) p.onSendError(failure);
+        else setUploadError(failure);
+      }
+      if (pendingSend() === intent) setPendingSend(null);
+      if (!accepted && !sideMode) {
+        if (p.missionId) p.onPending?.(null, id);
+        else p.onPending?.(null);
+      }
       // The launch preview hides the composer. Restore visibility before focus.
       if (!accepted && draftScope === p.scope && ta.isConnected) ta.focus();
     }
@@ -1082,7 +1165,7 @@ export function Composer(p: {
   const sendBtn = (
     <div class="send-slot">
       <Show when={(text().trim() || images().length) && !slash() && !voiceActive()}>
-        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={send} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
+        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={() => void send()} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
           <Ic.ArrowUpIcon size={14} />
         </button>
       </Show>
@@ -1244,7 +1327,7 @@ export function Composer(p: {
             setAtOff(false);
             setCaret(e.currentTarget.selectionStart ?? next.length);
             if (!e.isComposing) {
-              if (!mode() && /^\/btw(?:\s|$)/.test(next) && p.onBtw) { enterMode('btw', next.replace(/^\/btw\s*/,'')); return; }
+              if (!mode() && /^\/btw(?:\s|$)/.test(next) && p.onBtw && !p.editingQueued) { enterMode('btw', next.replace(/^\/btw\s*/,'')); return; }
               if (!mode() && /^\/plan(?:\s|$)/.test(next) && modes().some(m=>m.id==='plan')) {
                 enterMode('plan', next.replace(/^\/plan\s*/,'')); return;
               }
