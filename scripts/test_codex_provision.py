@@ -65,6 +65,14 @@ class CodexProvision(unittest.TestCase):
                                   'CODEX_SHA256': self.pin}, capture_output=True, timeout=10)
         self.assertEqual(run.returncode == 0, success, run.stderr)
 
+    def test_failed_first_stage_never_marks_unmanaged_path(self):
+        self.launcher.unlink()
+        self.stage('stage', 'failed', False)
+        self.assertFalse((self.opt / 'orb/codex').exists())
+        self.stage('stage', 'orb-codex-probe-v2 ' + self.digest)
+        self.assertTrue((self.generation / '.orb-probe').is_file())
+        self.assertFalse(self.launcher.exists())
+
     def test_probe_and_activation(self):
         good = 'orb-codex-probe-v2 ' + self.digest
         for rejected in ('sandboxed-node 1.3.0', 'orb-codex-probe-v1 ' + self.exe_hash, 'orb-codex-probe-v2 wrong'):

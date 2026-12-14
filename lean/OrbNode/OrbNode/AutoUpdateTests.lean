@@ -136,6 +136,21 @@ if tag == 'late-crash':
       !(← (System.FilePath.mk tools / "codex").pathExists) &&
       ((← bindCodexLauncher root codexLauncherPrelude true true absentPublic).toOption == some codexLauncherPrelude))
   if unpaired.isOk then throw (IO.userError "unpaired private promotion")
+  let emptyStage := System.FilePath.mk root / "empty-stage"
+  IO.FS.createDirAll (emptyStage / "orb" / "codex")
+  check "empty managed public root stays closed without creating a private candidate"
+    (!(← bindCodexLauncher root codexLauncherPrelude true true emptyStage).isOk &&
+      !(← installFleet "first" emptyStage).isOk && !(← (System.FilePath.mk tools / "codex").pathExists))
+  let damaged := System.FilePath.mk root / "broken-public"
+  IO.FS.createDirAll (damaged / "orb" / "bin")
+  for path in #[damaged / "orb" / "bin" / "codex", damaged / "orb" / "codex"] do
+    let _ ← IO.Process.run {cmd := "ln", args := #["-s", "missing", path.toString]}
+    let result ← installFleet "first" damaged
+    check "dangling public paths cannot be mistaken for an unmanaged installation"
+      ((match result with | .error e => e.contains "cannot inspect public" | _ => false) &&
+        !(← bindCodexLauncher root codexLauncherPrelude true true damaged).isOk &&
+        !(← (System.FilePath.mk tools / "codex").pathExists))
+    IO.FS.removeFile path
   check "first Codex candidate promoted" (← install "first").isOk
   -- The very first promotion has no rollback launcher. Losing the active
   -- wrapper must not reclassify this node as unmanaged on either job lane.
@@ -200,6 +215,16 @@ if tag == 'late-crash':
   check "legacy public installation gates an unmatched private update"
     (!(← installFleet "unstaged" opt).isOk && (← identity "") == "first" &&
       (← bindCodexLauncher root command true true opt).isOk)
+  let retryTools := root ++ "/retry/tools"
+  let some retrySha ← sha256FileFast archive | throw (IO.userError "missing retry archive")
+  let retry := installDownloadedHarnessFromFile retryTools (retryTools ++ "/bin") {
+    name := "codex", bin := "codex", version := "1.2.3", format := "codex-npm-tgz", sha256 := retrySha
+  } archive opt
+  check "same archive waits for matching public bytes before another candidate"
+    (!(← retry).isOk && !(← (System.FilePath.mk retryTools / "codex").pathExists))
+  IO.FS.writeBinFile publicExe (← IO.FS.readBinFile exe)
+  check "matching legacy pair immediately releases the deferred archive" (← retry).isOk
+  IO.FS.writeBinFile publicExe prior
   IO.FS.writeBinFile exe prior
   IO.FS.rename (publicBin / "codex") (publicBin / "codex.prev")
   IO.FS.writeFile (publicBin / "codex") "#!/bin/sh\nV=/unrelated\n"
@@ -624,6 +649,20 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
     let forcedAgyVer := (forcedVers.find? (fun (k, _) => k == "agy")).map Prod.snd |>.getD ""
     check "force_cli_sync updates drifted CLI bundle even on busy cordoned or auto-update-disabled nodes"
       (!blockedCordoned && missingWhileUnforced && !forcedSync && (← agyLink.pathExists) && forcedAgyVer == "9.9.9")
+
+    -- A late failure after preflight must not starve the next independent
+    -- harness or preserve a cache that predates a successful partial sync.
+    IO.FS.removeFile agyLink
+    let good : CliHarnessSpec := {
+      name := "agy", bin := "agy", version := "9.9.9",
+      url := "/api/test-cli/agy", sha256 := cliSha }
+    let bad := { good with name := "unavailable", bin := "unavailable", url := "/api/test-cli/missing" }
+    let partialSync ← syncCliBundleIfDrifted stateDir coreUrl "tok-1" none
+      { version := "partial", harnesses := #[bad, good] } #[]
+    let (_, cached) ← cliVersionCache.atomically get
+    check "partial bundle progress invalidates stale versions without recording success"
+      (!partialSync.isOk && (← agyLink.pathExists) && cached.isEmpty &&
+        (← loadAutoUpdateState stateDir).lastSyncedCliVer? != some "partial")
   finally
     unsetenvVar "SANDBOXED_NODE_UPDATE_BIN_PATH"
     stopRef.set true

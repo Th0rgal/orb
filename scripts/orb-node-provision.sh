@@ -38,11 +38,13 @@ stage_public_codex() (
   local base=/opt/orb/codex bin=/opt/orb/bin target=/opt/orb/bin/codex
   local pair=$CODEX_EXE_SHA256-$CODEX_HOST_SHA256
   local generation=$base/$pair
-  install -d -m 0755 "$base"
-  exec 9>"$base/.install.lock"
+  # Publishing the managed root disables PATH fallback. On first install
+  # publish it atomically with the approved pair, never before the probe.
+  exec 9>"$base.install.lock"
   flock -x 9
+  [[ ! -L $base && ( ! -e $base || -d $base ) ]] || exit 1
   local tmp
-  tmp=$(mktemp -d "$base/.stage.XXXXXXXX")
+  tmp=$(mktemp -d "$base.stage.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
   local candidate=$generation host=bin/codex-code-mode-host
   if [[ -e $generation || -L $generation ]]; then
@@ -72,15 +74,22 @@ stage_public_codex() (
   }
   verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
   verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
+  printf '%s\n' "$receipt" >"$tmp/approved"
   if [[ ! -e $generation ]]; then
-    mv -T "$candidate" "$generation"
+    mv -Tf "$tmp/approved" "$candidate/.orb-probe"
+    if [[ ! -e $base ]]; then
+      mkdir -m 0755 "$tmp/ready"
+      mv -T "$candidate" "$tmp/ready/$pair"
+      mv -T "$tmp/ready" "$base"
+    else
+      mv -T "$candidate" "$generation"
+    fi
   elif [[ $candidate != "$generation" ]]; then
     # Repair just the lost helper with the freshly probed identical bytes.
     verify_sha256 "$generation/bin/codex" "$CODEX_EXE_SHA256"
     mv -Tf "$candidate/$host" "$generation/$host"
   fi
-  printf '%s\n' "$receipt" >"$tmp/approved"
-  mv -Tf "$tmp/approved" "$generation/.orb-probe"
+  if [[ -f $tmp/approved ]]; then mv -Tf "$tmp/approved" "$generation/.orb-probe"; fi
   if [[ $1 == stage ]]; then exit 0; fi
   cat >"$tmp/launcher" <<LAUNCH
 #!/bin/sh

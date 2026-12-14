@@ -33,6 +33,12 @@ keep the existing launcher and report a staging error. An independent
 single-tenant guest with no public install can promote private bytes alone.
 Once a public install exists, its pairing checks apply on both kinds of node.
 Do not use the x86_64 guest enrollment script as a fleet or ARM installer.
+A failed first probe leaves an unmanaged PATH installation untouched. An
+existing managed directory with missing approval stays closed. When a probed
+archive lacks its public pair, the node remembers that archive and pair in
+memory and checks staging before downloading again. A new pin or restart
+can require another probe. Independent harness updates continue on failure.
+Partial progress invalidates version caches and leaves the bundle unsynced.
 
 ## Codex on managed x86_64 guests
 
