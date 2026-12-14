@@ -57,3 +57,17 @@ if lines:
     with open("/etc/hosts", "a", encoding="utf-8") as f:
         f.writelines(lines)
 PY
+
+# The runner also ships vendor feeds. A 403 from one of them must not
+# prevent installing Ubuntu packages. Keep the runner's signed Ubuntu
+# mirror configuration, including updates and security, for both commands.
+if (( $# )); then
+  ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+  sources=()
+  if [[ -s "$ubuntu" ]]; then
+    sources=(-o "Dir::Etc::sourcelist=$ubuntu" -o Dir::Etc::sourceparts=-)
+  fi
+  # Separate commands so errexit stops here if the index refresh fails.
+  sudo apt-get "${sources[@]}" update --error-on=any
+  sudo apt-get "${sources[@]}" install -y --no-install-recommends "$@"
+fi
