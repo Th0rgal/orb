@@ -1,0 +1,17 @@
+{
+  "terminal": 94, "message": 93, "revision": 2,
+  "steps": [
+    {"name":"prefix", "after":0, "through":84, "row":null,
+     "code":18, "cursor":84, "visible":null, "reason":null, "checkpoint":null, "effects":["page:84"]},
+    {"name":"gap", "after":85, "through":94, "row":{"revision":2,"content":"saved"},
+     "code":0, "cursor":84, "visible":null, "reason":"discontinuous", "checkpoint":null, "effects":[]},
+    {"name":"sparse", "after":84, "through":92, "row":null,
+     "code":18, "cursor":92, "visible":null, "reason":null, "checkpoint":null, "effects":["page:92"]},
+    {"name":"suffix", "after":92, "through":94, "row":{"revision":1,"content":"preview","partial":true},
+     "code":19, "cursor":94, "visible":null, "reason":"wrong-revision", "checkpoint":null, "effects":["body:93"]},
+    {"name":"exact", "after":94, "through":94, "row":{"revision":2,"content":"saved"},
+     "code":4, "cursor":94, "visible":"saved", "reason":null, "checkpoint":94, "effects":["deliver:93","store:94"]},
+    {"name":"duplicate", "after":94, "through":94, "row":{"revision":2,"content":"saved"},
+     "code":4, "cursor":94, "visible":"saved", "reason":null, "checkpoint":94, "effects":[]}
+  ]
+}
