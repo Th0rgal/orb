@@ -99,7 +99,7 @@ export function Composer(p: {
   onAttachments?: (next: AttachChip[]) => void;
   uploadTarget?: string;
   /** Editing a queued follow-up in place: shows the chip, × cancels. */
-  editingQueued?: { onCancel: () => void };
+  editingQueued?: { key: string; pending?: boolean; onCancel: () => void };
   /** Enter on an empty draft (e.g. send the queued follow-ups now). */
   onEmptySubmit?: () => void;
   /** Right arrow on an empty draft edits the first queued message. */
@@ -319,7 +319,7 @@ export function Composer(p: {
   const [viewing, setViewing] = createSignal<number | null>(null);
   const [sendingCount, setSendingCount] = createSignal(0);
   const sending = () => sendingCount() > 0;
-  const sendingLocked = () => sending() && (!p.allowConcurrentSend || !!p.editingQueued);
+  const sendingLocked = () => !!p.editingQueued?.pending || (sending() && (!p.allowConcurrentSend || !!p.editingQueued));
   let nextRevision = 0n;
   const [pendingSend, setPendingSend] = createSignal<(SendIntent & {
     text: string; images: DraftImage[]; mode: ComposerMode | null; uploads: UploadedFile[];
@@ -771,7 +771,7 @@ export function Composer(p: {
   };
   const sendWarning = () => p.launchUnavailable || ((mode() === "goal" || goalDraft(text()).kind !== "none") ? p.goalUnavailable : undefined);
   const send = async () => {
-    if (sendWarning()) return;
+    if (sendWarning() || p.editingQueued?.pending) return;
     // A direct upload stays attached even if its token was edited out of the draft.
     const missingTokens = p.directFileUpload ? uploaded.map(file => uploadToken(file.path)).filter(token => !text().includes(token)) : [];
     const original = missingTokens.length ? `${text().trimEnd()}${text().trim() ? "\n\n" : ""}${missingTokens.join(" ")}` : text();
@@ -792,6 +792,7 @@ export function Composer(p: {
     const originalMode = mode();
     const originalUploads = uploaded;
     const draftScope = p.scope;
+    const editKey = p.editingQueued?.key;
     const project = p.projectSlug;
     const destination = attachmentTarget();
     const id = crypto.randomUUID();
@@ -843,6 +844,8 @@ export function Composer(p: {
         setStaleFiles(resolved.unavailable.map(file => file.folder ? `${file.source.name}/` : file.source.name));
         return;
       }
+      // Attachment preparation can outlive an edit, even on the same row.
+      if (editKey !== p.editingQueued?.key || (editKey && pendingSend() !== intent)) return;
       payload = draftOf(resolved.text, originalMode);
       p.onAttachments?.(mentionedChips(resolved.text,[...atItems(), ...resolved.files.filter(file => file.destination.startsWith("context:")).map(file => ({id:`upload:${file.path}`,kind:"context" as const,label:file.source.name,path:file.path,project:file.destination.slice("context:".length),section:"Files" as const}))]));
       const outcome = sideMode
@@ -871,7 +874,7 @@ export function Composer(p: {
     } catch (error) { const message=error instanceof Error ? error.message : String(error); if (p.onSendError) p.onSendError(message); else setUploadError(message); }
     finally {
       setSendingCount(c => Math.max(0, c - 1));
-      if (!accepted && !retained && currentScope() && pendingSend() === intent) {
+      if (!accepted && !retained && currentScope() && editKey === p.editingQueued?.key && pendingSend() === intent) {
         uploaded = restoreUploads; bumpUploads(n => n + 1);
         setMode(originalMode);setText(restoreText);setImages(sentImages);
         ta.value=restoreText;resize();

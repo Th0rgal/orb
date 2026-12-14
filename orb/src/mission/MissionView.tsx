@@ -14,7 +14,7 @@ import { applyRemoteGoalEvent, remoteGoalPhase, remoteGoalStatusLabel, type Remo
 import {NextReminder} from "../AutomaticReminder";
 import { LazyCloudConversation, peekCloudAgentsModule } from "../cloudAgentsLoader";
 import {QueuedMessages} from "../QueuedMessages";
-import {enqueueLocalMessage,queuedLocalMessages,acceptedLocalMessages,forgetAcceptedLocalMessages,sendQueuedNow,resumePrompt} from "../localMessageQueue";
+import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages,acceptedLocalMessages,forgetAcceptedLocalMessages,sendQueuedNow,resumePrompt} from "../localMessageQueue";
 import {createQueuedEdit} from "../queuedEdit";
 import {messagePresentation} from "../messagePresentation";
 import {createPlanProgress, type PlanProgressData} from "../PlanProgress";
@@ -1635,11 +1635,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       return supported ? undefined : REMOTE_GOAL_UNSUPPORTED;
     }
   };
-  const sendMsgOnce = async (text: string, images: DraftImage[], chips: AttachChip[], attemptId: ReturnType<typeof crypto.randomUUID>, replace = false) => {
+  const sendMsgOnce = async (text: string, images: DraftImage[], chips: AttachChip[], attemptId: ReturnType<typeof crypto.randomUUID>, replace: LocalQueueEdit | false = false) => {
     const targetMissionId = boundMissionId || p.id;
     if (!targetMissionId || staleMission()) return false;
     const version = connectionVersion();
     const optEntry = drafts.find(attemptId);
+    if (replace && (!replace.current() || !clientPlaced())) return false;
     if (optEntry?.journal && clientPlaced()) {
       setSendError("This unconfirmed remote send cannot be retried on a local mission.");
       return false;
@@ -1648,6 +1649,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if (pendingSettings) await pendingSettings;
     if (staleMission() || p.id !== targetMissionId || connectionVersion() !== version) return false;
     if (optEntry && !drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+    if (replace && !clientPlaced()) return false;
     setSendError(null);
     if (clientPlaced()) {
       const sendVersion=connectionVersion(),sendMission=targetMissionId;
@@ -1781,7 +1783,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const snap = sentOverStop();
     if (snap && m && `${m.status}|${m.updated_at}` !== snap) setSentOverStop(null);
   });
-  const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace = false) => {
+  const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace: LocalQueueEdit | false = false) => {
     setSentOverStop(mission() ? `${mission()!.status}|${mission()!.updated_at}` : null);
     if (!replace && working()) usageTelemetry.action("queue", "composer");
     const attemptId = explicitId ?? crypto.randomUUID();
@@ -2301,12 +2303,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 if(saved)queuedEdit.finish(false);
                 return saved;
               }
-              const saved=await sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,true);
-              if(saved)queuedEdit.finish(false);
-              return saved;
+              return queuedEdit.saveLocal(edit=>sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,edit));
             }}
             onDraft={queuedEdit.trackDraft}
-            editingQueued={editingQueued()?{onCancel:()=>queuedEdit.finish(true)}:undefined}
+            editingQueued={queuedEdit.composerEdit()}
             onEmptySubmit={sendQueueFromComposer}
             onEditFirstQueued={editFirstQueued}
             onStop={stopM}
