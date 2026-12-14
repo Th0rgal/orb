@@ -120,7 +120,8 @@ def resolveMissionIdFromEnvOrAncestorProc? : IO (Option String) := do
     match uidLine, ppid with
     | some u, some p => return some (u, p)
     | _, _ => return none
-  let some (selfUid, mut curPpid) ← readProcStatus "/proc/self" | return none
+  let some (selfUid, initPpid) ← readProcStatus "/proc/self" | return none
+  let mut curPpid := initPpid
   for _ in [0:4] do
     if curPpid ≤ 1 then return none
     let procDir := s!"/proc/{curPpid}"
