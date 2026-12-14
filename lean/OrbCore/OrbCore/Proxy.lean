@@ -4449,39 +4449,36 @@ theorem agy_replay_is_free (previous current : Nat) :
   omega
 
 private def recordAgySnapshot (store : CoreStore) (owner conversation : String) (sample : ProxyUsage)
-    (appendUsage : ProxyUsage → IO (Except String Unit)) : IO (Except String Unit) :=
-  withImmediateTx store.missionsDb do
-    let query := execParamQueryUnlocked store.missionsDb
-    let rows ← query "SELECT inp,outp,cached FROM agy_usage_cursor WHERE owner=?1 AND conversation=?2;" #[owner,conversation]
-    let .ok rows := rows | return rows.map fun _ => ()
-    let mut previous : ProxyUsage := {}
-    if let some row := rows[1]? then
-      if row[0]? == some "" then
-        previous := sample
-      else
-        let some i := row[0]?.bind String.toNat? | return .error "invalid agy input cursor"
-        let some o := row[1]?.bind String.toNat? | return .error "invalid agy output cursor"
-        let some c := row[2]?.bind String.toNat? | return .error "invalid agy cache cursor"
-        previous := { input := i, output := o, cacheRead := c }
-    let delta : ProxyUsage := {
-      input := agyIncrement previous.input sample.input
-      output := agyIncrement previous.output sample.output
-      cacheRead := agyIncrement previous.cacheRead sample.cacheRead }
-    let saved ← query
-      ("INSERT INTO agy_usage_cursor(owner,conversation,inp,outp,cached) VALUES(?1,?2,?3,?4,?5) " ++
-       "ON CONFLICT(owner,conversation) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,cached=excluded.cached;")
-      #[owner, conversation, toString (previous.input + delta.input), toString (previous.output + delta.output),
-        toString (previous.cacheRead + delta.cacheRead)]
-    if let .error e := saved then return .error e
-    appendUsage delta
+    (appendUsage : ProxyUsage → IO (Except String Unit)) : IO (Except String Unit) := do
+  let query := execParamQueryUnlocked store.missionsDb
+  let rows ← query "SELECT inp,outp,cached FROM agy_usage_cursor WHERE owner=?1 AND conversation=?2;" #[owner,conversation]
+  let .ok rows := rows | return rows.map fun _ => ()
+  let mut previous : ProxyUsage := {}
+  if let some row := rows[1]? then
+    if row[0]? == some "" then
+      previous := sample
+    else
+      let some i := row[0]?.bind String.toNat? | return .error "invalid agy input cursor"
+      let some o := row[1]?.bind String.toNat? | return .error "invalid agy output cursor"
+      let some c := row[2]?.bind String.toNat? | return .error "invalid agy cache cursor"
+      previous := { input := i, output := o, cacheRead := c }
+  let delta : ProxyUsage := {
+    input := agyIncrement previous.input sample.input
+    output := agyIncrement previous.output sample.output
+    cacheRead := agyIncrement previous.cacheRead sample.cacheRead }
+  let saved ← query
+    ("INSERT INTO agy_usage_cursor(owner,conversation,inp,outp,cached) VALUES(?1,?2,?3,?4,?5) " ++
+     "ON CONFLICT(owner,conversation) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,cached=excluded.cached;")
+    #[owner, conversation, toString (previous.input + delta.input), toString (previous.output + delta.output),
+      toString (previous.cacheRead + delta.cacheRead)]
+  if let .error e := saved then return .error e
+  appendUsage delta
 
-/-- Records turn-level token usage from a native harness that did not pass through Core's HTTP proxy
-    (such as direct Antigravity or Grok turns) so `GET /api/resources/overview` accounts for it without
-    double-counting proxied runs. -/
-def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
+/-- Caller owns the missions transaction, including any remote run receipt. -/
+def recordNativeHarnessUsageUnlocked (store : CoreStore) (nowEpochSec : UInt64)
     (harness model missionId parentMissionId requestedModel : String)
     (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "")
-    (conversationId : String := "") : IO Unit := do
+    (conversationId : String := "") : IO (Except String Unit) := do
   let h := harness.trimAscii.toString.toLower
   let provider := match h with
     | "antigravity" | "agy" => "antigravity"
@@ -4494,14 +4491,24 @@ def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
   let effModel := if model.trimAscii.toString.isEmpty then provider else model.trimAscii.toString
   if provider == "antigravity" && !conversationId.isEmpty then
     let sample : ProxyUsage := { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
-    if sample.total == 0 then return
-    let result ← recordAgySnapshot store ownerUserId conversationId sample fun delta =>
+    recordAgySnapshot store ownerUserId conversationId sample fun delta =>
       insertUsageUnlocked store nowEpochSec effModel provider "native:antigravity" "" missionId callerKind
         delta requestedModel ownerUserId
-    if let .error _ := result then IO.eprintln "failed to persist Antigravity usage snapshot"
-    return
-  recordProxyUsage store nowEpochSec effModel provider s!"native:{provider}" "" missionId callerKind
-    { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
-    (requestedModel := requestedModel) (ownerUserId := ownerUserId)
+  else
+    insertUsageUnlocked store nowEpochSec effModel provider s!"native:{provider}" "" missionId callerKind
+      { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens } requestedModel ownerUserId
+
+/-- Records turn-level token usage from a native harness that did not pass through Core's HTTP proxy
+    (such as direct Antigravity or Grok turns) so `GET /api/resources/overview` accounts for it without
+    double-counting proxied runs. -/
+def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
+    (harness model missionId parentMissionId requestedModel : String)
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "")
+    (conversationId : String := "") : IO Unit := do
+  if inputTokens + outputTokens + cacheReadTokens == 0 then return
+  let result ← withImmediateTx store.missionsDb <|
+    recordNativeHarnessUsageUnlocked store nowEpochSec harness model missionId parentMissionId requestedModel
+      inputTokens outputTokens cacheReadTokens ownerUserId conversationId
+  if let .error _ := result then IO.eprintln "failed to persist native usage"
 
 end OrbCore.Proxy

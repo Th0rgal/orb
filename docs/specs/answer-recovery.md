@@ -184,3 +184,14 @@ The operation retains cached messages and unsent drafts.
 ```sh
 adb shell run-as md.thomas.orb.preview unlink files/answer-recovery-canary
 ```
+
+## Accounting during remote recovery
+
+Saving an answer and settling its run can straddle a restart. A positive
+direct native sample can charge at most once per mission, job and generation.
+Check the current owner and placement inside the write transaction. Cancellation
+requires the matching terminal run. Commit the receipt, any Antigravity
+conversation cursor and the ledger change together. Failed inserts leave the
+sample retryable. Duplicate receipts allow answer recovery to continue.
+Zero samples leave the receipt free. Separate proxied requests retain their
+own accounting. These receipts cannot identify older, unkeyed ledger rows.

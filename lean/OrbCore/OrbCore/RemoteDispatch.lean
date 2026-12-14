@@ -1823,6 +1823,38 @@ private def checkAnswerOwner (store : CoreStore) (mid job : String) (gen : UInt6
     if rows.size ≤ 1 then return .error "event_generation_fenced"
     return .ok ()
 
+private def settledCancellationSql : String :=
+  ("SELECT 1 FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+   "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND m.placement_job_id=?3 " ++
+   "AND r.remote_job_id=?3 AND r.execution_state='terminal' AND m.status IN ('cancelled','interrupted','failed');")
+
+/-- The answer can already be durable while the run still needs recovery.
+    Claim only positive native usage, in the same transaction as the ledger. -/
+def recordRemoteNativeUsage (store : CoreStore) (job : String) (gen : UInt64) (cancelled : Bool)
+    (nowEpochSec : UInt64) (harness model missionId parentMissionId requestedModel : String)
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId conversationId : String) :
+    IO (Except String Unit) := do
+  if inputTokens + outputTokens + cacheReadTokens == 0 then return .ok ()
+  withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    if cancelled then
+      match ← query settledCancellationSql #[missionId, toString gen, job] with
+      | .error e => return .error e
+      | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
+    else
+      if let .error e ← checkAnswerOwner store missionId job gen then return .error e
+    match ← query "SELECT 1 FROM missions WHERE id=?1 AND COALESCE(owner_user_id,'')=?2;" #[missionId, ownerUserId] with
+    | .error e => return .error e
+    | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
+    match ← query
+        ("INSERT INTO remote_usage_receipts(mission_id,job_id,generation) VALUES(?1,?2,?3) " ++
+         "ON CONFLICT(mission_id,job_id,generation) DO NOTHING RETURNING generation;")
+        #[missionId, job, toString gen] with
+    | .error e => return .error e
+    | .ok rows => if rows.size ≤ 1 then return .ok ()
+    OrbCore.Proxy.recordNativeHarnessUsageUnlocked store nowEpochSec harness model missionId parentMissionId
+      requestedModel inputTokens outputTokens cacheReadTokens ownerUserId conversationId
+
 /-- Decimal strings preserve 64-bit identifiers. A replay after a crash can
     reuse only the same immutable answer for this exact generation and job. -/
 def saveRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
@@ -3589,9 +3621,7 @@ partial def spawnRemoteJobPoller
                   -- MCP or startup can have already settled this exact job.
                   -- Only that receipt permits the remaining lease cleanup.
                   let .ok settled ← execParamQuery store.missionsDb
-                      ("SELECT 1 FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
-                       "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND m.placement_job_id=?3 " ++
-                       "AND r.remote_job_id=?3 AND r.execution_state='terminal' AND m.status IN ('cancelled','interrupted','failed');")
+                      settledCancellationSql
                       #[missionId, toString capturedGen, jobId] | break
                   if settled.size != 2 then break
                 | .error _ =>
@@ -3670,11 +3700,14 @@ partial def spawnRemoteJobPoller
                 let effModel :=
                   (acc.model?.orElse fun _ =>
                     (mRec?.map fun r => r.modelOverride.trimAscii.toString).filter (!·.isEmpty)).getD ""
-                OrbCore.Proxy.recordNativeHarnessUsage store nowSec normHarness effModel missionId
+                let usageResult ← retryAnswerWrite <| recordRemoteNativeUsage store jobId capturedGen
+                  (turnState == "cancelled") nowSec normHarness effModel missionId
                   ((mRec?.map MissionRecord.parentMissionId).getD "") ((mRec?.map MissionRecord.modelOverride).getD "")
                   (acc.inputTokens?.getD 0).toNat (acc.outputTokens?.getD 0).toNat (acc.cacheReadTokens?.getD 0).toNat
                   (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
                   (conversationId := acc.sessionId?.getD "")
+                if let .error _ := usageResult then
+                  IO.eprintln "[orb-core] remote native usage write refused or failed"
 
               if turnState == "cancelled" then break
               let nextQueued? ←

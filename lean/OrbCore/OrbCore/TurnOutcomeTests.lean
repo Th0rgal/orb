@@ -210,6 +210,105 @@ private def verifyPollResumeUsage (store : CoreStore) : IO Unit := do
   check ((← remotePollResume store "other" "j-proxy").2.isNone)
     "a different mission cannot recover this job's proxy reference"
 
+private def usageFixtureSql (store : CoreStore) (sql : String) : IO Unit := do
+  let .ok _ ← execParamQuery store.missionsDb sql #[] | throw (IO.userError s!"usage fixture: {sql}")
+
+private def checkUsageTotals (store : CoreStore) (expected : String) : IO Unit := do
+  let actual ← cellOf store.missionsDb
+    ("SELECT (SELECT COUNT(*) FROM remote_usage_receipts)||':'||COUNT(*)||':'||" ++
+     "COALESCE(SUM(input_tokens),0)||':'||COALESCE(SUM(output_tokens),0)||':'||COALESCE(SUM(cache_read_tokens),0) " ++
+     "FROM proxy_usage;")
+  check (actual == expected) s!"remote receipts:rows:input:output:cached expected {expected}, got {actual}"
+
+private def expectUsageFence (attempt : IO (Except String Unit)) : IO Unit := do
+  let .error "event_generation_fenced" ← attempt | throw (IO.userError "stale usage was not fenced")
+
+private def verifyRemoteUsageOwnership (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id) " ++
+       "VALUES('usage','active','grok','alice',2,'first');")
+  sql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+       "SELECT value,'usage','node','succeeded',json_object('proxy_token_sha256',NULL) " ++
+       "FROM json_each('[\"first\",\"second\",\"cancel\",\"agy\",\"next\"]');")
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r1','usage',2,'running','first');")
+  let charge := fun (gen : UInt64) (owner : String) =>
+    recordRemoteNativeUsage store "first" gen false 100 "grok" "model" "usage" "" "" 100 10 20 owner ""
+  expectUsageFence <| charge 1 "alice"
+  expectUsageFence <| charge 2 "bob"
+  sql "UPDATE missions SET placement_job_id='second';"
+  expectUsageFence <| charge 2 "alice"
+  sql "UPDATE missions SET placement_job_id='first';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r2','usage',2,'running','second');")
+  expectUsageFence <| charge 2 "alice"
+  sql "DELETE FROM mission_runs WHERE id='r2';"
+  let .ok () ← recordRemoteNativeUsage store "first" 2 false 99 "grok" "model" "usage" "" "" 0 0 0 "alice" ""
+    | throw (IO.userError "empty usage must not consume the receipt")
+  checkUsageTotals store "0:0:0:0:0"
+  let .ok () ← charge 2 "alice" | throw (IO.userError "owned direct usage failed")
+  checkUsageTotals store "1:1:100:10:20"
+
+private def verifyRemoteUsageReplay (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  let charge := fun (job : String) (cancelled : Bool) =>
+    recordRemoteNativeUsage store job 2 cancelled 101 "grok" "model" "usage" "" "" 100 10 20 "alice" ""
+  -- A crash after usage but before settlement leaves the first run active.
+  let .ok () ← charge "first" false | throw (IO.userError "usage replay blocked settlement")
+  checkUsageTotals store "1:1:100:10:20"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='r1';"
+  sql "UPDATE missions SET placement_job_id='second';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r2','usage',2,'running','second');")
+  let .ok () ← charge "second" false | throw (IO.userError "distinct job lost its usage")
+  checkUsageTotals store "2:2:200:20:40"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='r2';"
+  sql "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='cancel';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,terminal_reason,remote_job_id) " ++
+       "VALUES('rc','usage',2,'terminal','cancelled','cancel');")
+  sql "UPDATE missions SET status='cancelled', terminal_reason='cancelled';"
+  expectUsageFence <| charge "cancel" true
+  sql "UPDATE missions SET placement_job_id='cancel';"
+  expectUsageFence <| charge "cancel" false
+  checkUsageTotals store "2:2:200:20:40"
+  let .ok () ← charge "cancel" true | throw (IO.userError "cancelled owner lost usage")
+  let .ok () ← charge "cancel" true | throw (IO.userError "cancelled usage replay failed")
+  checkUsageTotals store "3:3:300:30:60"
+
+private def verifyRemoteUsageRollback (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql "UPDATE missions SET run_generation=3,placement_job_id='agy',status='active',terminal_reason='',backend='antigravity';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('ra','usage',3,'running','agy');")
+  let charge := fun (job : String) (gen : UInt64) (cached : Nat) =>
+    recordRemoteNativeUsage store job gen false 102 "antigravity" "model" "usage" "" "" 40 4 cached "alice" "conversation"
+  sql "CREATE TRIGGER reject_usage BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(ABORT,'usage failure'); END;"
+  let .error _ ← charge "agy" 3 80 | throw (IO.userError "ledger failure acknowledged")
+  checkUsageTotals store "3:3:300:30:60"
+  check ((← cellOf store.missionsDb "SELECT COUNT(*) FROM agy_usage_cursor;") == "0")
+    "failed ledger write advanced the conversation cursor"
+  sql "DROP TRIGGER reject_usage;"
+  let .ok () ← charge "agy" 3 80 | throw (IO.userError "usage retry lost its receipt")
+  checkUsageTotals store "4:4:340:34:140"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='ra';"
+  sql "UPDATE missions SET run_generation=4,placement_job_id='next';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('rn','usage',4,'running','next');")
+  let .ok () ← charge "next" 4 90 | throw (IO.userError "resumed usage failed")
+  checkUsageTotals store "5:5:340:34:150"
+
+private def verifyRemoteUsageReceipts (root : String) : IO Unit := do
+  let data := s!"{root}/usage-receipts"
+  let .ok initial ← openCoreStore data | throw (IO.userError "usage fixture open failed")
+  try
+    verifyRemoteUsageOwnership initial
+  finally closeCoreStore initial
+  let .ok resumed ← openCoreStore data | throw (IO.userError "usage fixture restart failed")
+  try
+    verifyRemoteUsageReplay resumed
+    verifyRemoteUsageRollback resumed
+  finally closeCoreStore resumed
+
 private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
   let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
     | throw (IO.userError "remote poller run fixture")
@@ -1685,6 +1784,7 @@ def run : IO Unit := do
     verifyNativeOAuthRotation root
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
+    verifyRemoteUsageReceipts root
     startupRecovery root
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh" | throw (IO.userError "turn outcome store open failed")
     let sup ← newRemoteJobSupervisor "turn-outcome-fixture-secret" false
