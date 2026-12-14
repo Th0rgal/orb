@@ -376,7 +376,9 @@ function headerValue(headers: HeadersInit | undefined, name: string): string | u
   return undefined;
 }
 
-export function withIdempotencyKey(init: RequestInit | undefined, key: string = crypto.randomUUID()): RequestInit {
+type ApiInit = RequestInit & { manualTransferRetry?: true };
+
+export function withIdempotencyKey(init: ApiInit | undefined, key: string = crypto.randomUUID()): ApiInit {
   const existing = headerValue(init?.headers, "Idempotency-Key");
   if (existing) return init ?? {};
   return {
@@ -1022,7 +1024,7 @@ export function upstreamUnreachableDetail(text: string): string | null {
 
 export function api<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
 ): Promise<T> {
@@ -1070,7 +1072,7 @@ function redactDiagnosticPath(path: string): string {
 
 async function apiRequest<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1110,7 +1112,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
 
 async function sendRequest<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1128,7 +1130,7 @@ async function sendRequest<T>(
 
 async function sendRequestOnce<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1141,11 +1143,12 @@ async function sendRequestOnce<T>(
     ...((init?.headers as Record<string, string> | undefined) ?? {}),
   };
   const started = performance.now();
+  const { manualTransferRetry, ...wire } = init ?? {};
   let res: Response;
   try {
     res = await transportFetch(
       path,
-      { ...init, headers, ...(init?.signal ? { signal: init.signal } : {}) },
+      { ...wire, headers, ...(init?.signal ? { signal: init.signal } : {}) },
       explicitBase,
       explicitPriority,
       REQUEST_TIMEOUT_MS,
@@ -1184,6 +1187,9 @@ async function sendRequestOnce<T>(
       }
       const current = getJwt();
       if (!retried && current && current !== jwt && connectionVersion() === version) {
+        // A transfer can lose its picker or durable receipt during renewal.
+        // Only its owner can recheck both before sending another mutation.
+        if (manualTransferRetry) throw new Error("Session renewed. Retry the transfer.");
         return sendRequestOnce<T>(path, init, mode, explicitBase, explicitPriority, true);
       }
     }
@@ -2993,7 +2999,7 @@ export async function archiveMission(id: string, ...handoff: [] | [string, Trans
     const checked = transferFence({ state_revision: fence.expected_state_revision, run_generation: fence.expected_run_generation });
     const receipt = await api<{ ok: boolean; mission_id: string; status: string }>(
       `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
-        method: "POST", headers: { "Content-Type": "application/json" },
+        manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "acknowledged", successor_mission_id: successor, ...checked,
           expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
           expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),

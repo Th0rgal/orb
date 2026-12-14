@@ -13,7 +13,7 @@ export async function cancelTransferSource(source: Mission): Promise<TransferFen
   const receipt = await api<{
     ok?: boolean; mission_id?: string; state_revision?: number; run_generation?: number; cancel_requested?: boolean;
   }>(`/api/control/missions/${encodeURIComponent(source.id)}/${path}`, withIdempotencyKey({
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(expected),
+    manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(expected),
   })).catch(transferRouteError);
   if (cloud && receipt?.cancel_requested === true) return null;
   if (cloud || receipt?.ok !== true || receipt.mission_id !== source.id ||
@@ -55,7 +55,7 @@ export async function forkMission(id: string, body: { id?: string; backend: stri
   const version = connectionVersion();
   try {
     const created = await api<Mission>(`/api/control/missions/${encodeURIComponent(id)}/fork`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      manualTransferRetry: body.id ? true : undefined, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     if (body.id && (created?.id !== body.id || created.backend !== body.backend ||
         !created.tags?.includes(`fork-of:${id}`))) throw new Error("Core returned a different fork.");
