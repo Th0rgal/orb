@@ -462,30 +462,31 @@ object OrbLiveEventReducer {
         val seq = (parsed["sequence"] as? Number)?.toLong()?.takeIf { it > 0L } ?: return null
         val timestamp = OrbJSON.str(parsed, "timestamp", "at") ?: Instant.now().toString()
         val normalizedType = type.lowercase()
+        // The multiplex frame carries a payload ID, never the numeric
+        // database row ID. Core supplies seq-N only as a display fallback.
+        val messageId = (parsed["id"] as? String)?.takeUnless { it == "seq-$seq" }
+            ?: (parsed["event_id"] as? String)
         return when (normalizedType) {
             "user_message" -> {
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                val eventId = OrbJSON.str(parsed, "id")
+                val content = (parsed["content"] as? String).orEmpty()
                 val meta = LinkedHashMap<String, Any?>()
                 if (OrbJSON.bool(parsed, "queued") == true) meta["queued"] = true
-                if (!eventId.isNullOrEmpty()) meta["client_message_id"] = eventId
+                if (!messageId.isNullOrEmpty()) meta["client_message_id"] = messageId
                 OrbRow(
-                    eventId ?: "seq-$seq",
+                    messageId ?: "seq-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "user_message",
                         "timestamp" to timestamp,
-                        "event_id" to eventId,
+                        "event_id" to messageId,
                         "content" to content,
                         "metadata" to meta,
                     )
                 )
             }
             "assistant_message", "assistant_message_canonical" -> {
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                val eventId = OrbJSON.str(parsed, "id", "bubble_id")
+                val content = (parsed["content"] as? String).orEmpty()
                 val meta = LinkedHashMap<String, Any?>()
                 OrbJSON.bool(parsed, "success")?.let { meta["success"] = it }
                 OrbJSON.str(parsed, "bubble_id")?.let { meta["bubble_id"] = it }
@@ -494,14 +495,13 @@ object OrbLiveEventReducer {
                 parsed["cost_cents"]?.let { meta["cost_cents"] = it }
                 OrbJSON.str(parsed, "model")?.let { meta["model"] = it }
                 OrbRow(
-                    eventId ?: "seq-$seq",
+                    messageId ?: "seq-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to normalizedType,
                         "timestamp" to timestamp,
-                        "event_id" to eventId,
+                        "event_id" to messageId,
                         "content" to content,
                         "metadata" to meta,
                     )
@@ -519,7 +519,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     callId ?: "seq-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "tool_call",
@@ -553,7 +552,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     "res-${callId ?: seq}",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "tool_result",
@@ -573,7 +571,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     eventId ?: "thought-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "thinking",
@@ -596,7 +593,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     "goal-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to normalizedType,

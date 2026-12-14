@@ -164,13 +164,26 @@ internal object OrbAnswerRecovery {
 
     // Only the new /open events can attest body identity. Disk snapshots do not
     // retain the epoch. Check existing rows separately before replacing a preview.
-    private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>): Boolean {
+    private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>, history: Boolean = false): Boolean {
         if (incoming.any { preview(it) == null }) return false
         val delivered = incoming.associateBy { it.int("sequence") }
         return base.all { old ->
             val row = delivered[old.int("sequence")] ?: return@all true
             val type = row.raw["event_type"]
-            if (old.raw["event_type"] != type || !stored(row)) return@all false
+            // The merged cache also contains untouched live rows. They are
+            // not a replacement or evidence of an authoritative answer.
+            if (old === row && old.raw["id"] == null) return@all true
+            if (!stored(row)) return@all false
+            val projection = history && old.raw["event_type"] == null
+            if (projection) {
+                val role = when (type) {
+                    "user_message" -> "user"
+                    "assistant_message", "assistant_message_canonical" -> "assistant"
+                    else -> return@all false
+                }
+                if (old.raw["role"] != role || (old.raw["type"] != null && old.raw["type"] != type)) return@all false
+                if (old.raw["canonical"] != null && old.raw["canonical"] != (type == "assistant_message_canonical")) return@all false
+            } else if (old.raw["event_type"] != type) return@all false
             if (old.raw["mission_id"] != null && old.raw["mission_id"] != row.raw["mission_id"]) return@all false
             if (old.raw["id"] != null && number(old.raw["id"]) != number(row.raw["id"])) return@all false
             if (old.raw["event_id"] != null && old.raw["event_id"] != row.raw["event_id"]) return@all false
@@ -179,11 +192,24 @@ internal object OrbAnswerRecovery {
                 null -> return@all false
                 false -> Unit
             }
-            if (!stored(old) || old.raw["content"] != row.raw["content"]) return@all false
+            // Only the stored side has to supply a DB id. Any known id
+            // on a live or projected row already had to match above.
+            if (old.raw["content"] != row.raw["content"]) return@all false
             if (type != "assistant_message" && type != "assistant_message_canonical") return@all true
             val before = old.dict("metadata")
             val after = row.dict("metadata")
-            preview(row) == false && (before?.get("success") ?: true) == (after?.get("success") ?: true) &&
+            if (preview(row) != false) return@all false
+            if (projection) {
+                // Older history can retain just the projected top-level
+                // fields. Validate every known copy against merge's defaults.
+                fun matches(key: String, default: Any): Boolean {
+                    val value = after?.get(key) ?: default
+                    return (old.raw[key] ?: value) == value && (before?.get(key) ?: value) == value
+                }
+                return@all matches("bubble_id", "text_delta_latest") && matches("revision", 0) &&
+                    matches("success", true) && (after?.get("success") ?: true) == true
+            }
+            (before?.get("success") ?: true) == (after?.get("success") ?: true) &&
                 before?.get("bubble_id") == after?.get("bubble_id") && before?.get("revision") == after?.get("revision")
         }
     }
@@ -250,7 +276,7 @@ internal object OrbAnswerRecovery {
         val decision = observe(account, id, page, rows.asSequence(), start, previous) ?: return null
         if (decision.action == Action.REFUSED || decision.scope != source) return null
         val messages = rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes }
-        if (!compatible(events, messages) || !compatible(history, messages)) return null
+        if (!compatible(events, messages) || !compatible(history, messages, history = true)) return null
         return Anchor(page, start)
     }
 
@@ -387,7 +413,7 @@ internal object OrbAnswerRecovery {
             if (delivered.none { it === body }) delivered.add(body)
             decision = decision.copy(body = body)
         }
-        if (!compatible(events, delivered) || !compatible(history, delivered)) return denied
+        if (!compatible(events, delivered) || !compatible(history, delivered, history = true)) return denied
         delivered.mapNotNullTo(covered) { it.int("sequence") }
         return Delivery(decision.copy(resumable = true, notice = ref.filterKeys { it in noticeKeys }), delivered, covered)
     }

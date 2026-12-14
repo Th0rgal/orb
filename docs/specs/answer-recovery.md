@@ -207,6 +207,13 @@ prior writer before it can rename its file. A cold checkpoint based on an
 empty read cannot overwrite a populated file even after eviction.
 
 Core sends a numeric storage row ID and an optional string event ID.
+Android live frames have no database row ID. Keep their sequence as a
+display key only. Core's generated `seq-N` fallback in the live payload ID
+slot supplies no opaque identity. A stored replacement must carry a numeric
+ID and match every known identifier. An existing numeric ID remains binding
+even when it happens to equal the sequence. A role-only history projection
+can match the corresponding user or assistant event, including canonical
+messages when its canonical flag agrees. It cannot certify an answer.
 A missing or null event ID supplies no evidence. A known ID must match
 exactly, including during preview replacement. Treat opaque identifiers
 as given, without trimming. Reject blank account, mission or job names.

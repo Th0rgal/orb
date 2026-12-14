@@ -58,10 +58,11 @@ object OrbConversationHistory {
         }
         val incoming = events.sortedBy { it.int("sequence", "seq") ?: 0 }.mapNotNull { event ->
             val type = event.str("event_type", "type")
-            val content = event.str("content") ?: ""
+            // Preserve exact message bytes across live, history and stored rows.
+            val content = (event.raw["content"] as? String).orEmpty()
             val metadata = event.dict("metadata") ?: emptyMap()
             val sender = (event.str("sender_username") ?: OrbJSON.str(metadata, "sender_username"))?.trim()?.takeIf { it.isNotEmpty() }
-            if (type !in eventTypes || content.isEmpty() || metadata["queued"] == true || metadata["success"] == false) null
+            if (type !in eventTypes || content.isBlank() || metadata["queued"] == true || metadata["success"] == false) null
             else OrbRow(event.id, event.raw + mapOf("role" to if (type == "user_message") "user" else "assistant", "content" to content,
                 "canonical" to (type == "assistant_message_canonical"),
                 "bubble_id" to (metadata["bubble_id"] ?: "text_delta_latest"), "revision" to (metadata["revision"] ?: 0)) +

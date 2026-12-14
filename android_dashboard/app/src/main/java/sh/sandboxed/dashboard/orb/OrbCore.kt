@@ -253,7 +253,10 @@ data class OrbRow(
     val raw: OrbDict
 ) {
     constructor(raw: OrbDict, fallback: String = UUID.randomUUID().toString()) : this(
-        id = OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
+        // Persisted multiplex rows still need a distinct display key, but
+        // their sequence does not identify a database row.
+        id = (if (raw["id"] == null && raw["event_type"] is String) (raw["sequence"] as? Number)?.toString() else null)
+            ?: OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
         raw = raw
     )
 

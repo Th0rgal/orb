@@ -743,4 +743,122 @@ class OrbAnswerRecoveryTest {
             OrbDisk.clearCurrentScope()
         }
     }
+
+    @Test
+    fun liveMessageCanAcquireItsDatabaseIdWithoutChangingIdentity() = kotlinx.coroutines.runBlocking {
+        suspend fun recover(old: OrbRow, event: OrbDict) = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 94, listOf(event)), null, null, listOf(old),
+            OrbConversationHistory.merge(emptyList(), listOf(old)), { true }
+        ) { _, _ -> error("complete page") }!!
+        val event = saved + ("event_id" to " event ")
+        val old = OrbRow(event - "id")
+        assertEquals(Action.COMPLETE, recover(old, event).observation.action)
+        for (different in listOf(
+            old.raw + ("id" to "12"), old.raw + ("id" to 93), old.raw + ("mission_id" to "foreign"),
+            old.raw + ("event_id" to "event"), old.raw + ("content" to "other"),
+            old.raw + ("partial" to 1), old.raw + ("metadata" to metadata + ("success" to false))
+        )) assertEquals(Action.REFUSED, recover(OrbRow(different), event).observation.action)
+        assertEquals(Action.FETCH_BODY, resume(sequenceOf(old)).action)
+    }
+
+    @Test
+    fun multiplexFrameAndItsMessageCacheCanReconcileWithStoredRows() = kotlinx.coroutines.runBlocking {
+        fun live(type: String, seq: Int, id: String) = OrbLiveEventReducer.streamFrameToStoredRow(
+            "m", type, mapOf("sequence" to seq, "id" to id, "content" to "saved")
+        )!!
+        val user = live("user_message", 91, "user")
+        for (id in listOf(" event ", "seq-93")) {
+            val assistant = live("assistant_message", 93, id)
+            val events = listOf(user, assistant)
+            val history = OrbConversationHistory.merge(emptyList(), events)
+            val wire = saved + ("event_id" to id.takeUnless { it == "seq-93" })
+            val incoming = listOf(
+                saved + mapOf("sequence" to 91, "id" to 10, "event_id" to "user", "event_type" to "user_message"), wire
+            )
+            val page = delivery(0, 94, incoming)
+            assertEquals(true, OrbAnswerRecovery.anchor(
+                "account", "m", page, null, null, events, history, { true }
+            ) { error("no reanchor") } != null)
+            val result = OrbAnswerRecovery.recover(
+                "account", "m", page, null, null, events, history, { true }
+            ) { _, _ -> error("already covered") }!!
+            assertEquals(Action.COMPLETE, result.observation.action)
+            assertEquals(12, result.observation.body?.raw?.get("id"))
+            val retained = OrbLiveEventReducer.mergeMissionEvents(events, result.rows)
+            assertEquals(true, OrbAnswerRecovery.checkpoint("account", "m", events, retained, result) != null)
+        }
+    }
+
+    @Test
+    fun historyProjectionRequiresMatchingRoleContentAndKnownIdentity() = kotlinx.coroutines.runBlocking {
+        suspend fun accepts(old: OrbDict, type: String, history: Boolean = true): Boolean {
+            val base = listOf(OrbRow(old))
+            return OrbAnswerRecovery.anchor(
+                "account", "m", delivery(0, 94, listOf(saved + ("event_type" to type))), null, null,
+                if (history) emptyList() else base, if (history) base else emptyList(), { true }
+            ) { error("no reanchor") } != null
+        }
+        val projection = mapOf("mission_id" to "m", "sequence" to 93, "content" to "saved")
+        for (type in OrbConversationHistory.eventTypes) {
+            val user = type == "user_message"
+            val old = projection + ("role" to if (user) "user" else "assistant")
+            assertEquals(true, accepts(old, type))
+            assertEquals(false, accepts(old, type, history = false))
+            assertEquals(false, accepts(projection, type))
+            assertEquals(false, accepts(old + ("role" to if (user) "assistant" else "user"), type))
+            assertEquals(false, accepts(old + ("content" to "different"), type))
+            assertEquals(false, accepts(old + ("id" to 13), type))
+            assertEquals(false, accepts(old + ("event_type" to "thinking"), type))
+            if (!user) {
+                assertEquals(false, accepts(old + ("canonical" to (type == "assistant_message")), type))
+                assertEquals(false, accepts(old + ("revision" to 4), type))
+                assertEquals(false, accepts(old + ("bubble_id" to "other"), type))
+            }
+        }
+    }
+
+    @Test
+    fun projectedCanonicalFieldsAreComparedWithTheStoredMetadata() = kotlinx.coroutines.runBlocking {
+        val canonical = saved + mapOf(
+            "event_type" to "assistant_message_canonical", "sequence" to 91, "id" to 8,
+            "metadata" to mapOf("revision" to 3, "bubble_id" to "b")
+        )
+        val old = OrbConversationHistory.merge(emptyList(), listOf(OrbRow(canonical))).single().raw -
+            setOf("event_type", "metadata", "id")
+        suspend fun accepts(projection: OrbDict) = OrbAnswerRecovery.anchor(
+            "account", "m", delivery(0, 94, listOf(canonical, saved)), null, null,
+            emptyList(), listOf(OrbRow(projection)), { true }
+        ) { error("no reanchor") } != null
+        assertEquals(true, accepts(old))
+        assertEquals(false, accepts(old + ("revision" to 2)))
+        assertEquals(false, accepts(old + ("bubble_id" to "c")))
+    }
+
+    @Test
+    fun coldLiveCacheKeepsDistinctDisplayKeysWithoutFabricatingStoredIds() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "live-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val key = "mission_events_m"
+        try {
+            val frames = listOf(91, 93).map { seq ->
+                OrbLiveEventReducer.streamFrameToStoredRow("m", "assistant_message",
+                    mapOf("event_id" to "opaque-$seq", "sequence" to seq, "content" to " saved "))!!
+            }
+            OrbDisk.write(key, frames.map { it.raw })
+            val old = OrbReadCache.answerBase("m")
+            assertEquals(2, old.map { it.id }.distinct().size)
+            assertEquals(listOf("opaque-91", "opaque-93"), old.map { it.raw["event_id"] })
+            assertEquals(true, old.all { it.raw["id"] == null })
+            val page = delivery(0, 94, listOf(saved + mapOf("event_id" to "opaque-93", "content" to " saved ")))
+            val result = OrbAnswerRecovery.recover(
+                OrbDisk.currentScope(), "m", page, null, null, old, OrbConversationHistory.merge(emptyList(), old), { true }
+            ) { _, _ -> error("already covered") }!!
+            assertEquals(Action.COMPLETE, result.observation.action)
+            val rows = OrbLiveEventReducer.mergeMissionEvents(old, result.rows)
+            assertEquals(true, OrbReadCache.commitAnswer(OrbDisk.currentScope(), "m", old, rows, result) { true })
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
 }
