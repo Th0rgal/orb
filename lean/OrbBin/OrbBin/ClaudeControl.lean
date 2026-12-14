@@ -2946,6 +2946,17 @@ def PersistedOneShotRun.toJVal (m : PersistedOneShotRun) : JVal :=
   let base := match m.receiptRunId? with | some rid => base.push ("receipt_run_id", .str rid) | none => base
   .obj base
 
+/-- Decode SQLite's positive signed range before any UInt64 narrowing,
+    including when restoring a one-shot manifest. -/
+def clientRunPair? (jv : JVal) (key : String := "run_id") : Option (String × UInt64) := do
+  let rid ← jv.fieldStr? key
+  guard (parseUuidCanonical? rid == some rid)
+  let gen ← jv.fieldNat? "generation"
+  guard (gen > 0 && gen ≤ 0x7fffffffffffffff)
+  if let some exact := jv.field? "generation_decimal" then
+    guard (exact.asStr? == some (toString gen))
+  return (rid, gen.toUInt64)
+
 def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
   let id ← jv.fieldStr? "id"
   let harness ← jv.fieldStr? "harness"
@@ -2954,12 +2965,14 @@ def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
   if pidInt <= 0 then none
   let spoolPath ← jv.fieldStr? "spool_path"
   let exitPath ← jv.fieldStr? "exit_path"
+  -- Keep supervising the process even if its settlement authority is absent.
+  let pair? := clientRunPair? jv "receipt_run_id"
   some {
     id := id
     harness := harness
     cwd := cwd
     pid := Int64.ofInt pidInt
-    generation := (jv.fieldUInt64? "generation").getD 1
+    generation := ((jv.fieldNat? "generation").filter (fun n => n > 0 && n ≤ 0x7fffffffffffffff)).getD 1 |>.toUInt64
     startTicks? := jv.fieldUInt64? "start_ticks"
     bootId? := (jv.fieldStr? "boot_id").filter (!·.trimAscii.toString.isEmpty)
     model? := (jv.fieldStr? "model").filter (!·.trimAscii.toString.isEmpty)
@@ -2969,7 +2982,7 @@ def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
     startedAt := (jv.fieldUInt64? "started_at").getD 0
     spoolPath := spoolPath
     exitPath := exitPath
-    receiptRunId? := (jv.fieldStr? "receipt_run_id").filter (!·.trimAscii.toString.isEmpty)
+    receiptRunId? := pair?.map Prod.fst
   }
 
 private def writePersistedRunManifest (dir : System.FilePath) (safe : String) (m : PersistedOneShotRun) : IO Unit := do
