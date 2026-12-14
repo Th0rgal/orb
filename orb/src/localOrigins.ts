@@ -1,4 +1,5 @@
 import { isLive } from "./missionStatus";
+import { fence } from "./missionSnapshot";
 import {getApiUrl,getJwt,connectionVersion,currentCapabilityEpochKey,type Mission} from './api';
 import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import {nativeInvoke} from './clientRuns';
@@ -48,7 +49,7 @@ export const localPending=(mission:Mission)=>!!mission.local_sync_pending||(miss
  * Otherwise a running journal's launch-time model or effort undoes a successful settings patch. */
 export function withCoreEffort(local:Mission,core?:Mission):Mission {
  if(!core)return local;
- const corePlacementNewer=(core.placement_revision??0)>(local.placement_revision??0);
+ const corePlacementNewer=(fence(core.placement_revision)??0)>(fence(local.placement_revision)??0);
  return {
   ...local,
   model_override:core.model_override,
