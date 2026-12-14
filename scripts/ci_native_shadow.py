@@ -236,6 +236,10 @@ def assess(paths, before, after):
         jobs.update({"orb-desktop-shell", "wf:leanui-parity"})
     if affected - {DESKTOP}:
         jobs.add("test")
+    # Docker copies the staged binaries from lean-bins on warm runs.
+    # It moves the bundled sidecar test out and executes it.
+    if affected - TESTS - {DESKTOP} or "orb-airvpn-sidecar-test" in affected:
+        jobs.add("docker")
     if reasons:
         return fallback(sorted(set(reasons)))
     return {"shadow_only": True, "fallback": False, "jobs": sorted(jobs),
