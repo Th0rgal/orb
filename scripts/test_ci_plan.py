@@ -181,8 +181,10 @@ class RunnerSelectionTest(unittest.TestCase):
         self.assertTrue(read.startswith("uses: actions/cache/restore@v5"))
         self.assertTrue(write.startswith("uses: actions/cache/save@v5"))
         self.assertIn("key: ${{ steps.desktop-debs.outputs.cache-primary-key }}", write)
-        self.assertLess(job.index(read), job.index("sudo apt-get update"))
-        self.assertLess(job.index("sudo apt-get -o Dir::Cache::archives="), job.index(write))
+        install = './scripts/ci_harden_ubuntu_apt.sh -o Dir::Cache::archives="$HOME/orb-desktop-debs"'
+        self.assertEqual(job.count(install), 1)
+        self.assertLess(job.index(read), job.index(install))
+        self.assertLess(job.index(install), job.index(write))
         for repo, ref, event, cold, selected, hit in itertools.product(
             ("Th0rgal/orb", "someone/orb"),
             ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
@@ -1342,7 +1344,7 @@ fi
                     if present:
                         source.write_text("Types: deb\\n")
                     else:
-                        source.unlink()
+                        source.unlink(missing_ok=True)
                     calls.write_text("")
                     result = subprocess.run(
                         ["bash", "-c", script, "ci-apt", "wireguard-tools", "iproute2"],
@@ -1355,7 +1357,7 @@ fi
                     for command in commands:
                         self.assertEqual(f"Dir::Etc::sourcelist={source}" in command, present)
                         self.assertEqual("Dir::Etc::sourceparts=-" in command, present)
-                    self.assertIn(" update", commands[0])
+                    self.assertIn(" update --error-on=any", commands[0])
                     if not status:
                         self.assertIn("install -y --no-install-recommends wireguard-tools iproute2", commands[1])
 
