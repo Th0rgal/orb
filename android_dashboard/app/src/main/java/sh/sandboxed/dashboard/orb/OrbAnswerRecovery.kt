@@ -3,7 +3,7 @@ package sh.sandboxed.dashboard.orb
 import java.io.File
 import sh.sandboxed.dashboard.BuildConfig
 
-/** A volatile decision. Never persist this as a history cursor. */
+/** Recovery is authorized by /open. Disk can supply a scoped resume hint only. */
 internal object OrbAnswerRecovery {
     data class Scope(
         val account: String,
@@ -20,6 +20,9 @@ internal object OrbAnswerRecovery {
         val scope: Scope?, val through: ULong, val action: Action, val commit: Boolean,
         // Set only by the canary for a fully attested, immutable row.
         val body: OrbRow? = null,
+        // Shadow observations have not passed the canary's merge checks.
+        val resumable: Boolean = false,
+        val notice: OrbDict? = null,
     )
 
     private val refused = Observation(null, 0uL, Action.REFUSED, false)
@@ -45,14 +48,27 @@ internal object OrbAnswerRecovery {
         return runCatching { file.length() in 1..256 && file.readText().trim() == id }.getOrDefault(false)
     }
 
-    private fun preview(row: OrbRow): Boolean {
+    // A malformed flag is neither proof of a complete row nor permission
+    // to replace immutable content. Core may omit a flag or send null.
+    private fun preview(row: OrbRow): Boolean? {
         val meta = row.dict("metadata")
         val evidence = OrbJSON.dict(meta?.get("completion_evidence"))
-        return evidence?.get("classification_source") == "partial_turn_interrupted" ||
-            listOf("partial", "truncated", "inbox_preview").any {
-                (row.raw[it] ?: false) != false || (meta?.get(it) ?: false) != false
+        var partial = evidence?.get("classification_source") == "partial_turn_interrupted"
+        for (key in listOf("partial", "truncated", "inbox_preview")) {
+            for (value in listOf(row.raw[key], meta?.get(key))) {
+                when (value) {
+                    true -> partial = true
+                    null, false -> Unit
+                    else -> return null
+                }
             }
+        }
+        return partial
     }
+
+    // Core's row ID is numeric. The separate opaque event ID is nullable.
+    private fun stored(row: OrbRow): Boolean = number(row.raw["id"]) != null &&
+        (row.raw["event_id"] == null || row.raw["event_id"] is String)
 
     private fun binding(account: String, missionId: String, page: OrbDict, ref: OrbDict): Scope? {
         val mission = OrbJSON.dict(page["mission"]) ?: return null
@@ -69,9 +85,8 @@ internal object OrbAnswerRecovery {
         return Scope(account, missionId, epoch, generation, job, "events")
     }
 
-    private fun sameNotice(a: OrbDict, b: OrbDict): Boolean =
-        listOf("mission", "projection", "epoch", "generation", "job", "version", "terminal", "message", "outcome")
-            .all { a[it] == b[it] }
+    private val noticeKeys = setOf("mission", "projection", "epoch", "generation", "job", "version", "terminal", "message", "outcome")
+    private fun sameNotice(a: OrbDict, b: OrbDict) = noticeKeys.all { a[it] == b[it] }
 
     fun observe(
         account: String,
@@ -110,9 +125,9 @@ internal object OrbAnswerRecovery {
         if (hits.size > 1) return refused
         val row = hits.firstOrNull()
         val meta = row?.dict("metadata")
-        val found = row != null && row.raw["event_type"] == "assistant_message" &&
+        val found = row != null && stored(row) && row.raw["event_type"] == "assistant_message" &&
             row.raw["mission_id"] == missionId && meta?.get("answer_generation") == ref["generation"] &&
-            meta?.get("answer_job") == scope.job && (meta["success"] ?: true) == true && !preview(row) &&
+            meta?.get("answer_job") == scope.job && (meta["success"] ?: true) == true && preview(row) == false &&
             !(row.raw["content"] as? String).isNullOrBlank()
         if (!OrbKernel.nativeLoaded) return refused
         // Every correction has a fresh sequence. Pass the bit pattern to JNI
@@ -140,7 +155,10 @@ internal object OrbAnswerRecovery {
         return Observation(scope, through, action, code and 16 != 0)
     }
 
-    data class Delivery(val observation: Observation, val rows: List<OrbRow> = emptyList()) {
+    data class Delivery(
+        val observation: Observation, val rows: List<OrbRow> = emptyList(),
+        val covered: Set<Int> = emptySet(),
+    ) {
         val incomplete get() = observation.action == Action.RETRY || observation.action == Action.REFUSED
     }
 
@@ -150,9 +168,22 @@ internal object OrbAnswerRecovery {
         val delivered = incoming.associateBy { it.int("sequence") }
         return base.all { old ->
             val row = delivered[old.int("sequence")] ?: return@all true
-            val type = old.str("event_type")
-            (type == null || type == row.str("event_type")) && (preview(old) ||
-                (old.raw["id"] == row.raw["id"] && old.raw["content"] == row.raw["content"]))
+            val type = row.raw["event_type"]
+            if (old.raw["event_type"] != type || !stored(row)) return@all false
+            if (old.raw["mission_id"] != null && old.raw["mission_id"] != row.raw["mission_id"]) return@all false
+            if (old.raw["id"] != null && number(old.raw["id"]) != number(row.raw["id"])) return@all false
+            if (old.raw["event_id"] != null && old.raw["event_id"] != row.raw["event_id"]) return@all false
+            when (preview(old)) {
+                true -> return@all true
+                null -> return@all false
+                false -> Unit
+            }
+            if (!stored(old) || old.raw["content"] != row.raw["content"]) return@all false
+            if (type != "assistant_message" && type != "assistant_message_canonical") return@all true
+            val before = old.dict("metadata")
+            val after = row.dict("metadata")
+            preview(row) == false && (before?.get("success") ?: true) == (after?.get("success") ?: true) &&
+                before?.get("bubble_id") == after?.get("bubble_id") && before?.get("revision") == after?.get("revision")
         }
     }
 
@@ -171,6 +202,19 @@ internal object OrbAnswerRecovery {
         return rows
     }
 
+    // A live row can be newer than the last covered page. Only the same
+    // account and mission can reuse a materialized canary observation.
+    // anchor() checks epoch, generation, job and projection on the response.
+    fun requestCursor(
+        account: String, id: String, previous: Observation?, lastSeq: Int?, retry: Boolean,
+    ): Long? {
+        val scope = previous?.scope
+        if (scope != null && scope.account == account && scope.mission == id &&
+            previous.through in 1uL..Int.MAX_VALUE.toULong() && previous.resumable
+        ) return previous.through.toLong()
+        return lastSeq?.toLong()?.takeIf { it > 0 && !retry && previous == null }
+    }
+
     data class Anchor(val page: OrbDict, val since: Long?)
 
     /** Never treat the disk high-water mark as attested coverage. A fresh
@@ -185,6 +229,7 @@ internal object OrbAnswerRecovery {
         val ref = OrbJSON.dict(initial["recovery"]) ?: return null
         val source = binding(account, id, initial, ref) ?: return null
         if (!current()) return null
+        if (since != null && previous?.notice?.let { !sameNotice(it, ref) } == true) return null
         if (since != null && (since < 0 || word(ref["after"]) != since.toULong() ||
                 previous?.scope != null && previous.scope != source)) return null
         val missing = since != null && (previous?.scope == null || previous.through != since.toULong())
@@ -199,6 +244,46 @@ internal object OrbAnswerRecovery {
         val messages = rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes }
         if (!compatible(events, messages) || !compatible(history, messages)) return null
         return Anchor(page, start)
+    }
+
+    // A non-dictionary trailer stays invisible to legacy OrbJSON.dictList.
+    // It lives in the same rename as the events. An ordinary writer removes it.
+    private const val FORMAT = "orb-answer-v1"
+
+    fun checkpoint(
+        account: String, id: String, existing: List<OrbRow>, rows: List<OrbRow>, delivery: Delivery,
+    ): List<Any>? {
+        val observation = delivery.observation
+        val scope = observation.scope ?: return null
+        val notice = observation.notice ?: return null
+        if (!observation.resumable || scope.account != account || scope.mission != id ||
+            observation.through !in 1uL..Int.MAX_VALUE.toULong() || rows.isEmpty() ||
+            rows.any { it.raw["mission_id"] != id || OrbPersistable.isEphemeralMissionRow(it.raw) } ||
+            (observation.body != null && rows.none { it === observation.body })) return null
+        val retained = rows.mapNotNullTo(mutableSetOf()) { it.int("sequence") }
+        if (!retained.containsAll(delivery.covered)) return null
+        // A live update may already be in the read cache but not yet in Compose.
+        if (existing.any { old ->
+                val seq = old.int("sequence")
+                seq != null && seq.toLong() > observation.through.toLong() && seq !in retained
+            } || !compatible(existing, rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes })) return null
+        return rows.map { it.raw } + listOf(listOf(FORMAT, account, rows.size, observation.through.toString(), notice))
+    }
+
+    /** No action or completion bit is restored. A fresh /open must attest
+     * the same terminal, scope and cursor, and materialize the exact answer. */
+    fun restore(account: String, id: String, rows: List<OrbRow>, payload: Any?): Observation? {
+        val data = payload as? List<*> ?: return null
+        val tail = data.lastOrNull() as? List<*> ?: return null
+        if (tail.size != 5 || tail[0] != FORMAT || tail[1] != account || tail[2] != rows.size ||
+            rows.isEmpty() || data.size != rows.size + 1 ||
+            rows.indices.any { rows[it].raw != data[it] || rows[it].raw["mission_id"] != id }) return null
+        val through = word(tail[3])?.takeIf { it in 1uL..Int.MAX_VALUE.toULong() } ?: return null
+        val ref = OrbJSON.dict(tail[4]) ?: return null
+        val generation = word(ref["generation"])?.takeIf { it <= Long.MAX_VALUE.toULong() } ?: return null
+        val scope = binding(account, id, mapOf("protocol" to 1,
+            "mission" to mapOf("id" to id, "run_generation" to generation.toLong())), ref) ?: return null
+        return Observation(scope, through, Action.RETRY, false, resumable = true, notice = ref)
     }
 
     fun rejected() = Delivery(refused)
@@ -219,6 +304,7 @@ internal object OrbAnswerRecovery {
         val delivered = mutableListOf<OrbRow>()
         val target = word(ref["message"])
         val rows = pageRows(page, id) ?: return denied
+        val covered = rows.mapNotNullTo(mutableSetOf()) { it.int("sequence") }
         // An empty replay can reuse the same in-memory witness, never a copy
         // rebuilt from disk. observe checks the prior cursor and full scope.
         val witness = previous?.body
@@ -261,20 +347,25 @@ internal object OrbAnswerRecovery {
                 page = next
             }
             rows.addAll(incoming)
-            delivered.addAll(incoming)
+            if (!exact) delivered.addAll(incoming)
             decision = observe(account, id, page, rows.asSequence(), cursor, prior) ?: return denied
             if (!exact && !decision.commit) return denied
             if (exact) break
         }
         if (!current()) return null
         if (decision.action == Action.FETCH_PAGE || decision.action == Action.FETCH_BODY) {
-            return Delivery(observe(account, id, page, rows.asSequence(), cursor, prior, exhausted = true) ?: refused)
+            decision = observe(account, id, page, rows.asSequence(), cursor, prior, exhausted = true) ?: return denied
         }
-        if (decision.action != Action.COMPLETE) return Delivery(decision)
-        val body = rows.singleOrNull { number(it.raw["sequence"]) == target } ?: return denied
-        if (number(body.raw["id"]) == null) return denied
-        if (delivered.none { it === body }) delivered.add(body)
+        if (decision.action == Action.REFUSED) return denied
+        // Every accepted range survives exhaustion. An exact lookup is not
+        // a range and only contributes a fully attested, materialized body.
+        if (decision.action == Action.COMPLETE) {
+            val body = rows.singleOrNull { number(it.raw["sequence"]) == target } ?: return denied
+            if (delivered.none { it === body }) delivered.add(body)
+            decision = decision.copy(body = body)
+        }
         if (!compatible(events, delivered) || !compatible(history, delivered)) return denied
-        return Delivery(decision.copy(body = body), delivered)
+        delivered.mapNotNullTo(covered) { it.int("sequence") }
+        return Delivery(decision.copy(resumable = true, notice = ref.filterKeys { it in noticeKeys }), delivered, covered)
     }
 }

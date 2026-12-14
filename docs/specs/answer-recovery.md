@@ -169,14 +169,33 @@ Open that conversation. A disk-only cursor or a page from before the
 terminal notice lacks a scoped witness. The canary requests one fresh tail
 before merging the reply, checking that the attempt and terminal still match.
 This counts toward the limit of three additional authenticated `/open` reads.
-A conflicting immutable row cannot be replaced by reloading. Retry requests a
-fresh tail without sending a message. The recovery loop contributes rows only
-on a verified complete answer.
+A conflicting immutable row cannot be replaced by reloading. On exhaustion
+retain each validated range with its covered cursor. Poll and Retry use this
+in-memory cursor even when a newer live row is visible. Without a scoped
+observation Retry requests a fresh tail. Neither operation sends a message.
+A stale or conflicting suffix cannot publish partial recovery results.
 An exact body request uses `since_seq=sequence-1`, `limit=1`, `spine_limit=0`
-and `recovery=1`. Its coverage cannot move the range cursor. The application
-keeps observations in memory and still uses the normal message and event
-cache writers. Android's current list keys constrain this pilot to sequences
+and `recovery=1`. Its coverage cannot move the range cursor.
+
+For a single mission, keep the scoped terminal reference and covered cursor
+in a non-row trailer of the existing event list. Older clients skip the
+trailer. Only a complete retained page set qualifies. An ordinary rewrite
+drops the hint. A stale snapshot or failed atomic rename cannot install it.
+Multi-mission views and compacted pages without all required rows use the
+volatile path. Message history remains a derived projection. On restart
+rebuild that projection from the event rows and ask Core to re-attest the
+terminal and body. A restored cursor alone cannot mark an answer complete.
+Android's current list keys constrain this pilot to sequences
 that fit positive signed 32-bit integers. Release builds ignore the file.
+
+Core sends a numeric storage row ID and an optional string event ID.
+A missing or null event ID supplies no evidence. A known ID must match
+exactly, including during preview replacement. Treat opaque identifiers
+as given, without trimming. Reject blank account, mission or job names.
+At the row or metadata level, only true marks a preview and false or
+absence clears that marker. Malformed flags authorize neither completion
+nor replacement. A stored answer cannot regress to a preview or change
+success, bubble ID or revision at the same sequence.
 
 Remove the selector and reopen the conversation to restore observation only.
 The operation retains cached messages and unsent drafts.

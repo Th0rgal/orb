@@ -1619,8 +1619,7 @@ object OrbDisk {
         return dir
     }
 
-    private fun file(key: String): File {
-        val scope = currentScope()
+    private fun file(key: String, scope: String = currentScope()): File {
         val safe = "${scope}_$key".replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(rootDir(), "$safe.json")
     }
@@ -1658,19 +1657,39 @@ object OrbDisk {
 
     /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
-        try {
-            val f = file(key)
+        writeScoped(key, value, currentScope()) { rename -> rename() }
+    }
+
+    // Prepare bytes off-lock. The owner fences and installs under its own
+    // lock. Never copy over a good file if atomic replacement is unavailable.
+    internal fun writeScoped(
+        key: String, value: Any?, account: String, install: (() -> Boolean) -> Boolean
+    ): Boolean {
+        return try {
+            val f = file(key, account)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
-            tmp.writeText(OrbJSON.stringify(OrbPersistable.persistablePayload(value)))
-            if (!tmp.renameTo(f)) {
-                tmp.copyTo(f, overwrite = true)
+            try {
+                val encoded = OrbJSON.stringify(OrbPersistable.persistablePayload(value))
+                if (encoded == "{}" && value is List<*>) throw java.io.IOException("cache serialization failed")
+                tmp.writeText(encoded)
+                val installed = install {
+                    synchronized(this) {
+                        if (account != accountScope) return@synchronized false
+                        if (!tmp.renameTo(f)) throw java.io.IOException("atomic rename failed")
+                        true
+                    }
+                }
+                if (!installed) return false
+            } finally {
                 tmp.delete()
             }
             if (isPrunableReadCacheKey(key) && (writesSincePrune.incrementAndGet() and 63) == 0) {
                 pruneReadCacheFiles(maxFiles = 550)
             }
+            true
         } catch (t: Throwable) {
             OrbLog.w(OrbLog.Category.Cache, "disk write $key failed", t)
+            false
         }
     }
 
@@ -1760,13 +1779,7 @@ object OrbReadCache {
             val (account, kept) = pair
             writeJobs[key] = ioScope.launch {
                 if (account != OrbDisk.currentScope()) return@launch
-                val raw = kept.map { it.raw }
-                val lock = writeLocks.getOrPut(key) { Any() }
-                synchronized(lock) {
-                    if (account == OrbDisk.currentScope()) {
-                        OrbDisk.write(key, raw)
-                    }
-                }
+                persistRows(key, kept, account)
             }
         }
     }
@@ -1826,6 +1839,40 @@ object OrbReadCache {
         synchronized(rowsByKey) { rowsByKey[key] = bounded(key, rows) }
     }
 
+    private fun persistRows(key: String, kept: List<OrbRow>, account: String) {
+        synchronized(writeLocks.getOrPut(key) { Any() }) {
+            OrbDisk.writeScoped(key, kept.map { it.raw }, account) { rename ->
+                if (!key.startsWith("mission_events_")) rename()
+                else synchronized(rowsByKey) { rowsByKey[key] === kept && rename() }
+            }
+        }
+    }
+
+    /** A delayed save or flush must not overwrite a newer accepted page. */
+    internal fun commitAnswer(
+        account: String, id: String, expected: List<OrbRow>, rows: List<OrbRow>,
+        delivery: OrbAnswerRecovery.Delivery, current: () -> Boolean,
+    ): Boolean {
+        val key = "mission_events_$id"
+        val kept = compactEvents(rows)
+        val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery) ?: return false
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            OrbDisk.writeScoped(key, payload, account) { rename ->
+                synchronized(rowsByKey) {
+                    // An empty disk load returns an unseeded list. Once a key
+                    // exists even a replacement with equal rows is a new writer.
+                    val cached = rowsByKey[key]
+                    val unchanged = if (cached == null) expected.isEmpty() else cached === expected
+                    if (!unchanged || !current() || !rename()) false
+                    else {
+                        rowsByKey[key] = kept
+                        true
+                    }
+                }
+            }
+        }
+    }
+
     private fun scheduleRowDiskWrite(key: String, kept: List<OrbRow>, account: String, debounceMs: Long = 0L) {
         writeJobs.remove(key)?.cancel()
         if (debounceMs > 0L) {
@@ -1837,13 +1884,7 @@ object OrbReadCache {
             if (debounceMs > 0L) delay(debounceMs)
             pendingRowPayloads.remove(key)
             if (account != OrbDisk.currentScope()) return@launch
-            val raw = kept.map { it.raw }
-            val lock = writeLocks.getOrPut(key) { Any() }
-            synchronized(lock) {
-                if (account == OrbDisk.currentScope()) {
-                    OrbDisk.write(key, raw)
-                }
-            }
+            persistRows(key, kept, account)
         }
     }
 
@@ -2512,8 +2553,8 @@ class OrbCore private constructor(context: Context) {
             OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
             prefs.edit().remove("$TOKEN_FALLBACK_KEY.$cleanBase").apply()
         }
-        OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
+        OrbDisk.clearCurrentScope()
         _token.value = null
         OrbDisk.setAccountScope(cleanBase, null)
         resetInMemoryAccountState()

@@ -171,4 +171,23 @@ class OrbReadCacheTest {
         assertTrue(OrbCore.shouldBlacklistOpenBundle(501, "Not Implemented", ""))
         assertFalse(OrbCore.shouldBlacklistOpenBundle(500, "internal", "{\"error\":\"internal\"}"))
     }
+
+    @Test
+    fun failedAtomicReplacementRecordsAnOrdinaryWriteWarning() {
+        val scope = OrbDisk.currentScope()
+        val destination = java.io.File(System.getProperty("java.io.tmpdir"), "Orb/${scope}_$key.json")
+        val enabled = OrbLog.logcatEnabled
+        assertTrue(destination.mkdirs())
+        try {
+            OrbLog.logcatEnabled = false
+            OrbDisk.write(key, listOf(mapOf("id" to "fixture")))
+            assertTrue(destination.isDirectory)
+            assertEquals(OrbLog.Category.Cache, OrbLog.latest()?.category)
+            assertEquals("disk write $key failed", OrbLog.latest()?.message)
+            assertTrue(OrbLog.latest()?.detail?.contains("atomic rename failed") == true)
+        } finally {
+            OrbLog.logcatEnabled = enabled
+            destination.delete()
+        }
+    }
 }

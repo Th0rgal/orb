@@ -18,7 +18,7 @@ class OrbAnswerRecoveryTest {
     private val suffix = ref + mapOf("after" to "84", "through" to "94")
     private val metadata = mapOf("answer_generation" to "5", "answer_job" to "j")
     private val body = OrbRow(
-        mapOf("mission_id" to "m", "sequence" to 93, "event_type" to "assistant_message",
+        mapOf("id" to 12, "mission_id" to "m", "sequence" to 93, "event_type" to "assistant_message",
               "content" to "saved", "metadata" to metadata)
     )
     private val first = OrbAnswerRecovery.observe("account", "m", page, sequenceOf(body), null, null)
@@ -83,7 +83,7 @@ class OrbAnswerRecoveryTest {
         }
     }
 
-    private val saved = body.raw + ("id" to 12)
+    private val saved = body.raw
     private fun delivery(from: Int, end: Int, rows: List<OrbDict>, patch: OrbDict = emptyMap()) =
         page + mapOf(
             "events" to rows, "page_max_seq" to end,
@@ -280,5 +280,255 @@ class OrbAnswerRecoveryTest {
         assertEquals(3, requests)
         assertEquals(Action.RETRY, result.observation.action)
         assertEquals(emptyList<OrbRow>(), result.rows)
+    }
+    @Test
+    fun wireIdentifiersAreExactAndRequiredForCompletion() {
+        assertEquals(Action.FETCH_BODY, resume(sequenceOf(OrbRow(saved - "id"))).action)
+        for (invalid in listOf(null, "12", 12.0, -1)) {
+            val row = OrbRow(saved + ("id" to invalid))
+            assertEquals(Action.FETCH_BODY, resume(sequenceOf(row)).action)
+        }
+        for (id in listOf(null, "event", " event ")) {
+            assertEquals(Action.COMPLETE, resume(sequenceOf(OrbRow(saved + ("event_id" to id)))).action)
+        }
+        assertEquals(Action.FETCH_BODY, resume(sequenceOf(OrbRow(saved + ("event_id" to 12)))).action)
+        for (blank in listOf("", " \t", "\n")) {
+            assertEquals(Action.REFUSED, OrbAnswerRecovery.observe(blank, "m", page, emptySequence(), null, null)?.action)
+            val same = page + mapOf(
+                "mission" to mapOf("id" to blank, "run_generation" to 5),
+                "recovery" to (ref + ("mission" to blank))
+            )
+            assertEquals(Action.REFUSED, OrbAnswerRecovery.observe("account", blank, same, emptySequence(), null, null)?.action)
+        }
+        for (job in listOf("", " \t", "\n")) {
+            val invalid = delivery(0, 94, emptyList(), mapOf("job" to job))
+            assertEquals(Action.REFUSED, OrbAnswerRecovery.observe("account", "m", invalid, emptySequence(), null, null)?.action)
+        }
+        val opaque = delivery(0, 94, emptyList(), mapOf("job" to " j "))
+        assertEquals(Action.FETCH_BODY, OrbAnswerRecovery.observe("account", "m", opaque, sequenceOf(body), null, null)?.action)
+        val same = OrbRow(saved + ("metadata" to metadata + ("answer_job" to " j ")))
+        assertEquals(Action.COMPLETE, OrbAnswerRecovery.observe("account", "m", opaque, sequenceOf(same), null, null)?.action)
+    }
+
+    @Test
+    fun replayedPreviewPreservesKnownStorageIdentityAtBothMarkerLocations() = kotlinx.coroutines.runBlocking {
+        val stored = saved + ("event_id" to "event")
+        for (flag in listOf("partial", "truncated", "inbox_preview")) {
+            for (top in listOf(true, false)) {
+                val marker = if (top) mapOf(flag to true) else mapOf("metadata" to metadata + (flag to true))
+                val preview = stored + marker + ("content" to "Checking")
+                suspend fun read(exact: OrbDict): OrbAnswerRecovery.Delivery {
+                    val calls = mutableListOf<Pair<Long, Int>>()
+                    val recovered = OrbAnswerRecovery.recover(
+                        "account", "m", delivery(0, 84, emptyList()), null, null, emptyList(), emptyList(), { true }
+                    ) { after, limit ->
+                        calls.add(after to limit)
+                        if (limit == 1) delivery(92, 93, listOf(exact)) else delivery(84, 94, listOf(preview))
+                    }!!
+                    assertEquals(listOf(84L to 150, 92L to 1), calls)
+                    return recovered
+                }
+                val accepted = read(stored + ("id" to 12L))
+                assertEquals(Action.COMPLETE, accepted.observation.action)
+                assertEquals("saved", accepted.rows.single().raw["content"])
+                for (other in listOf("id" to 13, "event_id" to "other", "event_id" to null, "event_id" to " event ")) {
+                    val conflict = read(stored + other)
+                    assertEquals(Action.REFUSED, conflict.observation.action)
+                    assertEquals(emptyList<OrbRow>(), conflict.rows)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun unknownEventIdCanBeFilledButMalformedFlagsCannotExcuseAConflict() = kotlinx.coroutines.runBlocking {
+        val known = saved + ("event_id" to "assigned")
+        val page = delivery(0, 94, listOf(known))
+        for (marker in listOf(true, "true", 1)) {
+            val old = OrbRow(saved + mapOf("content" to "Checking", "event_id" to null, "partial" to marker))
+            val anchor = OrbAnswerRecovery.anchor(
+                "account", "m", page, null, null, emptyList(), listOf(old), { true }
+            ) { error("no extra page needed") }
+            assertEquals(marker == true, anchor != null)
+        }
+    }
+
+    @Test
+    fun immutableRowsCannotChangeMeaningOrBecomePreviews() = kotlinx.coroutines.runBlocking {
+        val original = saved + ("event_id" to "event")
+        for (different in listOf(
+            original + ("event_id" to "other"),
+            original + ("partial" to "true"),
+            original + ("truncated" to true),
+            original + ("metadata" to metadata + ("inbox_preview" to true)),
+            original + ("metadata" to metadata + ("success" to false)),
+            original + ("metadata" to metadata + ("bubble_id" to "other")),
+            original + ("metadata" to metadata + ("revision" to 2))
+        )) {
+            val result = OrbAnswerRecovery.anchor(
+                "account", "m", delivery(0, 94, listOf(different)), null, null,
+                listOf(OrbRow(original)), emptyList(), { true }
+            ) { error("not missing prior coverage") }
+            assertNull(result)
+        }
+    }
+
+
+    @Test
+    fun budgetExhaustionKeepsValidatedSuffixAndChecksEveryConflict() = kotlinx.coroutines.runBlocking {
+        fun event(seq: Int) = saved + mapOf("sequence" to seq, "id" to seq, "content" to "step $seq")
+        suspend fun run(history: List<OrbRow>) = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 84, emptyList()), null, null, emptyList(), history, { true }
+        ) { after, _ ->
+            val end = after.toInt() + 2
+            delivery(after.toInt(), end, listOf(event(end - 1), event(end)))
+        }!!
+        val result = run(listOf(OrbRow(event(99))))
+        assertEquals(Action.RETRY, result.observation.action)
+        assertEquals(90uL, result.observation.through)
+        assertEquals((85..90).toList(), result.rows.map { it.int("sequence") })
+        val later = listOf(OrbRow(event(99)))
+        assertEquals(later, OrbConversationHistory.merge(later, result.rows))
+        val merged = OrbConversationHistory.merge(later, result.rows, covered = true)
+        assertEquals((85..90).toList() + 99, merged.map { it.int("sequence") })
+        for (retry in listOf(false, true)) {
+            val cursor = OrbAnswerRecovery.requestCursor("account", "m", result.observation, 99, retry)
+            assertEquals(90L, cursor)
+            val resumed = OrbAnswerRecovery.recover(
+                "account", "m", delivery(90, 94, listOf(saved)), cursor, result.observation,
+                result.rows, emptyList(), { true }
+            ) { _, _ -> error("already covered") }!!
+            assertEquals(Action.COMPLETE, resumed.observation.action)
+            assertEquals(94uL, resumed.observation.through)
+        }
+        assertNull(OrbAnswerRecovery.requestCursor("other", "m", result.observation, 99, true))
+        assertNull(OrbAnswerRecovery.requestCursor("account", "other", result.observation, 99, false))
+        assertNull(OrbAnswerRecovery.requestCursor("account", "m", null, 99, true))
+        assertNull(OrbAnswerRecovery.requestCursor("account", "m", first, 99, false))
+        assertEquals(99L, OrbAnswerRecovery.requestCursor("account", "m", null, 99, false))
+        val conflict = run(listOf(OrbRow(event(87) + ("content" to "live"))))
+        assertEquals(Action.REFUSED, conflict.observation.action)
+        assertEquals(emptyList<OrbRow>(), conflict.rows)
+    }
+
+    @Test
+    fun unsuccessfulExactReadCannotDropCoveredPagesOrPublishBadBody() = kotlinx.coroutines.runBlocking {
+        val earlier = saved + mapOf("sequence" to 89, "id" to 9, "content" to "earlier")
+        val retry = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 84, emptyList()), null, null, emptyList(), emptyList(), { true }
+        ) { _, limit ->
+            if (limit == 1) delivery(92, 93, listOf(saved + ("truncated" to true)))
+            else delivery(84, 94, listOf(earlier))
+        }!!
+        assertEquals(Action.RETRY, retry.observation.action)
+        assertEquals(94uL, retry.observation.through)
+        assertEquals(listOf(earlier), retry.rows.map { it.raw })
+    }
+
+    @Test
+    fun interruptedOrForeignSuffixNeverCommitsPartialResults() = kotlinx.coroutines.runBlocking {
+        for (cancel in listOf(true, false)) {
+            var active = true
+            val result = OrbAnswerRecovery.recover(
+                "account", "m", delivery(0, 84, emptyList()), null, null, emptyList(), emptyList(), { active }
+            ) { after, _ ->
+                if (after == 84L) delivery(84, 85, listOf(saved + ("sequence" to 85)))
+                else {
+                    active = !cancel
+                    delivery(85, 94, listOf(saved + ("mission_id" to "other")))
+                }
+            }
+            if (cancel) assertNull(result)
+            else {
+                assertEquals(Action.REFUSED, result?.observation?.action)
+                assertEquals(emptyList<OrbRow>(), result?.rows)
+            }
+        }
+    }
+
+    @Test
+    fun coldRestartRequiresNewAttestationAndPreservesLegacyRows() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "checkpoint-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+            ) { _, _ -> error("already covered") }!!
+            val snapshot = OrbReadCache.loadRows(key)
+            assertEquals(false, OrbReadCache.hasRowsInMemory(key))
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", snapshot, result.rows, result) { true })
+            OrbReadCache.clearMemory()
+            val wire = OrbDisk.read(key)
+            val rows = OrbReadCache.loadRows(key)
+            assertEquals(listOf(saved), OrbJSON.dictList(wire)) // Legacy readers ignore the trailer.
+            assertEquals(listOf(saved), rows.map { it.raw })
+            val prior = OrbAnswerRecovery.restore(account, "m", rows, wire)!!
+            assertEquals(Action.RETRY, prior.action)
+            assertNull(prior.body)
+            assertEquals(94L, OrbAnswerRecovery.requestCursor(account, "m", prior, 99, true))
+            for (patch in listOf(mapOf("job" to "other"), mapOf("terminal" to "95"), mapOf("epoch" to "7"))) {
+                assertNull(OrbAnswerRecovery.anchor(
+                    account, "m", delivery(94, 94, emptyList(), patch), 94, prior, rows, emptyList(), { true }
+                ) { error("different scope") })
+            }
+            val replay = OrbAnswerRecovery.recover(
+                account, "m", delivery(94, 94, emptyList()), 94, prior, rows, emptyList(), { true }
+            ) { after, limit ->
+                assertEquals(92L, after)
+                assertEquals(1, limit)
+                delivery(92, 93, listOf(saved))
+            }!!
+            assertEquals(Action.COMPLETE, replay.observation.action)
+            assertNull(OrbAnswerRecovery.restore(account, "m", rows, listOf(saved)))
+            assertNull(OrbAnswerRecovery.restore("other", "m", rows, wire))
+            assertNull(OrbAnswerRecovery.restore(account, "other", rows, wire))
+            assertNull(OrbAnswerRecovery.restore(account, "m", emptyList(), wire))
+            assertNull(OrbAnswerRecovery.restore(account, "m", listOf(OrbRow(saved + ("id" to 13))), wire))
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
+
+    @Test
+    fun interruptedOrSupersededCommitLeavesOldCursorWithOldRows() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "checkpoint-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 84, emptyList()), null, null, emptyList(), emptyList(), { true }
+            ) { after, _ ->
+                val end = after.toInt() + 2
+                delivery(after.toInt(), end, listOf(saved + mapOf("sequence" to end, "id" to end)))
+            }!!
+            val expected = OrbReadCache.readMemoryRows(key)
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", expected, result.rows, result) { true })
+            val newer = OrbAnswerRecovery.recover(
+                account, "m", delivery(90, 94, listOf(saved)), 90, result.observation, result.rows, emptyList(), { true }
+            ) { _, _ -> error("covered") }!!
+            val mixed = result.rows + newer.rows
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", expected, mixed, newer) { true })
+            val current = OrbReadCache.readMemoryRows(key)
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", current, mixed, newer) { false })
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", current, current, newer) { true })
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", current, result.rows.drop(1), result) { true })
+            val later = listOf(OrbRow(saved + mapOf("id" to 99, "sequence" to 99)))
+            assertNull(OrbAnswerRecovery.checkpoint(account, "m", later, result.rows, result))
+            assertEquals(false, OrbDisk.writeScoped(key, emptyList<Any>(), account) { false })
+            assertEquals(false, OrbDisk.writeScoped(key, emptyList<Any>(), "wrong") { rename -> rename() })
+            OrbReadCache.clearMemory()
+            val rows = OrbReadCache.loadRows(key)
+            assertEquals(listOf(86, 88, 90), rows.map { it.int("sequence") })
+            val restored = OrbAnswerRecovery.restore(account, "m", rows, OrbDisk.read(key))!!
+            assertEquals(90uL, restored.through)
+            assertEquals(Action.RETRY, restored.action)
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
     }
 }

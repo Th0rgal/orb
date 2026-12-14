@@ -44,17 +44,17 @@ object OrbConversationHistory {
         return fetched.take(splitAt) + stillPending + fetched.drop(splitAt)
     }
 
-    fun merge(history: List<OrbRow>, events: List<OrbRow>): List<OrbRow> {
+    fun merge(history: List<OrbRow>, events: List<OrbRow>, covered: Boolean = false): List<OrbRow> {
         val trailingOptimistic = history.takeLastWhile { isOptimisticLocal(it) }
         if (trailingOptimistic.isNotEmpty()) {
             val authHistory = history.dropLast(trailingOptimistic.size)
-            val mergedAuth = merge(authHistory, events)
+            val mergedAuth = merge(authHistory, events, covered)
             return preserveOptimistic(history, mergedAuth)
         }
         val missions = (history + events).mapNotNull { it.str("mission_id") }.distinct()
         if (missions.size > 1 && history.any { it.str("mission_id") == null }) return history
         if (missions.size > 1) return missions.flatMap { mission ->
-            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission })
+            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission }, covered)
         }
         val incoming = events.sortedBy { it.int("sequence", "seq") ?: 0 }.mapNotNull { event ->
             val type = event.str("event_type", "type")
@@ -70,7 +70,8 @@ object OrbConversationHistory {
         }
         if (history.isEmpty()) return incoming
         if (history.all { it.int("sequence") != null } && incoming.all { it.int("sequence") != null }) {
-            val first = history.minOf { it.int("sequence")!! }
+            // The first visible row may be a live notice beyond a covered suffix.
+            val first = if (covered) 0 else history.minOf { it.int("sequence")!! }
             return (history + incoming.filter { it.int("sequence")!! >= first }).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
         }
         fun key(row: OrbRow) = (row.str("role") ?: "") + "\u0000" + (row.str("content") ?: "").trim()
