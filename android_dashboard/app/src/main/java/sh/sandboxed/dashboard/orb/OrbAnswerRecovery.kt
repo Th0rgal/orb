@@ -23,6 +23,8 @@ internal object OrbAnswerRecovery {
         // Shadow observations have not passed the canary's merge checks.
         val resumable: Boolean = false,
         val notice: OrbDict? = null,
+        // Transient identity for observation only. Never grants delivery or cursor reuse.
+        val checkedRow: OrbRow? = null,
     )
 
     private val refused = Observation(null, 0uL, Action.REFUSED, false)
@@ -166,7 +168,8 @@ internal object OrbAnswerRecovery {
             8 -> Action.RETRY
             else -> return refused
         }
-        return Observation(scope, through, action, code and 16 != 0)
+        val checkedRow = if (found && action == Action.COMPLETE) row else null
+        return Observation(scope, through, action, code and 16 != 0, checkedRow = checkedRow)
     }
 
     data class Delivery(
