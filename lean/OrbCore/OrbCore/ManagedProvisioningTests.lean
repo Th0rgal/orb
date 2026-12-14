@@ -1,3 +1,4 @@
+import OrbCore.ManagedProviderColab
 import OrbCore.ManagedProvisioning
 import OrbCore.ManagedSpawnActions
 
@@ -163,6 +164,32 @@ def runQueueWaits (root : String) : IO Unit := do
   finally
     closeManagedComputeStore mc
 
+/-- A notebook can disappear or deny lookup before its worker becomes usable.
+    Only the final refusal ends the wait, even if a URL appeared earlier. -/
+private def runColabLookupFailures (mc : ManagedComputeStore) : IO Unit := do
+  let machine : ManagedMachine := {
+    id := "test-colab", provider := "colab", providerId := "rt~a@example.com",
+    sandboxName := "orb-managed-test-colab", size := "t4", status := "provisioning" }
+  let cfg : BootstrapConfig := { coreUrl := "https://core.example", script := "exit 0" }
+  for status in #[401, 403, 404] do
+    let clock ← IO.mkRef (0 : UInt64)
+    let runtime : Runtime := {
+      nowEpoch := pure 1000, monotonicMs := clock.get
+      sleepMs := fun ms => clock.modify (· + ms.toUInt64) }
+    let api : Transport := fun req => do
+      check (req.method == "GET" && req.path == "/notebooks/rt~a%40example.com") "lookup only"
+      match ← clock.get with
+      | 0 => return .ok (502, .null)
+      | 1000 => return .ok (200, .obj #[("id", .str machine.providerId),
+          ("worker_url", .str "https://worker.invalid"), ("worker_token", .null)])
+      | _ => return .ok (status, .obj #[("error", .str "private pool detail")])
+    let worker : String → String → Transport := fun _ _ _ => throw (IO.userError "unexpected worker call")
+    let provider := colab api worker (← IO.mkRef none) (pure 0) runtime.sleepMs
+    let .error reason ← bootstrapAndWait mc provider machine cfg runtime 0
+      | throw (IO.userError "refused notebook lookup succeeded")
+    check (reason == "provider_bootstrap_unavailable" && (← clock.get) == 2000)
+      "retry incomplete details and stop immediately on refused lookup with a safe error"
+
 /-- Virtual-time full provisioning replay, including token exchange and a first
     authenticated poll. The mock guest never executes scripts or opens a socket. -/
 def run (root : String) : IO Unit := do
@@ -175,6 +202,7 @@ def run (root : String) : IO Unit := do
   let .ok mc ← openManagedComputeStore s!"{root}/provisioning.db"
     | throw (IO.userError "provisioning store open failed")
   try
+    runColabLookupFailures mc
     let clock ← IO.mkRef (0 : UInt64)
     let requests ← IO.mkRef (#[] : Array Request)
     let shouldPoll ← IO.mkRef true
