@@ -141,6 +141,18 @@ jobs:
           FONTCONFIG_FILE="$PWD/.ci/leanui/fontconfig/fonts.conf" fc-match Inter
           FONTCONFIG_FILE="$PWD/.ci/leanui/fontconfig/fonts.conf" fc-match 'DejaVu Sans Mono'
 
+      - name: Pin transcript thumb visibility at both scales
+        working-directory: .ci/leanui/reference-source/orb
+        run: |
+          # Both golden scales include the thumb. Permit only the existing 2x
+          # scroll trigger at 1x too, without importing any candidate UI code.
+          set -euo pipefail
+          capture=tests/leanui-reference.capture.ts
+          test "$(git hash-object "$capture")" = 5a217849e413e8e6dd60bfc41fe40763ebc7afa2
+          sed -i -e 's/2x transcript reference/transcript reference/' \
+            -e "s/screen.id === '03_mission_transcript' && scale === 2/screen.id === '03_mission_transcript'/" "$capture"
+          cmp "$capture" "$GITHUB_WORKSPACE/orb/$capture"
+
       - name: Install frontend dependencies
         working-directory: .ci/leanui/reference-source/orb
         run: bun install --frozen-lockfile
