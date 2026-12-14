@@ -101,6 +101,7 @@ for pair in "${ABIS[@]}"; do
     arch_flags=(-march=armv8-a)
     kernel_src=shared/orb-spec/cabi/orb_kernel_leannative_aarch64.ll
   else
+    arch_flags=(-march=x86-64 -mtune=generic)
     kernel_src=shared/orb-spec/cabi/orb_kernel_leannative_x86_64.ll
   fi
   "$BIN/clang" --target="$target" ${arch_flags[@]+"${arch_flags[@]}"} ${FREESTANDING_FLAGS[@]+"${FREESTANDING_FLAGS[@]}"} \

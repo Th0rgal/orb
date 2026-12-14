@@ -865,7 +865,12 @@ def dispatchMcpToolCall
       unless ← checkTenantMission mid (isRead || collaborateTools.contains toolName) isRead do
         return mcpErr "not_found" "Mission not found"
   if toolName == "start_mission" || toolName == "consult_model" then
-    let parent := (args.fieldStr? "parent_mission_id").getD callerMid
+    let argParent := ((args.fieldStr? "parent_mission_id").getD "").trimAscii.toString
+    if !argParent.isEmpty && !callerMid.isEmpty && !claims.isExternal && argParent != callerMid then
+      return mcpErr "forbidden" "Mission-scoped sessions cannot override parent_mission_id"
+    if !argParent.isEmpty && (← getMission? store argParent).isNone then
+      return mcpErr "not_found" "Mission not found"
+    let parent := if !argParent.isEmpty then argParent else callerMid
     unless parent.isEmpty do
       unless ← checkTenantMission parent false do return mcpErr "not_found" "Mission not found"
   -- Vault and host-approval state belong to the server owner. Members cannot
@@ -1578,7 +1583,11 @@ def dispatchMcpToolCall
         attachments := atts
         attachSource? := some source
       | .error e => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "attachment_refused" s!"attachment_refused: {e}" nowIso
-    let rawProj := (args.fieldStr? "project").getD callerProj
+    let parentMid := ((args.fieldStr? "parent_mission_id").map (·.trimAscii.toString) |>.filter (!·.isEmpty)).getD callerMid
+    let inheritedParentProj ←
+      if !callerProj.isEmpty || parentMid.isEmpty then pure callerProj
+      else pure (((← getMission? store parentMid).map (·.project)).getD "")
+    let rawProj := ((args.fieldStr? "project").map (·.trimAscii.toString) |>.filter (!·.isEmpty)).getD inheritedParentProj
     let checkedProj ← match checkProjectScope claims rawProj with
       | .ok p => pure p
       | .error e => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "project_scope_violation" e nowIso
@@ -1602,7 +1611,6 @@ def dispatchMcpToolCall
       unless userIsAdmin || isOwner || claims.role == "coordinator" ||
           (!callerMid.isEmpty && board.fieldStr? "controller_mission_id" == some callerMid) do
         return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "forbidden" "not_project_controller" nowIso
-    let parentMid := ((args.fieldStr? "parent_mission_id").filter (!·.isEmpty)).getD callerMid
     -- Agent-launched children and consultations live under their parent conversation, never in a folder.
     let folder :=
       if effProj.isEmpty || !parentMid.isEmpty || isConsult then ""
