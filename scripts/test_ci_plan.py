@@ -354,6 +354,53 @@ class RunnerSelectionTest(unittest.TestCase):
             if "github.event_name == 'push'" in condition:
                 self.assertIn("github.event_name == 'workflow_dispatch'", condition)
 
+    def test_android_workflows_route_to_leanci_within_trust_boundary_and_bound_release_notes(self):
+        for wf, jobs in (("android-debug.yml", ("build-debug-apk", "verify-release")),
+                         ("android-lint.yml", ("lint",))):
+            runners = workflow_runners(wf)
+            self.assertEqual(set(runners), set(jobs))
+            for job in jobs:
+                for enabled, head, expected in (
+                    ("true", "same", "lean-auto-max8c-max20g-ubuntu-2604"),
+                    ("true", "fork", "ubuntu-latest"),
+                    ("false", "same", "ubuntu-latest"),
+                ):
+                    ctx = {
+                        "vars.ORB_LEAN_RUNNERS": enabled,
+                        "github.repository": "Th0rgal/orb",
+                        "github.ref": "refs/pull/1/merge",
+                        "github.event.repository.default_branch": "master",
+                        "github.event_name": "pull_request",
+                        "inputs.use_lean_runners": False,
+                        "github.event.pull_request.head.repo.full_name":
+                            "Th0rgal/orb" if head == "same" else "attacker/orb",
+                    }
+                    self.assertEqual(runner_for(runners[job], ctx), expected)
+
+        apk_runners = workflow_runners("android-apk.yml")
+        self.assertEqual(apk_runners["plan"], "ubuntu-latest")
+        self.assertEqual(apk_runners["publish-release"], "ubuntu-latest")
+        for ref, ref_type, enabled, expected in (
+            ("refs/tags/android-v1.109.0", "tag", "true", "lean-auto-max8c-max20g-ubuntu-2604"),
+            ("refs/heads/master", "branch", "true", "lean-auto-max8c-max20g-ubuntu-2604"),
+            ("refs/heads/feature", "branch", "true", "ubuntu-latest"),
+            ("refs/tags/android-v1.109.0", "tag", "false", "ubuntu-latest"),
+        ):
+            ctx = {
+                "vars.ORB_LEAN_RUNNERS": enabled,
+                "github.repository": "Th0rgal/orb",
+                "github.ref": ref,
+                "github.ref_type": ref_type,
+                "github.event.repository.default_branch": "master",
+                "github.event_name": "push",
+                "inputs.use_lean_runners": False,
+            }
+            self.assertEqual(runner_for(apk_runners["build-release-apk"], ctx), expected)
+
+        apk_text = (ROOT / ".github/workflows/android-apk.yml").read_text()
+        self.assertNotIn("--generate-notes", apk_text)
+        self.assertIn("scripts/android_release_notes.py", apk_text)
+
 
 class PlanTest(unittest.TestCase):
     def test_native_embedded_web_inputs_keep_both_consumers(self):

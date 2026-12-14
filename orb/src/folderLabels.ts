@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { connectionVersion, getApiUrl, getJwt } from "./api";
 import { tokenClaims } from "./tokenClaims";
-import { readString } from "./storage";
+import { quotaSafeStorage, readString } from "./storage";
 
 // Labels leave folder identity intact, including open files and running agents.
 const revisionStore = import.meta.hot?.data?.folderLabelRevision ?? createSignal(0);
@@ -22,6 +22,6 @@ export function setFolderLabel(slug: string, path: string, raw: string): void {
   if (!label) throw new Error("Enter a folder name.");
   if (/[\x00-\x1f\x7f]/.test(label)) throw new Error("Use a folder name without control characters.");
   if (label === basename(path)) localStorage.removeItem(key(slug, path));
-  else localStorage.setItem(key(slug, path), label);
+  else quotaSafeStorage.setItem(key(slug, path), label);
   setRevision(value => value + 1);
 }
