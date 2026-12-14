@@ -150,9 +150,9 @@ for (const screen of SCREENS) for (const theme of THEMES) for (const scale of SC
    expect(frames, 'the screen never settled').toBeLessThan(20);
    console.log(`${name}: settled after ${frames} frames`);
    // scrollbarHover.ts hides its thumb 900ms after the last scroll. The stored
-   // 2x transcript reference includes that thumb: establish the same visible
+   // transcript reference includes that thumb: establish the same visible
    // state after settling instead of racing capture against its hide timer.
-   if (screen.id === '03_mission_transcript' && scale === 2) {
+   if (screen.id === '03_mission_transcript') {
     await page.locator('.scroll').evaluate(el => el.dispatchEvent(new Event('scroll')));
     shot = await page.screenshot({animations: 'disabled', caret: 'hide'});
    }
