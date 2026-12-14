@@ -111,6 +111,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbNotifications.kt` | notification settings and signatures (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbProjects.kt` | enrollment prompt dismissal (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbProvidersSettings.kt` | providers panel state (SharedPreferences) | no | - | - |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendJournal.kt` | scoped composer drafts, attachments, handoff markers and immutable send intents (noBackupFilesDir) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSideAgent.kt` | side-agent harness and model (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbTheme.kt` | theme settings (SharedPreferences) | no | - | - |
 

@@ -5,6 +5,37 @@ import org.junit.Test
 import java.io.File
 
 class OrbConversationHistoryTest {
+    @Test fun queuedAttachmentEchoUsesWireContentBeforePresentation() {
+        val uuid = "12345678-1234-1234-1234-123456789abc"
+        val raw = "Please review this.\n\n<!-- paloma:attachment:$uuid -->\nAttached context: read `.paloma/messages/$uuid/.paloma/attach.md` (paths in that manifest are relative to `.paloma/messages/$uuid`)."
+        val pending = OrbConversationHistory.optimisticUser("local-sendnow-q", "m", raw)
+        val echo = OrbRow("42", mapOf("role" to "user", "mission_id" to "m", "content" to raw))
+        val other = echo.copy(raw = echo.raw + ("content" to raw.replace(uuid, "99999999-1234-1234-1234-123456789abc")))
+        assertEquals(listOf(pending, other), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(other)))
+        assertEquals(listOf(echo), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(echo)))
+        val event = echo.copy(raw = echo.raw + mapOf("event_type" to "user_message", "sequence" to 42))
+        assertEquals(raw, OrbConversationHistory.merge(listOf(pending), listOf(event)).single().str("content"))
+    }
+
+    @Test fun scopedLaunchIgnoresAncestorEchoWhileStreaming() {
+        val launch = OrbConversationHistory.optimisticUser("local-launch", null, "same", "local-only")
+        assertEquals(null, launch.str("client_message_id"))
+        val pending = launch.copy(raw = launch.raw + ("mission_id" to "created"))
+        val ancestor = OrbRow("42", mapOf("role" to "user", "mission_id" to "ancestor", "content" to "same",
+            "sequence" to 42, "event_type" to "user_message"))
+        assertEquals(listOf(pending.id, ancestor.id), OrbConversationHistory.merge(listOf(pending), listOf(ancestor)).map { it.id })
+    }
+
+    @Test fun createdMissionEchoReplacesOneUnscopedLaunchOrSendNow() {
+        val fields = mapOf("role" to "user", "content" to "start")
+        val echo = OrbRow("42", fields + ("mission_id" to "created"))
+        for (id in listOf("local-launch", "local-sendnow-q")) {
+            val pending = OrbRow(id, fields)
+            assertEquals(listOf(echo), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(echo), "created"))
+            assertEquals(listOf(pending, echo), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(echo), "other"))
+            assertEquals(listOf(echo), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(echo)))
+        }
+    }
     @Test fun aggregateCacheCannotAdvanceAnotherMissionsCursor() {
         val rows = listOf(
             OrbRow("ancestor", mapOf("mission_id" to "ancestor", "sequence" to 1000)),
@@ -21,6 +52,33 @@ class OrbConversationHistoryTest {
         val event = OrbRow("event", mapOf("mission_id" to "next", "sequence" to 2, "event_type" to "user_message", "content" to "follow up"))
         assertEquals(listOf("first answer", "next answer", "follow up"), OrbConversationHistory.merge(history, listOf(event)).map { it.str("content") })
     }
+    @Test fun matchingEchoMayOmitMissionButCannotContradictIt() {
+        val pending = OrbRow("local-one", mapOf("role" to "user", "mission_id" to "m",
+            "content" to "same", "client_message_id" to "one"))
+        val wire = mapOf("role" to "user", "content" to "expanded", "client_message_id" to null, "event_id" to "one")
+        for (fields in listOf(wire, wire + ("mission_id" to null))) {
+            val row = OrbRow("42", fields)
+            assertEquals(listOf(row), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(row)))
+        }
+        for (fields in listOf(wire + ("mission_id" to "other"), wire + ("data" to mapOf("mission_id" to "other")))) {
+            val row = OrbRow("43", fields)
+            assertEquals(listOf(pending, row), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(row)))
+        }
+    }
+
+    @Test fun foreignKeyCannotRetireAnOptimisticCopyOfEqualText() {
+        val base = mapOf("mission_id" to "m", "role" to "user", "content" to "same")
+        val pending = OrbRow("local-one", base + ("client_message_id" to "one"))
+        val foreign = OrbRow("42", base + ("event_id" to "two"))
+        assertEquals(listOf(pending, foreign), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(foreign)))
+        val nested = OrbRow("42", foreign.raw + ("metadata" to mapOf("client_message_id" to "one")))
+        assertEquals(listOf(nested), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(nested)))
+        val malformed = OrbRow("42", nested.raw + ("client_message_id" to "other"))
+        assertEquals(listOf(pending, malformed), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(malformed)))
+        val mine = OrbRow("43", base + mapOf("event_id" to "one", "content" to "expanded"))
+        assertEquals(listOf(mine), OrbConversationHistory.preserveOptimistic(listOf(pending), listOf(mine)))
+    }
+
     @Test fun preserveOptimisticKeepsPendingReplyAcrossStaleHistoryRefresh() {
         val u1 = OrbRow("m1-1", mapOf("mission_id" to "m1", "sequence" to 1, "role" to "user", "content" to "hello"))
         val a1 = OrbRow("m1-2", mapOf("mission_id" to "m1", "sequence" to 2, "role" to "assistant", "content" to "previous response"))
