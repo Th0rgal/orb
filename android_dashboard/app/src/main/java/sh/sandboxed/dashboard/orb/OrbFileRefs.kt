@@ -239,13 +239,15 @@ object OrbFileRefs {
     fun plainText(text: String): String =
         collapse(segments(text).mapNotNull { (it as? OrbFileSegment.Text)?.text }.joinToString(" "))
 
-    /** The `shared_files` entry published for this tag, by file name or path suffix. */
+    /** Never substitute an unrelated same-name upload for a nested link. */
     fun match(ref: OrbFileRef, shared: List<OrbSharedFile>): OrbSharedFile? {
-        val rel = normalize(ref.path)
-        return shared.firstOrNull { file ->
+        val path = normalize(ref.path)
+        val candidates = shared.filter { file ->
             val source = file.sourcePath
-            (source != null && (source == ref.path || source.endsWith("/$rel"))) || file.name == ref.name
+            source == path || (!path.startsWith('/') && source?.endsWith("/$path") == true)
         }
+        if (candidates.isNotEmpty()) return candidates.singleOrNull()
+        return if ('/' in path) null else shared.singleOrNull { it.name == path }
     }
 
     fun enrich(ref: OrbFileRef, shared: List<OrbSharedFile>): OrbFileRef {
