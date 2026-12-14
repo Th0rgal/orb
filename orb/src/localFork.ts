@@ -1,4 +1,5 @@
-import { connectionVersion, forkMission, getMission, type Mission } from "./api";
+import { forkMission } from "./forkApi";
+import { connectionVersion, getMission, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
 import { isHarness } from "./harnesses";
 import { supportsCoreAccounts } from "./localAccounts";
