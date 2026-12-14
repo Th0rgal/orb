@@ -1923,7 +1923,7 @@ def run : IO Unit := do
         let .ok _ ← execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
           | throw (IO.userError "local Codex backend fixture")
         let minted ← IO.mkRef (none : Option String)
-        let .ok setup ← resolveLocalCoreHarnessSetup app mid "" "Codex" "gpt-6-astra" port (← coreEpochSec) minted
+        let .ok setup ← resolveLocalCoreHarnessSetup app mid "" "Codex" "gpt-6-astra" port (← coreEpochSec) minted 1
           | throw (IO.userError "local Codex launch setup")
         check (setup.directCodex == (port == 0) && (← minted.get).isSome == (port != 0))
           "only an admitted own-login Codex launch has direct usage"
