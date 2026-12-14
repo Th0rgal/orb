@@ -2157,6 +2157,18 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
         s!"incremental sidebar sync includes the new parent of {child}"
     exec "UPDATE missions SET parent_mission_id='t-src',tags=?1 WHERE id='t-other';" #[forkTags]
     let committed ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
+    let dstRevision ← cellOf "SELECT state_revision FROM missions WHERE id='t-dst';"
+    let projection := s!"\"lineage\":\{\"kind\":\"current\",\"revision\":{committed},\"path\":[\{\"id\":\"t-dst\",\"revision\":{dstRevision},\"generation\":7}]}"
+    let listing ← require (← listMissionsJson store none (some adminId) { includeArchived := true })
+    check (listing.contains projection) "list carries the confirmed successor's own generation"
+    for suffix in #["", "/open"] do
+      let (status, body) ← sendRest app jwt "GET" ("/api/control/missions/t-src" ++ suffix) ""
+      check (status == 200 && body.contains projection) s!"detail{suffix} agrees with the list"
+    exec "INSERT INTO mission_shares(mission_id,user_id) VALUES('t-src','lineage-reader');" #[]
+    let shared ← require (← listMissionsJson store none (some "lineage-reader") { includeArchived := true })
+    check (shared.contains "\"lineage\":{\"kind\":\"incomplete\"" && !shared.contains "\"path\":[")
+      "sharing the source does not disclose its successor's version"
+    exec "DELETE FROM mission_shares WHERE user_id='lineage-reader';" #[]
     let (competing, conflict) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
     check (competing == 409 && conflict.contains "transfer_lineage_conflict" &&

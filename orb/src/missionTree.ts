@@ -69,7 +69,13 @@ export function hasTypedSuperseded(
   );
 }
 
-type Linked = { id: string; parent_mission_id?: string | null; callback_parent_mission_id?: string | null; title?: string | null; tags?: readonly string[] | null; status?: string | null; superseded_by_mission_id?: string | null };
+export type MissionLineage = {
+  kind: "current" | "incomplete" | "conflict";
+  revision: number;
+  path?: { id: string; revision: number; generation: number }[];
+};
+
+type Linked = { id: string; lineage?: MissionLineage; state_revision?: number; run_generation?: number; parent_mission_id?: string | null; callback_parent_mission_id?: string | null; title?: string | null; tags?: readonly string[] | null; status?: string | null; superseded_by_mission_id?: string | null };
 type Dated = { updated_at?: string | null; created_at?: string | null };
 
 const LEGACY_FORK_TITLE = /\s·\sfork$/i;
@@ -103,42 +109,79 @@ export function linkSupersedeChains<M extends Linked>(rows: readonly M[], known:
     const x = next ? byId.get(next) : undefined;
     return x && (x.parent_mission_id?.trim() === p.id || forkSource(x) === p.id) ? next : undefined;
   };
-  if (![...byId.values()].some(versionSuccessor)) return rows as M[];
-  const newest = (id: string): string => {
-    const seen = new Set<string>([id]);
-    let current = id;
-    for (let row = byId.get(current); row && !isWorking(row.status?.toLowerCase()); row = byId.get(current)) {
-      const next = versionSuccessor(row);
-      if (!next || seen.has(next)) break;
-      seen.add(next);
-      current = next;
-    }
-    return current;
+  if (![...byId.values()].some(supersededSuccessorId)) return rows as M[];
+  const heads = new Map<string, string>();
+  const newest = (id: string) => {
+    if (!heads.has(id)) heads.set(id, latestVersionId(id, key => byId.get(key)));
+    return heads.get(id)!;
   };
   return rows.map(m => {
     const parent = m.parent_mission_id?.trim();
     const p = parent ? byId.get(parent) : undefined;
     if (!parent || !p) return m;
-    if (versionSuccessor(p) === m.id) return forkSource(m) ? m : { ...m, tags: [...(m.tags ?? []), `fork-of:${parent}`] };
+    if (versionSuccessor(p) === m.id && newest(parent) !== parent) return forkSource(m) ? m : { ...m, tags: [...(m.tags ?? []), `fork-of:${parent}`] };
     if (forkSource(m) === parent) return m;
     const head = newest(parent);
     return head === parent || head === m.id ? m : { ...m, parent_mission_id: head };
   });
 }
 
-/** The newest version of a conversation: follows version successors (F3) through known,
- * stopped, superseded rows. Entry points that name an old id (Inbox, search) open this. */
-export function latestVersionId(id: string, lookup: (id: string) => (Linked & { status?: string | null }) | undefined): string {
-  const seen = new Set<string>([id]);
+export const transferArchived = (status?: string | null) => status === "acknowledged" || status === "archived";
+
+/** Core resolved this chain in one authorized snapshot. Check known rows for
+ * contradictions, including an intermediate source that has since reopened.
+ * An absent page is not evidence against Core. Never redirect partway. */
+export function latestVersionId(id: string, lookup: (id: string) => Linked | undefined): string {
+  const source = lookup(id);
+  if (!source) return id;
+  if (source.lineage === undefined) return legacyVersion(id, lookup);
+  const lineage = source.lineage;
+  const path = lineage?.path;
+  if (source.id !== id || !transferArchived(source.status) || lineage?.kind !== "current" ||
+      !Number.isSafeInteger(lineage.revision) || lineage.revision < 0 || lineage.revision !== source.state_revision ||
+      !Array.isArray(path) || !path.length || path.length > 15 || path[0]?.id !== supersededSuccessorId(source)) return id;
+  const seen = new Set([id]);
+  for (const [index, hop] of path.entries()) {
+    if (typeof hop?.id !== "string" || !hop.id.trim() || seen.has(hop.id) ||
+        !Number.isSafeInteger(hop.revision) || hop.revision < 0 ||
+        !Number.isSafeInteger(hop.generation) || hop.generation < 0) return id;
+    seen.add(hop.id);
+    const row = lookup(hop.id);
+    // A cached projection is stronger evidence than its direct successor alone.
+    if (row && row.lineage !== undefined) {
+      const nested = row.lineage;
+      if (nested?.kind !== "current" || nested.revision !== hop.revision) return id;
+      const suffix = nested.path === undefined ? [] : nested.path;
+      if (!Array.isArray(suffix) || suffix.length !== path.length - index - 1) return id;
+      for (const [offset, entry] of suffix.entries()) {
+        const expected = path[index + 1 + offset];
+        if (!expected || !entry || entry.id !== expected.id || entry.revision !== expected.revision ||
+            entry.generation !== expected.generation) return id;
+      }
+    }
+    if (row && (row.id !== hop.id || row.state_revision !== hop.revision ||
+        row.run_generation !== hop.generation || (path[index + 1] && !transferArchived(row.status)) ||
+        supersededSuccessorId(row) !== path[index + 1]?.id)) return id;
+  }
+  return path[path.length - 1].id;
+}
+
+// Compatibility for older Core snapshots. Refuse missing links and cycles.
+function legacyVersion(id: string, lookup: (id: string) => Linked | undefined): string {
+  const seen = new Set([id]);
   let current = id;
-  for (;;) {
+  while (seen.size <= 16) {
     const row = lookup(current);
-    const next = row && !isWorking(row.status?.toLowerCase()) ? supersededSuccessorId(row) : undefined;
-    const successor = next ? lookup(next) : undefined;
-    if (!next || seen.has(next) || !successor || (successor.parent_mission_id?.trim() !== current && forkSource(successor) !== current)) return current;
+    if (!row) return id;
+    const next = supersededSuccessorId(row);
+    if (!next) return current;
+    if (isWorking(row.status?.toLowerCase()) || seen.has(next)) return id;
+    const successor = lookup(next);
+    if (!successor || (successor.parent_mission_id?.trim() !== current && forkSource(successor) !== current)) return id;
     seen.add(next);
     current = next;
   }
+  return id;
 }
 
 /** The mission that launched this one. A fork is never launched work. */

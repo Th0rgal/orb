@@ -27,6 +27,21 @@ class OrbSupersedeChainTest {
     }
 
     @Test
+    fun confirmedLineageRequiresACompleteNonConflictingDecision() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        check(cases.isNotEmpty())
+        for (c in cases) {
+            val rows = OrbJSON.dictList(c["missions"]).map { OrbRow(it) }
+            val byId = rows.associateBy { it.id }
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersionId("a") { byId[it] })
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersion(rows.first(), rows).id)
+            val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+            val linked = OrbMissionTree.linkSupersedeChains(listOf(worker), rows).single()
+            assertEquals(c["name"].toString(), c["expected"], linked.str("parent_mission_id"))
+        }
+    }
+
+    @Test
     fun supersedeChainIsOneRow() {
         val cases = OrbJSON.dictList(fixture["cases"])
         check(cases.isNotEmpty())
