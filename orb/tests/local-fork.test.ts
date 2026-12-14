@@ -6,7 +6,8 @@ const calls = vi.hoisted(() => ({
   get: vi.fn(), fork: vi.fn(), insert: vi.fn(), binding: vi.fn(), cli: vi.fn(),
   refresh: vi.fn(), version: vi.fn(), device: vi.fn(), native: vi.fn(),
 }));
-vi.mock("../src/api", () => ({ getMission: calls.get, forkMission: calls.fork, connectionVersion: calls.version }));
+vi.mock("../src/forkApi", () => ({ forkMission: calls.fork }));
+vi.mock("../src/api", () => ({ getMission: calls.get, connectionVersion: calls.version }));
 vi.mock("../src/clientRuns", () => ({ machineIdentity: calls.device, nativeInvoke: calls.native }));
 vi.mock("../src/localAgents", () => ({
   localAgentForLaunch: calls.cli, localBinding: calls.binding,

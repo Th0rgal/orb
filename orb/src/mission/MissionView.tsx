@@ -33,7 +33,7 @@ import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
 import { Portal } from "solid-js/web";
 import * as Ic from "../icons";
-import { observeTransferDestination, stopSource, transferForDestination, transferForSource } from "../forkTransfer";
+import { transferAccess } from "../transferAccess";
 const ForkMission = lazy(() => import("../ForkMission").then(module => ({ default: module.ForkMission })));
 import { forkSource, latestVersionId, versionLabel } from "../missionTree";
 import { lookupMissionById } from "../missionLookup";
@@ -314,12 +314,16 @@ function MissionDock(p: {
   const newerVersion = createMemo(() => {
     const source = p.mission;
     if (!source || isWorking(source.status)) return;
-    const transfer = transferForSource(source.id);
     const lookup = (id: string) => id === source.id ? source : lookupMissionById(id);
     const latest = latestVersionId(source.id, lookup);
     if (latest !== source.id) return lookup(latest);
-    if (!source.superseded_by_mission_id && transfer?.destination) return transfer.destination;
   });
+  const failedPreview = () => {
+    const source = p.mission;
+    if (!source || source.superseded_by_mission_id || isWorking(source.status)) return;
+    const transfer = transferAccess()?.transferForSource(source.id);
+    if (transfer?.stage === "failed") return transfer.destination;
+  };
   const [forkOpen, setForkOpen] = createSignal(false);
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
   const windowSize = () => contextWindow(p.mission?.backend);
@@ -476,6 +480,12 @@ function MissionDock(p: {
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
       </div>
+      <Show when={failedPreview()}>{preview =>
+        <button type="button" class="under-loc fork-trigger" title="Inspect the failed fork. The original conversation remains current."
+          onClick={() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${preview().id}` }))}>
+          Open {versionLabel(preview())} preview
+        </button>
+      }</Show>
       <Show when={newerVersion()}>{next =>
         <button type="button" class="under-loc fork-trigger"
           title="Viewing an earlier version. Open the transferred conversation."
@@ -1493,9 +1503,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   });
   // Unified execution-derived phase label (`missionStatus.ts`): starting/transferred
   // missions say "Starting <Harness>" until execution or first output is confirmed.
-  const transferStarting = () => Boolean(p.id && transferForDestination(p.id)?.stage === "destination_starting");
+  const transferStarting = () => Boolean(p.id && transferAccess()?.transferForDestination(p.id)?.stage === "destination_starting");
   createEffect(() => {
-    observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
+    transferAccess()?.observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
   });
   const phaseLabel = () => executionPhaseLabel(mission(), {
     activity: activity(),
@@ -1915,7 +1925,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   const replaceFrom = async (source: Mission, messageId: string, text: string) => {
     try {
-      const { forkEditedMessage } = await import("../localFork");
+      const [{ forkEditedMessage }, { stopSource }] = await Promise.all([import("../localFork"), import("../forkTransfer")]);
       const next = await forkEditedMessage(source, messageId, text);
       p.onFork?.(next);
       void stopSource(source.id).catch(() => undefined);
