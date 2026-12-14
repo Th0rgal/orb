@@ -716,6 +716,7 @@ jobs:
     name: Orb browser (${{ matrix.shard }}/${{ strategy.job-total }})
     # Hosted only: container job; lean.ci guests have no Docker (docs/ci-lean-runners.md).
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # Version matches @playwright/test in orb/pnpm-lock.yaml. Contains browser
     # binaries, OS libraries and fonts; no per-shard apt update/install.
     container: mcr.microsoft.com/playwright:v1.55.0-noble

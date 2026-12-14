@@ -111,6 +111,61 @@ def replay(bins, root):
             children = conn.execute("SELECT parent_mission_id, backend, model_override FROM missions WHERE id!=?", (parent,)).fetchall()
         assert children == [(parent, "codex", "gpt-6.2-astra")]
 
+        # Missionless coordinator session (`mission_id` absent in token, as in `~/.orb/mcp/credential`)
+        # + sanitized child environment (simulating Codex CLI stripping `SANDBOXED_SH_MISSION_ID`
+        # from MCP stdio subprocess env while the parent harness process still carries it).
+        coord_token = post("/api/mcp/session", {"role": "coordinator"}, admin)["token"]
+        tok_file = root / "coord.mcp"
+        tok_file.write_text(coord_token)
+        tok_file.chmod(0o600)
+        wrapper_code = (
+            "import os, subprocess, sys\n"
+            "child_env = {k: os.environ[k] for k in ('PATH', 'HOME') if k in os.environ}\n"
+            "p = subprocess.Popen(sys.argv[1:], env=child_env)\n"
+            "sys.exit(p.wait())\n"
+        )
+        harness_env = dict(env, SANDBOXED_SH_MISSION_ID=parent)
+        mcp_stripped = stack.enter_context(
+            subprocess.Popen(
+                ["python3", "-c", wrapper_code, str(bins / "sandboxed-mcp"),
+                 "--api-url", origin, "--token-file", str(tok_file)],
+                cwd=root, env=harness_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True,
+            )
+        )
+        try:
+            mcp_stripped.stdin.write(json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                           "clientInfo": {"name": "stripped-env-replay", "version": "1"}},
+            }) + "\n")
+            mcp_stripped.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+            mcp_stripped.stdin.write(json.dumps({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "start_mission", "arguments": {
+                    "title": "Stripped env child", "prompt": "Reply OK",
+                    "backend": "codex", "model_override": "gpt-6.2-astra",
+                    "remote_node_id": "fixture", "idempotency_key": str(uuid.uuid4()),
+                }},
+            }) + "\n")
+            mcp_stripped.stdin.flush()
+            reply2 = None
+            for line in mcp_stripped.stdout:
+                frame = json.loads(line)
+                if frame.get("id") == 2:
+                    reply2 = frame["result"]
+                    break
+            assert reply2 and not reply2.get("isError"), f"Stripped-env delegation failed: {reply2}"
+        finally:
+            mcp_stripped.terminate()
+            mcp_stripped.wait(timeout=4)
+
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            all_children = conn.execute(
+                "SELECT title, parent_mission_id FROM missions WHERE id!=? ORDER BY created_at", (parent,)
+            ).fetchall()
+        assert all_children == [("Direct proof", parent), ("Stripped env child", parent)], all_children
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
