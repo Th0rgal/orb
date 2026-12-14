@@ -261,7 +261,8 @@ object OrbTimelineBuilder {
         events: List<OrbRow>,
         hasStreamingText: Boolean,
         isLive: Boolean,
-        startedAt: String?
+        startedAt: String?,
+        onAssistant: ((OrbRow, OrbTurn.Assistant) -> Unit)? = null,
     ): Base {
         val turns = mutableListOf<OrbTurn>()
         val pendingWork = mutableListOf<OrbWorkStep>()
@@ -330,7 +331,13 @@ object OrbTimelineBuilder {
 
         // Deduplicate consecutive identical/retry assistant messages (matching iOS history logic)
         val deduplicatedMessages = mutableListOf<OrbRow>()
-        for (msg in OrbConversationHistory.visible(OrbConversationHistory.merge(messages, events)).flatMap { OrbForkContext.expand(it) }) {
+        // Preserve source identity through projection only for an explicit probe.
+        // Equal rows may have different provenance after a live replacement.
+        val sources = onAssistant?.let { java.util.IdentityHashMap<OrbRow, OrbRow>() }
+        val merged = OrbConversationHistory.merge(messages, events, onProjected = sources?.let { map ->
+            { event, projected -> map[projected] = event }
+        })
+        for (msg in OrbConversationHistory.visible(merged).flatMap { OrbForkContext.expand(it) }) {
             val role = (msg.str("role", "sender", "author") ?: "assistant").lowercase()
             val text = (msg.str("content", "text", "message") ?: "").trim()
             if ((role == "assistant" || role == "agent") && deduplicatedMessages.isNotEmpty()) {
@@ -388,7 +395,9 @@ object OrbTimelineBuilder {
                     val displayText = goalStripped ?: text
                     if (displayText.trim().isNotEmpty() && !OrbActivityCompaction.isPlaceholderTurn(displayText) && !foldedInCurrentTurn) {
                         lastAssistantTurnIndex = turns.size
-                        turns.add(OrbTurn.Assistant("a-$idx-${msg.id}", displayText, ts))
+                        val turn = OrbTurn.Assistant("a-$idx-${msg.id}", displayText, ts)
+                        turns.add(turn)
+                        sources?.get(msg)?.let { onAssistant?.invoke(it, turn) }
                     }
                 }
             }
@@ -4282,12 +4291,13 @@ private fun OrbUserBubble(
 }
 
 @Composable
-private fun OrbAssistantTurnView(
+internal fun OrbAssistantTurnView(
     turn: OrbTurn.Assistant,
     core: OrbCore,
     missionId: String?,
     workspaceId: String?,
-    onSendAnswer: (String) -> Unit
+    onSendAnswer: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
@@ -4303,7 +4313,7 @@ private fun OrbAssistantTurnView(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         segments.forEach { seg ->
