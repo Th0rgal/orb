@@ -153,8 +153,11 @@ jobs:
           ORB_REFERENCE_OUT: ${{ github.workspace }}/.ci/leanui/ref
         run: |
           set -euo pipefail
+          # Keep the pinned UI and capture suite intact. Only prepare Vite's
+          # async entry points before its normal readiness probe completes.
+          cp "$GITHUB_WORKSPACE"/scripts/leanui_reference{.config.ts,_server.mjs} .
           node node_modules/.bin/playwright test \
-            -c playwright.leanui-reference.config.ts --reporter=line
+            -c leanui_reference.config.ts --reporter=line
           set +e
           (cd "$ORB_REFERENCE_OUT" && sha256sum -c \
             "$GITHUB_WORKSPACE/docs/ui/leanui-parity-reference.sha256") \
