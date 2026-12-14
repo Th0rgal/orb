@@ -80,7 +80,7 @@ point instead of writing directly.
 | desktop | `orb/src/desktopPrefs.ts` | desktop preferences | no | - | - |
 | desktop | `orb/src/deviceApproval.ts` | device id, grace period (localStorage) | no | - | - |
 | desktop | `orb/src/FilePanel.tsx` | file panel layout (localStorage); open state, tabs, active file and expanded folders per mission/project scope key (sessionStorage `orb.files:<scope>`, written only under the scope that owns them) | no | - | - |
-| desktop | `orb/src/forkTransfer.ts` | pending handoff intent, target settings, source version fence, idempotency key and destination ID scoped to server, auth mode, account and source (localStorage) | no | - | - |
+| desktop | `orb/src/forkTransfer.ts` | pending handoff intent, target settings, source version fence, idempotency key and destination ID scoped to server, auth mode, account and source (localStorage), empty orb-transfer-mutex database for window exclusion (IndexedDB version only) | no | - | - |
 | desktop | `orb/src/folderLabels.ts` | folder labels (localStorage) | no | - | - |
 | desktop | `orb/src/githubSignIn.ts` | GitHub sign-in attempt (sessionStorage) | no | - | - |
 | desktop | `orb/src/inboxDigest.ts` | Inbox digests per mission (localStorage) | no | - | - |

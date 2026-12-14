@@ -73,6 +73,13 @@ A live startup watcher treats a missing destination as a conflict. After
 ten inconclusive reads, Check destination retries only the same child.
 Late startup remains observable. Before archive, re-stop or receipt cleanup,
 a different persisted handoff invalidates the old attempt.
+Stop and fork share one exclusive operation per source on the same origin.
+A contender with a stale picker cannot replace a stored handoff. Recheck
+it after acquisition, immediately before stopping or creating, and again
+after the stop. A single empty IndexedDB database serializes starts across
+the origin even with mixed Web Locks availability. A blocked or disposed
+picker cannot launch when the lock becomes free. If IndexedDB is unavailable,
+fail before stopping the source.
 A pending archive replays its original fence and navigates to the saved child
 on success. Preview remains available on conflict.
 

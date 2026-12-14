@@ -227,3 +227,75 @@ test("converting Codex to OpenCode builtin/smart never flickers the new mission 
   const violations = await page.evaluate(() => (window as unknown as { __forkViolations: string[] }).__forkViolations);
   expect(violations).toEqual([]);
 });
+
+for (const lock of ["web", "indexeddb", "mixed"] as const) for (const phase of ["stop", "fork"]) {
+  test(`two tabs cannot start competing transfers during ${phase} with ${lock} exclusion`, async ({ page, context }) => {
+    const source = { state_revision: 20, run_generation: 4, id: "original", title: "Original work", status: "active",
+      backend: "grok", model_override: "grok-4.6", project: "test", remote_node_id: "dgx-spark", history: [] };
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await context.addInitScript(mode => {
+      if (mode === "indexeddb") Object.defineProperty(navigator, "locks", { value: undefined });
+      localStorage.setItem("orb.apiUrl", location.origin);
+      localStorage.setItem("orb.jwt", "test");
+    }, lock);
+    await context.route("**/api/**", async route => {
+      const req = route.request(), path = new URL(req.url()).pathname;
+      if (path.endsWith("/transfer-stop")) {
+        calls.push("stop");
+        if (phase === "stop") await gate;
+        Object.assign(source, { status: "interrupted", state_revision: 22, run_generation: 5 });
+        return route.fulfill({ json: { ok: true, mission_id: source.id, state_revision: 22, run_generation: 5 } });
+      }
+      if (path.endsWith("/fork")) {
+        calls.push(req.postDataJSON().id);
+        if (phase === "fork") await gate;
+        return route.fulfill({ status: 503, json: { error: "lost reply" } });
+      }
+      if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+      if (path.endsWith("/events")) return route.fulfill(eventPage(route, []));
+      const json = path === "/api/projects" ? { projects: [{ slug: "test", title: "Test" }] }
+        : path === "/api/backends" ? [{ id: "grok", name: "Grok Build" }, { id: "opencode", name: "OpenCode" }]
+        : path === "/api/model-routing/chains" ? [{ id: "builtin/smart", name: "Smart (Default)" }]
+        : path === "/api/providers/antigravity-models" ? []
+        : path === "/api/providers/backend-models" ? { backends: { grok: [{ value: "grok-4.6", label: "Grok 4.6" }], opencode: [{ value: "qwen", label: "Qwen" }] } }
+        : path.endsWith("/missions") ? [source] : path.endsWith("/missions/original") ? source
+        : path === "/api/remote-nodes" ? { nodes: [{ id: "dgx-spark", status: "online" }] }
+        : path.endsWith("/queue") ? [] : { jobs: [], runs: [] };
+      return route.fulfill({ json });
+    });
+    const other = await context.newPage();
+    if (lock === "mixed") await other.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+    const [one, two] = await Promise.all([page, other].map(async tab => {
+      await tab.goto("/");
+      await tab.locator(".row.project .row-main", { hasText: "Test" }).click();
+      await tab.getByRole("button", { name: /Original work/ }).click();
+      await tab.getByRole("button", { name: "Transfer to another agent", exact: true }).click();
+      await tab.getByRole("menuitem", { name: "OpenCode" }).click();
+      const model = tab.getByRole("menuitem", { name: "Smart (Default)" });
+      await expect(model).toBeVisible();
+      return model;
+    }));
+    try {
+      await one.click();
+      const expected = phase === "stop" ? 1 : 2;
+      await expect.poll(() => calls.length).toBe(expected);
+      await two.click();
+      await expect.poll(async () => calls.length > expected || await other.getByText(/Transfer already in progress/).first().isVisible()).toBe(true);
+      expect(calls).toHaveLength(expected);
+      if (lock === "mixed" && phase === "stop") {
+        // A rejected upgrade can still block the next probe until the owner exits.
+        await two.click();
+        await expect(other.getByText(/Transfer already in progress/).first()).toBeVisible();
+        expect(calls).toEqual(["stop"]);
+      }
+    } finally { release(); }
+    await expect(page.getByText("Retry transfer")).toBeVisible();
+    const id = calls[1];
+    expect(id).toBeTruthy();
+    await two.click();
+    await expect(other.getByText(/Saved transfer changed/).first()).toBeVisible();
+    expect(calls).toEqual(["stop", id]);
+  });
+}

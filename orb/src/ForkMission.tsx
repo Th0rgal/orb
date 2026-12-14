@@ -6,7 +6,7 @@ import { runsOnThisDevice } from "./thisDevice";
 import { missionAssignedNode } from "./machines/nodes";
 import { connectionVersion, getMission, transferFence, shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
 import { ErrorNotice } from "./ErrorNotice";
-import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { effortLabel, supportedEfforts } from "./effort";
 import { Menu } from "./Menu";
 import { usageTelemetry } from "./usageTelemetry";
@@ -29,6 +29,7 @@ import {
   transferForSource,
   updateTransfer,
   watchTransferDestination,
+  withTransferLock,
   type HarnessTransfer,
   type TransferArchiveState,
   type TransferStage,
@@ -86,6 +87,8 @@ export function ForkMission(p: {
   let pendingKey = crypto.randomUUID();
   let pendingSignature = "";
 
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
   onMount(() => p.onOpen?.());
   createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, () => {
     try { restoreTransfer(p.mission.id); }
@@ -154,105 +157,119 @@ export function ForkMission(p: {
     setBusy(true); setError("");
     let attempt = current;
     const stillCurrent = () => active() && transferForSource(sourceId) === attempt;
-    let checkingReceipt = retryingUncertain;
+    const requireCurrent = () => {
+      if (!stillCurrent()) throw new Error("Connection changed.");
+      if (attempt?.stage === "source_stopped") checkPending(attempt);
+      else if (localStorage.getItem(scope) !== null) throw new Error("Saved transfer changed. Reopen this menu before continuing.");
+    };
     try {
-      let fence = retryingUncertain ? current.fence : undefined;
-      let payload = retryingUncertain ? current.payload : undefined;
-      if (!payload) {
-        if (pendingSignature !== sig) { pendingSignature = sig; pendingKey = crypto.randomUUID(); }
-        const nextPayload = {
-          backend: backend(),
-          model_override: model(),
-          model_effort: effort,
-          service_tier: backend() === "codex" ? speed() : undefined,
-          ...(isCloudSource() && targetNodeId ? { remote_node_id: targetNodeId } : {}),
-          id: pendingKey,
-          idempotency_key: pendingKey,
-        };
-        attempt = putTransfer({
-          sourceId: p.mission.id,
-          targetSignature: sig,
-          payload: nextPayload,
-          stage: "preparing",
-          archiveState: "idle",
-        });
-        if (backend() === "codex") await requireSpeedSupport(model(), speed(), undefined, !!localBinding(p.mission.id));
-        if (isLocalSource()) {
-          const { checkLocalForkHarness } = await import("./localFork");
-          await checkLocalForkHarness(p.mission, backend());
-        }
-        if (!stillCurrent()) return;
-        const stopped = await stopSource(sourceId);
-        if (!stillCurrent()) return;
-        if (stopped.id !== sourceId || !sourceStopped(stopped) || stopped.superseded_by_mission_id) {
-          throw new Error("The original conversation changed. Refresh before transferring.");
-        }
-        fence = transferFence(stopped);
-        payload = nextPayload;
-        attempt = putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
-      }
-      const { forkWithLocalBinding } = await import("./localFork");
-      if (!stillCurrent() || !fence || !attempt) return;
-      const savedId = retryingUncertain ? current.destinationId : undefined;
-      const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
-      if (retryingUncertain) {
-        if (!stillCurrent()) return;
-        const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
-        if (!stillCurrent()) return;
-        if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
-            stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
-          const message = "The original or destination conversation changed. Review both before continuing.";
-          putTransfer({ ...current, conflict: true, error: message });
-          setError(message);
-          return;
-        }
-      }
-      checkPending(attempt);
-      checkingReceipt = false;
-      const next = child ?? await forkWithLocalBinding(source, payload);
-      if (!stillCurrent()) return;
-      checkPending(attempt);
-      if (!next?.id || next.id === sourceId || (savedId && savedId !== next.id)) throw new Error("Invalid destination receipt.");
-      const immediate = destinationStartupOutcome(next, []);
-      if (immediate === "running") {
-        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "running", archiveState: "idle" });
-        void retryTransferArchive(p.mission.id);
-      } else if (immediate === "failed") {
-        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "failed", archiveState: "idle" });
-      } else {
-        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "destination_starting", archiveState: "idle" });
-        watchTransferDestination(p.mission.id, next.id);
-      }
-      p.onFork(next);
-      usageTelemetry.action("fork", "mission");
+      await withTransferLock(submit);
     } catch (e) {
-      if (!stillCurrent()) return;
-      const message = (e instanceof Error ? e.message : String(e))
-        .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
-      if (attempt?.stage === "source_stopped") {
-        try {
-          checkPending(attempt);
-          if (e instanceof ForkConflict) {
-            recordForkConflict(attempt, message);
+      if (active()) setError(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+
+    async function submit() {
+      if (disposed || !stillCurrent()) return;
+      let checkingReceipt = retryingUncertain;
+      try {
+        requireCurrent();
+        let fence = retryingUncertain ? current.fence : undefined;
+        let payload = retryingUncertain ? current.payload : undefined;
+        if (!payload) {
+          if (pendingSignature !== sig) { pendingSignature = sig; pendingKey = crypto.randomUUID(); }
+          const nextPayload = {
+            backend: backend(),
+            model_override: model(),
+            model_effort: effort,
+            service_tier: backend() === "codex" ? speed() : undefined,
+            ...(isCloudSource() && targetNodeId ? { remote_node_id: targetNodeId } : {}),
+            id: pendingKey,
+            idempotency_key: pendingKey,
+          };
+          attempt = putTransfer({
+            sourceId: p.mission.id,
+            targetSignature: sig,
+            payload: nextPayload,
+            stage: "preparing",
+            archiveState: "idle",
+          });
+          if (backend() === "codex") await requireSpeedSupport(model(), speed(), undefined, !!localBinding(p.mission.id));
+          if (isLocalSource()) {
+            const { checkLocalForkHarness } = await import("./localFork");
+            await checkLocalForkHarness(p.mission, backend());
+          }
+          if (!stillCurrent()) return;
+          const stopped = await stopSource(sourceId, undefined, requireCurrent);
+          requireCurrent();
+          if (!stillCurrent()) return;
+          if (stopped.id !== sourceId || !sourceStopped(stopped) || stopped.superseded_by_mission_id) {
+            throw new Error("The original conversation changed. Refresh before transferring.");
+          }
+          fence = transferFence(stopped);
+          payload = nextPayload;
+          attempt = putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
+        }
+        const { forkWithLocalBinding } = await import("./localFork");
+        if (!stillCurrent() || !fence || !attempt) return;
+        const savedId = retryingUncertain ? current.destinationId : undefined;
+        const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
+        if (retryingUncertain) {
+          if (!stillCurrent()) return;
+          const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
+          if (!stillCurrent()) return;
+          if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
+              stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
+            const message = "The original or destination conversation changed. Review both before continuing.";
+            putTransfer({ ...current, conflict: true, error: message });
             setError(message);
             return;
           }
-        } catch (error) {
-          setError(error instanceof Error ? error.message : String(error));
-          return;
         }
+        checkPending(attempt);
+        checkingReceipt = false;
+        const next = child ?? await forkWithLocalBinding(source, payload, requireCurrent);
+        if (!stillCurrent()) return;
+        checkPending(attempt);
+        if (!next?.id || next.id === sourceId || (savedId && savedId !== next.id)) throw new Error("Invalid destination receipt.");
+        const immediate = destinationStartupOutcome(next, []);
+        if (immediate === "running") {
+          putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "running", archiveState: "idle" });
+          void retryTransferArchive(p.mission.id);
+        } else if (immediate === "failed") {
+          putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "failed", archiveState: "idle" });
+        } else {
+          putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "destination_starting", archiveState: "idle" });
+          watchTransferDestination(p.mission.id, next.id);
+        }
+        p.onFork(next);
+        usageTelemetry.action("fork", "mission");
+      } catch (e) {
+        if (!stillCurrent()) return;
+        const message = (e instanceof Error ? e.message : String(e))
+          .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
+        if (attempt?.stage === "source_stopped") {
+          try {
+            checkPending(attempt);
+            if (e instanceof ForkConflict) {
+              recordForkConflict(attempt, message);
+              setError(message);
+              return;
+            }
+          } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+            return;
+          }
+        }
+        if (checkingReceipt || attempt?.destinationId) { setError(message); return; }
+        if (attempt?.stage === "preparing" || (attempt?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
+          updateTransfer(p.mission.id, () => undefined);
+        } else if (attempt?.stage === "source_stopped") {
+          putTransfer({ ...attempt, error: message });
+        }
+        setError(message);
+        setEffortAnchor(undefined);
+        setModelAnchor(undefined);
       }
-      if (checkingReceipt || attempt?.destinationId) { setError(message); return; }
-      if (attempt?.stage === "preparing" || (attempt?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
-        updateTransfer(p.mission.id, () => undefined);
-      } else if (attempt?.stage === "source_stopped") {
-        putTransfer({ ...attempt, error: message });
-      }
-      setError(message);
-      setEffortAnchor(undefined);
-      setModelAnchor(undefined);
-    } finally {
-      setBusy(false);
     }
   };
 
