@@ -101,6 +101,10 @@ except urllib.error.HTTPError as e:
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
   let original ← IO.FS.readFile (bin ++ "/codex")
+  -- Keep the first launcher's resolved path as an already admitted job would.
+  let saved := root ++ "/admitted"
+  IO.FS.writeFile saved original
+  let _ ← chmod saved 0o755
   let lock ← IO.FS.Handle.mk (bin ++ "/codex.install.lock") .append
   lock.lock
   try
@@ -118,9 +122,33 @@ except urllib.error.HTTPError as e:
   check "previous launcher still executes original bytes" ((← identity "") == "next" && (← identity ".prev") == "first")
 
   check "third valid candidate promoted" (← install "third").isOk
-  let entries ← (System.FilePath.mk tools / "codex").readDir
-  check "displaced candidate retired without touching current or rollback"
-    (entries.size == 2 && (← identity "") == "third" && (← identity ".prev") == "next")
+  let parent := System.FilePath.mk tools / "codex"
+  let entries ← parent.readDir
+  check "an admitted job can still use its helper path after two promotions"
+    ((← IO.Process.run { cmd := saved, args := #["identity"] }).trimAscii.toString == "first" &&
+      (← identity "") == "third" && (← identity ".prev") == "next")
+  let some retired := entries.find? (fun e => e.fileName.startsWith ".retired.")
+    | check "first generation marked for retirement" false; return
+  let [_, _, id, boot] := retired.fileName.splitOn "."
+    | check "retirement marker format" false; return
+  let oldBoot ← newUuidV4
+  let first := parent / (".candidate-" ++ id)
+  check "retired generation still present" ((← first.pathExists) && oldBoot != boot)
+  -- A marker from another boot permits collection. No marker means an
+  -- installer may still be probing that generation outside the lock.
+  IO.FS.rename retired.path (parent / s!".retired.{id}.{oldBoot}")
+  -- Even an old marker cannot authorize deleting the new rollback.
+  let third ← IO.FS.readFile (bin ++ "/codex")
+  let some active := entries.find? (fun e => third.contains e.fileName)
+    | check "find third generation" false; return
+  let ["", thirdId] := active.fileName.splitOn ".candidate-"
+    | check "third generation format" false; return
+  IO.FS.createDir (parent / s!".retired.{thirdId}.{oldBoot}")
+  let pending := parent / (".candidate-" ++ (← newUuidV4))
+  IO.FS.createDir pending
+  check "later boot collects only the explicitly retired generation"
+    ((← install "fourth").isOk && !(← first.pathExists) && (← pending.pathExists) &&
+      (← identity "") == "fourth" && (← identity ".prev") == "third")
 
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   testCodexCandidate check tmpRoot
