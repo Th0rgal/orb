@@ -1754,9 +1754,21 @@ def run : IO Unit := do
          "AND json_extract(s.payload,'$.metadata.answer_job')='job-a' " ++
          "AND json_extract(s.payload,'$.metadata.answer_generation')='1';") #[answerMid, toString seq]
       check (reference == toString seq) "terminal names the committed answer in the same generation"
+      let .ok (some detail) ← missionDetailJson store answerMid
+        | throw (IO.userError "missing settled mission detail")
+      let .ok firstPage ← queryMissionEventsPage store answerMid (some 0) none 1
+        | throw (IO.userError "missing first covered page")
+      let .ok evidence := OrbBin.Json.parse (← answerRecoveryJson store answerMid detail (some 0) firstPage)
+        | throw (IO.userError "invalid recovery response")
+      check (evidence.fieldStr? "through" == some "1" &&
+          evidence.fieldStr? "message" == some (toString seq) &&
+          evidence.fieldStr? "terminal" == some (toString (seq + 1)))
+        "the terminal is visible but its page is not covered yet"
       let .ok _ ← execParamQuery db
           "UPDATE missions SET run_generation=2,status='active' WHERE id=?1;" #[answerMid]
         | throw (IO.userError "takeover fixture")
+      check ((← answerRecoveryJson store answerMid detail (some 0) firstPage) == "null")
+        "an old mission detail cannot certify a newer generation"
       let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t3" 1
         | throw (IO.userError "stale answer not fenced")
       let .error "event_generation_fenced" ← finishAnswer
