@@ -52,4 +52,5 @@ docker compose down && docker compose up -d
 
 - `sandboxed-data` (`/root/.sandboxed-sh`): SQLite databases (`missions.db`, `projects.db`, `ask.db`), Library checkout, synchronized `@context` files, and container rootfs trees.
 - `claude-auth` (`/root/.claude`): Legacy Claude credentials when not using CLIProxyAPI.
+- `antigravity-auth` (`/root/.gemini/antigravity-cli`): Antigravity CLI (`agy`) login and conversations. Sign in once with `docker compose exec -it sandboxed-sh agy`, then check with `docker compose exec sandboxed-sh agy models`.
 - `~/.ssh:/root/.ssh:ro`: Read-only mount of host SSH keys (copied to a writable key dir at startup for private Git repositories).
