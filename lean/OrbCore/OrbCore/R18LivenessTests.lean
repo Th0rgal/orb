@@ -422,24 +422,27 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
             else if req.method == "GET" && req.path.startsWith "/jobs/" && (req.path.splitOn "/log").length > 1 then do
               let p0 := (req.path.drop 6).toString
               let jid := (p0.splitOn "/log")[0]?.getD ""
+              -- Match the Node log contract, including the empty final read
+              -- at EOF. Replaying offset zero here simulated a corrupt page.
+              let slice := fun (ndjson : String) =>
+                let len := ndjson.utf8ByteSize
+                let off := if req.path.contains s!"/log?offset={len}&" then len else 0
+                renderCompact (.obj #[
+                  ("job_id", .str jid), ("offset", .nat off), ("next_offset", .nat len),
+                  ("log_len", .nat len), ("data", .str (if off == len then "" else ndjson)),
+                  ("state", .str "succeeded")])
               if jid == "job-flt07-old" then
                 let d ← staleDelayMsRef.get
                 if d > 0 then IO.sleep d.toUInt32
                 let ndjson := "{\"type\":\"system\",\"session_id\":\"ses-stale\"}\n{\"type\":\"result\",\"result\":\"STALE_OUTPUT_DO_NOT_APPLY\"}\n"
-                pure ("200 OK", renderCompact (.obj #[
-                  ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat ndjson.utf8ByteSize),
-                  ("log_len", .nat ndjson.utf8ByteSize), ("data", .str ndjson), ("state", .str "succeeded")
-                ]))
+                pure ("200 OK", slice ndjson)
               else
                 let pm ← pollModeRef.get
                 if pm == "503" then
                   pure ("503 Service Unavailable", "{\"error\":\"partitioned\"}")
                 else if pm == "succeeded" then
                   let ndjson := "{\"type\":\"result\",\"result\":\"R18_REMOTE_OK\"}\n"
-                  pure ("200 OK", renderCompact (.obj #[
-                    ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat ndjson.utf8ByteSize),
-                    ("log_len", .nat ndjson.utf8ByteSize), ("data", .str ndjson), ("state", .str "succeeded")
-                  ]))
+                  pure ("200 OK", slice ndjson)
                 else
                   pure ("200 OK", renderCompact (.obj #[
                     ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat 0),
@@ -514,6 +517,11 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       if st == "awaiting_user" || st == "completed" then flt05Done := true; break
       IO.sleep 40
     check flt05Done "FLT-05 reconciled original job completed cleanly"
+    let savedAnswers ← count store.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-flt05' AND event_type='assistant_message' " ++
+       "AND json_extract(payload,'$.content')='R18_REMOTE_OK' AND json_extract(payload,'$.metadata.answer_job') " ++
+       "IN (SELECT job_id FROM remote_node_jobs WHERE mission_id='m-flt05');")
+    check (savedAnswers == 1) "FLT-05 saved exactly one answer from the original job"
     let finalJobId ← queryCell store.missionsDb "SELECT job_id FROM remote_node_jobs WHERE mission_id='m-flt05' LIMIT 1;"
     check (finalJobId == origJobId) "FLT-05 kept exact original job_id"
 
