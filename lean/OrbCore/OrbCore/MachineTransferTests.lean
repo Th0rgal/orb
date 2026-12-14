@@ -53,6 +53,9 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
   assertTrue "inspect exposes the current permit only" (observed.status == 200 &&
     current.fieldStr? "run_id" == some newId && current.fieldNat? "generation" == some newGen)
   let active ← snapshot
+  let notifyInbox := post "status" (renderCompact (.obj #[("status", .str "awaiting_user")]))
+  assertTrue "a monitor notification cannot settle a live client run"
+    ((← notifyInbox).status == 409 && (← snapshot) == active)
   assertTrue "two distinct client permits" (oldId != newId && newGen > oldGen &&
     active.back?.map (·[2]!) == some newId && active.back?.map (·[3]!) == some "running")
   for bad in #["{\"status\":\"interrupted\"}",
@@ -91,6 +94,11 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
   assertTrue "exact replay leaves revision unchanged" ((← settle stopBody).status == 200 && (← snapshot) == settled)
   assertTrue "a different result cannot overwrite the receipt" (
     (← settle (statusBody newId newGen "completed")).status == 409 && (← snapshot) == settled)
+  assertTrue "a monitor notification can reopen an idle mission without a receipt" ((← notifyInbox).status == 200)
+  let reopened ← snapshot
+  assertTrue "the notification changes Inbox status without rewriting run history"
+    (reopened.back?.map (·[0]!) == some "awaiting_user" &&
+     (reopened.map fun row => row.extract 2 row.size) == (settled.map fun row => row.extract 2 row.size))
 
 def run : IO Unit := do
   let nonce ← IO.monoNanosNow
