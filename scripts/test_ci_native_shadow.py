@@ -171,6 +171,25 @@ class ShadowTest(unittest.TestCase):
                 self.assertNotIn(peer, result["no_import_path"])
             self.assertTrue({"test", "orb-desktop-shell", "wf:leanui-parity"} <= set(result["jobs"]))
 
+    def test_docker_stage_and_runtime_consumers(self):
+        # The warm Docker job copies the entire lean-bins artifact into /out,
+        # except the sidecar test which it runs in an isolated namespace.
+        staged = set(self.graph[1]) - shadow.TESTS - {shadow.DESKTOP}
+        for name in sorted(staged | {"orb-airvpn-sidecar-test"}):
+            with self.subTest(target=name):
+                result = self.plan(self.graph[1][name])
+                self.assertFalse(result["fallback"])
+                self.assertIn("docker", result["jobs"])
+        # Desktop reaches staged locald through IPC despite not being staged itself.
+        desktop = self.plan(self.graph[1][shadow.DESKTOP])
+        self.assertIn("orb-locald", desktop["affected"])
+        self.assertIn("docker", desktop["jobs"])
+        # Regression from the usage attribution batch. Test-only changes
+        # and ordinary editor work need no Docker consumer.
+        self.assertIn("docker", self.plan("lean/OrbCore/OrbCore/Store.lean")["jobs"])
+        self.assertNotIn("docker", self.plan("lean/OrbCore/OrbCore/ProxyRoutingTests.lean")["jobs"])
+        self.assertNotIn("docker", self.plan("orb/src/missionSnapshot.ts")["jobs"])
+
     def test_shared_kernel_keeps_cross_language_consumers(self):
         result = self.plan("lean/Orb/Kernel.lean")
         self.assertTrue({"orb-core", "orb-locald", "sandboxed-node", "orb-desktop-native"}
