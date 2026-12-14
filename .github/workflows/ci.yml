@@ -882,8 +882,11 @@ jobs:
           echo "rebuild=${{ steps.checked-cache.outputs.usable != 'true' && steps.checked-promotion.outputs.usable != 'true' }}" >> "$GITHUB_OUTPUT"
       # APT still resolves versions and authenticates packages against the
       # current signed indexes. Cache downloads only, never installed files.
-      - uses: actions/cache@v5
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+      # Keep PRs read-only. Per-merge copies compete with the shared Test ccache.
+      - uses: actions/cache/restore@v5
+        id: desktop-debs
+        if: env.ORB_COLD_PROJECT != '1' && needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
         with:
           path: ~/orb-desktop-debs
           key: desktop-debs-ubuntu24-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
@@ -899,6 +902,12 @@ jobs:
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools python3-numpy python3-pil
           sudo rm -rf "$HOME/orb-desktop-debs/partial" "$HOME/orb-desktop-debs/lock"
+      - uses: actions/cache/save@v5
+        if: steps.desktop-debs.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.desktop-debs.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ~/orb-desktop-debs
+          key: ${{ steps.desktop-debs.outputs.cache-primary-key }}
       - name: Build orb-locald + sandboxed-mcp
         if: steps.desktop-plan.outputs.rebuild == 'true'
         run: ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-locald --only sandboxed-mcp
