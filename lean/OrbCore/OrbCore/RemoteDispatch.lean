@@ -5,6 +5,7 @@
 -/
 import Orb.LifecycleEffectFence
 import Orb.PiHarness
+import OrbNode.ReleaseArtifact
 import Orb.LaunchAdmission
 import OrbBin.Json
 import OrbBin.PosixExt
@@ -751,6 +752,7 @@ def bindRemoteTurnOwner (store : CoreStore) (mc? : Option ManagedComputeStore)
   return .ok ownedSpec
 
 structure PreparedRemoteCommand where
+  managedCodex          : Bool := false
   command               : String
   envPairs              : Array (String × String)
   managedAuth           : Array String
@@ -1604,19 +1606,19 @@ def prepareRemoteHarnessCommand
       | some sid => s!" resume {shellSingleQuote sid} -"
       | none => " -"
     let inner :=
-      "codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check" ++
+      "\"$orb_codex_launcher\" exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check" ++
       provArgs ++ codexMcpArgs ++ modelArg ++ effArg ++ tailArgs
     let runCmd := if useWrapper then wrapWithRemoteMcp "codex" inner else inner
     let cmd :=
-      wsPrefix ++ skillPrelude ++ fd3Prelude ++
-      "command -v codex >/dev/null 2>&1 || { echo 'codex is not installed on this node' >&2; exit 127; }; " ++
+      OrbNode.AutoUpdate.codexLauncherPrelude ++ wsPrefix ++ skillPrelude ++ fd3Prelude ++
+      "command -v \"$orb_codex_launcher\" >/dev/null 2>&1 || { echo 'codex is not installed on this node' >&2; exit 127; }; " ++
       runCmd ++ " <&3"
     let envs :=
       skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1")
       ]
-    return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
+    return .ok { managedCodex := true, command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
 
   else if harness == "grok" then
     let rawModel := spec.modelOverride.trimAscii.toString
@@ -4036,6 +4038,7 @@ partial def submitRemoteMissionTurn
     ("payload", .obj #[
       ("kind", .str "raw_command"),
       ("command", .str prep.command),
+      ("managed_codex", .bool prep.managedCodex),
       ("side_question", .bool spec.sideQuestion),
       ("companion_of", compVal),
       ("coordinator_priority", .bool spec.coordinatorPrio),

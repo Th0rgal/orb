@@ -42,9 +42,6 @@ ORB_BIN=/opt/orb/bin
 CLAUDE_VERSION=2.1.322
 CLAUDE_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-$CLAUDE_VERSION.tgz
 CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
-CODEX_VERSION=0.177.3
-CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
-CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
 GEMINI_VERSION=0.65.0
 GEMINI_URL=https://registry.npmjs.org/@google/gemini-cli/-/gemini-cli-$GEMINI_VERSION.tgz
 GEMINI_SHA256=97f1f7f1e7e189054d27edfb9c62c6a45cec15b678840dfdde3c0ccd87fab376
@@ -99,10 +96,11 @@ as_node() { sudo -u "$NODE_USER" -H env HOME="$NODE_HOME" ELAN_HOME="$ELAN_HOME_
   PATH="$ELAN_HOME_DIR/bin:$ORB_BIN:/usr/local/bin:/usr/bin:/bin" "$@"; }
 
 [ "$(uname -m)" = x86_64 ] || die "x86_64 only"
-for f in sandboxed-node sandboxed-mcp fleet-tools-x86_64.tar.gz certified-search.tar.gz build-info.json; do
+for f in sandboxed-node sandboxed-mcp orb-node-provision.sh fleet-tools-x86_64.tar.gz certified-search.tar.gz build-info.json; do
   [ -s "$ORB_STAGE/$f" ] || die "missing staged input $ORB_STAGE/$f"
 done
 NODE_BIN_SHA256=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["node_sha256"])' "$ORB_STAGE/build-info.json")
+verify "$ORB_STAGE/orb-node-provision.sh" "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["provision_sha256"])' "$ORB_STAGE/build-info.json")"
 verify "$ORB_STAGE/sandboxed-node" "$NODE_BIN_SHA256"
 MCP_BIN_SHA256=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["mcp_sha256"])' "$ORB_STAGE/build-info.json")
 verify "$ORB_STAGE/sandboxed-mcp" "$MCP_BIN_SHA256"
@@ -160,21 +158,6 @@ if [ ! -x "$d/claude" ]; then
   sudo chmod 755 "$d/claude"
 fi
 sudo ln -sfn "$d/claude" $ORB_BIN/claude
-
-log "harness: codex $CODEX_VERSION (native binary from npm platform package)"
-d=$TOOLS/codex/$CODEX_VERSION
-if [ ! -x "$d/vendor/x86_64-unknown-linux-musl/bin/codex" ]; then
-  fetch "$CODEX_URL" "$CODEX_SHA256" "$DL/codex.tgz"
-  sudo mkdir -p "$d"
-  sudo tar -xzf "$DL/codex.tgz" -C "$d" --strip-components=1 --no-same-owner
-fi
-sudo tee $ORB_BIN/codex >/dev/null <<EOF
-#!/bin/sh
-# codex $CODEX_VERSION: same layout bin/codex.js uses (vendored rg on PATH).
-V=$d/vendor/x86_64-unknown-linux-musl
-PATH="\$V/codex-path:\$PATH" CODEX_MANAGED_BY_NPM=1 exec "\$V/bin/codex" "\$@"
-EOF
-sudo chmod 755 $ORB_BIN/codex
 
 log "harness: gemini $GEMINI_VERSION (self-contained bundle)"
 d=$TOOLS/gemini/$GEMINI_VERSION
@@ -315,6 +298,9 @@ done
 log "sandboxed-node + sandboxed-mcp"
 sudo install -m 0755 -o root -g root "$ORB_STAGE/sandboxed-node" $ORB_BIN/sandboxed-node
 sudo install -m 0755 -o root -g root "$ORB_STAGE/sandboxed-mcp" $ORB_BIN/sandboxed-mcp
+log "harness: public Codex (guest enrollment pins and isolated probe)"
+sudo bash "$ORB_STAGE/orb-node-provision.sh" --activate-codex
+CODEX_SHA256=$(sed -n 's/^CODEX_SHA256=//p' "$ORB_STAGE/orb-node-provision.sh")
 # Core hard-codes /usr/local/bin/sandboxed-mcp for remote harness jobs; boat rewrites
 # /usr/local/bin at boot, so orb-boot.service and orb-node's ExecStartPre recreate the link.
 sudo ln -sfn $ORB_BIN/sandboxed-mcp /usr/local/bin/sandboxed-mcp

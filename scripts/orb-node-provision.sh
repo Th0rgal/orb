@@ -7,6 +7,111 @@ cd /
 umask 077
 [[ $(id -u) == 0 ]] || { printf '%s\n' 'guest provisioning requires root' >&2; exit 1; }
 [[ $(uname -m) == x86_64 ]] || { printf '%s\n' 'unsupported managed guest architecture' >&2; exit 1; }
+
+as_node() {
+  if command -v setpriv >/dev/null; then setpriv --reuid=orbnode --regid=orbnode --init-groups "$@"
+  else runuser -u orbnode -- "$@"; fi
+}
+
+CODEX_VERSION=0.177.3
+CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
+CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
+CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
+CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
+verify_sha256() {
+  local got
+  got=$(sha256sum "$1" | cut -d' ' -f1)
+  [[ $got == "$2" ]] || { printf 'sha256 mismatch for %s: expected %s, got %s\n' "$1" "$2" "$got" >&2; exit 1; }
+}
+
+fetch_pinned() {
+  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --max-time 60 "$1" -o "$3"
+  verify_sha256 "$3" "$2"
+}
+
+# The image builder and guest enrollment run this same public Codex install.
+# Stage the new digest first. A private node generation and its predecessor
+# can then resolve different tested bytes without changing the public default.
+stage_public_codex() (
+  set -euo pipefail
+  umask 022
+  local base=/opt/orb/codex bin=/opt/orb/bin target=/opt/orb/bin/codex
+  local pair=$CODEX_EXE_SHA256-$CODEX_HOST_SHA256
+  local generation=$base/$pair
+  # Publishing the managed root disables PATH fallback. On first install
+  # publish it atomically with the approved pair, never before the probe.
+  # Early staging and activation run before enrollment creates these parents.
+  mkdir -p "$bin"
+  exec 9>"$base.install.lock"
+  flock -x 9
+  [[ ! -L $base && ( ! -e $base || -d $base ) ]] || exit 1
+  local tmp
+  tmp=$(mktemp -d "$base.stage.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  local candidate=$generation host=bin/codex-code-mode-host
+  if [[ -e $generation || -L $generation ]]; then
+    [[ -d $generation && ! -L $generation && ! -L $generation/bin &&
+       -f $generation/bin/codex && ! -L $generation/bin/codex && -x $generation/bin/codex ]] || exit 1
+    verify_sha256 "$generation/bin/codex" "$CODEX_EXE_SHA256"
+  fi
+  if [[ ! -f $generation/$host || -L $generation/$host || ! -x $generation/$host ||
+        $(sha256sum "$generation/$host" | cut -d' ' -f1) != "$CODEX_HOST_SHA256" ]]; then
+    fetch_pinned "$CODEX_URL" "$CODEX_SHA256" "$tmp/archive.tgz"
+    tar -xzf "$tmp/archive.tgz" -C "$tmp" --strip-components=1 --no-same-owner
+    candidate=$tmp/vendor/x86_64-unknown-linux-musl
+    chmod -R a+rX,go-w "$candidate"
+    chmod 0711 "$tmp" "$tmp/vendor"
+  fi
+  [[ ! -L $candidate && ! -L $candidate/bin ]] || exit 1
+  for file in "$candidate/bin/codex" "$candidate/$host"; do
+    [[ -f $file && -x $file && ! -L $file ]] || exit 1
+  done
+  verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
+  verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
+  local receipt
+  receipt=$(as_node env -i PATH=/usr/bin:/bin timeout 30 "$bin/sandboxed-node" --version --codex-probe "$candidate")
+  [[ $receipt == "orb-codex-probe-v2 $pair" ]] || {
+    echo 'Codex runtime probe failed or node too old, retaining public launcher' >&2
+    exit 1
+  }
+  verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
+  verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
+  printf '%s\n' "$receipt" >"$tmp/approved"
+  if [[ ! -e $generation ]]; then
+    mv -Tf "$tmp/approved" "$candidate/.orb-probe"
+    if [[ ! -e $base ]]; then
+      mkdir -m 0755 "$tmp/ready"
+      mv -T "$candidate" "$tmp/ready/$pair"
+      mv -T "$tmp/ready" "$base"
+    else
+      mv -T "$candidate" "$generation"
+    fi
+  elif [[ $candidate != "$generation" ]]; then
+    # Repair just the lost helper with the freshly probed identical bytes.
+    verify_sha256 "$generation/bin/codex" "$CODEX_EXE_SHA256"
+    mv -Tf "$candidate/$host" "$generation/$host"
+  fi
+  if [[ -f $tmp/approved ]]; then mv -Tf "$tmp/approved" "$generation/.orb-probe"; fi
+  if [[ $1 == stage ]]; then exit 0; fi
+  cat >"$tmp/launcher" <<LAUNCH
+#!/bin/sh
+V=$generation
+PATH="\$V/codex-path:\$PATH" CODEX_MANAGED_BY_NPM=1 exec "\$V/bin/codex" "\$@"
+LAUNCH
+  chmod 0755 "$tmp/launcher"
+  if [[ -f $target ]]; then
+    if cmp -s "$tmp/launcher" "$target" && [[ -x $target ]]; then exit 0; fi
+    cp -Pp "$target" "$tmp/previous"
+    mv -Tf "$tmp/previous" "$target.prev"
+  fi
+  mv -Tf "$tmp/launcher" "$target"
+)
+
+case ${1:-} in
+  --stage-codex) stage_public_codex stage; exit 0 ;;
+  --activate-codex) stage_public_codex activate; exit 0 ;;
+esac
+
 [[ -r /home/user/.orb/enroll.env ]] || { printf '%s\n' 'missing enrollment file' >&2; exit 1; }
 
 # The provider base image is intentionally not trusted to contain a current node.
@@ -61,10 +166,6 @@ mv -f "$node_tmp" /opt/orb/bin/sandboxed-node
 trap - EXIT
 # Fail now, with the reason, rather than leave a unit that restarts until Core's
 # deadline: the unprivileged node user must be able to execute the binary.
-as_node() {
-  if command -v setpriv >/dev/null; then setpriv --reuid=orbnode --regid=orbnode --init-groups "$@"
-  else runuser -u orbnode -- "$@"; fi
-}
 if command -v setpriv >/dev/null || command -v runuser >/dev/null; then
   as_node test -x /opt/orb/bin/sandboxed-node || {
     printf '%s\n' 'node binary is not executable by orbnode' >&2
@@ -89,9 +190,6 @@ OPENCODE_SHA256=531cff2441129c30f0edd5878af494108ad07f5feb46d7ee29a2a5b830a5765d
 CLAUDE_VERSION=2.1.322
 CLAUDE_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-$CLAUDE_VERSION.tgz
 CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
-CODEX_VERSION=0.177.3
-CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
-CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
 PI_VERSION=1.9.0
 PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
 PI_SHA256=fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
@@ -100,18 +198,15 @@ OPENCODE_V2_VERSION=2.5.1
 OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-x64-baseline.tar.gz
 OPENCODE_V2_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
 
-verify_sha256() {
-  local got
-  got=$(sha256sum "$1" | cut -d' ' -f1)
-  [[ $got == "$2" ]] || { printf 'sha256 mismatch for %s: expected %s, got %s\n' "$1" "$2" "$got" >&2; exit 1; }
-}
-
-fetch_pinned() {
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --max-time 60 "$1" -o "$3"
-  verify_sha256 "$3" "$2"
-}
-
-if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/opencode-v2 || ! -x /opt/orb/bin/claude || ! -x /opt/orb/bin/codex || ! -x /opt/orb/bin/pi ]]; then
+# Minimal provider images can enroll for non-Codex work without Python.
+# Never activate an unprobed binary or permit an implicit PATH fallback.
+if [[ -x /usr/bin/python3 || -x /bin/python3 ]]; then
+  stage_public_codex activate
+else
+  install -d -m 0755 /opt/orb/codex
+  printf '%s\n' 'Codex unavailable until Python 3 is installed and --activate-codex succeeds' >&2
+fi
+if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/opencode-v2 || ! -x /opt/orb/bin/claude || ! -x /opt/orb/bin/pi ]]; then
   dl_dir=$(mktemp -d /tmp/.orb-tools.XXXXXX)
   trap 'rm -rf "$dl_dir"' EXIT
   install -d -m 0755 "$TOOLS_DIR"
@@ -144,21 +239,6 @@ if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/opencode-v2 || ! -x /opt/o
       chmod 0755 "$cl_dir/claude"
     fi
     ln -sfn "$cl_dir/claude" /opt/orb/bin/claude
-  fi
-  if [[ ! -x /opt/orb/bin/codex ]]; then
-    cx_dir=$TOOLS_DIR/codex/$CODEX_VERSION
-    if [[ ! -x $cx_dir/vendor/x86_64-unknown-linux-musl/bin/codex ]]; then
-      fetch_pinned "$CODEX_URL" "$CODEX_SHA256" "$dl_dir/codex.tgz"
-      install -d -m 0755 "$cx_dir"
-      tar -xzf "$dl_dir/codex.tgz" -C "$cx_dir" --strip-components=1 --no-same-owner
-      chmod -R a+rX,go-w "$cx_dir"
-    fi
-    cat > /opt/orb/bin/codex <<EOF
-#!/bin/sh
-V=$cx_dir/vendor/x86_64-unknown-linux-musl
-PATH="\$V/codex-path:\$PATH" CODEX_MANAGED_BY_NPM=1 exec "\$V/bin/codex" "\$@"
-EOF
-    chmod 0755 /opt/orb/bin/codex
   fi
   if [[ ! -x /opt/orb/bin/pi ]]; then
     pi_dir=$TOOLS_DIR/pi/$PI_VERSION

@@ -42,6 +42,28 @@ private def assertTrue (label : String) (cond : Bool) : IO Unit := do
   if !cond then
     throw (IO.userError s!"FAIL: {label}")
 
+/-- Use real Runner preparation, including the test privd for the member lane.
+    Exercise the final login-shell argv without granting a fixture new rights. -/
+private def testManagedCodexPreparation (cfg : NodeConfig) (user missionId root : String)
+    (opt privateExe publicExe : System.FilePath) : IO Unit := do
+  let shadow := root ++ "/shadow"
+  let command := OrbNode.AutoUpdate.codexLauncherPrelude ++ "PATH=" ++
+    OrbBin.PosixExt.shellSingleQuote shadow ++ ":\"$PATH\"; command -v \"$orb_codex_launcher\""
+  let payload := JVal.obj #[("kind", .str "raw_command"), ("managed_codex", .bool true),
+    ("command", .str command), ("env", .obj #[("PATH", .str shadow)])]
+  for unixUser in #["", user] do
+    let jid ← OrbBin.PosixExt.newUuidV4
+    let prepared ← prepareJobOutsideLock {cfg with autoUpdateStateDir := root} jid missionId payload
+      (root ++ "/test.log") false false false unixUser (if unixUser.isEmpty then "admin" else "member") opt
+    let job ← match prepared with
+      | .ok spec => pure spec
+      | .error msg => throw (IO.userError s!"managed Codex preparation failed for {if unixUser.isEmpty then "admin" else "member"}: {msg}")
+    let some body := job.args.back? | throw (IO.userError "missing login shell body")
+    let actual := (← IO.Process.run {cmd := "bash", args := #["-lc", body]}).trimAscii.toString
+    let expected ← IO.FS.realPath (if unixUser.isEmpty then privateExe else publicExe)
+    assertTrue "Codex resolves managed launcher after login in shared and confined preparation"
+      (job.execUnixUser == unixUser && job.args.contains "-lc" && actual == expected.toString)
+
 private def testNativeFileAdmission : IO Unit := do
   let grant := "orb-agy-v1_private-fixture"
   let job : JobRecord := {
@@ -2547,6 +2569,8 @@ def runTests : IO UInt32 := do
        outTxt.trimAscii.toString == "KEY=orb-mpt-v1_scoped_alice|NODE=|CRED=0" &&
        rMuExec.status == 200 &&
        (execOut.splitOn s!"/{fixtureUser}/.orb-missions/").length > 1)
+    OrbNode.AutoUpdateTests.testCodexCandidate check tmpRoot
+      (testManagedCodexPreparation rtMu.cfg fixtureUser memberClaims.missionId)
   try
     runMuInner
     cleanupMuPrivd
