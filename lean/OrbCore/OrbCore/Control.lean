@@ -3467,6 +3467,20 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
       recorded := recorded + 1
   return recorded
 
+/-- Clear a historical placement only when its job is known to have ended.
+    The surrounding transaction also rejects live runs in reserveLocalRunUnlocked. -/
+def hostActivationSql : String :=
+  "UPDATE missions SET status='active', terminal_reason='', placement_job_id='', run_generation=CAST(?2 AS INTEGER), " ++
+  "state_revision=state_revision+1, updated_at=?3 WHERE id=?1 AND status!='acknowledged' " ++
+  "AND run_generation=CAST(?4 AS INTEGER) AND COALESCE(owner_user_id,'')=?5 AND (" ++
+  "COALESCE(placement_job_id,'')='' OR EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id " ++
+  "AND r.remote_job_id=missions.placement_job_id AND r.generation<=missions.run_generation " ++
+  "AND r.execution_state IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted')) " ++
+  "OR EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
+  "AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'))) " ++
+  "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
+  "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) RETURNING id;"
+
 /-- The host reserves a single local-core row before launching a harness.
     Recheck it under the event transaction even after a successful preflight. -/
 private def hostTurnOwnerSql : String :=
@@ -3478,12 +3492,16 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
   let gen := toString snap.generation
   let rid := s!"local-{missionId}-{gen}"
   let sid := (snap.sessionId?.getD "").trimAscii.toString
-  let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str snap.text)])
   let prepare : IO (Except String (Option String × Bool)) := do
     let query := execParamQueryUnlocked st.store.missionsDb
     let .ok rows ← query hostTurnOwnerSql #[missionId, gen, owner.ownerUserId, ""]
       | return .error "host_owner_read_failed"
     if rows.size != 2 then return .ok (none, false)
+    let .ok retry? ← OrbCore.RemoteDispatch.committedRetryReasonUnlocked st.store missionId
+        ⟨snap.generation, owner.ownerUserId, ""⟩ | return .error "host_retry_read_failed"
+    let nextStatus := if retry?.isSome then "awaiting_user" else nextStatus
+    let reason := retry?.getD reason
+    let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str snap.text)])
     let .ok changed ← query
         ("UPDATE missions SET status=?3,terminal_reason=?4,state_revision=state_revision+1,updated_at=?5," ++
          "session_id=CASE WHEN ?6='' THEN session_id ELSE ?6 END,resumable=CASE WHEN ?6='' THEN resumable ELSE 1 END " ++
@@ -3510,7 +3528,7 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
   | .error _ =>
     IO.eprintln "[orb-core] host completion transaction failed"
     return false
-  | .ok (seq, _, applied) =>
+  | .ok (seq, payload, applied) =>
     if applied && !(← isBroadcastHubBridged st.broadcastHub?) then
       publishControlEvent st.broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
     return applied
@@ -4000,8 +4018,7 @@ private def launchLocalCoreMissionTurn
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
     carryArmedWakeupsForward query missionId nextGen.toNat ts
-    let changed ← query ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), state_revision=state_revision+1, updated_at=?3 " ++
-      "WHERE id=?1 AND status!='acknowledged' AND run_generation=CAST(?4 AS INTEGER) AND COALESCE(owner_user_id,'')=?5 RETURNING id;")
+    let changed ← query hostActivationSql
       #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
       if rows.size ≤ 1 then return .error "launch_generation_fenced"

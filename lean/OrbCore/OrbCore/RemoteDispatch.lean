@@ -1264,22 +1264,57 @@ private structure TurnRetry where
   prompt : String
   due : UInt64
 
+/-- The immediate transaction serializes competing observers. Read only a
+    receipt belonging to this live reservation. The request id also binds the
+    owner and placement, so neither can inherit the other’s retry. -/
+private def readRetryUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn) :
+    IO (Except String (Option (Array String))) := do
+  let rows ← execParamQueryUnlocked store.missionsDb
+    ("SELECT c.source,c.reason,c.prompt,c.phase FROM mission_continuations c " ++
+     "WHERE c.mission_id=?1 AND c.run_generation=CAST(?2 AS INTEGER) " ++
+     "AND c.request_id='orb-retry:'||json_array(?2,?3,?4) AND c.source IN (" ++ runRetrySourcesSql ++
+     ") AND EXISTS (SELECT 1" ++ retryTurnFromSql ++ ");")
+    #[missionId, toString turn.generation, turn.owner, turn.job]
+  return rows.map fun rs => rs[1]?
+
+/-- A callback can crash after arming a retry and before settling the turn.
+    The committed retry wins even if recovery has lost the provider's error. -/
+def committedRetryReasonUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn) :
+    IO (Except String (Option String)) := do
+  let receipt ← readRetryUnlocked store missionId turn
+  return receipt.map fun row? => row?.bind fun row =>
+    if cell row 3 != "1" then none else
+    match cell row 0 with
+    | "empty-turn-retry" => some "empty_turn_retry"
+    | "transient-turn-retry" => some "transient_turn_retry"
+    | "antigravity-quota-failover" => some "antigravity_quota_failover"
+    | "google-ai-plan-failover" => some "google_ai_plan_failover"
+    | _ => none
+
+/-- Some true inserts a retry. Some false reuses an existing receipt with
+    no further notice. None rejects stale, conflicting or ignored writes. -/
 private def insertRetryUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn)
-    (nowIso : String) (retry : TurnRetry) : IO (Except String Bool) := do
+    (nowIso : String) (retry : TurnRetry) : IO (Except String (Option Bool)) := do
+  let .ok prior ← readRetryUnlocked store missionId turn | return .error "retry_read_failed"
+  if let some row := prior then
+    -- Treat only the same armed decision as a replay, never a conflicting
+    -- prompt, another source, or a request that has already been revoked.
+    return .ok (if cell row 0 == retry.source && cell row 1 == retry.reason &&
+        cell row 2 == retry.prompt && cell row 3 == "1" then some false else none)
   let rows ← execParamQueryUnlocked store.missionsDb
     ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-     "SELECT ?5,m.id,m.run_generation,1,CAST(?6 AS INTEGER),'time',?7,?8,?5,'',?9,'','',1,?10,?10" ++
+     "SELECT ?5,m.id,m.run_generation,1,CAST(?6 AS INTEGER),'time',?7,?8,'orb-retry:'||json_array(?2,?3,?4),'',?9,'','',1,?10,?10" ++
      retryTurnFromSql ++ " RETURNING id;")
     #[missionId, toString turn.generation, turn.owner, turn.job, retry.id, toString retry.due,
       retry.reason, retry.prompt, retry.source, nowIso]
-  return rows.map fun rs => rs.size == 2
+  return rows.map fun rs => if rs.size == 2 then some true else none
 
 def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowSec : UInt64)
     (turn : RetryTurn) : IO Bool := do
   let cid ← newUuidV4
   let .ok armed ← withImmediateTx store.missionsDb (insertRetryUnlocked store missionId turn nowIso
     ⟨cid, "google-ai-plan-failover", "google_ai_plan_failover", prompt, nowSec⟩) | return false
-  return armed
+  return armed.isSome
 
 /-- A Google AI Ultra plan turn that Google refused on its sign-in (monthly allowance used, sign in
     again, not eligible: `GoogleAiPlan.switchesAccount`) before it produced anything runs again at
@@ -2009,6 +2044,13 @@ private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
 def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
     (gen : UInt64) (reason ts : String) : IO (Except String Unit) := do
   let retire : IO (Except String Bool) := do
+    -- A provider-error winner commits the reason before it updates the loan.
+    -- A losing cancellation must not remove that loan in the intervening gap.
+    let .ok winner ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state='terminal' AND terminal_reason='provider_error' LIMIT 1;")
+        #[mid, job, toString gen] | return .error "remote_receipt_read_failed"
+    if winner.size > 1 then return .ok false
     if let .error e ← closeRemoteRunUnlocked store mid job gen reason ts then return .error e
     match ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
@@ -2259,7 +2301,8 @@ def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : 
 def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     (mid job : String) (gen nowSec : UInt64) (status reason text : String)
     (answerSeq? : Option UInt64) (drained toolOnly : Bool)
-    (goal? : Option (String × Bool) := none) : IO (Except String (String × String × Nat)) := do
+    (goal? : Option (String × Bool) := none) (retryOwner? : Option String := none) :
+    IO (Except String (String × String × Nat)) := do
   let ts := formatEpochIso8601Utc nowSec
   let prepare : IO (Except String (Option String × (String × String × Nat))) := do
     if let .error e ← checkAnswerOwner store mid job gen then return .error e
@@ -2285,6 +2328,13 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
         | .ok none => return .error "event_generation_fenced"
         | .ok (some decision) => pure decision
       | none =>
+        let prior? ← match retryOwner? with
+          | none => pure none
+          | some owner => do
+            let .ok prior ← committedRetryReasonUnlocked store mid ⟨gen, owner, job⟩
+              | return .error "retry_read_failed"
+            pure prior
+        let (status, reason) := prior?.map (fun r => ("awaiting_user", r)) |>.getD (status, reason)
         if let .error e ← query
             ("UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 " ++
              "WHERE id=?1;") #[mid,status,reason,ts] then return .error e
@@ -2319,16 +2369,18 @@ private def recordRetryEvent (store : CoreStore) (hub : Option BroadcastHub)
     let owned ← match retry? with
       | some retry => insertRetryUnlocked store missionId turn nowIso retry
       | none => do
+        let .ok prior ← readRetryUnlocked store missionId turn | return .error "retry_read_failed"
+        if prior.isSome then return .ok (none, false)
         let rows ← execParamQueryUnlocked store.missionsDb ("SELECT 1" ++ retryTurnFromSql)
           #[missionId, toString turn.generation, turn.owner, turn.job]
-        pure (rows.map fun rs => rs.size == 2)
-    return owned.map fun ok => (if ok then some payload else none, ok)
+        pure (rows.map fun rs => if rs.size == 2 then some true else none)
+    return owned.map fun result => (if result == some true then some payload else none, result.isSome)
   match ← retryAnswerWrite (appendPreparedMissionEvent store missionId kind nowIso prepare) with
   | .error _ =>
     IO.eprintln "[orb-core] retry transaction failed"
     return false
   | .ok (seq, _, applied) =>
-    if applied && !(← isBroadcastHubBridged hub) then
+    if applied && seq != 0 && !(← isBroadcastHubBridged hub) then
       publishControlEvent hub kind payload (some missionId) (some seq)
     return applied
 
@@ -2544,9 +2596,9 @@ def settleAntigravityQuotaFailover
     return none
   let prior := match ← execParamQuery store.missionsDb
       ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 " ++
-       "AND source='antigravity-quota-failover' " ++
+       "AND source='antigravity-quota-failover' AND request_id<>('orb-retry:'||json_array(?2,?3,?4)) " ++
        "AND created_at >= COALESCE((SELECT timestamp FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1),'');")
-      #[missionId] with
+      #[missionId, toString turn.generation, turn.owner, turn.job] with
     | .ok rs => ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD maxAntigravityQuotaFailovers
     | .error _ => maxAntigravityQuotaFailovers
   if prior < maxAntigravityQuotaFailovers then
@@ -4106,7 +4158,7 @@ partial def spawnRemoteJobPoller
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
                 match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
                     nextMissionStatus nextTermReason finalText answerSeq? finalDrained
-                    (turnState == "succeeded" && acc.sawTool)) with
+                    (turnState == "succeeded" && acc.sawTool) (retryOwner? := some retryTurn.owner)) with
                 | .ok _ => pure ()
                 | .error "event_generation_fenced" => discard <| closeRun
                 | .error _ =>

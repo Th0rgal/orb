@@ -2498,6 +2498,9 @@ private def localPlanAdmission (root : String) : IO Unit := do
     check (!(← arm ⟨2, "previous-owner", "new-job"⟩)) "ownership changed before insertion"
     check ((← verdict ⟨2, "previous-owner", "new-job"⟩).isNone) "ownership changed before routing"
     check (← arm ⟨2, owner, "new-job"⟩) "matching failure arms a retry"
+    check (← arm ⟨2, owner, "new-job"⟩) "replayed receipt is still armed"
+    check (!(← armPlanFailover store "plan-remote" "changed" "2026-12-11T00:00:00Z" now
+      ⟨2, owner, "new-job"⟩)) "a conflicting prompt cannot reuse a retry receipt"
     discard <| require (← execParamQuery store.missionsDb
       "UPDATE missions SET status='cancelled' WHERE id='plan-remote';" #[])
     check (!(← arm ⟨2, owner, "new-job"⟩)) "cancellation prevents a retry"
@@ -2516,10 +2519,31 @@ private def localPlanAdmission (root : String) : IO Unit := do
     let total := count db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='plan-host';"
     let notices := count db "SELECT COUNT(*) FROM mission_events WHERE mission_id='plan-host';"
     check ((← total) == 1 && (← notices) == 1) "retry and notice committed together"
+    check ((← empty) == some "awaiting_user" && (← total) == 1 && (← notices) == 1)
+      "replay preserves verdict without duplicate retry or notice"
+    check (!(← armPlanFailover store "plan-host" "retry me" "2026-12-11T00:00:00Z" now host))
+      "a second source cannot replace an armed retry"
+    check ((← settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host false).isNone &&
+      (← notices) == 1) "an armed retry suppresses a competing failure notice"
+    let readReason := withImmediateTx db (committedRetryReasonUnlocked store "plan-host" host)
+    check ((← require (← readReason)) == some "empty_turn_retry") "settlement recovers the committed cause"
     discard <| require (← execParamQuery db
       "UPDATE missions SET run_generation=4 WHERE id='plan-host';" #[])
     check ((← empty).isNone && (← total) == 1 && (← notices) == 1)
       "an obsolete completion cannot arm or announce a retry"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=3 WHERE id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      "UPDATE mission_continuations SET phase=4 WHERE mission_id='plan-host';" #[])
+    check ((← empty).isNone && (← require (← readReason)).isNone && (← total) == 1 && (← notices) == 1)
+      "revocation must not be mistaken for an armed replay"
+    discard <| require (← execParamQuery db
+      "DELETE FROM mission_continuations WHERE mission_id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      ("CREATE TEMP TRIGGER ignore_arm BEFORE INSERT ON mission_continuations " ++
+       "WHEN NEW.mission_id='plan-host' BEGIN SELECT RAISE(IGNORE); END;") #[])
+    check ((← empty).isNone && (← total) == 0 && (← notices) == 1)
+      "an ignored insert is not a successful retry"
   finally
     closeCoreStore store
 

@@ -933,6 +933,11 @@ private def verifyPlanCancelOrder (root : String) : IO Unit := do
       let reason := if mode == "provider" then "provider_error" else if mode == "watchdog" then "harness_no_output" else "cancelled"
       check ((← cellOf store.missionsDb "SELECT terminal_reason FROM mission_runs WHERE remote_job_id='job';") == reason)
         s!"{mode} committed run cause"
+      if mode == "provider" then
+        -- Recreate the interval between receipt commit and plan settlement.
+        seedPlanLoan store "m" "job"
+        let .ok false ← late | throw (IO.userError "provider winner replay")
+        check (← hasPlanLoan store "m" "job") "late stop stole the provider winner's loan"
     finally closeCoreStore store
 
 /-- A 404 that lost the race to attachment must not interrupt the winner
@@ -2003,8 +2008,18 @@ private def relaunchHostFixture (db : SqliteDb) (mid : String) (gen : UInt64)
 private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
   let db := app.store.missionsDb
   let sql := usageFixtureSql app.store
-  sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_kind) " ++
-       "VALUES('host-receipt','active','grok','alice',1,'managed');")
+  sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_kind,placement_job_id) " ++
+       "VALUES('host-receipt','awaiting_user','grok','alice',0,'managed','prior-job');")
+  let activate := execParamQuery db hostActivationSql #["host-receipt","1","t0","0","alice"]
+  let .ok miss ← activate | throw (IO.userError "host activation query failed")
+  check (miss.size ≤ 1) "host took an unknown placement"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('prior-run','host-receipt',0,'running','prior-job');")
+  let .ok busy ← activate | throw (IO.userError "host busy query failed")
+  check (busy.size ≤ 1) "host took a live remote placement"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='prior-run';"
+  let .ok activated ← activate | throw (IO.userError "host activation failed")
+  check (activated.size == 2) "host failed to take over a finished remote placement"
   reserveHostFixture db "host-receipt"
   let cb := buildCoreHarnessCallbacks app "host-receipt" (some 1) (launchOwner? := some "alice")
   let finish := cb.onTurnFinished {
@@ -2015,15 +2030,15 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
     ("SELECT status||':'||COALESCE(session_id,'')||':'||r.execution_state||':'||" ++
      "(SELECT COUNT(*) FROM mission_events WHERE mission_id=m.id AND event_type='mission_status_changed')||':'||" ++
      "(SELECT COUNT(*) FROM proxy_usage WHERE mission_id=m.id) FROM missions m JOIN mission_runs r ON r.mission_id=m.id " ++
-     "WHERE m.id='host-receipt';")
+     "WHERE m.id='host-receipt' AND r.generation=m.run_generation;")
   sql "UPDATE missions SET owner_user_id='bob' WHERE id='host-receipt';"
   finish
   check ((← state) == "active::running:0:0") "finish billed or settled a different owner"
   sql "UPDATE missions SET owner_user_id='alice' WHERE id='host-receipt';"
-  sql "UPDATE mission_runs SET remote_job_id='other',owner_actor_id='node' WHERE mission_id='host-receipt';"
+  sql "UPDATE mission_runs SET remote_job_id='other',owner_actor_id='node' WHERE mission_id='host-receipt' AND generation=1;"
   finish
   check ((← state) == "active::running:0:0") "finish settled a same-generation replacement"
-  sql "UPDATE mission_runs SET remote_job_id='',owner_actor_id='local-core' WHERE mission_id='host-receipt';"
+  sql "UPDATE mission_runs SET remote_job_id='',owner_actor_id='local-core' WHERE mission_id='host-receipt' AND generation=1;"
   sql "CREATE TRIGGER ignore_host BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(IGNORE); END;"
   finish
   check ((← state) == "active::running:0:0") "lost host ledger insert still committed completion"
