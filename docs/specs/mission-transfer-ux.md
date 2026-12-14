@@ -80,6 +80,11 @@ after the stop. A single empty IndexedDB database serializes starts across
 the origin even with mixed Web Locks availability. A blocked or disposed
 picker cannot launch when the lock becomes free. If IndexedDB is unavailable,
 fail before stopping the source.
+If the picker closes or switches sources, never dispatch a new stop or fork
+from it. An in-flight stop may still acknowledge its fence, and an in-flight
+fork may still acknowledge its child ID, only for the original connected
+account and current handoff. Save those receipts without navigation or
+archive. Explicit retry verifies a known child before resuming.
 A pending archive replays its original fence and navigates to the saved child
 on success. Preview remains available on conflict.
 
