@@ -22,6 +22,37 @@ missions. A caller seeking an older view must retain the facts for that view.
   and a partial status update supply no fact. A generic retry supersession
   is not a harness transfer.
 
+## Core transfer writes
+
+For a transfer archive, send numeric `expected_state_revision` and
+`expected_run_generation` from the same source snapshot with
+`successor_mission_id`. Partial, null or malformed fences and fences on a
+plain status change return 400. Legacy callers may omit both and cannot
+distinguish a stale request after a reopen. Core's schema and additive
+migration require a non-null revision. Never guess a missing revision.
+
+Inside the write transaction, Core checks the direct authorized fork and
+resolves the proposed two-row view. The only acceptable terminal ID is the
+named successor. A competing link, cycle or unresolved third row returns
+409 `transfer_lineage_conflict`. A stale precondition cannot authorize any
+writes. Refetch on 409 `transfer_source_changed`.
+
+Core saves one handoff receipt per source with the request and committed
+version pairs in the archive transaction. While the acknowledged link and
+committed version still match, a retry with the exact original pair can
+return success without moving workers or reminders again. A current or
+unfenced retry of a receipted link also has no effects. An old link without
+a receipt can still repair retained workers under the normal archive fences.
+The repair creates a receipt. A refused fence or failed receipt rolls back
+the entire handoff.
+
+Only a new link advances the source revision, even if the source was
+already acknowledged. Each committed handoff or legacy repair invalidates
+each endpoint once without changing the successor's status. A replay emits
+no presentation hints. A plain status change invalidates the requested view
+once, and repeating the unchanged status adds no hint when nothing changed.
+See `testTransferArchiveSuccessor`.
+
 ## Review card
 
 The executable definitions are in `lean/Orb/Lineage.lean`. The following
@@ -50,8 +81,8 @@ claims and concrete traces are in `lean/Orb/LineageSpec.lean`.
   repairing a tie with a newer clear and detecting a cycle at the budget bound.
 
 The kernel ABI workflow compiles these modules and runs the axiom, structural
-and tightness audits. This is a pure reference implementation before adapter
-cutover. The proofs do not establish completeness of a received snapshot,
+and tightness audits. Core uses the reducer on transfer writes. Client read adapters
+still need to adopt it. The proofs do not establish completeness of a received snapshot,
 Core storage atomicity, identity interning, ABI decoding or live UI behavior.
 Core and client adapters must share this decision, join the resolved ID to its
 generation-bound execution and compare list, header and send destination

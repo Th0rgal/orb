@@ -1974,9 +1974,46 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (stReopenSucc == 400) s!"a successor is only accepted with an archive (got {stReopenSucc})"
     check ((← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
       "refused requests leave the source unchanged"
-    -- Transfer-archive: the destination replaces the source.
-    let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath
-      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    let revision ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
+    let generation ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
+    let transfer := fun (rev gen : String) => sendRest app jwt "POST" statusPath
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       rev ++ ",\"expected_run_generation\":" ++ gen ++ "}")
+    let notices ← IO.mkRef (#[] : Array String)
+    let stopNotices ← registerMissionEventListener store fun mid _ kind payload _ => do
+      if kind == "__presentation__" && payload.contains "mission_updated" then
+        notices.modify (·.push mid)
+    for invalid in #[
+        "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":1}",
+        "{\"status\":\"paused\",\"expected_state_revision\":1,\"expected_run_generation\":1}"] do
+      let (code, body) ← sendRest app jwt "POST" statusPath invalid
+      check (code == 400 && body.contains "invalid_transfer_fence")
+        "an incomplete transfer fence or one used on plain status changes cannot be ignored"
+    let (malformed, _) ← transfer "null" generation
+    check (malformed == 400) "a malformed source revision must not silently disable the fence"
+    for (rev, gen) in #[("1" ++ revision, generation), (revision, "1" ++ generation)] do
+      let (code, body) ← transfer rev gen
+      check (code == 409 && body.contains "transfer_source_changed")
+        s!"a stale source revision or generation blocks the handoff (got {code}: {body})"
+    for target in #["t-src", "t-dst", "t-missing", "t-foreign"] do
+      exec "UPDATE missions SET superseded_by_mission_id=?1 WHERE id='t-dst';" #[target]
+      let (code, body) ← transfer revision generation
+      check (code == 409 && body.contains "transfer_lineage_conflict")
+        s!"a cycle or unresolved destination refuses transfer (got {code}: {body})"
+    exec "UPDATE missions SET superseded_by_mission_id='' WHERE id='t-dst';" #[]
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "refused handoffs preserve workers and reminders"
+    exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
+      "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
+    let (failed, _) ← transfer revision generation
+    exec "DROP TRIGGER reject_handoff;" #[]
+    check (failed == 500 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "interrupted|" &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
+    let (stOk, bodyOk) ← transfer revision generation
     check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
       "the source is acknowledged and superseded by the destination"
@@ -2007,11 +2044,33 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     for child in #["t-done", "t-live", "t-old", "t-armed"] do
       check (rows.any fun r => r.fieldStr? "id" == some child && r.fieldStr? "parent_mission_id" == some "t-dst")
         s!"incremental sidebar sync includes the new parent of {child}"
+    exec "UPDATE missions SET parent_mission_id='t-src',tags=?1 WHERE id='t-other';" #[forkTags]
+    let committed ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
+    let (competing, conflict) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (competing == 409 && conflict.contains "transfer_lineage_conflict" &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-dst")
+      "a second valid fork cannot replace the confirmed successor"
+    -- A later child and reminder are not part of the committed handoff.
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) " ++
+      "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
+    let (replay, replayBody) ← transfer revision generation
+    check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
+    let currentGeneration ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
+    for (rev, gen) in #[(revision, currentGeneration), (committed, generation)] do
+      let (rejected, _) ← transfer rev gen
+      check (rejected == 409) "mixed original and current fences cannot replay a committed transfer"
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
-    -- A pre-fix transfer left acknowledged workers under the acknowledged source.
-    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    check (committed != revision && (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';") == committed)
+      "only the first successful transfer increments the source revision"
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-old';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-late';") == "t-src")
+      "neither fenced nor legacy clients can replay worker or reminder movement"
+    -- A pre-fix transfer has no handoff receipt and left an acknowledged worker under the source.
+    exec "DELETE FROM mission_handoff_receipts WHERE source_id='t-src';" #[]
     let refuseOld := fun (id : String) => pure (if id == "t-old" then #[id] else #[])
     let refused ← setMissionStatusFromClientCascade store "t-src" "acknowledged" cursor refuseOld "t-dst"
     check ((match refused with | .error e => e == "mission_running" | .ok _ => false) &&
@@ -2039,6 +2098,43 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (stReopen == 200 &&
         (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
       s!"reopening the archived source clears its transfer supersession (got {stReopen})"
+    let (stUnchanged, _) ← sendRest app jwt "POST" statusPath "{\"status\":\"paused\"}"
+    check (stUnchanged == 200) "a repeated plain status is a successful no-op"
+    let (stDelayed, _) ← transfer revision generation
+    check (stDelayed == 409 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
+      "a delayed fenced request cannot undo the committed reopen"
+    exec "UPDATE missions SET status='acknowledged' WHERE id='t-src';" #[]
+    let archived := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
+    -- The plain ancestor archive followed all children except the confirmed
+    -- successor. The earlier competing fork is therefore no longer eligible.
+    let (retired, retiredBody) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (retired == 409 && retiredBody.contains "successor_archived" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-other';") == "acknowledged" &&
+        (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat? == archived &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "")
+      s!"an archived fork cannot become the successor (got {retired}: {retiredBody})"
+    missionSql db "t-fresh" "awaiting_user" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1,parent_mission_id='t-src',tags=?2 WHERE id='t-fresh';" #[adminId, forkTags]
+    let (relinked, relinkBody) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-fresh\"}"
+    let linked := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
+    check (relinked == 200 && archived.isSome && linked == archived.map (· + 1) &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-fresh")
+      s!"a new handoff on an already acknowledged source advances its revision once (got {relinked}: {relinkBody}, {archived} → {linked})"
+    -- Wait for the ordered dispatcher, so the exact sequence also detects
+    -- notifications leaked from the rollback, replays or fenced refusal.
+    emitMissionPresentationNotice store "t-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-barrier" then break
+      IO.sleep 10
+    stopNotices
+    -- Two transfer pairs, plain ancestor archive, source reopen and a
+    -- fresh pair. No extra source hint on replay or repeated pause.
+    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst",
+        "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
+      s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
 
 /-- Transfer-archive blocked by a receipt nobody settles (`docs/specs/harness-transfer-archive.md`,
