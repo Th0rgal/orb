@@ -939,6 +939,15 @@ private def verifyRemoteWakeupRecovery (store : CoreStore) (sup : RemoteJobSuper
     { id := cid, missionId := mid, requestId := cid, prompt := "one remote delivery", reason := "test",
       source := "mcp", triggerKind := "time", dueEpoch := due } (due - 1) "t0"
     | throw (IO.userError "remote wake-up registration")
+  -- Lose the ACK after two child notices ride along. One is replaced before adoption.
+  let child := s!"z-child-{mid}"
+  let changed := s!"z-replaced-{mid}"
+  if found then
+    for id in #[child, changed] do
+      let .ok _ ← execParamQuery db
+        ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,prompt) " ++
+         "SELECT ?1,mission_id,run_generation,1,due_epoch,'child_mission_terminal',?2,?1 FROM mission_continuations WHERE id=?3;")
+        #[id, "occ-" ++ id, cid] | throw (IO.userError "child notice fixture")
   let tick := fun t => tickContinuationScheduler store none none none sup none root none (some t)
   let reconcile := fun now => reconcileUncertainRemoteSubmissions store none none none sup root false (some now)
   let state := cellOf db "SELECT phase || ':' || error FROM mission_continuations WHERE id=?1;" #[cid]
@@ -951,15 +960,34 @@ private def verifyRemoteWakeupRecovery (store : CoreStore) (sup : RemoteJobSuper
     check ((← cellOf db "SELECT dispatch_job_id FROM mission_continuations WHERE id=?1;" #[cid]) == jid &&
       (← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "submitting")
       "the occurrence and original job are bound before the POST can be accepted"
+    if found then
+      check ((← cellOf db
+        ("SELECT COUNT(*) FROM remote_node_jobs j,json_each(j.payload_json,'$.wakeup_companions') p " ++
+         "WHERE j.job_id=?1 AND json_extract(p.value,'$.id') IN (?2,?3) " ++
+         "AND json_extract(p.value,'$.request')='occ-'||json_extract(p.value,'$.id');")
+        #[jid, child, changed]) == "2") "both exact child occurrences are durable before POST"
     posted.set jid
     -- Lose the reply after the node has observed the POST.
   check ((← IO.ofExcept launch.get) == 0 && (← state) == "2:") "transport loss leaves a bound claim"
   let jid ← posted.get
+  if found then
+    check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1;" #[mid]) == "2")
+      "unknown acceptance preserves both companion notices"
+    let .ok _ ← execParamQuery db
+      "UPDATE mission_continuations SET request_id='replacement',prompt='later notice' WHERE id=?1;" #[changed]
+      | throw (IO.userError "replace a notice during remote uncertainty")
   let expiryText ← cellOf db
     "SELECT json_extract(payload_json,'$.wakeup_lease_expires') FROM remote_node_jobs WHERE job_id=?1;" #[jid]
   let some expiry := expiryText.toNat? | throw (IO.userError "missing remote wake-up submit lease expiry")
   let jobs := cellOf db "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id=?1;" #[mid]
   check ((← tick (due + 600)) == 0 && (← jobs) == "1") "scheduler cannot retry before reconciliation"
+  if found then
+    check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1 AND dispatch_job_id='';" #[mid]) == "2")
+      "an intervening tick cannot claim child notices while the remote job is uncertain"
+    -- An invalid extra entry must not wedge the real job or hide the valid pairs.
+    let .ok _ ← execParamQuery db
+      "UPDATE remote_node_jobs SET payload_json=json_insert(payload_json,'$.wakeup_companions[#]',json_object('id',?2)) WHERE job_id=?1;"
+      #[jid, changed] | throw (IO.userError "inject malformed companion")
   let probe ← IO.asTask (reconcile (due + 1))
   withMockNodeRequest fd fun _ req =>
     check (req.method == "GET" && req.path == s!"/jobs/{jid}") "unavailable probe uses the original job"
@@ -983,6 +1011,9 @@ private def verifyRemoteWakeupRecovery (store : CoreStore) (sup : RemoteJobSuper
       (← cellOf db "SELECT placement_job_id FROM missions WHERE id=?1;" #[mid]) == jid &&
       (← cellOf store.projectsDb "SELECT state FROM remote_jobs WHERE job_id=?1;" #[jid]) == "running")
       "reconciliation adopts acceptance and retires the original occurrence"
+    check ((← cellOf db "SELECT phase || ':' || error FROM mission_continuations WHERE id=?1;" #[child]) == s!"4:coalesced:{cid}" &&
+      (← cellOf db "SELECT phase || ':' || request_id FROM mission_continuations WHERE id=?1;" #[changed]) == "1:replacement")
+      "lost ACK retires only the exact companion occurrence in the accepted turn"
     check ((← tick (due + 600)) == 0 && (← jobs) == "1") "accepted wake-up never creates a second job"
   else
     check (attached == 0 && (← state) == "1:launch_retry:1" && (← jobs) == "1")
