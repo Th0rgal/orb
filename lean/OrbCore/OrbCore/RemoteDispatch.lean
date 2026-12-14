@@ -1791,13 +1791,15 @@ private def awaitRemoteUsage (store : CoreStore) (charge : IO (Except String Uni
   let mut result ← retryAnswerWrite charge
   let mut seconds := 1
   while !result.isOk do
-    if let .error "event_generation_fenced" := result then break
+    if let .error e := result then
+      if #["event_generation_fenced", "invalid usage receipt", "invalid agy input cursor",
+           "invalid agy output cursor", "invalid agy cache cursor", "sqlite_closed"].contains e then break
     if seconds == 1 then
       IO.eprintln "[orb-core] native usage unavailable, retaining terminal checkpoint and retrying"
     for _ in [:seconds] do
-      if ← store.closedRef.get then return result
+      if (← store.closedRef.get) || (← IO.checkCanceled) then return result
       IO.sleep 1000
-    if ← store.closedRef.get then return result
+    if (← store.closedRef.get) || (← IO.checkCanceled) then return result
     result ← charge
     seconds := min 30 (2 * seconds)
   return result
