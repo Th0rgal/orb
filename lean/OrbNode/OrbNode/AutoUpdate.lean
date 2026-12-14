@@ -423,7 +423,8 @@ private def streamCopyFile (src dst : System.FilePath) : IO (Except String Unit)
   return .ok ()
 
 /-- Atomically write `bytes` with mode `0755` to `dstPath`, backing up any existing `dstPath` to `prevPath`. -/
-def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray) : IO (Except String Unit) := do
+def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray)
+    (backupCurrent : Bool := true) : IO (Except String Unit) := do
   let dst := System.FilePath.mk dstPath
   let prev := System.FilePath.mk prevPath
   if let some par := dst.parent then
@@ -437,7 +438,7 @@ def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray) : IO (E
   try
     if (← chmod tmpNew.toString 0o755) != 0 then
       throw (IO.userError "staged launcher chmod failed")
-    if ← dst.pathExists then
+    if backupCurrent && (← dst.pathExists) then
       IO.FS.writeBinFile tmpPrev (← IO.FS.readBinFile dst)
       if (← chmod tmpPrev.toString 0o755) != 0 then
         throw (IO.userError "backup launcher chmod failed")
@@ -899,28 +900,64 @@ def downloadAndStageBinaryUpdate
 /-- Exercise the runtime on this CPU before promotion. --version succeeds even
     when the first Responses request traps with SIGILL. No credentials or live API. -/
 private def codexRunProbe : String := r#"
-import http.server, os, subprocess, sys, tempfile, threading, secrets
+import http.server, json, os, resource, secrets, subprocess, sys, tempfile, threading
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 nonce = secrets.token_hex(16)
+model = 'gpt-6.3-astra'
+requests = []
 class Probe(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_POST(self):
-        if self.path != '/v1/responses':
-            self.send_error(404)
+        requests.append(False)
+        size = int(self.headers.get("Content-Length", "0"))
+        if self.path != '/v1/responses' or not 0 < size <= 4 * 1024 * 1024:
+            self.send_error(400)
             return
-        self.send_response(400)
+        body = json.loads(self.rfile.read(size))
+        if body.get('model') != model:
+            self.send_error(400)
+            return
+        item = dict(type='message', id='msg_probe', role='assistant', status='completed',
+                    content=[dict(type='output_text', text=nonce, annotations=[])])
+        response = dict(id='resp_probe', object='response', model=model)
+        events = [
+            dict(type='response.created', response=dict(response, status='in_progress', output=[])),
+            dict(type='response.output_item.done', output_index=0, item=item),
+            dict(type='response.completed', response=dict(response, status='completed', output=[item]))
+        ]
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
         self.end_headers()
-        self.wfile.write(('{"error":{"message":"' + nonce + '","type":"invalid_request_error"}}').encode())
-with tempfile.TemporaryDirectory() as home, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Probe) as srv:
+        requests[-1] = True
+        for event in events:
+            self.wfile.write(('event: ' + event['type'] + '\ndata: ' + json.dumps(event) + '\n\n').encode())
+with tempfile.TemporaryDirectory() as home, http.server.HTTPServer(('127.0.0.1', 0), Probe) as srv:
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
-        '-m', 'gpt-6.3-astra', '-c', 'model_provider="orb_probe"',
-        '-c', 'model_providers.orb_probe.name="Probe"',
-        '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
-        '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
-        cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-    if run.returncode != 1 or nonce.encode() not in run.stdout:
-        sys.exit(f'Codex did not reach isolated Responses endpoint (exit {run.returncode})')
+    try:
+        run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
+            '-m', model, '-c', 'model_provider="orb_probe"',
+            '-c', 'model_providers.orb_probe.name="Probe"',
+            '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
+            '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
+            cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        sys.exit('Codex isolated turn timed out after 15s')
+    if run.returncode != 0 or requests != [True]:
+        sys.exit(f'Codex isolated turn failed (exit {run.returncode}, requests {len(requests)})')
+    trace = []
+    for line in run.stdout.splitlines():
+        event = json.loads(line)
+        kind = event.get('type')
+        item = event.get('item', {})
+        if kind in ('turn.failed', 'error') or item.get('type') == 'error':
+            sys.exit('Codex isolated turn reported an error')
+        if kind in ('turn.started', 'turn.completed'):
+            trace.append(kind)
+        elif kind == 'item.completed' and item.get('type') == 'agent_message':
+            trace.append(item.get('text'))
+    if trace != ['turn.started', nonce, 'turn.completed']:
+        sys.exit('Codex did not complete exactly one matching isolated turn')
 "#
 
 /-- The wrapper must use the tested root, and the executable digest must
@@ -939,27 +976,43 @@ theorem failedCodexProbe_noSwap (tested observed : String × String) :
     testedCodexCandidate tested observed false = none := by
   simp [testedCodexCandidate]
 
+private def codexRootAssignment (root : String) : String :=
+  "V='" ++ String.intercalate "'\\''" (root.splitOn "'") ++ "'"
+
 /-- Only consider a managed wrapper's single UUID generation. Never infer
     a deletion path from an arbitrary shell assignment or follow a symlink. -/
-private def displacedCodexGeneration? (prev : String) : IO (Option String) := do
-  let .ok text ← (IO.FS.readFile prev).toBaseIO | return none
-  unless text.startsWith "#!/bin/sh\n# tested-sha256 " do return none
-  let some line := (text.splitOn "\n")[2]? | return none
+private def managedCodexTarget? (parent : System.FilePath) (launcher : String) :
+    IO (Option (String × System.FilePath × String)) := do
+  let .ok info ← (System.FilePath.mk launcher).symlinkMetadata.toBaseIO | return none
+  if info.type != .file || info.byteSize > 8192 then return none
+  let .ok text ← (IO.FS.readFile launcher).toBaseIO | return none
+  let "#!/bin/sh" :: hash :: line :: assignment :: _ := text.splitOn "\n" | return none
+  let ["#", "tested-sha256", digest] := hash.splitOn " " | return none
+  unless isValidSha256Hex digest do return none
   let ["# generation ", id] := line.splitOn ".candidate-" | return none
   let some uuid := parseUuidCanonical? id | return none
-  return some (".candidate-" ++ uuid)
+  let generation := ".candidate-" ++ uuid
+  let base := parent / generation
+  for root in #[base, base / "vendor" / "aarch64-unknown-linux-musl",
+      base / "vendor" / "x86_64-unknown-linux-musl"] do
+    if assignment == codexRootAssignment root.toString then
+      return some (generation, root / "bin" / "codex", digest)
+  return none
 
 /-- The state directory belongs to a single Linux host. A job may still
     need the helper files of its launch generation after multiple upgrades.
     Only reclaim explicitly retired generations from a previous boot. An
     unmarked directory may belong to another installer still probing it. -/
 private def retireCodex (parent : System.FilePath) (wrapper prev : String)
-    (displaced : Option String) : IO Unit := do
+    (displaced : Option String) (backupCurrent : Bool) : IO Unit := do
   let some boot := parseUuidCanonical? (← IO.FS.readFile "/proc/sys/kernel/random/boot_id")
     | return ()
-  let backupInfo ← (System.FilePath.mk prev).symlinkMetadata
-  unless backupInfo.type == .file && backupInfo.byteSize ≤ 8192 do return ()
-  let backup ← IO.FS.readFile prev
+  let backup ← match ← (System.FilePath.mk prev).symlinkMetadata.toBaseIO with
+    | .error (.noFileOrDirectory ..) => if backupCurrent then return () else pure ""
+    | .ok info => do
+      unless info.type == .file && info.byteSize ≤ 8192 do return ()
+      IO.FS.readFile prev
+    | .error _ => return ()
   let protectedGen := fun (g : String) => wrapper.contains g || backup.contains g
   for entry in ← parent.readDir do
     let ["", "retired", id, retiredBoot] := entry.fileName.splitOn "." | continue
@@ -990,10 +1043,25 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
   let lock ← IO.FS.Handle.mk (target ++ ".install.lock") .append
   unless ← lock.tryLock do return .error "Codex promotion already in progress"
   try
-    let displaced ← displacedCodexGeneration? prev
-    if let .error e ← atomicSwapExecutable target prev wrapper.toUTF8 then return .error e
+    -- Repair a missing or changed executable without overwriting the last
+    -- known rollback with a broken launcher.
+    let parent ← IO.FS.realPath parent
+    let current ← managedCodexTarget? parent target
+    let backupCurrent ← match current with
+      | none => pure true
+      | some (_, path, digest) => do
+        match ← path.symlinkMetadata.toBaseIO with
+        | .error (.noFileOrDirectory ..) => pure false
+        | .error e => throw e
+        | .ok info =>
+          if info.type != .file then pure false else do
+            let some actual ← sha256FileFast path.toString
+              | throw (IO.userError "cannot verify backup target")
+            pure (actual == digest)
+    let displaced ← if backupCurrent then managedCodexTarget? parent prev else pure current
+    if let .error e ← atomicSwapExecutable target prev wrapper.toUTF8 backupCurrent then return .error e
     -- Cleanup is best effort. Never signal failure after committing the swap.
-    discard <| (retireCodex parent wrapper prev displaced).toBaseIO
+    discard <| (retireCodex parent wrapper prev (displaced.map Prod.fst) backupCurrent).toBaseIO
     return .ok ()
   finally
     discard <| lock.unlock.toBaseIO
@@ -1045,10 +1113,9 @@ private def installHarnessAt
         | return .error "could not recheck candidate Codex"
       let some (root, digest) := testedCodexCandidate (vRoot, before) (vRoot, after) (probe.exitCode == 0)
         | return .error s!"Codex {spec.version} startup probe failed or executable changed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
-      let quotedRoot := "'" ++ String.intercalate "'\\''" (root.splitOn "'") ++ "'"
       let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
-        s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\nV={quotedRoot}\n" ++
+        s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\n{codexRootAssignment root}\n" ++
         "PATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
       promoteCodex destDir targetLink wrapper
     else
