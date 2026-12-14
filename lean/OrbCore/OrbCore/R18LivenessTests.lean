@@ -2262,9 +2262,16 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "tags='[\"fork-of:choice-src\"]' WHERE id='choice-dst';") #[]
     let choiceRev ← cellOf "SELECT state_revision FROM missions WHERE id='choice-src';"
     let choiceGen ← cellOf "SELECT run_generation FROM missions WHERE id='choice-src';"
-    let (chosen, _) ← sendRest app jwt "POST" "/api/control/missions/choice-src/transfer-archive"
+    let submitChoice := sendRest app jwt "POST" "/api/control/missions/choice-src/transfer-archive"
       ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"choice-dst\",\"expected_successor_backend\":\" Codex \"," ++
        "\"expected_state_revision\":" ++ choiceRev ++ ",\"expected_run_generation\":" ++ choiceGen ++ "}")
+    let (rejected, rejection) ← submitChoice
+    check (rejected == 409 && rejection.contains "successor_changed" &&
+        (← cellOf "SELECT COUNT(*) FROM missions WHERE id='choice-src' AND COALESCE(superseded_by_mission_id,'')='';") == "1" &&
+        (← cellOf "SELECT state_revision FROM missions WHERE id='choice-src';") == choiceRev)
+      "backend-only selection cannot archive into an interrupted successor"
+    exec "UPDATE missions SET status='completed' WHERE id='choice-dst';" #[]
+    let (chosen, _) ← submitChoice
     check (chosen == 200 && (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='choice-src';") == "choice-dst")
       "selecting only a backend permits a resolved default model"
   finally closeCoreStore store
