@@ -10,7 +10,7 @@ from check_apk_kernel import ABIS, JNI, LIB, check
 
 class PackagedKernelTest(unittest.TestCase):
     def test_only_exact_loadable_pair_passes(self):
-        for fault in ("none", "missing", "extra", "duplicate", "stale", "compressed", "misaligned"):
+        for fault in ("none", "missing", "extra", "dependency", "duplicate", "stale", "compressed", "misaligned"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 apk = Path(tmp) / "app.apk"
                 with zipfile.ZipFile(apk, "w") as archive:
@@ -27,6 +27,8 @@ class PackagedKernelTest(unittest.TestCase):
                             entry.compress_type = zipfile.ZIP_DEFLATED
                         data = b"wrong" if fault == "stale" or abi == "x86" else (JNI / abi / LIB).read_bytes()
                         archive.writestr(entry, data)
+                    if fault == "dependency":
+                        archive.writestr("lib/armeabi-v7a/libandroidx.graphics.path.so", b"dependency")
                     if fault == "duplicate":
                         with warnings.catch_warnings():
                             warnings.filterwarnings("ignore", message="Duplicate name:")
