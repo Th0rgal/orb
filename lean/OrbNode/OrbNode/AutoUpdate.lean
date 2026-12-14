@@ -1217,9 +1217,19 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
   finally
     discard <| lock.unlock.toBaseIO
 
+private def codexStageRequired := "stage the matching public Codex generation before private promotion"
+
+/-- Do not even start a first private generation on an unprovisioned fleet
+    node. During probing the candidate marker would suppress its PATH fallback.
+    This is only a preflight. Check the actual digest again before promotion. -/
+private def codexPublicPresent (opt : System.FilePath) : IO Bool := do
+  for path in #[opt / "orb" / "codex", opt / "orb" / "bin" / "codex"] do
+    if ← path.pathExists then return true
+  return false
+
 private def installHarnessAt
     (destDir : System.FilePath) (toolsBin : String) (spec : CliHarnessSpec)
-    (archivePath : String) (opt : System.FilePath) : IO (Except String Unit) := do
+    (archivePath : String) (opt : System.FilePath) (sharedOnly : Bool) : IO (Except String Unit) := do
   let binDir := System.FilePath.mk toolsBin
   if let .error e ← (IO.FS.createDirAll destDir).toBaseIO then
     return .error s!"mkdir {destDir} failed: {e}"
@@ -1263,16 +1273,20 @@ private def installHarnessAt
       -- switching the private one. No private directory permissions change.
       if ← (opt / "orb" / "codex").pathExists then
         if (← approvedCodexVendor? opt digest).isNone then
-          return .error "stage the matching public Codex generation before private promotion"
+          return .error codexStageRequired
       else
         -- Older images expose only the boot-time public wrapper. Never
         -- replace their working private launcher with an unreachable version.
         match ← (opt / "orb" / "bin" / "codex").symlinkMetadata.toBaseIO with
-          | .error (.noFileOrDirectory ..) => pure ()
+          | .error (.noFileOrDirectory ..) =>
+            -- An unmarked fleet node can already run confined turns via PATH.
+            -- Only single-tenant dial-out guests never use a Unix user slot.
+            unless sharedOnly do
+              return .error codexStageRequired
           | .error _ => return .error "cannot inspect public Codex installation"
           | .ok _ =>
             if (← provisionedCodexVendor? opt (some digest)).isNone then
-              return .error "stage the matching public Codex generation before private promotion"
+              return .error codexStageRequired
       let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
         s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\n{codexRootAssignment root}\n" ++
@@ -1291,20 +1305,21 @@ private def installHarnessAt
     the current or previous launcher's binary, even with an identical pin. -/
 def installDownloadedHarnessFromFile
     (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String)
-    (opt : System.FilePath := "/opt") : IO (Except String Unit) := do
+    (opt : System.FilePath := "/opt") (sharedOnly : Bool := false) : IO (Except String Unit) := do
   let some gotSha ← sha256FileFast archivePath
     | return .error "could not hash downloaded harness"
   if gotSha != spec.sha256.toLower then
     return .error s!"sha256 mismatch: expected {spec.sha256}, got {gotSha}"
   let parent := System.FilePath.mk toolsRoot / spec.name
   if spec.format != "codex-npm-tgz" then
-    return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath opt
+    return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath opt sharedOnly
+  if !sharedOnly && !(← codexPublicPresent opt) then return .error codexStageRequired
   let candidate := parent / s!".candidate-{← newUuidV4}"
   try
     IO.FS.createDirAll parent
     IO.FS.createDir candidate
   catch e => return .error s!"could not reserve Codex candidate: {e}"
-  let result ← try installHarnessAt candidate toolsBin spec archivePath opt
+  let result ← try installHarnessAt candidate toolsBin spec archivePath opt sharedOnly
                catch e => pure (.error s!"Codex candidate failed: {e}")
   if let .error _ := result then
     discard <| (IO.FS.removeDirAll candidate).toBaseIO
@@ -1314,7 +1329,7 @@ private def syncOneCliHarness
     (stateDir coreUrl nodeToken : String)
     (machineId? : Option String)
     (toolsRoot toolsBin : String)
-    (spec : CliHarnessSpec) : IO (Except String Unit) := do
+    (spec : CliHarnessSpec) (sharedOnly : Bool) : IO (Except String Unit) := do
   let dlUrl := resolveUrlAgainstCore coreUrl spec.url
   let mut hdrs : Array (String × String) := #[]
   if dlUrl.startsWith (stripTrailingSlash coreUrl) then
@@ -1329,7 +1344,7 @@ private def syncOneCliHarness
     | .ok (status, _, _) =>
       if status < 200 || status ≥ 300 then
         return .error s!"cli {spec.name} download HTTP {status}"
-      match ← installDownloadedHarnessFromFile toolsRoot toolsBin spec tmpDownload with
+      match ← installDownloadedHarnessFromFile toolsRoot toolsBin spec tmpDownload (sharedOnly := sharedOnly) with
       | .error e => return .error s!"cli {spec.name} install failed: {e}"
       | .ok () => return .ok ()
   finally
@@ -1340,7 +1355,7 @@ def syncCliBundleIfDrifted
     (stateDir coreUrl nodeToken : String)
     (machineId? : Option String)
     (manifest : CliBundleManifest)
-    (reportedVersions : Array (String × String)) : IO (Except String Nat) := do
+    (reportedVersions : Array (String × String)) (sharedOnly : Bool := false) : IO (Except String Nat) := do
   let drifted := findDriftedCliHarnesses manifest reportedVersions
   if drifted.isEmpty then return .ok 0
   let optRoot := System.FilePath.mk "/opt/sandboxed-tools"
@@ -1348,8 +1363,13 @@ def syncCliBundleIfDrifted
   let fallbackToolsRoot := (System.FilePath.mk stateDir / "tools").toString
   let toolsBin := managedToolsBinDir stateDir
   let mut updated : Nat := 0
+  let mut needsStage := false
   for spec in drifted do
     if !spec.url.isEmpty && isValidSha256Hex spec.sha256 then
+      -- Avoid repeated downloads and keep unrelated CLIs serviceable.
+      if spec.format == "codex-npm-tgz" && !sharedOnly && !(← codexPublicPresent "/opt") then
+        needsStage := true
+        continue
       let specOptDir := optRoot / spec.name
       let specOptWritable ←
         if !optWritable then pure false
@@ -1357,11 +1377,12 @@ def syncCliBundleIfDrifted
         else pure true
       -- Keep managed Codex separate from the independent system updater and its pruning.
       let toolsRoot := if specOptWritable && spec.format != "codex-npm-tgz" then optRoot.toString else fallbackToolsRoot
-      match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec with
+      match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec sharedOnly with
       | .error e => return .error e
       | .ok () => updated := updated + 1
+  if updated > 0 then invalidateCliVersionCache
+  if needsStage then return .error codexStageRequired
   if updated > 0 then
-    invalidateCliVersionCache
     let st ← loadAutoUpdateState stateDir
     let nextVer := if manifest.version.isEmpty then manifest.profile else manifest.version
     saveAutoUpdateState stateDir { st with lastSyncedCliVer? := some nextVer, lastError? := none }
@@ -1395,7 +1416,7 @@ def runAutoUpdateTick
     (machineId? : Option String)
     (enabled : Bool)
     (runningJobs queuedJobs : Nat)
-    (localCordoned : Bool) : IO Bool := do
+    (localCordoned : Bool) (sharedOnly : Bool := false) : IO Bool := do
   let arch ← detectHostArch
   let st ← loadAutoUpdateState stateDir
   let cliVers ← collectLocalCliVersions stateDir
@@ -1437,7 +1458,7 @@ def runAutoUpdateTick
           return false
     if shouldSyncCliBundle enabled effCordoned manifest.forceCliSync then
       if let some cliBundle := manifest.cliBundle? then
-        match ← syncCliBundleIfDrifted stateDir coreUrl nodeToken machineId? cliBundle cliVers with
+        match ← syncCliBundleIfDrifted stateDir coreUrl nodeToken machineId? cliBundle cliVers sharedOnly with
         | .ok _ => pure ()
         | .error err =>
           let cur ← loadAutoUpdateState stateDir
