@@ -1,6 +1,6 @@
 import { swallow } from "./log";
 import { copyText } from "./clipboard";
-import { observeQueueSettlement, queueSettlementNotifier, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
+import { observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
 import {createStore, reconcile} from "solid-js/store";
 import {NativeInteraction} from "./NativeInteraction";
 import * as btwMod from "./btwAgent";
@@ -832,17 +832,13 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
  const [claimedSources,setClaimedSources]=createSignal<string[]>();
  const pendingTransfer=()=>pendingTransfers().find(row=>!row.awaitingRemoval||
   (claimedSources()&&!remoteQueuedIds().includes(row.sourceId!)));
- const settleSource=(id:string)=>{
-  const scope=sideScope();
-  if(!scope)return;
-  void retireQueueTransferBySource(scope,id).catch(swallow("btw.retireQueueTransfer"));
- };
  createEffect(()=>{
   const scope=sideScope();
   if(!scope)return;
   const delivered=new Set([...deliveredQueuedIds(),...history().flatMap(turn=>turn.userEventId?[turn.userEventId]:[])]);
   for(const row of pendingTransfers()){
-   if(row.awaitingRemoval&&row.sourceId&&(delivered.has(row.sourceId)||claimedSources()?.includes(row.sourceId)))settleSource(row.sourceId);
+   if(row.awaitingRemoval&&row.sourceId&&(delivered.has(row.sourceId)||claimedSources()?.includes(row.sourceId)))
+    void retireQueueTransferBySource(scope,row.sourceId,row.id).catch(swallow("btw.retireQueueTransfer"));
   }
   const known=new Set([...remoteQueuedIds(),...delivered]);
   const confirmed=pendingTransfers().filter(row=>!row.awaitingRemoval&&known.has(row.id));
@@ -854,12 +850,12 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   const scope=sideScope();
   if(!scope)throw new Error("Wait for the original side session before sending.");
   const parent=p.mission,target=sideSessionId();
-  const release=await prepareQueueTransfer(scope,row.id,row.content,[]);
-  return async()=>{
+  const {release,retire}=await prepareQueueTransfer(scope,row.id,row.content,[]);
+  return {retire,release:async()=>{
    const transfer=await release();
    if(!disposed&&scope===sideScope())btwMod.rekeyBtwQueuedCursor(parent,target,row.id,transfer.id);
    return {...row,id:transfer.id};
-  };
+  }};
  };
  const sendSideImmediate=async(
   ordered:PendingRemoteQueueItem[],
@@ -1064,7 +1060,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
        editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        onEdit={row=>void queuedEdit.start(row)}
        prepareImmediate={prepareSideImmediate}
-       onTransferSettled={queueSettlementNotifier(sideScope())}
+       transferScope={sideScope()}
        onSendImmediate={sendSideImmediate}
        pending={!editingQueued()?pendingQueued():undefined}
         confirmed={confirmedQueued()}
@@ -1077,7 +1073,6 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
        onRows={setRemoteQueuedIds}
        onRemove={id=>dropBtwQueuedCursor(p.mission,id)}
        onCancel={id=>{
-        settleSource(id);
         setConfirmedQueued(rows=>rows.filter(r=>r.id!==id));
         setPendingQueued(rows=>rows.filter(r=>r.id!==id));
        }}

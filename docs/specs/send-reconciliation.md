@@ -123,7 +123,12 @@ for inspection and keep it ineligible for automatic or manual dispatch.
 When a queue operation finishes in the same webview, notify the current
 observer of the original journal scope, even after navigation. A reopened
 panel that read a blocked reservation must offer Retry upon release. The
-notification triggers a reread only. It never authorizes or posts a send.
+notification refreshes the projection and clears the matching retired retry.
+It never authorizes or posts a send. A conclusive claim, promotion, delivery
+or cancellation of the source can retire only the original blocked reservation.
+A later edit with a different reservation ID, another scope or a released
+transfer survives. Reject mismatching source receipts and unrelated errors.
+Late retry acceptance removes only the confirmed dispatch ID.
 
 An archive-and-fork response moves the remaining reservations to the new
 scope before forwarding. Each copy precedes retirement in the old scope.

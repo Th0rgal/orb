@@ -1,3 +1,4 @@
+import { captureQueueRetirement, queueSettlementNotifier } from "./mission/remoteSendJournal";
 import { pollWhileVisible } from "./poll";
 import { log, swallow } from "./log";
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
@@ -46,8 +47,11 @@ export function RemoteQueue(p: {
   onEdit?: (row: {id: string; text: string; remote: true}) => void;
   /** A replacement dispatch is distinct from the original queue identity.
    * Reserve it before DELETE. Release only removed rows for retry. */
-  onTransferSettled?: () => void;
-  prepareImmediate?: (row: PendingRemoteQueueItem) => Promise<() => Promise<PendingRemoteQueueItem>>;
+  transferScope?: string;
+  prepareImmediate?: (row: PendingRemoteQueueItem) => Promise<{
+    release: () => Promise<PendingRemoteQueueItem>;
+    retire: () => Promise<void>;
+  }>;
   onSendImmediate?: (ordered: {id: string; content: string; attached?: boolean}[], liveInjected?: {id: string; content: string; attached?: boolean}[]) => Promise<void>;
   onPoll?: (claimed: string[] | undefined) => void;
   onRows: (ids: string[]) => void;
@@ -231,17 +235,23 @@ export function RemoteQueue(p: {
     });
     onCleanup(() => { disposed = true; if (refreshInbox === refresh) refreshInbox = undefined; });
   });
-  const isQueueMessageGone = (e: unknown): boolean => {
-    const detail = e instanceof ApiError ? e.detail : (e instanceof Error ? e.message : String(e));
-    const status404 = e instanceof ApiError ? e.status === 404 : /\b404\b/.test(detail);
-    return status404 && /message not in queue/i.test(detail);
-  };
-  /** Core already delivered (or is delivering) this message: the card is stale. */
-  const isQueueMessageConsumed = (e: unknown): boolean => {
-    const detail = e instanceof ApiError ? e.detail : (e instanceof Error ? e.message : String(e));
-    const status409 = e instanceof ApiError ? e.status === 409 : /\b409\b/.test(detail);
-    // `queue_admit:2:5` / `:3:5` is the pre-`already_delivered` Core answer for the same state.
-    return status409 && /already_delivered|already_claimed|queue_admit:[123]:5/.test(detail);
+  // A diagnostic that merely mentions a queue code is not a receipt.
+  const sourceOutcome = (error: unknown, id: string, mission: string) => {
+    const plain = error instanceof Error && error.message.match(/^(404|409) (.+)$/);
+    const status = error instanceof ApiError ? error.status : plain ? Number(plain[1]) : 0;
+    let code = error instanceof ApiError ? error.detail : plain ? plain[2] : "";
+    if (code.trimStart().startsWith("{")) {
+      try {
+        const receipt = JSON.parse(code);
+        if ((receipt.id !== undefined && receipt.id !== id) ||
+            (receipt.mission_id !== undefined && receipt.mission_id !== mission) ||
+            typeof receipt.error !== "string") return;
+        code = receipt.error;
+      } catch { return; }
+    }
+    if (status === 404 && code === "message not in queue") return "gone";
+    // Older Core sends the exact queue_admit phase/operation instead.
+    if (status === 409 && /^(already_delivered|already_claimed(_or_delivered)?|queue_admit:[123]:5)$/.test(code)) return "consumed";
   };
   const remove = async (id: string, mission: string) => {
     const receipt = await api<{ ok?: boolean; id?: string; mission_id?: string }>(
@@ -251,9 +261,12 @@ export function RemoteQueue(p: {
       throw new Error("Queue removal was not confirmed.");
     }
   };
+  const retireSource = (retire?: () => Promise<void>) =>
+    retire?.().catch(swallow("remoteQueue.retireSource"));
   const cancel = async (id: string) => {
     setError("");
-    const version = connectionVersion(), mission = p.mission;
+    const version = connectionVersion(), mission = p.mission, scope = p.transferScope;
+    const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission || scope !== p.transferScope;
     const snapshot = rows();
     // Optimistically remove immediately so the queue updates in < 16ms
     revision++;
@@ -261,25 +274,23 @@ export function RemoteQueue(p: {
     const remaining = snapshot.filter(row => row.id !== id);
     setRows(remaining);
     setCancelling(id);
+    let retire: (() => Promise<void>) | undefined;
     try {
+      if (scope) retire = await captureQueueRetirement(scope, id).catch(swallow("remoteQueue.capture"));
+      if (stale()) return;
       await remove(id, mission);
-      if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
+      await retireSource(retire);
+      if (stale()) return;
       p.onRows(rows().map(row => row.id));
       p.onRemove?.(id);
       p.onCancel(id);
     } catch (e) {
-      if (isQueueMessageGone(e)) {
-        if (!destroyed && version === connectionVersion() && mission === p.mission) {
+      const outcome = sourceOutcome(e, id, mission);
+      if (outcome) {
+        await retireSource(retire);
+        if (!stale()) {
           p.onRows(rows().map(row => row.id));
-          p.onRemove?.(id);
-          p.onCancel(id);
-        }
-        return;
-      }
-      if (isQueueMessageConsumed(e)) {
-        // Already sent to the agent: drop the card silently (the transcript owns it now).
-        if (!destroyed && version === connectionVersion() && mission === p.mission) {
-          p.onRows(rows().map(row => row.id));
+          if (outcome === "gone") p.onRemove?.(id);
           p.onCancel(id);
         }
         return;
@@ -288,7 +299,7 @@ export function RemoteQueue(p: {
       log.warn("remoteQueue.cancel", e instanceof Error ? e.message : String(e), { mission });
       // Roll back optimistic delete if the network request failed
       deletedIds.delete(id);
-      if (!destroyed && version === connectionVersion() && mission === p.mission) {
+      if (!stale()) {
         revision++;
         setRows(snapshot);
         p.onRows(snapshot.map(row => row.id));
@@ -315,10 +326,12 @@ export function RemoteQueue(p: {
     let removing = target.id;
     // Capture the original journal scope. A replacement component may
     // have read the still-blocked reservation while DELETE was in flight.
-    const notifySettled = p.onTransferSettled;
+    const scope = p.transferScope;
+    const notifySettled = queueSettlementNotifier(scope);
+    let retire: (() => Promise<void>) | undefined;
     let transferring = false;
     const ready: PendingRemoteQueueItem[] = [];
-    const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission;
+    const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission || scope !== p.transferScope;
     // One reactive batch: the row leaves the queue and the message enters the
     // transcript together, so no frame shows it in neither place.
     batch(() => {
@@ -333,16 +346,18 @@ export function RemoteQueue(p: {
         // `delivered: false` from Core means "no live injection, stop then send".
         // `interrupt=true`: when there is no live injection, Core stops the turn and
         // delivers THIS queued message next under its same id (`promoted`).
-        const live = await api<{ mission_id?: string; ok?: boolean; delivered?: boolean; promoted?: boolean }>(`/api/control/queue/${encodeURIComponent(target.id)}/send-now?interrupt=true`, { method: "POST" });
-        if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
-        if (!live || (live.mission_id !== undefined && live.mission_id !== mission) ||
+        if (scope) retire = await captureQueueRetirement(scope, target.id).catch(swallow("remoteQueue.capture"));
+        if (stale()) return;
+        const live = await api<{ id?: string; mission_id?: string; ok?: boolean; delivered?: boolean; promoted?: boolean }>(`/api/control/queue/${encodeURIComponent(target.id)}/send-now?interrupt=true`, { method: "POST" });
+        if (!live || (live.id !== undefined && live.id !== target.id) || (live.mission_id !== undefined && live.mission_id !== mission) ||
             (live.ok !== undefined && live.ok !== true) ||
             (live.promoted !== undefined && typeof live.promoted !== "boolean") ||
             typeof live.delivered !== "boolean") {
           throw new Error("Send now was not confirmed. The queue will refresh.");
         }
         if (live.delivered || live.promoted) {
-          if (destroyed || version !== connectionVersion() || mission !== p.mission) return;
+          await retireSource(retire);
+          if (stale()) return;
           p.onSendNowAccepted?.(target.id, !!live.delivered);
           revision++;
           p.onRows(rows().map(row => row.id));
@@ -354,6 +369,7 @@ export function RemoteQueue(p: {
       // waking the ended mission) or older Core without promote: delete from
       // the queue first, and send only after each delete answers 200 or
       // 404 "message not in queue", so a message is never delivered twice.
+      if (stale()) return;
       p.onRetract?.(target.id);
       const ordered = [target, ...list.filter(r => r.id !== target.id)];
       const payload = ordered.map(r => {
@@ -364,16 +380,19 @@ export function RemoteQueue(p: {
       for (const row of payload) {
         if (stale()) return;
         removing = row.id;
-        const release = await p.prepareImmediate?.(row);
-        transferring ||= !!release;
+        retire = undefined;
+        const prepared = await p.prepareImmediate?.(row);
+        retire = prepared?.retire;
+        transferring ||= !!prepared;
         if (stale()) return;
         try {
           await remove(row.id, mission);
         } catch (err) {
-          if (!isQueueMessageGone(err)) throw err;
+          if (sourceOutcome(err, row.id, mission) !== "gone") throw err;
         }
         removed.add(row.id);
-        ready.push(release ? await release() : row);
+        retire = undefined;
+        ready.push(prepared ? await prepared.release() : row);
         if (stale()) return;
         revision++;
         deletedIds.add(row.id);
@@ -382,8 +401,10 @@ export function RemoteQueue(p: {
         p.onCancel(row.id);
       }
     } catch (e) {
+      const outcome = sourceOutcome(e, removing, mission);
+      if (outcome === "consumed") await retireSource(retire);
       if (!stale()) {
-        if (isQueueMessageConsumed(e) || isQueueMessageGone(e)) {
+        if (outcome) {
           // Already claimed or delivered while Send now was in flight: the transcript owns it now.
           revision++;
           deletedIds.add(removing);

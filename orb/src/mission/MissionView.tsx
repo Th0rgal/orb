@@ -115,7 +115,7 @@ import { deliverInOrder } from "./sendQueue";
 import { missionActivity, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
-import { type RemoteSend, observeQueueSettlement, queueSettlementNotifier, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
+import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
 import { createOptimisticList } from "./optimisticList";
 import { followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
@@ -1837,7 +1837,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     drafts.retain(row => !row.journal || row.journal === scope);
     setUnresolved([]);
     if (!scope) return;
-    onCleanup(observeQueueSettlement(scope, () => reloadTransfers(n => n + 1)));
+    onCleanup(observeQueueSettlement(scope, id => {
+      if (id) drafts.retain(row => row.journal !== scope || row.id !== id || !row.failed);
+      reloadTransfers(n => n + 1);
+    }));
     let live = true;
     onCleanup(() => { live = false; });
     void recoverRemoteSends(scope).then(rows => {
@@ -1854,18 +1857,17 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
     }).catch(swallow("mission.recoverSends"));
   }));
-  const settleSource = (id: string) => {
-    const scope = remoteSendScope(p.id);
-    if (!scope) return;
-    void retireQueueTransferBySource(scope, id).catch(swallow("mission.retireQueueTransfer"));
-  };
   createEffect(() => {
     // Absence from the queue cannot prove what happened to a lost DELETE.
     // The optimistic Send now injection also carries a local receipt.
     const claimed = claims() ?? [];
-    for (const { sourceId } of unresolved()) {
+    const scope = remoteSendScope(p.id);
+    if (!scope) return;
+    for (const { sourceId, id } of unresolved()) {
       if (sourceId && (claimed.includes(sourceId) || items().some(item =>
-        item.kind === "user" && !item.queued && !item.receipt && item.messageId === sourceId))) settleSource(sourceId);
+        item.kind === "user" && !item.queued && !item.receipt && item.messageId === sourceId))) {
+        void retireQueueTransferBySource(scope, sourceId, id).catch(swallow("mission.retireQueueTransfer"));
+      }
     }
   });
   const discardFailed = async (id: string) => {
@@ -1974,11 +1976,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const chips = project && row.content.includes("@") ? mentionedChips(row.content, await loadAttachItems(project)) : [];
     if (row.attached && !chips.length) throw new Error("Cannot reconstruct the attached context. The message stays queued.");
     if (scope !== remoteSendScope(p.id)) throw new Error("Conversation changed.");
-    const release = await prepareQueueTransfer(scope, row.id, row.content, chips);
-    return async () => {
+    const { release, retire } = await prepareQueueTransfer(scope, row.id, row.content, chips);
+    return { retire, release: async () => {
       const transfer = await release();
       return { ...row, id: transfer.id };
-    };
+    } };
   };
   const sendRemoteImmediate = async (
     ordered: { id: string; content: string; attached?: boolean }[],
@@ -2213,7 +2215,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
             onEdit={row => void queuedEdit.start(row)}
             prepareImmediate={prepareImmediate}
-            onTransferSettled={queueSettlementNotifier(remoteSendScope(p.id))}
+            transferScope={remoteSendScope(p.id)}
             onSendImmediate={sendRemoteImmediate}
             pending={!clientPlaced() && !sendError() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,content:item.text})) : undefined}
             confirmed={confirmedRemote()}
@@ -2231,7 +2233,6 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               liveEvents=liveEvents.map(event=>event.type==="user_message"&&event.data?.queued&&event.data?.id===id?{...event,data:{...event.data,content}}:event);
             }}
             onPoll={setClaims} onRows={reconcileRemoteQueue} onCancel={id=>{
-            settleSource(id);
             setItems(previous=>removeUsers(previous,item=>!!item.queued&&item.messageId===id));
             liveEvents=liveEvents.filter(event=>event.type!=="user_message"||!event.data?.queued||event.data?.id!==id);
           }}/>

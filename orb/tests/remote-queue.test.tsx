@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
 import { createSignal } from 'solid-js';
 import { RemoteQueue, type RemoteQueueHandle } from '../src/RemoteQueue';
-const backend = vi.hoisted(() => ({ list: vi.fn(), api: vi.fn() }));
+const backend = vi.hoisted(() => ({ list: vi.fn(), api: vi.fn(), capture: vi.fn() }));
+vi.mock("../src/mission/remoteSendJournal", () => ({
+  captureQueueRetirement: backend.capture,
+  queueSettlementNotifier: () => undefined,
+}));
 vi.mock('../src/api', () => ({
   listQueuedMessages: backend.list,
   api: backend.api,
@@ -580,7 +584,7 @@ it('sendNow racing with already_claimed_or_delivered drops the card silently wit
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it.each([{}, { delivered: "false" }, { ok: false, delivered: false }, { mission_id: "other", delivered: false }])("never deletes after an ambiguous Send now receipt %j", async receipt => {
+it.each([{}, { id: "other", delivered: true }, { delivered: "false" }, { ok: false, delivered: false }, { mission_id: "other", delivered: false }])("never deletes after an ambiguous Send now receipt %j", async receipt => {
   backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
   backend.api.mockResolvedValue(receipt);
   const send = vi.fn().mockResolvedValue(undefined);
@@ -603,7 +607,7 @@ it("reserves before delete and never resurrects an already removed row after a p
   const send = vi.fn().mockResolvedValue(undefined);
   render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async row => {
     steps.push("prepare " + row.id);
-    return async () => { steps.push("release " + row.id); return row; };
+    return { retire: vi.fn(), release: async () => { steps.push("release " + row.id); return row; } };
   }} onSendImmediate={send} onRows={() => {}} onCancel={() => {}} />);
   await fireEvent.click(await screen.findByRole("button", { name: "Send now: one" }));
   await screen.findByRole("alert");
@@ -618,7 +622,7 @@ it("does not release a transfer on a foreign removal receipt", async () => {
   backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
   backend.api.mockResolvedValue({ ok: true, id: "other", mission_id: "remote" });
   const release = vi.fn(), send = vi.fn();
-  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => release}
+  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => ({ release, retire: vi.fn() })}
     onSendImmediate={send} onRows={() => {}} onCancel={() => {}} />);
   await fireEvent.click(await screen.findByRole("button", { name: "Send now: First" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Queue removal was not confirmed");
@@ -640,11 +644,12 @@ it("uses the mission state before the preview changes it", async () => {
 it("reports a consumed DELETE without dispatching the reserved replacement", async () => {
   backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
   backend.api.mockRejectedValue(new Error("409 already_claimed_or_delivered"));
-  const release = vi.fn(), send = vi.fn(), settle = vi.fn();
-  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => release}
+  const release = vi.fn(), send = vi.fn(), settle = vi.fn(), retire = vi.fn().mockResolvedValue(undefined);
+  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => ({ release, retire })}
     onSendImmediate={send} onRows={() => {}} onCancel={settle} />);
   await fireEvent.click(await screen.findByRole("button", { name: "Send now: First" }));
   await waitFor(() => expect(settle).toHaveBeenCalledWith("one"));
+  expect(retire).toHaveBeenCalledOnce();
   expect(release).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledTimes(1); // preview only
   expect(send.mock.calls[0][0]).toEqual([]);
@@ -659,4 +664,42 @@ it("does not settle a cancellation for a different source", async () => {
   await screen.findByRole("alert");
   expect(settle).not.toHaveBeenCalled();
   expect(screen.getByText("First")).toBeTruthy();
+});
+
+it.each(["cancel", "delivered", "promoted"] as const)("retires a captured source after unmount on %s", async outcome => {
+  backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
+  const retire = vi.fn().mockResolvedValue(undefined), ui = vi.fn();
+  backend.capture.mockResolvedValue(retire);
+  let finish!: () => void;
+  backend.api.mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ id: "one", mission_id: "remote", ok: true, delivered: outcome === "delivered", promoted: outcome === "promoted" });
+  }));
+  const view = render(() => <RemoteQueue mission="remote" transferScope="original" onRows={() => {}} onCancel={ui}/>);
+  const label = outcome === "cancel" ? "Remove queued message" : "Send now";
+  await fireEvent.click(await screen.findByRole("button", { name: label + ": First" }));
+  await waitFor(() => expect(backend.api).toHaveBeenCalledOnce());
+  expect(backend.capture).toHaveBeenCalledWith("original", "one");
+  view.unmount();
+  finish();
+  await waitFor(() => expect(retire).toHaveBeenCalledOnce());
+  expect(ui).not.toHaveBeenCalled();
+});
+
+it.each([
+  [409, { id: "another", error: "already_claimed" }],
+  [409, { error: "not_already_delivered" }],
+  [404, { mission_id: "other", error: "message not in queue" }],
+  [404, { error: "backend failure", message: "message not in queue" }],
+] as const)("keeps a transfer blocked for inconclusive DELETE %i %j", async (status, receipt) => {
+  const { ApiError } = await import("../src/api");
+  backend.list.mockResolvedValue([{ id: "one", content: "First", source: "remote-queue" }]);
+  backend.api.mockRejectedValue(new ApiError(status, JSON.stringify(receipt)));
+  const retire = vi.fn().mockResolvedValue(undefined), release = vi.fn(), send = vi.fn();
+  render(() => <RemoteQueue mission="remote" terminal prepareImmediate={async () => ({ release, retire })}
+    onSendImmediate={send} onRows={() => {}} onCancel={() => {}} />);
+  await fireEvent.click(await screen.findByRole("button", { name: "Send now: First" }));
+  await screen.findByRole("alert");
+  expect(retire).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1); // preview only
 });

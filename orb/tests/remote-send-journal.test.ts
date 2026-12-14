@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { observeQueueSettlement, queueSettlementNotifier, retireQueueTransferBySource, prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
+import { captureQueueRetirement, observeQueueSettlement, queueSettlementNotifier, retireQueueTransferBySource, prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
 
 const fixture = vi.hoisted(() => ({ account: "one", endpoint: "https://one.test", records: new Map<string, RemoteSend[]>() }));
 vi.mock("../src/api", () => ({
@@ -49,11 +49,11 @@ it("rejects changed payloads and stale retries even after an identical later sen
 });
 it("keeps a Send now reservation blocked until removal and reuses its separate ID", async () => {
   const scope = remoteSendScope("m")!;
-  const release = await prepareQueueTransfer(scope, "queued-id", "original", []);
+  const { release } = await prepareQueueTransfer(scope, "queued-id", "original", []);
   const [reservation] = await recoverRemoteSends(scope);
   expect(reservation.id).not.toBe("queued-id");
   await expect(reserveRemoteSend(scope, reservation, true)).rejects.toThrow("queue still owns");
-  const releaseAgain = await prepareQueueTransfer(scope, "queued-id", "original", []);
+  const { release: releaseAgain } = await prepareQueueTransfer(scope, "queued-id", "original", []);
   expect((await release()).id).toBe(reservation.id);
   await expect(releaseAgain()).rejects.toThrow("changed");
   await expect(prepareQueueTransfer(scope, "queued-id", "original", [])).rejects.toThrow("already removed");
@@ -62,13 +62,14 @@ it("keeps a Send now reservation blocked until removal and reuses its separate I
 
 it("retires only blocked reservations belonging to the settled queue source", async () => {
   const scope = remoteSendScope("m")!;
-  await prepareQueueTransfer(scope, "a", "same", []);
-  const release = await prepareQueueTransfer(scope, "b", "same", []);
+  const transfer = await prepareQueueTransfer(scope, "a", "same", []);
+  const [reservation] = await recoverRemoteSends(scope);
+  const { release } = await prepareQueueTransfer(scope, "b", "same", []);
   const released = await release();
-  await retireQueueTransferBySource(remoteSendScope("other")!, "a");
-  await retireQueueTransferBySource(scope, "b");
+  await retireQueueTransferBySource(remoteSendScope("other")!, "a", reservation.id);
+  await retireQueueTransferBySource(scope, "b", released.id);
   expect(await recoverRemoteSends(scope)).toHaveLength(2);
-  await retireQueueTransferBySource(scope, "a");
+  await transfer.retire();
   expect(await recoverRemoteSends(scope)).toEqual([released]);
 });
 
@@ -93,16 +94,40 @@ it("notifies only the current owner of the captured journal scope", () => {
 
 it("refreshes a replacement observer only after a blocked source is retired", async () => {
   const scope = remoteSendScope("m")!;
-  await prepareQueueTransfer(scope, "queued-id", "original", []);
-  const retiring = retireQueueTransferBySource(scope, "queued-id");
+  const transfer = await prepareQueueTransfer(scope, "queued-id", "original", []);
+  const retiring = transfer.retire();
   const refresh = vi.fn(() => recoverRemoteSends(scope));
   const stop = observeQueueSettlement(scope, refresh);
   try {
     await retiring;
-    await retireQueueTransferBySource(scope, "queued-id");
+    await transfer.retire();
     expect(refresh).toHaveBeenCalledOnce();
     await expect(refresh.mock.results[0].value).resolves.toEqual([]);
   } finally {
     stop();
   }
+});
+
+it("a late source result cannot delete the replacement for an edited queue row", async () => {
+  const scope = remoteSendScope("m")!;
+  const original = await prepareQueueTransfer(scope, "source", "original", []);
+  const cancel = await captureQueueRetirement(scope, "source");
+  expect(cancel).toBeDefined();
+  const replacement = await prepareQueueTransfer(scope, "source", "edited", []);
+  const refresh = vi.fn(), stop = observeQueueSettlement(scope, refresh);
+  try {
+    await cancel!();
+    await original.retire();
+    expect(refresh).not.toHaveBeenCalled();
+    const row = await replacement.release();
+    await replacement.retire();
+    expect(await recoverRemoteSends(scope)).toEqual([row]);
+    await retireRemoteSend(scope, row.id, "foreign");
+    expect(refresh).not.toHaveBeenCalled();
+    await retireRemoteSend(scope, row.id, row.id);
+    await retireRemoteSend(scope, row.id, row.id);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledWith(row.id);
+    expect(await recoverRemoteSends(scope)).toEqual([]);
+  } finally { stop(); }
 });

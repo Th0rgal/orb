@@ -24,9 +24,10 @@ export function remoteSendScope(mission: string): string | undefined {
 // Keep the durable journal authoritative. A panel can remount between
 // reserving the source and finishing its DELETE, even in one webview.
 const settlements = new EventTarget();
-export function observeQueueSettlement(scope: string, refresh: () => void) {
-  settlements.addEventListener(scope, refresh);
-  return () => settlements.removeEventListener(scope, refresh);
+export function observeQueueSettlement(scope: string, refresh: (retiredId?: string) => void) {
+  const receive = (event: Event) => refresh((event as CustomEvent<string>).detail);
+  settlements.addEventListener(scope, receive);
+  return () => settlements.removeEventListener(scope, receive);
 }
 export function queueSettlementNotifier(scope?: string) {
   return scope ? () => settlements.dispatchEvent(new Event(scope)) : undefined;
@@ -66,15 +67,27 @@ export async function reserveRemoteSend(scope: string, row: RemoteSend, retry: b
 export async function retireRemoteSend(scope: string, id: string, evidence: string | null) {
   // null is an explicit user discard, never evidence of acceptance.
   if (evidence !== null && !confirmsSend(scope, id, evidence)) return;
-  await update(scope, rows => rows.some(row => row.id === id) ? rows.filter(row => row.id !== id) : undefined);
+  let transfer = false;
+  await update(scope, rows => {
+    const row = rows.find(row => row.id === id);
+    if (!row) return;
+    transfer = !!row.sourceId;
+    return rows.filter(row => row.id !== id);
+  });
+  if (transfer) settlements.dispatchEvent(new CustomEvent(scope, { detail: id }));
 }
 
+/** Capture the reservation before a live promotion or an explicit cancel.
+ * A late receipt must not remove a newer edit with the same source ID. */
+export async function captureQueueRetirement(scope: string, sourceId: string) {
+  const prior = (await recoverRemoteSends(scope)).find(row => row.awaitingRemoval && row.sourceId === sourceId);
+  return prior && (() => retireQueueTransferBySource(scope, sourceId, prior.id));
+}
 
-/** A delivery or cancellation of the original cannot settle a released replacement. */
-export async function retireQueueTransferBySource(scope: string, sourceId: string) {
+export async function retireQueueTransferBySource(scope: string, sourceId: string, id: string) {
   let retired = false;
   await update(scope, rows => {
-    const next = rows.filter(row => !row.awaitingRemoval || row.sourceId !== sourceId);
+    const next = rows.filter(row => row.id !== id || !row.awaitingRemoval || row.sourceId !== sourceId);
     retired = next.length !== rows.length;
     return retired ? next : undefined;
   });
@@ -96,7 +109,7 @@ export async function prepareQueueTransfer(scope: string, sourceId: string, text
     item = prior;
     return;
   });
-  return async () => {
+  const release = async () => {
     const released = { ...item, awaitingRemoval: false };
     await update(scope, rows => {
       if (!rows.some(row => row.id === item.id && row.awaitingRemoval)) {
@@ -106,4 +119,5 @@ export async function prepareQueueTransfer(scope: string, sourceId: string, text
     });
     return released;
   };
+  return { release, retire: () => retireQueueTransferBySource(scope, sourceId, item.id) };
 }
