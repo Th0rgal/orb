@@ -66,6 +66,9 @@ A missing destination (404 from that destination's detail read) or a mismatched
 duplicate is a reviewable conflict. Retain the known ID so retry cannot
 recreate it. A failed source read or a transient or forbidden destination
 read is not evidence that the destination disappeared.
+The first fork and retries apply a result only to their own transfer attempt.
+A delayed reply must never replace a newer saved destination or start an
+archive after the operator has moved on.
 A pending archive replays its original fence and navigates to the saved child
 on success. Preview remains available on conflict.
 

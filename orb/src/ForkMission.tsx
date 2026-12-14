@@ -11,6 +11,7 @@ import { effortLabel, supportedEfforts } from "./effort";
 import { Menu } from "./Menu";
 import { usageTelemetry } from "./usageTelemetry";
 import {
+  checkPending,
   destinationStartupOutcome,
   dismissChangedTransfer,
   isDefinitiveRefusal,
@@ -151,6 +152,8 @@ export function ForkMission(p: {
     }
 
     setBusy(true); setError("");
+    let attempt = current;
+    const stillCurrent = () => active() && transferForSource(sourceId) === attempt;
     let checkingReceipt = retryingUncertain;
     try {
       let fence = retryingUncertain ? current.fence : undefined;
@@ -166,7 +169,7 @@ export function ForkMission(p: {
           id: pendingKey,
           idempotency_key: pendingKey,
         };
-        putTransfer({
+        attempt = putTransfer({
           sourceId: p.mission.id,
           targetSignature: sig,
           payload: nextPayload,
@@ -178,22 +181,21 @@ export function ForkMission(p: {
           const { checkLocalForkHarness } = await import("./localFork");
           await checkLocalForkHarness(p.mission, backend());
         }
-        if (!active()) return;
+        if (!stillCurrent()) return;
         const stopped = await stopSource(sourceId);
-        if (!active()) return;
+        if (!stillCurrent()) return;
         if (stopped.id !== sourceId || !sourceStopped(stopped) || stopped.superseded_by_mission_id) {
           throw new Error("The original conversation changed. Refresh before transferring.");
         }
         fence = transferFence(stopped);
         payload = nextPayload;
-        putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
+        attempt = putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
       }
       const { forkWithLocalBinding } = await import("./localFork");
-      if (!active() || !fence) return;
+      if (!stillCurrent() || !fence || !attempt) return;
       const savedId = retryingUncertain ? current.destinationId : undefined;
       const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
       if (retryingUncertain) {
-        const stillCurrent = () => active() && transferForSource(sourceId) === current;
         if (!stillCurrent()) return;
         const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
         if (!stillCurrent()) return;
@@ -205,9 +207,11 @@ export function ForkMission(p: {
           return;
         }
       }
+      checkPending(attempt);
       checkingReceipt = false;
       const next = child ?? await forkWithLocalBinding(source, payload);
-      if (!active()) return;
+      if (!stillCurrent()) return;
+      checkPending(attempt);
       if (!next?.id || next.id === sourceId || (savedId && savedId !== next.id)) throw new Error("Invalid destination receipt.");
       const immediate = destinationStartupOutcome(next, []);
       if (immediate === "running") {
@@ -222,24 +226,27 @@ export function ForkMission(p: {
       p.onFork(next);
       usageTelemetry.action("fork", "mission");
     } catch (e) {
-      if (!active()) return;
+      if (!stillCurrent()) return;
       const message = (e instanceof Error ? e.message : String(e))
         .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
-      const latest = transferForSource(p.mission.id);
-      if (e instanceof ForkConflict && latest?.stage === "source_stopped" && (!retryingUncertain || latest === current)) {
+      if (attempt?.stage === "source_stopped") {
         try {
-          recordForkConflict(latest, message);
-          setError(message);
+          checkPending(attempt);
+          if (e instanceof ForkConflict) {
+            recordForkConflict(attempt, message);
+            setError(message);
+            return;
+          }
         } catch (error) {
           setError(error instanceof Error ? error.message : String(error));
+          return;
         }
-        return;
       }
-      if (checkingReceipt || latest?.destinationId) { setError(message); return; }
-      if (latest?.stage === "preparing" || (latest?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
+      if (checkingReceipt || attempt?.destinationId) { setError(message); return; }
+      if (attempt?.stage === "preparing" || (attempt?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
         updateTransfer(p.mission.id, () => undefined);
-      } else if (latest?.stage === "source_stopped") {
-        putTransfer({ ...latest, error: message });
+      } else if (attempt?.stage === "source_stopped") {
+        putTransfer({ ...attempt, error: message });
       }
       setError(message);
       setEffortAnchor(undefined);

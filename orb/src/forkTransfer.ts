@@ -20,6 +20,8 @@ export type HarnessTransfer = {
   stage: TransferStage;
   archiveState: TransferArchiveState;
   conflict?: boolean;
+  // Retain exactly what this window read, including legacy JSON key order.
+  restoredReceipt?: string;
   destination?: Mission;
   fence?: TransferFence;
   destinationId?: string;
@@ -47,6 +49,7 @@ function savePending(t: HarnessTransfer) {
   const key = transferScope(t.sourceId);
   if (!key || !t.fence) throw new Error("Wait for a confirmed account and source version before transferring.");
   localStorage.setItem(key, pendingReceipt(t));
+  delete t.restoredReceipt;
 }
 
 function pendingReceipt(t: HarnessTransfer) {
@@ -81,7 +84,7 @@ function parsePending(sourceId: string, raw: string): HarnessTransfer {
     throw new Error("Invalid saved transfer. Refresh the original conversation.");
   }
   const fence = transferFence({ state_revision: t.fence.expected_state_revision, run_generation: t.fence.expected_run_generation });
-  return { sourceId, targetSignature: t.targetSignature, payload: t.payload, fence, destinationId: t.destinationId,
+  return { sourceId, restoredReceipt: raw, targetSignature: t.targetSignature, payload: t.payload, fence, destinationId: t.destinationId,
     stage: t.started ? "running" : "source_stopped", archiveState: t.started ? "failed" : "idle" };
 }
 
@@ -91,6 +94,7 @@ export function putTransfer(next: HarnessTransfer) {
       (next.stage === "running" && next.archiveState === "idle")) savePending(next);
   if (next.stage === "failed" || next.archiveState === "archived") forgetTransfer(next);
   setTransfers(all => ({ ...all, [scope]: next }));
+  return next;
 }
 
 function forgetTransfer(current: HarnessTransfer) {
@@ -185,18 +189,18 @@ const archiveRefusal = (e: unknown) => e instanceof ApiError ? transferArchiveRe
 
 class SourceChanged extends Error {}
 
-function checkPending(expected: HarnessTransfer) {
+export function checkPending(expected: HarnessTransfer) {
   // Another window may have recorded a newer stop for the very same fork.
-  if (localStorage.getItem(transferScope(expected.sourceId)) !== pendingReceipt(expected)) {
+  if (localStorage.getItem(transferScope(expected.sourceId)) !== (expected.restoredReceipt ?? pendingReceipt(expected))) {
     throw new Error("Saved transfer changed. Reload before continuing.");
   }
 }
 
 export function recordForkConflict(expected: HarnessTransfer, message: string) {
-  checkPending(expected);
   // A duplicate confirms the ID exists. Future retries must read it, never POST again.
-  if (!expected.destinationId) savePending({ ...expected, destinationId: expected.payload.id });
-  putTransfer({ ...expected, destinationId: expected.payload.id, conflict: true, error: message });
+  const next = { ...expected, destinationId: expected.destinationId ?? expected.payload.id, conflict: true, error: message };
+  if (!expected.destinationId) savePending(next);
+  putTransfer(next);
 }
 
 export async function dismissChangedTransfer(expected: HarnessTransfer) {
