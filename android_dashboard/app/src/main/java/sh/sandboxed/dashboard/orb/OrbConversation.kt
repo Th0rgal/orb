@@ -146,6 +146,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.sse.EventSource
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class OrbComposeMode(
     val id: String,
@@ -5742,12 +5743,14 @@ private fun OrbConversationAgentSheetHost(
     val account = remember(endpoint, bearer) { inboxAccountScope(endpoint.trim(), bearer) }
     val root = LocalContext.current.noBackupFilesDir
     val journal = remember(missionId, account) { missionId?.let { OrbTransferJournal(root, account, it) } }
-    val activeJournal by androidx.compose.runtime.rememberUpdatedState(journal)
     val transferKey = remember(journal) { UUID.randomUUID().toString() }
     // Cloud continuations do not archive the original or claim supersession.
     var transferRequest by remember(journal) { mutableStateOf<OrbDict?>(null) }
     var receipt by remember(journal) { mutableStateOf<OrbTransferReceipt?>(null) }
     if (!showAgentPicker) return
+    // A transfer can outlive the sheet while Core renews or retries.
+    val attached = remember(journal) { AtomicBoolean(true) }
+    DisposableEffect(attached) { onDispose { attached.set(false) } }
 
     val activeCloudProvider = OrbAdminFormatting.normalizeCloudProvider(
         currentMission?.str("backend", "harness", "backend_id"),
@@ -5943,7 +5946,7 @@ private fun OrbConversationAgentSheetHost(
                 val source = currentMission.id
                 val server = endpoint
                 val token = bearer
-                fun active() = activeJournal === journal && account == core.accountKey
+                fun active() = attached.get() && account == core.accountKey
                 scope.launch {
                     try {
                         if (!active() || journal == null || missionId != source) throw OrbError("Conversation changed.")
@@ -5953,7 +5956,7 @@ private fun OrbConversationAgentSheetHost(
                                 ?.let { mapOf("Idempotency-Key" to it) }.orEmpty()
                             val result = core.request("/api/control/missions/${core.encodeComponent(id)}$suffix",
                                 method = if (body == null) "GET" else "POST", body = body, headers = headers,
-                                explicitBaseURL = server, explicitToken = token)
+                                explicitBaseURL = server, explicitToken = token, stillCurrent = ::active)
                             OrbJSON.dict(result) ?: throw OrbError("Transfer response unavailable. Retry to recover it.")
                         }
                         if (unreadable != null || obsolete != null) {
