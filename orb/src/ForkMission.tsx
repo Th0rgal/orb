@@ -85,12 +85,14 @@ export function ForkMission(p: {
     return !!t && (t.stage === "preparing" || t.stage === "source_stopped" || t.stage === "destination_starting" || (t.stage === "running" && t.archiveState !== "archived"));
   });
 
-  let pickerScope = "";
+  // Returning to the same source must not revive an earlier picker action.
+  let pickerScope: { key: string; version: number } | undefined;
   let disposed = false;
   onCleanup(() => { disposed = true; });
   onMount(() => p.onOpen?.());
-  createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, ([scope]) => {
-    pickerScope = scope;
+  createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, ([key, version]) => {
+    if (pickerScope?.key === key && pickerScope.version === version) return;
+    pickerScope = { key, version };
     setError("");
     try { restoreTransfer(p.mission.id); }
     catch (e) { setError(String(e)); }
@@ -106,20 +108,28 @@ export function ForkMission(p: {
   // Another window can change the stored endpoint without invalidating the
   // memoized menu. Re-read the live scope before using any delayed result.
   const pickerGuard = (sourceId: string) => {
-    const version = connectionVersion(), scope = transferScope(sourceId);
-    return () => !disposed && p.mission.id === sourceId && !!scope && scope === pickerScope &&
-      version === connectionVersion() && transferScope(sourceId) === scope;
+    const owner = pickerScope;
+    return () => !disposed && p.mission.id === sourceId && !!owner?.key && owner === pickerScope &&
+      owner.version === connectionVersion() && transferScope(sourceId) === owner.key;
   };
 
   const openDestination = async (attempt: HarnessTransfer) => {
     const current = pickerGuard(attempt.sourceId);
     const id = attempt.destination?.id ?? attempt.destinationId;
-    const active = () => current() && transferForSource(attempt.sourceId)?.payload === attempt.payload;
+    const active = () => current() && transferForSource(attempt.sourceId) === attempt;
+    const verifyReceipt = () => {
+      // Successful archiving consumes the pending receipt before navigation.
+      if (attempt.archiveState !== "archived") checkPending(attempt);
+      else if (localStorage.getItem(transferScope(attempt.sourceId)) !== null)
+        throw new Error("Saved transfer changed. Reload before continuing.");
+    };
     if (!id || !active()) return;
     setBusy(true); setError("");
     try {
+      verifyReceipt();
       const child = attempt.destination ?? await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
       if (!active()) return;
+      verifyReceipt();
       // A read-only preview remains available even if model settings changed.
       if (child.id !== id || (!attempt.destination && !isForkOf(child, attempt.sourceId))) {
         throw new Error("Could not verify the destination conversation.");
@@ -137,18 +147,20 @@ export function ForkMission(p: {
     // An acknowledged stop or creation belongs to its original account and
     // source even if the picker has since closed or switched conversations.
     const connected = () => version === connectionVersion() && scope === transferScope(sourceId);
-    const active = () => connected() && !disposed && p.mission.id === sourceId;
+    const active = pickerGuard(sourceId);
     const current = existing();
     if (!scope) { setError("Wait for the connected account before transferring."); return; }
     if (busy()) return;
-    if (scope !== pickerScope) { setError("Connection changed. Reopen this menu before transferring."); return; }
+    if (!active()) { setError("Connection changed. Reopen this menu before transferring."); return; }
     if (current?.stage === "running" && current.archiveState === "failed") {
       setBusy(true); setError("");
       try {
         const archived = await retryTransferArchive(p.mission.id);
         if (!active()) return;
-        if (archived) await openDestination(current);
-        else setError(transferForSource(p.mission.id)?.error ?? "Could not archive the original conversation.");
+        if (archived) {
+          const finished = transferForSource(sourceId);
+          if (finished?.payload === current.payload && finished.archiveState === "archived") await openDestination(finished);
+        } else setError(transferForSource(p.mission.id)?.error ?? "Could not archive the original conversation.");
       } finally { if (!disposed) setBusy(false); }
       return;
     }
