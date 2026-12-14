@@ -1165,7 +1165,7 @@ fun OrbConversationPage(
         var delivery: OrbAnswerRecovery.Delivery? = null
         var recoveryStarted = false
         var committed = false
-        val expectedEvents = OrbReadCache.readMemoryRows(eventsCacheKey)
+        var expectedEvents: List<OrbRow> = emptyList()
         val settingsGenBefore = mState.settingsSaveGeneration
         val settingsRemoteRevBefore = mState.settingsRemoteRevision
         var anyFetchOk = false
@@ -1181,8 +1181,6 @@ fun OrbConversationPage(
             kotlinx.coroutines.coroutineScope {
                 val jobs = idsToLoad.map { cid ->
                     async(Dispatchers.IO) {
-                        val existingForCid = OrbConversationHistory.forMission(if (cid == targetId) events else OrbReadCache.loadRowsAsync("mission_events_$cid"), cid)
-                        val lastSeq = existingForCid.lastOrNull()?.int("sequence", "seq")
                         val maxPayload = OrbReadCache.RESULT_KEEP_CHARS
                         val savedHistory = OrbConversationHistory.forMission(OrbReadCache.loadRowsAsync("mission_msgs_$cid"), cid)
                             .filter { it.raw["inbox_preview"] != true }
@@ -1192,6 +1190,16 @@ fun OrbConversationPage(
                             (cid == targetId && isCloudMission)
                         val queueFetchStartMs = System.currentTimeMillis()
                         val canary = cid == targetId && !knownCloudHint && OrbAnswerRecovery.enabled(context.filesDir, cid)
+                        // Capture the exact cache object before the network read.
+                        // A memory miss may still have a durable or pending base.
+                        if (canary) expectedEvents = OrbReadCache.answerBase(cid)
+                        val baseEvents = when {
+                            cid != targetId -> OrbReadCache.loadRowsAsync("mission_events_$cid")
+                            canary -> mergeMissionEvents(expectedEvents, events)
+                            else -> events
+                        }
+                        val existingForCid = OrbConversationHistory.forMission(baseEvents, cid)
+                        val lastSeq = existingForCid.lastOrNull()?.int("sequence", "seq")
                         val previous = recoveryObservation.get()
                         val requested = if (canary) {
                             OrbAnswerRecovery.requestCursor(account, cid, previous, lastSeq, retryAnswer)
@@ -1465,10 +1473,10 @@ fun OrbConversationPage(
                     }
                     val accepted = delivery?.takeIf { it.observation.resumable }
                     if (accepted != null && cid == targetId && cid == missionId && fetched.size == 1 &&
-                        eRows.isNotEmpty() && eRows.mapNotNullTo(mutableSetOf()) { it.int("sequence") }.containsAll(accepted.covered)
+                        eRows.isNotEmpty()
                     ) {
                         committed = withContext(Dispatchers.IO) {
-                            OrbReadCache.commitAnswer(account, cid, expectedEvents, eRows, accepted) {
+                            OrbReadCache.commitAnswer(account, cid, expectedEvents, eRows, accepted, allowRowsOnly = true) {
                                 current() && OrbAnswerRecovery.enabled(context.filesDir, cid)
                             }
                         }

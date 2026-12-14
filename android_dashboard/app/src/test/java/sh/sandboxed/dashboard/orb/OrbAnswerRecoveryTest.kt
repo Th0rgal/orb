@@ -565,4 +565,118 @@ class OrbAnswerRecoveryTest {
             OrbDisk.clearCurrentScope()
         }
     }
+    @Test
+    fun malformedIncomingPreviewCannotPoisonRetainedRows() = kotlinx.coroutines.runBlocking {
+        val old = OrbRow(saved + mapOf("partial" to true, "content" to "Checking"))
+        for (marker in listOf("partial", "truncated", "inbox_preview")) {
+            for (bad in listOf(saved + (marker to "true"), saved + ("metadata" to metadata + (marker to 1)))) {
+                assertNull(OrbAnswerRecovery.anchor(
+                    "account", "m", delivery(0, 94, listOf(bad)), null, null, listOf(old), emptyList(), { true }
+                ) { error("no reanchor") })
+                val rejected = OrbAnswerRecovery.recover(
+                    "account", "m", delivery(0, 84, emptyList()), null, null, listOf(old), emptyList(), { true }
+                ) { after, _ -> if (after == 84L) delivery(84, 94, listOf(bad)) else null }!!
+                assertEquals(Action.REFUSED, rejected.observation.action)
+                assertEquals(emptyList<OrbRow>(), rejected.rows)
+            }
+        }
+        val valid = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 94, listOf(saved)), null, null, listOf(old), emptyList(), { true }
+        ) { _, _ -> error("already complete") }!!
+        assertEquals(Action.COMPLETE, valid.observation.action)
+    }
+
+    @Test
+    fun restoredCursorReanchorsOnlyOnConfirmedNewerTurn() = kotlinx.coroutines.runBlocking {
+        val old = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+        ) { _, _ -> error("already complete") }!!
+        val wire = OrbAnswerRecovery.checkpoint("account", "m", emptyList(), old.rows, old)
+        val restored = OrbAnswerRecovery.restore("account", "m", old.rows, wire)!!
+        val newer = saved + mapOf("id" to 13, "sequence" to 96, "content" to "next",
+            "metadata" to mapOf("answer_generation" to "6", "answer_job" to "next"))
+        fun turn(after: Int, generation: Int = 6, job: String = "next") =
+            delivery(after, 97, listOf(newer), mapOf("generation" to generation.toString(), "job" to job,
+                "terminal" to "97", "message" to "96")) +
+                ("mission" to mapOf("id" to "m", "run_generation" to generation))
+        for (retry in listOf(false, true)) {
+            val cursor = OrbAnswerRecovery.requestCursor("account", "m", restored, 94, retry)
+            var calls = 0
+            val anchored = OrbAnswerRecovery.anchor(
+                "account", "m", turn(94), cursor, restored, old.rows, emptyList(), { true }
+            ) { calls++; turn(0) }!!
+            assertNull(anchored.since)
+            assertEquals(1, calls)
+            val result = OrbAnswerRecovery.recover(
+                "account", "m", anchored.page, anchored.since, restored, old.rows, emptyList(), { true },
+                reanchored = true
+            ) { _, _ -> error("new body present") }!!
+            assertEquals("next", result.observation.body?.raw?.get("content"))
+        }
+        assertNull(OrbAnswerRecovery.anchor(
+            "account", "m", turn(94), 94, restored, old.rows, emptyList(), { true }
+        ) { turn(0, job = "changed") })
+        for (gen in listOf(4, 5)) {
+            assertNull(OrbAnswerRecovery.anchor(
+                "account", "m", turn(94, gen), 94, restored, old.rows, emptyList(), { true }
+            ) { error("same or older generation") })
+        }
+    }
+
+    @Test
+    fun ineligibleCheckpointKeepsVerifiedRowsWithoutTrailer() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "volatile-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+            ) { _, _ -> error("already complete") }!!
+            val pending = OrbRow(mapOf("mission_id" to "m", "id" to "pending:fixture"))
+            for ((rows, accepted) in listOf(
+                result.rows + pending to result,
+                listOf(OrbRow(saved)) to result,
+                result.rows to result.copy(covered = setOf(92, 93))
+            )) {
+                val expected = OrbReadCache.loadRows(key)
+                assertEquals(false, OrbReadCache.commitAnswer(account, "m", expected, rows, accepted, allowRowsOnly = true) { false })
+                assertEquals(true, OrbReadCache.commitAnswer(account, "m", expected, rows, accepted, allowRowsOnly = true) { true })
+                rowWriterJob(key)?.join()
+                assertEquals(listOf(saved), OrbDisk.read(key))
+                assertEquals(Action.COMPLETE, accepted.observation.action)
+                assertEquals(false, OrbReadCache.commitAnswer(account, "m", expected, rows, accepted, allowRowsOnly = true) { true })
+            }
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
+
+
+    @Test
+    fun evictedAnswerBaseUsesDiskIdentityBeforeFetching() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "snapshot-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+            ) { _, _ -> error("already complete") }!!
+            OrbDisk.write(key, listOf(saved))
+            OrbReadCache.loadRows(key)
+            repeat(OrbReadCache.MAX_ROW_KEYS) { OrbReadCache.saveRowsMemoryOnly("other_$it", emptyList()) }
+            val missed = OrbReadCache.readMemoryRows(key)
+            assertEquals(emptyList<OrbRow>(), missed)
+            val snapshot = OrbReadCache.answerBase("m")
+            assertEquals(true, snapshot === OrbReadCache.loadRowsAsync(key))
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", missed, result.rows, result) { true })
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", snapshot, result.rows, result) { true })
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", snapshot, result.rows, result) { true })
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
 }

@@ -173,7 +173,11 @@ A conflicting immutable row cannot be replaced by reloading. On exhaustion
 retain each validated range with its covered cursor. Poll and Retry use this
 in-memory cursor even when a newer live row is visible. Without a scoped
 observation Retry requests a fresh tail. Neither operation sends a message.
-A stale or conflicting suffix cannot publish partial recovery results.
+A response for a strictly newer generation in the same account, mission
+and epoch triggers one fresh tail read within that budget. The tail must
+repeat the new notice and independently establish coverage. Never reuse
+the old attempt's body. A stale or conflicting suffix cannot publish
+partial recovery results.
 An exact body request uses `since_seq=sequence-1`, `limit=1`, `spine_limit=0`
 and `recovery=1`. Its coverage cannot move the range cursor.
 
@@ -181,8 +185,11 @@ For a single mission, keep the scoped terminal reference and covered cursor
 in a non-row trailer of the existing event list. Older clients skip the
 trailer. Only a complete retained page set qualifies. An ordinary rewrite
 drops the hint. A stale snapshot or failed atomic rename cannot install it.
-Multi-mission views and compacted pages without all required rows use the
-volatile path. Message history remains a derived projection. On restart
+Capture the pending or persisted event list before fetching, even after
+memory eviction. If a single mission loses covered rows during compaction,
+has ephemeral rows or loses the exact answer object, save ordinary filtered
+rows without the trailer. The same account, immutable row and writer checks
+still apply. Multi-mission views also keep recovery progress in memory. Message history remains a derived projection. On restart
 rebuild that projection from the event rows and ask Core to re-attest the
 terminal and body. A restored cursor alone cannot mark an answer complete.
 Android's current list keys constrain this pilot to sequences

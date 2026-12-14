@@ -1863,14 +1863,18 @@ object OrbReadCache {
         if (rowWrites.remove(key) != null) writeJobs.remove(key)?.cancel()
     }
 
+    /** Capture the actual cache object for compare-and-set, including
+     * an evicted pending write or a cold disk load. Never filter this list. */
+    internal suspend fun answerBase(id: String): List<OrbRow> = loadRowsAsync("mission_events_$id")
+
     /** A delayed save or flush must not overwrite a newer accepted page. */
     internal fun commitAnswer(
         account: String, id: String, expected: List<OrbRow>, rows: List<OrbRow>,
-        delivery: OrbAnswerRecovery.Delivery, current: () -> Boolean,
+        delivery: OrbAnswerRecovery.Delivery, allowRowsOnly: Boolean = false, current: () -> Boolean,
     ): Boolean {
         val key = "mission_events_$id"
         val kept = compactEvents(rows)
-        val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery) ?: return false
+        val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery, allowRowsOnly) ?: return false
         return synchronized(writeLocks.getOrPut(key) { Any() }) {
             // The LRU may have lost a completed writer since the original
             // empty read. Check disk under the key lock, outside the LRU lock.

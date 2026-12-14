@@ -165,6 +165,7 @@ internal object OrbAnswerRecovery {
     // Only the new /open events can attest body identity. Disk snapshots do not
     // retain the epoch. Check existing rows separately before replacing a preview.
     private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>): Boolean {
+        if (incoming.any { preview(it) == null }) return false
         val delivered = incoming.associateBy { it.int("sequence") }
         return base.all { old ->
             val row = delivered[old.int("sequence")] ?: return@all true
@@ -196,6 +197,7 @@ internal object OrbAnswerRecovery {
                 val row = OrbRow(OrbJSON.dict(raw) ?: return null)
                 val seq = number(row.raw["sequence"]) ?: return null
                 if (seq > Int.MAX_VALUE.toULong() || !seen.add(seq) || row.raw["mission_id"] != id) return null
+                if (preview(row) == null) return null
                 rows.add(row)
             }
         }
@@ -229,10 +231,16 @@ internal object OrbAnswerRecovery {
         val ref = OrbJSON.dict(initial["recovery"]) ?: return null
         val source = binding(account, id, initial, ref) ?: return null
         if (!current()) return null
-        if (since != null && previous?.notice?.let { !sameNotice(it, ref) } == true) return null
-        if (since != null && (since < 0 || word(ref["after"]) != since.toULong() ||
-                previous?.scope != null && previous.scope != source)) return null
-        val missing = since != null && (previous?.scope == null || previous.through != since.toULong())
+        // A later turn can supersede an otherwise valid checkpoint. Its
+        // suffix is only a signal to fetch a fresh, independently bound tail.
+        val old = previous?.scope
+        val advanced = since != null && old != null && previous.resumable &&
+            old.account == account && old.mission == id && old.epoch == source.epoch &&
+            source.generation > old.generation && previous.through == since.toULong()
+        if (since != null && (since < 0 || word(ref["after"]) != since.toULong())) return null
+        if (since != null && !advanced && (old != null && old != source ||
+                previous?.notice?.let { !sameNotice(it, ref) } == true)) return null
+        val missing = since != null && (advanced || old == null || previous.through != since.toULong())
         val page = if (missing) fresh() ?: return null else initial
         if (!current()) return null
         val notice = OrbJSON.dict(page["recovery"]) ?: return null
@@ -252,21 +260,27 @@ internal object OrbAnswerRecovery {
 
     fun checkpoint(
         account: String, id: String, existing: List<OrbRow>, rows: List<OrbRow>, delivery: Delivery,
+        allowRowsOnly: Boolean = false,
     ): List<Any>? {
         val observation = delivery.observation
         val scope = observation.scope ?: return null
         val notice = observation.notice ?: return null
         if (!observation.resumable || scope.account != account || scope.mission != id ||
             observation.through !in 1uL..Int.MAX_VALUE.toULong() || rows.isEmpty() ||
-            rows.any { it.raw["mission_id"] != id || OrbPersistable.isEphemeralMissionRow(it.raw) } ||
-            (observation.body != null && rows.none { it === observation.body })) return null
+            rows.any { it.raw["mission_id"] != id && !OrbPersistable.isEphemeralMissionRow(it.raw) }) return null
         val retained = rows.mapNotNullTo(mutableSetOf()) { it.int("sequence") }
-        if (!retained.containsAll(delivery.covered)) return null
         // A live update may already be in the read cache but not yet in Compose.
         if (existing.any { old ->
                 val seq = old.int("sequence")
                 seq != null && seq.toLong() > observation.through.toLong() && seq !in retained
             } || !compatible(existing, rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes })) return null
+        // Only representation limits may omit the trailer. The same scope,
+        // immutable-row and compare-and-set checks apply to ordinary rows.
+        val body = observation.body
+        if (body != null && !compatible(listOf(body), rows)) return null
+        if (!retained.containsAll(delivery.covered) || rows.any { OrbPersistable.isEphemeralMissionRow(it.raw) } ||
+            (body != null && rows.none { it === body })
+        ) return if (allowRowsOnly) rows.map { it.raw } else null
         return rows.map { it.raw } + listOf(listOf(FORMAT, account, rows.size, observation.through.toString(), notice))
     }
 
@@ -330,6 +344,7 @@ internal object OrbAnswerRecovery {
             val seen = mutableSetOf<Long>()
             for (row in incoming) {
                 val seq = number(row.raw["sequence"])?.toLong() ?: return denied
+                if (preview(row) == null) return denied
                 if (seq <= after || seq > end || !seen.add(seq) || row.raw["mission_id"] != id) return denied
             }
             if (exact) {
