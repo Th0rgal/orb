@@ -29,8 +29,11 @@ class CodexProvision(unittest.TestCase):
         self.opt = Path(tmp.name)
         self.bin = self.opt / 'orb/bin'
         self.bin.mkdir(parents=True)
+        self.bin.parent.chmod(0o755)
+        self.bin.chmod(0o755)
         self.launcher = self.bin / 'codex'
         self.launcher.write_text('old launcher')
+        self.launcher.chmod(0o644)
         self.archive = self.opt / 'pinned.tgz'
         binary = b'#!/bin/sh\necho candidate\n'
         host = b'#!/bin/sh\nexit 0\n'
@@ -69,6 +72,127 @@ class CodexProvision(unittest.TestCase):
                                   'CODEX_HOST_SHA256': self.host_hash,
                                   'CODEX_SHA256': self.pin}, capture_output=True, timeout=10)
         self.assertEqual(run.returncode == 0, success, run.stderr)
+
+    def static(self, *args, reply=None, success=True, fallback=False, node_uid=998, guest=False):
+        # Stop exactly at the enrollment boundary. A fall-through is a separate
+        # test failure, even for requests expected to fail.
+        node = self.opt / 'usr/local/bin/sandboxed-node'
+        node.parent.mkdir(parents=True, exist_ok=True)
+        if not node.exists():
+            node.write_text('#!/bin/sh\n[ "$1 $2" = "--version --codex-probe" ] && '
+                            '[ -x "$3/bin/codex" ] || exit 3\necho ' +
+                            (reply or 'orb-codex-probe-v2 ' + self.digest) + '\n')
+            node.chmod(0o755)
+        prefix, boundary, _ = SCRIPT.partition('[[ -r /home/user/.orb/enroll.env ]]')
+        self.assertTrue(boundary)
+        prefix = prefix.replace('/opt', str(self.opt)).replace('/usr/local/bin/sandboxed-node', str(node))
+        prefix = prefix.replace('PATH=/usr/bin:/bin', 'PATH="$PATH"')
+        prefix = prefix.replace('verify_sha256() {', f"""
+CODEX_SHA256={self.pin}
+CODEX_EXE_SHA256={self.exe_hash}
+CODEX_HOST_SHA256={self.host_hash}
+verify_sha256() {{""")
+        fake = r"""
+id() { if [[ $* == -u ]]; then echo 0; elif [[ $* == '-u sandboxed-node' ]]; then echo "$NODE_UID"; else return 1; fi; }
+uname() { echo x86_64; }
+flock() {
+  command flock "$@"
+  if [[ -f $FIXTURE/swap ]]; then
+    ln -s "$FIXTURE/other" "$FIXTURE/orb/bin/codex.prev"
+  fi
+}
+curl() { cp "$FIXTURE/pinned.tgz" "${!#}"; }
+setpriv() {
+  [[ "$1 $2 $3" == '--reuid=sandboxed-node --regid=sandboxed-node --init-groups' ]] || return 11
+  shift 3
+  "$@"
+}
+"""
+        if fallback:
+            fake += r"""
+command() { [[ "$*" != "-v setpriv" ]] && builtin command "$@"; }
+runuser() {
+  [[ "$1 $2 $3 $4 $5" == '-u sandboxed-node -g sandboxed-node --' ]] || return 11
+  shift 5
+  "$@"
+}
+"""
+        result = subprocess.run(['bash', '-c', fake + prefix + '\nexit 91', 'fixture', *args],
+                                env={'PATH': os.environ['PATH'], 'FIXTURE': str(self.opt), 'NODE_UID': str(node_uid)},
+                                capture_output=True, timeout=10)
+        if guest:
+            self.assertEqual(result.returncode, 91, 'guest URL + machine ID rejected')
+            return
+        self.assertNotEqual(result.returncode, 91, 'reached guest enrollment')
+        if not args or len(args) > 1:
+            self.assertIn(b'expected an explicit Codex mode', result.stderr)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_static_modes_use_fleet_probe_without_enrollment(self):
+        self.static('--stage-static-codex', reply='unsupported', success=False)
+        self.assertFalse(self.generation.exists())
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+        (self.opt / 'usr/local/bin/sandboxed-node').unlink()
+        self.static('--stage-static-codex')
+        self.assertEqual((self.generation / '.orb-probe').read_text(), 'orb-codex-probe-v2 ' + self.digest + '\n')
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+        self.archive.unlink()
+        self.static('--activate-static-codex')
+        self.static('--activate-static-codex')  # idempotent, retain previous
+        self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
+        self.assertEqual(subprocess.check_output([self.launcher]), b'candidate\n')
+
+    def test_static_first_install_without_setpriv(self):
+        self.launcher.unlink()
+        self.bin.rmdir()
+        self.bin.parent.rmdir()
+        self.static('--activate-static-codex', fallback=True)
+        self.assertEqual(subprocess.check_output([self.launcher]), b'candidate\n')
+        self.assertFalse((self.bin / 'codex.prev').exists())
+
+    def test_static_invalid_modes_do_not_reach_enrollment(self):
+        self.static('https://core', 'machine-1', guest=True)
+        self.static('--stage-static-codex', node_uid=0, success=False)
+        for args in ((), ('--stage-static',), ('--stage-static-codex', 'extra'),
+                     ('--activate-static-codex', 'extra'), ('https://core',)):
+            with self.subTest(args=args):
+                self.static(*args, success=False)
+        self.assertFalse(self.generation.exists())
+
+    def test_static_rechecks_under_lock(self):
+        # Simulate the previous writer changing the backup while we waited.
+        (self.opt / 'swap').touch()
+        self.static('--activate-static-codex', success=False)
+        self.assertTrue((self.bin / 'codex.prev').is_symlink())
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+        self.assertFalse(self.generation.exists())
+
+    def test_static_checks_receipt_and_parent(self):
+        self.opt.chmod(0o777)
+        self.static('--stage-static-codex', success=False)
+        self.assertFalse(self.generation.exists())
+        self.opt.chmod(0o700)
+        self.static('--stage-static-codex')
+        receipt = self.generation / '.orb-probe'
+        receipt.unlink()
+        receipt.symlink_to(self.opt / 'other')
+        self.static('--activate-static-codex', success=False)
+        self.assertTrue(receipt.is_symlink())
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+
+    def test_static_rejects_redirected_install(self):
+        elsewhere = self.opt / 'other'
+        elsewhere.mkdir()
+        for component in ('codex.install.lock', 'codex'):
+            link = self.opt / 'orb' / component
+            link.symlink_to(elsewhere / 'target')
+            self.static('--activate-static-codex', success=False)
+            self.assertFalse(list(elsewhere.iterdir()))
+            link.unlink()
+        self.bin.chmod(0o777)
+        self.static('--activate-static-codex', success=False)
+        self.assertFalse(self.generation.exists())
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
 
     def test_early_modes_create_only_missing_parents(self):
         for mode in ('stage', 'activate'):
