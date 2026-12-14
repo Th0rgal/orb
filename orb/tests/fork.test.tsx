@@ -423,9 +423,10 @@ const restoredChild = { ...mission, id:"child", parent_mission_id:"source", tags
 async function resumeFixture(started: boolean, child: api.Mission = restoredChild, source = {...mission,status:"interrupted"}, known = true) {
   const { transferScope } = await import("../src/forkTransfer");
   localStorage.setItem(transferScope(mission.id), JSON.stringify({
-    sourceId: mission.id, targetSignature:"sig",
+    // Older writers did not necessarily serialize the fields in our order.
+    sourceId: mission.id, targetSignature:"sig", fence:api.transferFence(mission), started,
+    destinationId: known ? "child" : undefined,
     payload:{id:"child",idempotency_key:"child",backend:"grok",model_override:"grok-4.6",model_effort:"high"},
-    fence:api.transferFence(mission), started, destinationId: known ? "child" : undefined,
   }));
   vi.spyOn(api,"getMission").mockImplementation(async id => id === mission.id ? source : child);
   const archive=vi.spyOn(api,"archiveMission").mockResolvedValue(undefined);
@@ -556,3 +557,44 @@ it("does not overwrite a newer window's receipt on conflicting replay", async ()
   expect(localStorage.getItem(key)).toBe(newer);
   expect(screen.queryByText("Dismiss this transfer")).toBeNull();
 });
+
+it.each(["duplicate", "refused", "ready", "ready-other-window", "refused-newer-fence"] as const)(
+  "ignores a late first fork result after another same-source transfer (%s)", async outcome => {
+    const { putTransfer, transferScope } = await import("../src/forkTransfer");
+    vi.spyOn(api, "getMission").mockImplementation(async id => id === mission.id
+      ? { ...mission, status: "interrupted" }
+      : { ...restoredChild, id, parent_mission_id: "other" });
+    const archive = vi.spyOn(api, "archiveMission").mockResolvedValue(undefined);
+    const opened = vi.fn();
+    const key = transferScope(mission.id);
+    let nextReceipt = "";
+    let next: ReturnType<typeof transferForSource>;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      const first = transferForSource(mission.id)!;
+      const payload = { ...first.payload, id: "new", idempotency_key: "new" };
+      next = { ...first, payload };
+      if (outcome === "refused-newer-fence") {
+        const newer = JSON.parse(localStorage.getItem(key)!);
+        newer.fence.expected_state_revision++;
+        localStorage.setItem(key, JSON.stringify(newer));
+      } else if (outcome === "ready-other-window") {
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)!), payload }));
+      } else {
+        putTransfer(next);
+      }
+      nextReceipt = localStorage.getItem(key)!;
+      if (outcome === "duplicate") return Response.json({ error: "mission_already_exists" }, { status: 409 });
+      if (outcome.startsWith("refused")) return Response.json({ error: "denied" }, { status: 403 });
+      return Response.json({ ...restoredChild, id: first.payload.id, backend: first.payload.backend });
+    });
+    render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "OpenCode" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Smart \(Default\)/ }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByText("Transferring…")).toBeNull());
+    expect(nextReceipt).toContain(outcome === "refused-newer-fence" ? '"expected_state_revision":21' : '"id":"new"');
+    expect(localStorage.getItem(key)).toBe(nextReceipt);
+    if (outcome !== "ready-other-window" && outcome !== "refused-newer-fence") expect(transferForSource(mission.id)).toBe(next);
+    expect(opened).not.toHaveBeenCalled();
+    expect(archive).not.toHaveBeenCalled();
+  });
