@@ -113,7 +113,7 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
             -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
             -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
-          for module in Lineage LineageSpec Send SendSpec; do
+          for module in Lineage LineageSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
             LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false "Orb/$module.lean" \
               -o ".lake/build/lib/lean/Orb/$module.olean" \
               -i ".lake/build/lib/lean/Orb/$module.ilean"
@@ -181,6 +181,8 @@ jobs:
           diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/answer-recovery.json
           out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_send_fixtures.lean)
           diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/send-reconciliation.json
+          out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_measurement_fixtures.lean)
+          diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/answer-measurement.json
       - name: Streaming commit fixtures match Lean (Orb.Stream)
         run: |
           set -euo pipefail
@@ -322,6 +324,8 @@ jobs:
           . lean/Orb/Spec.lean audit-results/spec-audit.json
           . lean/Orb/RecoverySpec.lean audit-results/recovery-spec-audit.json
           . lean/Orb/LineageSpec.lean audit-results/lineage-spec-audit.json
+          . lean/Orb/AnswerMeasurementSpec.lean audit-results/answer-measurement-spec-audit.json
+          . lean/Orb/AnswerMeasurementWireSpec.lean audit-results/answer-measurement-wire-spec-audit.json
           . lean/Orb/SendSpec.lean audit-results/send-spec-audit.json
           . lean/Orb/AccountVpn.lean audit-results/account-vpn-audit.json
           . lean/Orb/MutantSuite.lean audit-results/mutant-audit.json

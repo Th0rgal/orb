@@ -21,6 +21,29 @@ python3 scripts/gen_kernel_bindings.py          # regenerate
 python3 scripts/gen_kernel_bindings.py --check  # CI: fail if stale
 ```
 
+## Answer measurement v1
+
+`orb_measure_answer_step` is an observer only. No collector runs by default.
+The host supplies an open measurement, a plan-validated deadline in 1–60000 ms,
+and monotonic elapsed microseconds. Use nonzero, session-local scope and
+navigation IDs. Use equality-preserving frame IDs for the checked and rendered
+objects. Preserve the full unsigned 64 bits with BigInt or ULong, including
+through signed JNI Long slots.
+
+Pending values 0–2 are waiting, retry and refusal. Signals 0–8 are body, retry,
+refusal, no output, failure, cancellation, departure, observer loss and deadline.
+Flags 1 and 2 mean active and in view. Only body accepts attestation (4),
+full body (8) and frame IDs. Only deadline accepts coverage (16). Departure and
+loss take no flags. Unused inputs are zero.
+
+The result low byte 1–3 retains the pending value plus one. Values 4–12 finish
+the open in `Orb.AnswerMeasurement.Outcome` order, and 255 rejects the call.
+Bits 8–23 carry the first observed result and bits 24–39 the body time. Each
+time slot, including input `first`, is zero for absent or milliseconds plus one.
+A retained result can be fed back into the same open. Never feed back a terminal
+or invalid result. `Orb.AnswerMeasurement.Wire.wire_refines` checks the mapping
+against the typed step. It assumes correct host timing and identity evidence.
+
 ## Manifest schema
 
 ```jsonc
