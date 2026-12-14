@@ -13,6 +13,7 @@ const update = later.map((path, i) => `- <file path="${path}" name="${i ? "Updat
 const messages = paths.map((path, i) => `- <file path="${path}" name="${[label, "Report", "Archive"][i]}" />`).join("\n");
 type Request = { mission_id: string; action: string; path?: string; paths?: string[]; source: string; source_revision?: string };
 const calls: Request[] = [];
+let revision = "v1";
 let state: "ready" | "core-changed" | "other-conflict" | "changed" | "offline" | "expired" | "incomplete" | "root-error" | "pending" | "missing" = "ready";
 
 vi.mock("../src/saveFile", async original => ({
@@ -26,7 +27,6 @@ vi.mock("../src/api", async (original) => ({
     if (path !== "/api/file-resources") return {};
     const q: Request = JSON.parse(String(init?.body));
     calls.push(q);
-    const revision = q.mission_id === "successor" ? "v2" : "v1";
     if (q.action === "roots" && state === "root-error") throw new ApiError(502, "private location");
     if (q.action === "roots") return { sources: [
       ...(state === "pending" ? [] : [{ id: "workspace", label: "Mission workspace", available: state !== "offline", machine: "worker", source_revision: revision }]),
@@ -57,6 +57,7 @@ afterEach(() => {
   sessionStorage.clear();
   calls.length = 0;
   state = "ready";
+  revision = "v1";
 });
 
 function mount() {
@@ -103,9 +104,16 @@ it("rediscovers the workspace after a context-only result", async () => {
   expect(alert.isConnected).toBe(false);
 });
 
-it("keeps duplicate filenames distinct across a follow-up and reopens them on the transferred workspace", async () => {
+it.each([
+  { id: "initial", transfer: false },
+  { id: "initial", transfer: true },
+  { id: "successor", transfer: false },
+])("keeps filenames distinct after reopening revision v2 on $id (transfer=$transfer)", async ({ id, transfer }) => {
   const [received, receive] = createSignal(false);
-  const open = (id: string) => render(() => <FilePanelProvider scope={{ mission: { id } as Mission }}>
+  const open = (missionId: string, moved = false) => render(() => <FilePanelProvider scope={{ mission: {
+    id: missionId,
+    machine_transfer: moved ? { id: "move", destination: { kind: "node", id: "second" } } : undefined,
+  } as Mission }}>
     <MdView text={messages} />
     <Show when={received()}><MdView text={update} /></Show>
   </FilePanelProvider>);
@@ -123,19 +131,28 @@ it("keeps duplicate filenames distinct across a follow-up and reopens them on th
   first.unmount();
 
   calls.length = 0;
-  const reopened = open("successor");
+  revision = "v2";
+  const reopened = open(id, transfer);
   await resolved(reopened, 5);
+  // Only the unchanged scope restores the previous report tab. It must
+  // rediscover the revision before even that automatic read.
+  if (id === "initial" && !transfer) {
+    await waitFor(() => expect(calls.find(q => q.action === "read")).toMatchObject({
+      mission_id: id, source: "workspace", source_revision: "v2", path: later[1],
+    }));
+    calls.length = 0;
+  }
   fireEvent.click(reopened.getByRole("button", { name: "Updated comparison" }));
   await waitFor(() => expect(calls.find(q => q.action === "read")).toMatchObject({
-    mission_id: "successor", source: "workspace", source_revision: "v2", path: later[0],
+    mission_id: id, source: "workspace", source_revision: "v2", path: later[0],
   }));
   fireEvent.click(reopened.getByRole("button", { name: "Updated report" }));
   await waitFor(() => expect(calls.filter(q => q.action === "read" && q.path === later[1])).toEqual([
-    expect.objectContaining({ mission_id: "successor", source: "workspace", source_revision: "v2" }),
+    expect.objectContaining({ mission_id: id, source: "workspace", source_revision: "v2" }),
   ]));
   fireEvent.click(reopened.getByRole("button", { name: "Download review.zip" }));
   await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.objectContaining({ size: 4 }), "review.zip"));
   expect(calls.filter(q => q.action === "download")).toEqual([expect.objectContaining({
-    mission_id: "successor", source: "workspace", source_revision: "v2", path: paths[2], offset: 0,
+    mission_id: id, source: "workspace", source_revision: "v2", path: paths[2], offset: 0,
   })]);
 });
