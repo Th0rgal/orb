@@ -2915,23 +2915,46 @@ export async function sendMissionMessage(
   return receipt;
 }
 
+// A receipt belongs to one launch. Looking up the current run at completion
+// can accidentally close a replacement after a restart or delayed callback.
+export function clientReceiptFields(receipt?: ClientRunReceipt) {
+  if (!receipt || receipt.legacy) return undefined;
+  const { run_id, generation, generation_decimal } = receipt;
+  const exact = generation_decimal === undefined && Number.isSafeInteger(generation) ? String(generation) : generation_decimal;
+  if (!run_id?.trim() || run_id !== run_id.trim() || typeof exact !== "string" ||
+      !/^[1-9][0-9]{0,18}$/.test(exact) || (exact.length === 19 && exact > "9223372036854775807") ||
+      Number(exact) !== generation) {
+    throw new Error("Invalid local launch receipt");
+  }
+  return { run_id, exact };
+}
+
+// Core expects a JSON integer. Only the validated digits above may bypass
+// JSON.stringify, which would otherwise round large SQLite generations.
+function clientBody(payload: object, receipt: ReturnType<typeof clientReceiptFields>) {
+  if (!receipt) return JSON.stringify(payload);
+  const fields = JSON.stringify({ ...payload, run_id: receipt.run_id });
+  return fields.slice(0, -1) + ',"generation":' + receipt.exact + '}';
+}
+
 export async function appendClientTranscript(id: string, role: "user" | "assistant", content: string, eventId: string = crypto.randomUUID(), receipt?: ClientRunReceipt, activities?: unknown[]): Promise<void> {
   await api(`/api/control/missions/${id}/client-transcript`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: eventId, role, content, ...(activities?.length ? { activities } : {}), ...(receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id))) }),
+    body: clientBody({ id: eventId, role, content, ...(activities?.length ? { activities } : {}) }, clientReceiptFields(receipt)),
   }, `tx:${id}:${eventId}`));
 }
 
 export async function setClientMissionStatus(id: string, status: "completed" | "failed" | "interrupted" | "awaiting_user", receipt?: ClientRunReceipt, scheduledExecutionId?: string): Promise<void> {
+  const resolvedReceipt = clientReceiptFields(receipt);
+  // Reattached and stop-only callers leave settlement to the native owner.
+  if (!resolvedReceipt) return;
   noteMissionMutated(id);
-  const resolvedReceipt = receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id));
-  const runPart = (resolvedReceipt as { run_id?: string } | undefined)?.run_id || scheduledExecutionId || crypto.randomUUID();
   await api(`/api/control/missions/${id}/client-status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status, ...(scheduledExecutionId ? {scheduled_execution_id: scheduledExecutionId} : {}), ...resolvedReceipt }),
-  }, `cstatus:${id}:${runPart}:${status}`));
+    body: clientBody({ status, ...(scheduledExecutionId ? {scheduled_execution_id: scheduledExecutionId} : {}) }, resolvedReceipt),
+  }, `cstatus:${id}:${resolvedReceipt.run_id}:${status}`));
 }
 
 /** Explicitly archived conversations, independent of project expansion. */

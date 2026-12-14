@@ -4334,7 +4334,8 @@ private def settleCoreClientRunReceipt
     (assistantText : String := "")
     (activities : Array OrbBin.ClaudeControl.LocalActivityItem := #[])
     : IO (Except String Unit) := do
-  let hasRealRunId := !runId.trimAscii.toString.isEmpty && !runId.startsWith "reattach-"
+  if OrbBin.PosixExt.parseUuidCanonical? runId != some runId || gen == 0 || gen > 0x7fffffffffffffff then
+    return .error "Invalid local settlement receipt"
   let trimmedText := assistantText.trimAscii.toString
   let persistableActs := activities.filter fun act =>
     act.kind != "status" && act.id != "antigravity:status" &&
@@ -4346,7 +4347,7 @@ private def settleCoreClientRunReceipt
       ("content", .str assistantText),
       ("generation", JVal.uint64 gen)
     ]
-    if hasRealRunId then txFields := txFields.push ("run_id", .str runId)
+    txFields := txFields.push ("run_id", .str runId)
     if !persistableActs.isEmpty then
       txFields := txFields.push ("activities", .arr (persistableActs.map OrbBin.ClaudeControl.LocalActivityItem.toJVal))
     let txPayload : JVal := .obj txFields
@@ -4358,11 +4359,11 @@ private def settleCoreClientRunReceipt
         let det := ((String.fromUTF8? txBody).getD "").trimAscii.toString.take 240 |>.toString
         if !(trimmedText.isEmpty && txStatus == 400 && (det.splitOn "Valid role and non-empty content required").length > 1) then
           return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
-  let mut settleFields : Array (String × JVal) := #[
+  let settleFields : Array (String × JVal) := #[
+    ("run_id", .str runId),
     ("status", .str status),
     ("generation", JVal.uint64 gen)
   ]
-  if hasRealRunId then settleFields := settleFields.push ("run_id", .str runId)
   let settlePayload : JVal := .obj settleFields
   let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}")]
   match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-status" settlePayload idemHdr with
@@ -4390,28 +4391,15 @@ def installReattachedSettleHook : IO Unit := do
     if needsCoreSync then
       syncLocalOriginToCore stRef targetMissionId ep tok 2
     else
-      let resolvedRunId? ← match finalRs.receiptRunId? with
-        | some rid => pure (some rid)
-        | none =>
-          let clientUuid ← ensureMachineId stRef
-          let stInsp ← stRef.get
-          let inspectPayload : JVal := .obj #[("op", .str "inspect"), ("client_id", .str clientUuid)]
-          match ← postCoreJson stInsp ep tok s!"/api/control/missions/{targetMissionId}/client-run" inspectPayload with
-          | .ok (stCode, body) =>
-            if 200 ≤ stCode && stCode < 300 then
-              match parseBytes body with
-              | .ok jv => pure ((jv.fieldStr? "run_id").filter (!·.trimAscii.toString.isEmpty))
-              | .error _ => pure none
-            else
-              pure none
-          | .error _ => pure none
-      if let some runId := resolvedRunId? then
+      -- A receiptless legacy manifest may describe an entirely different
+      -- process. Inspecting the current run cannot recover its identity.
+      if let some runId := finalRs.receiptRunId? then
         let stNow ← stRef.get
         discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities
 
 /-- Inspect and settle any orphaned Core `client-run` receipt on this machine.
     Returns `.ok (some true)` when a receipt was settled, `.ok (some false)` when Core confirmed
-    no active run on this machine, or `.ok none` when Core/mission does not use `client-run`. -/
+    no matching completed run on this machine, or `.ok none` when Core/mission does not use `client-run`. -/
 private def reconcileCoreClientRunIfSupported
     (stRef : IO.Ref LocaldState)
     (missionId : String)
@@ -4435,23 +4423,34 @@ private def reconcileCoreClientRunIfSupported
   | .error e => return .error e
   | .ok (inspStatus, inspBody) =>
     if inspStatus == 404 || inspStatus == 405 || inspStatus == 501 then
-      return .ok none
+      -- A missing or inaccessible mission is not an unsupported protocol.
+      let base := s!"/api/control/missions/{missionId}"
+      match ← getCoreJson st apiUrl tok (base ++ "?include_history=false") with
+      | .error e => return .error e
+      | .ok (code, body) =>
+        if !(200 ≤ code && code < 300) then return .error s!"Mission unavailable ({code})"
+        let .ok detail := parseBytes body | return .error "Invalid mission detail"
+        if detail.fieldStr? "id" != some missionId then return .error "Mismatched mission detail"
+      match ← getCoreJson st apiUrl tok (base ++ "/machine-transfer") with
+      | .error e => return .error e
+      | .ok (code, _) =>
+        if code == 404 || code == 405 || code == 501 then return .ok none
+        return .error "Core client-run permit unavailable"
     if 200 ≤ inspStatus && inspStatus < 300 then
       match parseBytes inspBody with
       | .error e => return .error s!"Invalid previous run receipt JSON: {e}"
       | .ok inspJv =>
-        let some prevRunId := inspJv.fieldStr? "run_id"
-          | return .error "Invalid previous run receipt"
-        let some prevGen := inspJv.fieldUInt64? "generation"
+        let some (prevRunId, prevGen) := OrbBin.ClaudeControl.clientRunPair? inspJv
           | return .error "Invalid previous run receipt"
         let mgr ← ensureWarmManager stRef
-        let (settleStatus, settleText, settleActs) ← match ← OrbBin.ClaudeControl.getRunState? mgr missionId with
-          | some rs =>
-            if rs.done && rs.generation == prevGen then
-              pure (terminalStatusForLocalRun rs, rs.text, rs.activities)
-            else
-              pure ("interrupted", "", #[])
-          | none => pure ("interrupted", "", #[])
+        let some rs ← OrbBin.ClaudeControl.getRunState? mgr missionId
+          | return .ok (some false)
+        if !rs.done then return .error "This mission is still running locally or waiting for your answer."
+        if rs.receiptRunId? != some prevRunId || rs.generation != prevGen then
+          return .ok (some false)
+        let settleStatus := terminalStatusForLocalRun rs
+        let settleText := rs.text
+        let settleActs := rs.activities
         match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs with
         | .error e => return .error e
         | .ok () =>
@@ -4519,8 +4518,7 @@ private def beginCoreClientRunIfSupported
     match ← postCoreJson st apiUrl tok runSubPath (.obj beginFields) with
     | .error e => return .error e
     | .ok (begStatus, begBody) =>
-      if begStatus == 404 || begStatus == 405 || begStatus == 501 then
-        return .ok none
+      -- Inspect already proved permit support. Never downgrade on a later error.
       let det := ((String.fromUTF8? begBody).getD "").trimAscii.toString.take 240 |>.toString
       if begStatus == 409 then
         return .error s!"Local launch rejected: 409: {det}"
@@ -4529,10 +4527,8 @@ private def beginCoreClientRunIfSupported
       match parseBytes begBody with
       | .error e => return .error s!"Invalid client-run receipt JSON: {e}"
       | .ok begJv =>
-        let some coreRunId := begJv.fieldStr? "run_id"
-          | return .error "Missing run identity in client-run receipt"
-        let some coreGen := begJv.fieldUInt64? "generation"
-          | return .error "Missing run generation in client-run receipt"
+        let some (coreRunId, coreGen) := OrbBin.ClaudeControl.clientRunPair? begJv
+          | return .error "Invalid client-run receipt"
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
 
@@ -5572,6 +5568,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     ("command", .str cmd),
     ("run_id", .str runReceiptId),
     ("generation", JVal.uint64 nextGen),
+    ("generation_decimal", .str (toString nextGen)),
+    ("legacy", .bool (!acquiredCoreReceipt)),
     ("cwd", .str effectiveWorkingDir),
     ("delivered_prompt", .str deliveredPrompt)
   ])
