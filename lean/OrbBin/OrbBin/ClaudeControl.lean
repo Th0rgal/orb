@@ -1263,6 +1263,12 @@ def setSessionPermissionMode
     let reqId ← newUuidV4
     writeWarmStdinLine entry (encodeSetPermissionModeRequest s!"orb-mode-{reqId}" mode)
 
+-- A failing finalizer must not strand this group in the stopping set or
+-- prevent the remaining groups from being reaped.
+private def finalizeReapedGroup (g : HarnessProcessGroup) : IO Unit := do
+  if let .error _ ← g.afterReap.toBaseIO then
+    discard <| (IO.eprintln "[orb] harness cleanup failed after process exit").toBaseIO
+
 /-- Stop any active run or warm Claude process for `id`, signalling the entire process group (`SIGTERM` then `SIGKILL`). -/
 def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
     (through? : Option Nat) : IO Unit := do
@@ -1301,7 +1307,7 @@ def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
     g.finishStop
     -- The reader no longer owns this group and will skip finishTurn.
     -- Release only after waiting for the child, outside the manager locks.
-    g.afterReap
+    finalizeReapedGroup g
     mgr.registration.atomically do
       let pending ← mgr.stoppingGroupsRef.get
       mgr.stoppingGroupsRef.set (← pending.filterM fun (_, h) => return !(← g.state.ptrEq h.state))
@@ -1313,6 +1319,11 @@ def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
       ("reset", .bool false),
       ("state", finalSt.toPollJVal)
     ])
+
+/-- The stop receipt carries the generation after the interrupted turn.
+    Convert before subtraction so a zero receipt cannot wrap to UInt64.max. -/
+def stopHarnessBefore (mgr : WarmHarnessManager) (id : String) (stopGen : UInt64) : IO Unit :=
+  stopHarnessRunThrough mgr id (some (stopGen.toNat - 1))
 
 def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit :=
   stopHarnessRunThrough mgr id none
@@ -3450,7 +3461,7 @@ def startHarnessTurn
       if !owned then return
       -- A stop between claiming completion and publishing it can fence the
       -- callback. Run the same generation-bound finalizer in either case.
-      try publishTurn code errPath? finally g.afterReap
+      try publishTurn code errPath? finally finalizeReapedGroup g
 
     if harness == "opencode" && imagePaths.isEmpty && !OrbBin.GoogleAiPlan.isPlanModel (resolvedModel?.getD "") then
       let trimmedPrompt := prompt.trimAscii.toString

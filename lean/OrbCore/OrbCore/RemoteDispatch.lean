@@ -1249,7 +1249,7 @@ structure RetryTurn where
     INSERT after asynchronous account discovery. Refuse ambiguous live runs. -/
 def retryTurnFromSql : String :=
   " FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
-  "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND m.owner_user_id=?3 " ++
+  "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND COALESCE(m.owner_user_id,'')=?3 " ++
   "AND r.execution_state='running' AND r.remote_job_id=?4 AND (" ++
   "(?4='' AND m.status='active' AND COALESCE(m.placement_job_id,'')='' AND r.owner_actor_id='local-core' " ++
   "AND r.id='local-'||m.id||'-'||m.run_generation) OR " ++
@@ -1331,7 +1331,7 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
   -- Read routing inputs and placement in one snapshot. MissionRecord omits
   -- placement_job_id. The insert checks this ownership again after selection.
   let .ok rows ← execParamQuery store.missionsDb
-      ("SELECT COALESCE(m.model_override,''),m.backend,m.owner_user_id" ++ retryTurnFromSql)
+      ("SELECT COALESCE(m.model_override,''),m.backend,COALESCE(m.owner_user_id,'')" ++ retryTurnFromSql)
       #[missionId, toString turn.generation, turn.owner, turn.job]
     | return none
   if rows.size != 2 then return none

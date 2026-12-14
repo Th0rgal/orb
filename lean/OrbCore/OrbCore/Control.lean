@@ -2101,7 +2101,7 @@ private def interruptMissionTurn
     if ← stillAtStopGen then
       try
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some (stopGen - 1).toNat)
+          OrbBin.ClaudeControl.stopHarnessBefore mgr mid stopGen
       catch _ => pure ()
     if ← stillAtStopGen then
       try
@@ -3968,7 +3968,7 @@ def recordLaunchFailure (store : CoreStore) (mid owner : String) (generation : U
     (err ts : String) : IO Unit := do
   let prepare : IO (Except String (Option String × Unit)) := do
     let .ok rows ← execParamQueryUnlocked store.missionsDb
-        ("SELECT 1 FROM missions WHERE id=?1 AND owner_user_id=?2 AND run_generation=CAST(?3 AS INTEGER) " ++
+        ("SELECT 1 FROM missions WHERE id=?1 AND COALESCE(owner_user_id,'')=?2 AND run_generation=CAST(?3 AS INTEGER) " ++
          "AND status='interrupted' AND terminal_reason='launch_failed';")
         #[mid,owner,toString generation] | return .error "launch_receipt_read_failed"
     let payload := renderCompact (.obj #[("content", .str err)])
@@ -7366,7 +7366,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
           discard <| bumpTetherGen st.macTether?
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some (gen - 1).toNat)
+          OrbBin.ClaudeControl.stopHarnessBefore mgr mid gen
         if remoteGoal then
           if expected?.isNone then discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
           let payload := renderCompact (.obj #[("status", .str "stopped"), ("run_generation", JVal.uint64 gen)])

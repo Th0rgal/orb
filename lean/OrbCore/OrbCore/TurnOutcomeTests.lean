@@ -2123,6 +2123,14 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
   let .ok activated ← activate | throw (IO.userError "host activation failed")
   check (activated.size == 2) "host failed to take over a finished remote placement"
   reserveHostFixture db "host-receipt"
+  -- New schemas enforce NOT NULL. Project the legacy row through the
+  -- actual ownership query without changing the fixture's table constraints.
+  let legacy := fun (owner : String) => execParamQuery db
+    ("WITH missions AS (SELECT id,run_generation,status,placement_job_id,NULL AS owner_user_id " ++
+     "FROM main.missions) SELECT 1" ++ retryTurnFromSql) #["host-receipt","1",owner,""]
+  let .ok unowned ← legacy "" | throw (IO.userError "legacy owner check")
+  let .ok named ← legacy "alice" | throw (IO.userError "legacy wrong owner check")
+  check (unowned.size == 2 && named.size == 1) "legacy NULL owner admits only the unowned turn"
   let cb := buildCoreHarnessCallbacks app "host-receipt" (some 1) (launchOwner? := some "alice")
   let finish := cb.onTurnFinished {
     runId := "host-receipt", generation := 1, harness := "grok", cwd := app.store.rootDir,

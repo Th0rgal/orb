@@ -299,14 +299,18 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
     let result ← OrbBin.ClaudeControl.startHarnessTurn mgr mid "pi" bin tmp "fixture"
       (generation := gen) (callbacks := { oneShotSpawned? := some spawned }) (extraEnv := env)
       (launchAllowed := do return !fenceOnExit || !(← spawned.get))
-      (afterOneShotReap := abandonHostTurn root mid gen)
+      (afterOneShotReap := do
+        abandonHostTurn root mid gen
+        if gen == 4 then throw (IO.userError "injected cleanup failure"))
     check (result.isOk && (← spawned.get)) "registered Pi child"
   run 4 sleeper false
-  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 4)
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 5
+  check (← mgr.stoppingGroupsRef.get).isEmpty "throwing finalizer left a pending group"
   check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
     "Stop returns the Pi grant before its six-hour expiry"
   run 5 sleeper false
-  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 4)
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 0
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 5
   abandonHostTurn root mid 4
   let alive := (← OrbBin.ClaudeControl.getRunState? mgr mid).any (fun r => r.generation == 5 && !r.done) &&
     (← System.FilePath.pathExists auth) && !usable (← load root) "acct-2" "pi" now
