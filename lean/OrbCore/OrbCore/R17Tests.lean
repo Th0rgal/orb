@@ -884,12 +884,25 @@ private def runCarbonRegressionChecks
     match prevProxy3 with | some v => setenvVar "SANDBOXED_PROXY_PUBLIC_URL" v | none => unsetenvVar "SANDBOXED_PROXY_PUBLIC_URL"
     match prevRn3 with | some v => setenvVar "SANDBOXED_REMOTE_NODES" v | none => unsetenvVar "SANDBOXED_REMOTE_NODES"
 
+private def runModelLifecycleChecks
+    (root : String) (store : CoreStore) (mStore : ManagedComputeStore) (cfg : CoreConfig) (app : CoreAppState)
+    (now : UInt64) (jwt : String) (operator : McpSessionClaims) : IO Unit := do
+  let msql (q : String) (params : Array String := #[]) := do
+    let .ok rows ← execParamQuery store.missionsDb q params
+      | throw (IO.userError "R17 lifecycle missions query failed")
+    return rows
+  let restRaw (tok? : Option String) (method path body : String) (appOverride : CoreAppState := app) := do
+    let authHdr := match tok? with | some t => s!"Authorization: Bearer {t}\r\n" | none => ""
+    let raw := s!"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{authHdr}Content-Type: application/json\r\nContent-Length: {body.toUTF8.size}\r\n\r\n{body}"
+    let .ok req := parseRequest raw.toUTF8 none | throw (IO.userError "R17 lifecycle REST parse")
+    let .ok response ← dispatchCoreRequest appOverride req now | throw (IO.userError "R17 lifecycle REST dispatch")
+    return (response.status, (String.fromUTF8? response.body).getD "")
   -- Model lifecycle & non-blocking SUPERSEDED_MODEL warnings (`start_mission`, `consult_model`, replay, `get_action`, availability gates)
   let .ok (warnFd, warnPort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8
     | throw (IO.userError "R17 model-warning mock OrbNode listen failed")
-  let prevRnWarn ← getenvOpt "SANDBOXED_REMOTE_NODES"
-  let prevTokWarn ← getenvOpt "R17_WARN_NODE_TOK"
-  let prevPubWarn ← getenvOpt "SANDBOXED_PUBLIC_URL"
+  let prevRnWarn ← IO.getEnv "SANDBOXED_REMOTE_NODES"
+  let prevTokWarn ← IO.getEnv "R17_WARN_NODE_TOK"
+  let prevPubWarn ← IO.getEnv "SANDBOXED_PUBLIC_URL"
   try
     setenvVar "R17_WARN_NODE_TOK" "r17-warn-secret"
     setenvVar "SANDBOXED_REMOTE_NODES" s!"r17warn=http://127.0.0.1:{warnPort}|R17_WARN_NODE_TOK"
@@ -1536,6 +1549,7 @@ def run (root : String) : IO Unit := do
     runExtendedChecks root store cfg app now jwt operator cap
     runFleetProvSecChecks root store app now jwt operator
     runCarbonRegressionChecks root store mStore cfg app now jwt operator
+    runModelLifecycleChecks root store mStore cfg app now jwt operator
   finally
     closeManagedComputeStore mStore
     closeCoreStore store
