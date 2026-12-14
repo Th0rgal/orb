@@ -880,8 +880,12 @@ export function Composer(p: {
     finally {
       setSendingCount(c => Math.max(0, c - 1));
       if (!accepted && !retained && currentScope() && editKey === p.editingQueued?.key && pendingSend() === intent) {
-        uploaded = restoreUploads; bumpUploads(n => n + 1);
-        setMode(originalMode);setText(restoreText);setImages(sentImages);
+        // Publish one restored draft. An intermediate empty upload list
+        // would notify onDraft before goal mode returns and clear its error.
+        batch(() => {
+          uploaded = restoreUploads; bumpUploads(n => n + 1);
+          setMode(originalMode); setText(restoreText); setImages(sentImages);
+        });
         ta.value=restoreText;resize();
       }
       if (pendingSend() === intent) setPendingSend(null);
