@@ -26,6 +26,10 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
+        with:
+          # Advisory lint alone uploads over 1 GB of task outputs per snapshot.
+          # Keep dependencies warm and leave room for required compiler caches.
+          gradle-home-cache-excludes: caches/build-cache-1
 
       - name: Lint debug sources
         continue-on-error: true
