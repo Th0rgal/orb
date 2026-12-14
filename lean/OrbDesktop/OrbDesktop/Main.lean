@@ -853,27 +853,40 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
   let scale := rt.wayland.scale120
   let viewport := rt.viewportDeviceRect
   fun st ev => Id.run do
-    if let .windowFocus false := ev then
-      return stepDesktopEvent scale viewport { st with composerDragging := false } ev
-    if let .pointerButton _ _ 0x110 false := ev then
-      if st.composerDragging then return ({ st with composerDragging := false }, none)
-    if st.modal == .none && st.missionMenu.isNone && st.writeRequest.isNone then
-      let cloud := st.cloudCanCreate || st.cloudAllows "send"
-      let composer := if cloud then st.cloudDraft else st.composer
-      let applyCaret (next : Widgets.ComposerBuffer) (dragging : Bool) :=
-        let nextSt := if cloud then { st with cloudDraft := next } else { st with composer := next }
-        ({ nextSt with composerDragging := dragging }, if next == composer then none else some viewport)
-      if let some region := regions.find? (·.id == Widgets.composerViewportId) then
-        let localPoint (x y : Int) := (x - region.bounds.x - pxToSub 2, y - region.bounds.y + region.offsetY)
-        let rows := editorRows region.textLines composer.displayText.length
-        if let .pointerButton x y 0x110 true := ev then
-          if hitTest rt.hitRegions x y == some composer.composerWidgetId && region.bounds.contains x y then
-            let (rx, ry) := localPoint x y
-            return applyCaret (composer.clickAt rows rx ry) true
-        if let .pointerMove x y := ev then
-          if st.composerDragging then
-            let (rx, ry) := localPoint x y
-            return applyCaret (composer.dragTo rows rx ry) true
+    let cloud := st.screen == .cloud
+    let canEdit := st.modal == .none && st.missionMenu.isNone && st.writeRequest.isNone &&
+      (!st.liveData || st.hasLiveConnection) && (!cloud || st.cloudCanCreate || st.cloudAllows "send")
+    let owner := (st.screen, st.openMission, st.cloudMission)
+    -- Only motion and its passive metadata keep the grab. In particular a
+    -- synthesized activation, Enter, Escape, secondary press or focus loss ends it.
+    let keep := match ev with
+      | .pointerMove .. | .time .. | .modifiers .. | .scroll .. | .scrollStop .. => true
+      | _ => false
+    let st := if st.composerDragOwner.isSome &&
+        (!keep || !canEdit || st.composerDragOwner != some owner) then
+        { st with composerDragOwner := none } else st
+    let point := match ev with
+      | .pointerButton x y 0x110 true => some (x, y, true)
+      | .pointerMove x y => if st.composerDragOwner.isSome then some (x, y, false) else none
+      | _ => none
+    if let some (x, y, press) := point then
+      if canEdit then
+        if let some region := regions.find? (·.id == Widgets.composerViewportId) then
+          let composer := if cloud then st.cloudDraft else st.composer
+          if !press || (hitTest rt.hitRegions x y == some composer.composerWidgetId && region.bounds.contains x y) then
+            -- Runtime handles keyboard focus. Preserve the app's normal press
+            -- handling too, and repaint a newly focused but unchanged caret.
+            let (base, damage) := if press then stepDesktopEvent scale viewport st ev else (st, none)
+            if base.modal != .none || base.missionMenu.isSome || base.writeRequest.isSome ||
+                (base.screen, base.openMission, base.cloudMission) != owner then return (base, damage)
+            let rx := x - region.bounds.x - pxToSub 2
+            let ry := y - region.bounds.y + region.offsetY
+            let rows := editorRows region.textLines (composer.text.length + composer.imePreeditText.length)
+            let next := if press then composer.clickAt rows rx ry else composer.dragTo rows rx ry
+            let updated := if cloud then { base with cloudDraft := next } else { base with composer := next }
+            return ({ updated with composerDragOwner := some owner },
+              if press || next != composer then some viewport else damage)
+        else if !press then return ({ st with composerDragOwner := none }, none)
     if let .key key mods state := ev then
       if state != .released then
         if let .searchPalette spec := st.modal then
@@ -888,16 +901,18 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
             if menu.page == .rename || menu.page == .draftDirectory then
               if let some draft := menu.draft.editKey? key mods then
                 return ({ st with missionMenu := some { menu with draft } }, if draft == menu.draft then none else some viewport)
-          else if st.cloudCanCreate || st.cloudAllows "send" then
-            if let some draft := st.cloudDraft.editKey? key mods then
-              return ({ st with cloudDraft := draft, cloudAttempt := if draft.text == st.cloudDraft.text then st.cloudAttempt else "" }, some viewport)
-          else if !st.liveData || st.openMission.isSome || st.screen == .controlEmpty || st.screen == .controlPopulated then
+          else if canEdit && (cloud || !st.liveData || st.openMission.isSome ||
+              st.screen == .controlEmpty || st.screen == .controlPopulated) then
+            let draft := if cloud then st.cloudDraft else st.composer
             let rows := if key == 0xff52 || key == 0xff54 then
                 match regions.find? (·.id == Widgets.composerViewportId) with
-                | some r => editorRows r.textLines st.composer.text.length
+                | some r => editorRows r.textLines draft.text.length
                 | none => []
               else []
-            if let some composer := st.composer.editKey? key mods rows then
+            if let some composer := draft.editKey? key mods rows then
+              if cloud then
+                let attempt := if composer.text == draft.text then st.cloudAttempt else ""
+                return ({ st with cloudDraft := composer, cloudAttempt := attempt }, some viewport)
               let dmg : Damage :=
                 if composer == st.composer then none
                 else if st.screen == .missionTranscript || st.screen == .missionSplitDiff then
@@ -990,10 +1005,9 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
         let content := r.limitY + h
         let damage := some (roundRectOut scale r.bounds)
         if r.id == Widgets.composerViewportId then
-          let current := st.composer.wheelTop.getD r.offsetY
-          let top := scrollStep content h current dy
-          if top == current then return (st, none)
-          return ({ st with composer := { st.composer with wheelTop := some top } }, damage)
+          let draft := if st.screen == .cloud then st.cloudDraft else st.composer
+          let top := scrollStep content h (draft.wheelTop.getD r.offsetY) dy
+          return applyScrollRegionTo scale r.id r.bounds r.limitY r.offsetY top st
         if r.id == rosterViewportId then
           let top := scrollStep content h (min r.limitY st.rosterTopSub) dy
           if top == st.rosterTopSub then return (st, none)
@@ -2140,12 +2154,78 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let left := r.bounds.x + pxToSub 2 + first.2
     let right := r.bounds.x + pxToSub 2 + last.2
     let rowY := r.bounds.y + pxToSub 8
-    let (clicked, _) := reduce editing (.pointerButton left rowY 0x110 true)
+    -- A two-scalar ligature at a soft wrap has an interior stop and a
+    -- painted trailing edge, even though its end caret belongs to row two.
+    let glyph := fun (cluster width : Nat) =>
+      ({ glyph := { glyphId := 1, cluster, xAdvance := width }, relX := 0, relY := 0, color := 0 } : PositionedGlyph)
+    let wrapped := editorRows [
+      { glyphs := [glyph 0 (pxToSub 12)], widthSub := pxToSub 12, heightSub := pxToSub 18 },
+      { glyphs := [glyph 2 (pxToSub 8)], widthSub := pxToSub 8, heightSub := pxToSub 18, ySub := pxToSub 18 }] 3
+    let ligature : ComposerBuffer := { text := "fiX" }
+    let drag := (ligature.clickAt wrapped (pxToSub 6) 0).dragTo wrapped (pxToSub 8) (pxToSub 20)
+    let [tailRect, nextRect] := selectionRectsForRows wrapped 1 3 | return false
+    unless drag.selectedText == "iX" && tailRect.x == pxToSub 6 && tailRect.w == pxToSub 6 &&
+        nextRect.w == pxToSub 8 do return false
+    let ready := { editing with
+      cloudLines := some [], cloudAccounts := [("codex", "account", "Ready")]
+      sidebarRows := [{ widgetId := 130, rowId := "project:orb", kind := "project", title := "Orb" }]
+      cloudDraft := editing.cloudDraft.insertText "untouched" }
+    let onCloud := { ready with screen := .cloud }
+    unless onCloud.cloudCanCreate && !ready.cloudCanCreate do return false
+    let (clicked, _) := reduce ready (.pointerButton left rowY 0x110 true)
+    let (same, focused) := reduce { clicked with composerDragOwner := none } (.pointerButton left rowY 0x110 true)
+    unless focused.isSome && same.composer == clicked.composer && clicked.cloudDraft == ready.cloudDraft do return false
+    for ev in [Event.composerReturn false, .key 0xff1b 0 .pressed, .pointerButton left rowY 0x111 true,
+        .windowFocus false, .pointerLeave, .activate 1] do
+      if (reduce clicked ev).1.composerDragOwner.isSome then return false
+    let (different, _) := reduce { clicked with openMission := some "different" } (.pointerMove right rowY)
+    unless different.composerDragOwner.isNone && different.composer == clicked.composer do return false
+    let menu : MissionMenu := { mission := "", x := 0, y := 0 }
+    let (covered, _) := reduce { clicked with missionMenu := some menu } (.pointerMove right rowY)
+    unless covered.composerDragOwner.isNone && covered.composer == clicked.composer do return false
     let (selected, _) := reduce clicked (.pointerMove right rowY)
     let (released, _) := reduce selected (.pointerButton right rowY 0x110 false)
+    let (pasted, _) := reduce released (.text "two\nlines")
+    unless pasted.composer.text == "alpha two\nlines gamma" && pasted.composer.selectionAnchor.isNone do return false
+    let (pre, _) := reduce released (.preedit "ni" 2 2)
+    let (ime, _) := reduce pre (.imeBatch 0 0 "你" "" 0 0)
+    unless ime.composer.text == "alpha 你 gamma" && ime.composer.selectionAnchor.isNone do return false
     let (typed, _) := reduce released (.text "B")
     return clicked.composer.cursorOffset == 6 && selected.composer.selectedText == "beta" &&
-      !released.composerDragging && typed.composer.text == "alpha B gamma"
+      released.composerDragOwner.isNone && typed.composer.text == "alpha B gamma"
+  let cloudEditorOk ← show IO Bool from do
+    let longDraft := editing.cloudDraft.insertText (String.intercalate "\n" (List.replicate 20 "alpha beta gamma"))
+    let cloud := { editing with
+      screen := .cloud, liveData := true, connectionBinding := "test"
+      cloudMission := "test", cloudLines := some [], cloudActions := ["send"], cloudDraft := longDraft }
+    let ((_, _, _, hits, _), regions) ← renderDesktopView { rt with app := cloud }
+    let some r := regions.find? (·.id == Widgets.composerViewportId) | return false
+    unless longDraft.wheelTop.isNone && r.offsetY == r.limitY && r.offsetY > pxToSub 20 do return false
+    let reduce := desktopReducer { rt with app := cloud, hitRegions := hits, scrollRegions := regions }
+    let dy := (pxToSub 20 : Int) - r.offsetY
+    let (moved, _) := reduce cloud (.scroll (r.bounds.x + pxToSub 8) (r.bounds.y + pxToSub 8) 0 dy)
+    let ((_, _, _, hits, _), regions) ← renderDesktopView { rt with app := moved }
+    let some r := regions.find? (·.id == Widgets.composerViewportId) | return false
+    unless moved.cloudDraft.wheelTop == some (pxToSub 20) && r.offsetY == pxToSub 20 do return false
+    let rows := editorRows r.textLines longDraft.text.length
+    let some row := rows[1]? | return false
+    let some first := row.stops.find? (·.1 == 23) | return false
+    let some last := row.stops.find? (·.1 == 27) | return false
+    let reduce := desktopReducer { rt with app := moved, hitRegions := hits, scrollRegions := regions }
+    let left := r.bounds.x + pxToSub 2 + first.2
+    let right := r.bounds.x + pxToSub 2 + last.2
+    let y := r.bounds.y + row.top + pxToSub 8 - r.offsetY
+    let (clicked, _) := reduce moved (.pointerButton left y 0x110 true)
+    let (selected, _) := reduce clicked (.pointerMove right y)
+    let (released, _) := reduce selected (.pointerButton right y 0x110 false)
+    let (ime, _) := reduce released (.imeBatch 0 0 "你" "" 0 0)
+    unless ime.cloudDraft.text.startsWith "alpha beta gamma\nalpha 你 gamma\n" && ime.cloudDraft.selectionAnchor.isNone do return false
+    let (typed, _) := reduce released (.text "B")
+    let (bottom, _) := reduce moved (.scrollTo r.id (r.limitY + 1))
+    return clicked.cloudDraft.cursorOffset == 23 && selected.cloudDraft.selectedText == "beta" &&
+      released.composerDragOwner.isNone && typed.cloudDraft.text.startsWith "alpha beta gamma\nalpha B gamma\n" &&
+      typed.cloudDraft.wheelTop.isNone && bottom.cloudDraft.wheelTop == some r.limitY &&
+      bottom.composer == editing.composer && bottom.scroll == editing.scroll
   -- An overlay owns the pointer, yet a running row beneath it keeps its spinner region.
   let running : DesktopState := { DesktopState.liveUnavailable cfg.darkTheme cfg.scale120 with
     expandedProjects := ["orb"], screen := .controlEmpty
@@ -2163,6 +2243,9 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
       if hitTest regions row.x row.y != some backdrop then
         overlayFault := some s!"{name} lets the pointer reach the row beneath it"
   Runtime.shutdownRuntime rt
+  unless cloudEditorOk do
+    IO.eprintln "orb-desktop self-test: cloud composer pointer or scroll isolation"
+    return 1
   unless editorOk do
     IO.eprintln "orb-desktop self-test: shaped composer click, drag, or replacement"
     return 1
