@@ -125,9 +125,9 @@ def write_json(path: Path, doc: dict) -> None:
 # --------------------------------------------------------------------------- package
 
 # Match instruction fields only, never branch destinations or symbol names.
-# Reject all VEX vector and AVX-512 mask operations on the baseline path.
+# Reject all VEX/EVEX vector, APX REX2, and AVX-512 mask operations on the baseline path.
 _FORBIDDEN = re.compile(
-    rb"(?:(?:data16|addr32|lock|rep\w*|rex\S*)\s+)*"
+    rb"(?:(?:\{[^}\s]+\}|data16|addr32|lock|notrack|bnd|[cdefgs]s|rep\w*|rex\S*)\s+)*"
     rb"(?:v\w+|k\w+|(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|"
     rb"sarx|shlx|shrx|tzcnt|lzcnt|movbe|adcx|adox)[bwlq]?)\b"
 )
@@ -168,7 +168,7 @@ def check_release_instructions(name: str, path: Path) -> None:
                     continue
                 seen = True
                 hit = _FORBIDDEN.match(instruction)
-                if not hit and b"%zmm" not in instruction:
+                if not hit and b"%zmm" not in instruction and b"{evex}" not in instruction and b"{rex2}" not in instruction:
                     continue
                 if _DISPATCH.fullmatch(symbol):
                     continue

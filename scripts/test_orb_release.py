@@ -90,6 +90,13 @@ class InstructionChecks(unittest.TestCase):
         with self.assertRaisesRegex(r.ReleaseError, "node.*main.*blsr"):
             r.check_release_isa("node", self.binary)
 
+    def test_evex_encoded_ymm_instruction_with_baseline_note_is_rejected(self):
+        self.compile('int main(void) { __asm__ volatile ("{evex} vpaddd %ymm0, %ymm1, %ymm2"); return 0; }')
+        notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
+        self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
+        with self.assertRaisesRegex(r.ReleaseError, r"node.*main.*(\{evex\}.*)?vpaddd"):
+            r.check_release_isa("node", self.binary)
+
     def test_dispatch_exception_is_scoped_to_library_variant(self):
         for symbol in ("__memcpy_avx_unaligned_erms", "__gmpn_mul_1_zen", "orb_unsafe_avx2"):
             self.compile('void ' + symbol + '(void) { __asm__ volatile ("mulx %eax, %edi, %esi"); }'
