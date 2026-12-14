@@ -103,7 +103,7 @@ def buildMissionMenu (st : DesktopState) (menu : MissionMenu) (width : SubPx) (v
     let baseRun := overlaySynthRun (Theme.bodyText st.theme) item.label
     let isDraftRow := item.id == 1 && (menu.page == .rename || menu.page == .draftDirectory)
     let draftLen := menu.draft.text.length + menu.draft.imePreeditText.length
-    let draftPos := ComposerBuffer.clampCursor menu.draft.text menu.draft.cursorOffset + menu.draft.imePreeditText.length
+    let draftPos := editorCaretPos menu.draft
     let run := if isDraftRow && draftLen > 0 then { baseRun with editorStart := some 0 } else baseRun
     let caret : Option TextCaretSpec :=
       if isDraftRow then some { owner := 1, pos := draftPos, length := draftLen, color := pal.textPrimary }
