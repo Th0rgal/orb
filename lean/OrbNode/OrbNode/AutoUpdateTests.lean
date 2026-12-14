@@ -67,6 +67,11 @@ def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String)
   let bin := tools ++ "/bin"
   let archive := root ++ "/candidate.tgz"
   let exe := root ++ "/package/bin/codex"
+  let writeHost (vendor : System.FilePath) : IO Unit := do
+    let host := vendor / "bin" / "codex-code-mode-host"
+    IO.FS.writeFile host "#!/bin/sh\nexit 0\n"
+    let _ ← chmod host.toString 0o755
+  let package := System.FilePath.mk root / "package"
   let python := (← IO.Process.run { cmd := "python3", args := #["-I", "-c", "import sys; print(sys.executable)"] }).trimAscii.toString
   IO.FS.createDirAll (root ++ "/package/bin")
   IO.FS.createDirAll (root ++ "/tools-real")
@@ -74,6 +79,8 @@ def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String)
   -- Emulate the nonce contract of the real loopback probe. All candidates
   -- advertise the same version. The mutating candidate even passes the probe.
   let install (tag : String) (publicOpt : System.FilePath := System.FilePath.mk root / "empty-opt") : IO (Except String Unit) := do
+    writeHost package
+    if tag == "missing-host" then IO.FS.removeFile (package / "bin" / "codex-code-mode-host")
     IO.FS.writeFile exe (s!"#!{python} -I\ntag = '{tag}'\n" ++ r#"
 import json, sys, urllib.request, urllib.error
 if sys.argv[1] == '--version':
@@ -82,6 +89,9 @@ if sys.argv[1] == '--version':
 if sys.argv[1] == 'identity':
     print(tag)
     sys.exit(0)
+if tag == 'mutating-host':
+    with open(__file__ + '-code-mode-host', 'a') as f:
+        f.write('# changed during probe')
 if tag == 'broken':
     sys.exit(132)
 if tag == 'mutating':
@@ -118,6 +128,19 @@ if tag == 'late-crash':
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
+  -- The very first promotion has no rollback launcher. Losing the active
+  -- wrapper must not reclassify this node as unmanaged on either job lane.
+  let launcher := System.FilePath.mk bin / "codex"
+  let held := System.FilePath.mk bin / "held"
+  let privateOpt := System.FilePath.mk root / "no-public-installation"
+  IO.FS.rename launcher held
+  try
+    check "missing first launcher prevents shared and confined PATH fallback"
+      (!(← bindCodexLauncher root codexLauncherPrelude true false privateOpt).isOk &&
+       !(← bindCodexLauncher root codexLauncherPrelude true true privateOpt).isOk)
+    check "missing first launcher triggers drift" (!(← codexInstallationIntact root))
+  finally
+    IO.FS.rename held launcher
   let #[initial] := (← (System.FilePath.mk tools / "codex").readDir)
     | throw (IO.userError "expected one generation")
   IO.FS.removeFile (initial.path / "bin" / "codex")
@@ -136,6 +159,7 @@ if tag == 'late-crash':
     ((← runShell command) == "shadow" && (← runShell bound) == "first")
   let .ok raw ← bindCodexLauncher root command false | throw (IO.userError "raw binding")
   let opt := System.FilePath.mk root / "opt"
+  IO.FS.createDirAll (root ++ "/other/tools/codex")
   let .ok absent ← bindCodexLauncher (root ++ "/other") command true false opt
     | throw (IO.userError "unmanaged binding")
   check "unmarked and unmanaged jobs unchanged" (raw == command && absent == command)
@@ -146,6 +170,7 @@ if tag == 'late-crash':
   let vendor := opt / "sandboxed-tools" / "codex" / "1.2.3" / "vendor" / "x86_64-unknown-linux-musl"
   IO.FS.createDirAll publicBin
   IO.FS.createDirAll (vendor / "bin")
+  writeHost vendor
   let publicExe := vendor / "bin" / "codex"
   IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={vendor}\n"
   IO.FS.writeBinFile publicExe (← IO.FS.readBinFile exe)
@@ -166,6 +191,62 @@ if tag == 'late-crash':
   IO.FS.writeFile publicExe "#!/bin/sh\necho 1.2.3\n"
   check "confined rejects same version with different bytes"
     (!(← bindCodexLauncher root command true true opt).isOk)
+  let some digest ← codexPairDigest? package | throw (IO.userError "missing executable")
+  let staged := opt / "orb" / "codex" / digest
+  IO.FS.createDirAll (staged / "bin")
+  writeHost staged
+  let stagedExe := staged / "bin" / "codex"
+  IO.FS.writeBinFile stagedExe (← IO.FS.readBinFile exe)
+  let _ ← chmod stagedExe.toString 0o755
+  check "staged public bytes alone are not approval"
+    (!(← bindCodexLauncher root command true true opt).isOk && !(← install "first" opt).isOk)
+  IO.FS.writeFile (staged / ".orb-probe") s!"orb-codex-probe-v2 {digest}\n"
+  let .ok pinned ← bindCodexLauncher root command true true opt
+    | throw (IO.userError "staged generation not recognized")
+  check "matching public generation works before pointer switch"
+    ((← runShell pinned) == "first" && !(← install "unmatched" opt).isOk && (← identity "") == "first")
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
+  let .ok publicOnly ← bindCodexLauncher (root ++ "/other") command true true opt
+    | throw (IO.userError "public-only generation missing")
+  check "public-only launch checks tested generation" ((← runShell publicOnly) == "first")
+  -- Public activation can lead the private rollout. The private previous
+  -- generation still resolves its own tested bytes, even after rollback.
+  let some newerDigest ← codexPairDigest? package | throw (IO.userError "missing newer fixture")
+  let newer := opt / "orb" / "codex" / newerDigest
+  IO.FS.createDirAll (newer / "bin")
+  writeHost newer
+  IO.FS.writeBinFile (newer / "bin" / "codex") (← IO.FS.readBinFile exe)
+  let _ ← chmod (newer / "bin" / "codex").toString 0o755
+  IO.FS.writeFile (newer / ".orb-probe") s!"orb-codex-probe-v2 {newerDigest}\n"
+  IO.FS.writeFile (publicBin / "codex.prev") s!"#!/bin/sh\nV={staged}\n"
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={newer}\n"
+  let .ok previous ← bindCodexLauncher root command true true opt
+    | throw (IO.userError "matching previous public generation missing")
+  let .ok latest ← bindCodexLauncher (root ++ "/other") command true true opt
+    | throw (IO.userError "newer public generation missing")
+  IO.FS.rename launcher held
+  try
+    check "missing private launcher cannot select a different approved public default"
+      (!(← bindCodexLauncher root command true true opt).isOk)
+  finally
+    IO.FS.rename held launcher
+  check "confined rollback ignores a newer public default"
+    ((← runShell previous) == "first" && (← runShell latest) == "unmatched")
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
+  let helper := staged / "bin" / "codex-code-mode-host"
+  IO.FS.removeFile helper
+  check "missing approved helper prevents public and confined launches"
+    (!(← bindCodexLauncher root command true true opt).isOk &&
+      !(← bindCodexLauncher (root ++ "/other") command true true opt).isOk)
+  writeHost staged
+  IO.FS.writeFile helper "#!/bin/sh\nexit 1\n"
+  check "changed approved helper blocks a matching main executable"
+    (!(← bindCodexLauncher root command true true opt).isOk)
+  writeHost staged
+  IO.FS.writeFile stagedExe "changed"
+  check "changed public generation fails closed"
+    (!(← bindCodexLauncher root command true true opt).isOk &&
+      !(← bindCodexLauncher (root ++ "/other") command true true opt).isOk)
   let original ← IO.FS.readFile (bin ++ "/codex")
   let absentOpt := System.FilePath.mk root / "absent-opt"
   let legacy := root ++ "/legacy"
@@ -190,6 +271,9 @@ if tag == 'late-crash':
       (!(← bindCodexLauncher root command true false opt).isOk &&
        !(← bindCodexLauncher root command true true opt).isOk)
   IO.FS.writeFile (bin ++ "/codex") original
+  let [mainDigest, _] := digest.splitOn "-" | throw (IO.userError "missing pair receipt")
+  IO.FS.writeFile (bin ++ "/codex") (original.replace digest mainDigest)
+  check "single-digest private receipt needs restaging" (!(← codexInstallationIntact root))
   IO.FS.writeFile (bin ++ "/codex") (original.replace "# generation " "# broken ")
   check "invalid launcher metadata never downgrades to legacy"
     (!(← bindCodexLauncher root command true).isOk)
@@ -200,7 +284,7 @@ if tag == 'late-crash':
     check "concurrent promotion refused" (!(← install "busy").isOk && (← identity "") == "first")
   finally
     lock.unlock
-  for tag in #["broken", "mutating", "wrong-model", "wrong", "repeat", "unfinished", "late-crash"] do
+  for tag in #["broken", "mutating", "missing-host", "mutating-host", "wrong-model", "wrong", "repeat", "unfinished", "late-crash"] do
     let result ← install tag
     check s!"same-version {tag} rejected with previous executable intact"
       (!result.isOk && (← IO.FS.readFile (bin ++ "/codex")) == original && (← identity "") == "first")
@@ -248,7 +332,6 @@ if tag == 'late-crash':
   let some current := entries.find? (fun entry => active.contains entry.fileName)
     | throw (IO.userError "missing active generation")
   IO.FS.removeFile (current.path / "bin" / "codex")
-  let launcher := System.FilePath.mk bin / "codex"
   let pruned ← pruneBrokenManagedWrapper launcher "codex"
   let missing ← IO.Process.output { cmd := launcher.toString, args := #["--version"] }
   check "missing executable cannot launch" (!(← bindCodexLauncher root command true).isOk)
@@ -256,15 +339,16 @@ if tag == 'late-crash':
   check "repair missing target without losing working rollback"
     ((← install "repair").isOk && (← identity "") == "repair" && (← identity ".prev") == "third")
 
-  for tag in #["changed", "directory"] do
+  for tag in #["changed", "directory", "missing-host", "changed-host"] do
     let repaired ← IO.FS.readFile (bin ++ "/codex")
     let some repairedEntry := (← (System.FilePath.mk tools / "codex").readDir).find?
         (fun entry => repaired.contains entry.fileName)
       | throw (IO.userError "missing repaired generation")
-    let target := repairedEntry.path / "bin" / "codex"
-    if tag == "changed" then IO.FS.writeFile target "changed" else
+    let target := repairedEntry.path / "bin" / (if tag.endsWith "-host" then "codex-code-mode-host" else "codex")
+    if tag.startsWith "changed" then IO.FS.writeFile target "changed" else
       IO.FS.removeFile target
-      IO.FS.createDir target
+      if tag == "directory" then IO.FS.createDir target
+    check s!"{tag} triggers fresh drift despite same version" (!(← codexInstallationIntact root))
     check s!"{tag} executable cannot launch" (!(← bindCodexLauncher root command true).isOk)
     check s!"{tag} target never replaces known rollback"
       ((← install "restored").isOk && (← identity "") == "restored" && (← identity ".prev") == "third")

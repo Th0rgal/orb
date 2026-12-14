@@ -356,29 +356,6 @@ private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := d
       return some cand.toString
   return none
 
-/-- Probe installed harness CLI versions (`agy`, `claude`, `codex`, `opencode`, `pi`), cached for 60s. -/
-def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Array (String × String)) := do
-  let nowSec ← OrbNode.Posix.nowEpoch
-  if !force then
-    let (cachedAt, cached) ← cliVersionCache.atomically get
-    if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
-      return cached
-  let tools := #[("agy", "agy"), ("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"),
-    ("opencode-v2", "opencode-v2"), ("pi", "pi")]
-  let mut out : Array (String × String) := #[]
-  for (name, bin) in tools do
-    let mut ver := ""
-    if let some binPath ← resolveCliBinPath? stateDir bin then
-      match ← (IO.Process.output { cmd := "timeout", args := #["3s", binPath, "--version"] }).toBaseIO with
-      | .ok res =>
-        if res.exitCode == 0 then
-          let firstLine := ((res.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
-          ver := normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
-      | .error _ => pure ()
-    out := out.push (name, ver)
-  cliVersionCache.atomically (set (nowSec, out))
-  return out
-
 def cliVersionsToJson (vers : Array (String × String)) : JVal :=
   .obj (vers.map fun (k, v) => (k, if v.isEmpty then .null else .str v))
 
@@ -976,6 +953,35 @@ theorem failedCodexProbe_noSwap (tested observed : String × String) :
     testedCodexCandidate tested observed false = none := by
   simp [testedCodexCandidate]
 
+/-- The nonce turn alone accepts some broken code-mode hosts. Bind the
+    ordered executable pair from the pinned archive, including on recheck. -/
+def codexPairDigest? (vendor : System.FilePath) : IO (Option String) := do
+  let mut hashes := #[]
+  for name in #["codex", "codex-code-mode-host"] do
+    let path := vendor / "bin" / name
+    let .ok info ← path.symlinkMetadata.toBaseIO | return none
+    unless info.type == .file && info.byteSize > 0 do return none
+    let .ok result ← (IO.Process.output {cmd := "test", args := #["-x", path.toString]}).toBaseIO | return none
+    unless result.exitCode == 0 do return none
+    let some hash ← sha256FileFast path.toString | return none
+    hashes := hashes.push hash
+  return some (String.intercalate "-" hashes.toList)
+
+private def validCodexPairDigest (digest : String) : Bool :=
+  match digest.splitOn "-" with
+  | [main, host] => isValidSha256Hex main && isValidSha256Hex host
+  | _ => false
+
+/-- The system provisioner and private installer require identical evidence. -/
+def probeCodexVendor (root : String) : IO (Except String (String × String)) := do
+  let exe := root ++ "/bin/codex"
+  let some before ← codexPairDigest? root | return .error "cannot verify Codex executable and code-mode host"
+  let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, exe] }
+  let some after ← codexPairDigest? root | return .error "could not recheck Codex pair"
+  let some chosen := testedCodexCandidate (root, before) (root, after) (probe.exitCode == 0)
+    | return .error s!"Codex startup probe failed or executable changed: {(probe.stderr.take 220).toString}"
+  return .ok chosen
+
 private def codexRootAssignment (root : String) : String :=
   "V='" ++ String.intercalate "'\\''" (root.splitOn "'") ++ "'"
 
@@ -1003,7 +1009,7 @@ private def parseCodexTarget? (parent : System.FilePath) (text : String) :
   let ["#!/bin/sh", hash, line, assignment, run, ""] := text.splitOn "\n" | return none
   unless run == codexRunLine do return none
   let ["#", "tested-sha256", digest] := hash.splitOn " " | return none
-  unless isValidSha256Hex digest do return none
+  unless validCodexPairDigest digest || isValidSha256Hex digest do return none
   let ["# generation ", id] := line.splitOn ".candidate-" | return none
   let some uuid := parseUuidCanonical? id | return none
   let generation := ".candidate-" ++ uuid
@@ -1023,21 +1029,44 @@ private def managedCodexTarget? (parent : System.FilePath) (launcher : String) :
   let .ok text ← (IO.FS.readFile launcher).toBaseIO | return none
   return parseCodexTarget? parent text
 
-/-- Both node provisioners publish this wrapper outside the daemon's private
-    state. Recognize only their versioned vendor layout. Never evaluate shell. -/
-private def provisionedCodexVendor? (opt : System.FilePath) : IO (Option System.FilePath) := do
-  let launcher := opt / "orb" / "bin" / "codex"
-  let .ok info ← launcher.symlinkMetadata.toBaseIO | return none
-  if info.type != .file || info.byteSize > 8192 then return none
-  let .ok text ← (IO.FS.readFile launcher).toBaseIO | return none
-  let some assignment := (text.splitOn "\n").find? (·.startsWith "V=") | return none
-  let base := (opt / "sandboxed-tools" / "codex").toString ++ "/"
-  let value := (assignment.drop 2).toString
-  unless value.startsWith base do return none
-  let [version, "vendor", triple] := ((value.drop base.length).toString.splitOn "/") | return none
-  unless version.toList.any Char.isDigit && version.all (fun c => c.isDigit || c == '.') &&
-      (triple == "x86_64-unknown-linux-musl" || triple == "aarch64-unknown-linux-musl") do return none
-  return some (System.FilePath.mk value)
+private def matchesCodexDigest (vendor : System.FilePath) (digest : String) : IO Bool := do
+  return validCodexPairDigest digest && (← codexPairDigest? vendor) == some digest
+
+/-- Only use a published, successfully probed generation. A directory can
+    already exist while a probe is running or after a failed attempt. -/
+private def approvedCodexVendor? (opt : System.FilePath) (digest : String) : IO (Option System.FilePath) := do
+  unless validCodexPairDigest digest do return none
+  let vendor := opt / "orb" / "codex" / digest
+  let .ok receipt ← (IO.FS.readFile (vendor / ".orb-probe")).toBaseIO | return none
+  unless receipt == s!"orb-codex-probe-v2 {digest}\n" && (← matchesCodexDigest vendor digest) do return none
+  return some vendor
+
+/-- Support the old image while it is being migrated. A digest-bound job
+    may use the previous public version, but only when its bytes match. -/
+private def provisionedCodexVendor? (opt : System.FilePath) (expected : Option String := none) :
+    IO (Option System.FilePath) := do
+  if let some digest := expected then
+    if let some path ← approvedCodexVendor? opt digest then return some path
+  for name in (if expected.isSome then #["codex", "codex.prev"] else #["codex"]) do
+    let launcher := opt / "orb" / "bin" / name
+    let .ok info ← launcher.symlinkMetadata.toBaseIO | continue
+    if info.type != .file || info.byteSize > 8192 then continue
+    let .ok text ← (IO.FS.readFile launcher).toBaseIO | continue
+    let some assignment := (text.splitOn "\n").find? (·.startsWith "V=") | continue
+    let value := (assignment.drop 2).toString
+    let current := (opt / "orb" / "codex").toString ++ "/"
+    if expected.isNone && value.startsWith current then
+      return ← approvedCodexVendor? opt (value.drop current.length).toString
+    let base := (opt / "sandboxed-tools" / "codex").toString ++ "/"
+    unless value.startsWith base do continue
+    let [version, "vendor", triple] := ((value.drop base.length).toString.splitOn "/") | continue
+    unless version.toList.any Char.isDigit && version.all (fun c => c.isDigit || c == '.') &&
+        (triple == "x86_64-unknown-linux-musl" || triple == "aarch64-unknown-linux-musl") do continue
+    let vendor := System.FilePath.mk value
+    if let some digest := expected then
+      unless ← matchesCodexDigest vendor digest do continue
+    return some vendor
+  return none
 
 /-- Resolve once for both Runner lanes. Never search or rewrite arbitrary
     shell text. Binding in the command survives login and payload PATH changes. -/
@@ -1048,13 +1077,26 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
   let launcher := System.FilePath.mk (managedToolsBinDir stateDir) / "codex"
   let rest := (command.drop codexLauncherPrelude.length).toString
   let bind (path : String) := "readonly orb_codex_launcher=" ++ shellSingleQuote path ++ " || exit 127; "
-  let provisioned := opt / "orb" / "bin" / "codex"
+  let bindVendor (vendor : System.FilePath) :=
+    let helpers := shellSingleQuote (vendor / "codex-path").toString
+    bind (vendor / "bin" / "codex").toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest
   let root := System.FilePath.mk stateDir / "tools" / "codex"
+  let publicRoot := opt / "orb" / "codex"
   match ← launcher.symlinkMetadata.toBaseIO with
   | .error (.noFileOrDirectory ..) =>
     if (← (System.FilePath.mk (launcher.toString ++ ".prev")).pathExists) then
       return .error "managed Codex launcher missing"
-    if (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+    -- A first promotion has no .prev. A surviving private generation
+    -- means we cannot establish which digest to bind. Do not select an
+    -- unrelated public default or PATH command while awaiting repair.
+    match ← root.readDir.toBaseIO with
+    | .error (.noFileOrDirectory ..) => pure ()
+    | .error e => return .error s!"cannot inspect managed Codex generations: {e}"
+    | .ok entries =>
+      if entries.any (fun entry => entry.fileName.startsWith ".candidate-") then
+        return .error "managed Codex launcher missing"
+    if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
+    if ← publicRoot.pathExists then return .error "approved public Codex unavailable"
     return .ok command
   | .error e => return .error s!"cannot inspect managed Codex launcher: {e}"
   | .ok info =>
@@ -1066,22 +1108,53 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
     if let some (_, exe, digest) := parseCodexTarget? parent text then
       -- Confined users cannot traverse /var/lib/orb-node (0750). Only use
       -- their public installation when it has exactly the probed bytes.
-      let vendor? ← if confined then provisionedCodexVendor? opt else pure (exe.parent.bind (·.parent))
-      let some vendor := vendor? | return .error "managed Codex needs a matching public installation"
-      let selected := vendor / "bin" / "codex"
-      let .ok info ← selected.symlinkMetadata.toBaseIO | return .error "managed Codex target missing"
-      unless info.type == .file && (← sha256FileFast selected.toString) == some digest do
-        return .error "managed Codex target changed"
-      let helpers := shellSingleQuote (vendor / "codex-path").toString
-      return .ok (bind selected.toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest)
+      if confined then
+        let some vendor ← provisionedCodexVendor? opt (some digest)
+          | return .error "managed Codex needs a matching public installation"
+        return .ok (bindVendor vendor)
+      let some vendor := exe.parent.bind (·.parent) | return .error "invalid Codex target"
+      unless ← matchesCodexDigest vendor digest do return .error "managed Codex target missing or changed"
+      return .ok (bindVendor vendor)
     return .error "invalid managed Codex metadata"
   -- Recognize only the previous three-line wrapper. A damaged metadata
   -- prefix or a generation path with its receipt removed must fail closed.
   unless legacyCodexWrapper text do return .error "invalid managed Codex metadata"
   if confined then
-    if (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+    if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
     return .error "managed Codex needs a public installation"
   return .ok (bind launcher.toString ++ rest)
+
+/-- Use the same identity check for admission and drift reporting. -/
+def codexInstallationIntact (stateDir : String) : IO Bool := do
+  return (← bindCodexLauncher stateDir codexLauncherPrelude true).isOk
+
+/-- Probe installed harness CLI versions (`agy`, `claude`, `codex`, `opencode`, `pi`), cached for 60s. -/
+def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Array (String × String)) := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  if !force then
+    let (cachedAt, cached) ← cliVersionCache.atomically get
+    if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
+      return cached
+  let tools := #[("agy", "agy"), ("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"),
+    ("opencode-v2", "opencode-v2"), ("pi", "pi")]
+  let mut out : Array (String × String) := #[]
+  for (name, bin) in tools do
+    let mut ver := ""
+    -- A valid --version does not establish that the approved helper still
+    -- exists. Report drift on fresh polls, even when the version is unchanged.
+    if bin == "codex" && !(← codexInstallationIntact stateDir) then
+      out := out.push (name, "")
+      continue
+    if let some binPath ← resolveCliBinPath? stateDir bin then
+      match ← (IO.Process.output { cmd := "timeout", args := #["3s", binPath, "--version"] }).toBaseIO with
+      | .ok res =>
+        if res.exitCode == 0 then
+          let firstLine := ((res.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
+          ver := normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
+      | .error _ => pure ()
+    out := out.push (name, ver)
+  cliVersionCache.atomically (set (nowSec, out))
+  return out
 
 /-- The state directory belongs to a single Linux host. A job may still
     need the helper files of its launch generation after multiple upgrades.
@@ -1134,14 +1207,8 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
     let backupCurrent ← match current with
       | none => canBackUpLegacyCodex target
       | some (_, path, digest) => do
-        match ← path.symlinkMetadata.toBaseIO with
-        | .error (.noFileOrDirectory ..) => pure false
-        | .error e => throw e
-        | .ok info =>
-          if info.type != .file then pure false else do
-            let some actual ← sha256FileFast path.toString
-              | throw (IO.userError "cannot verify backup target")
-            pure (actual == digest)
+        let some vendor := path.parent.bind (·.parent) | return .error "invalid Codex target"
+        matchesCodexDigest vendor digest
     let displaced ← if backupCurrent then managedCodexTarget? parent prev else pure current
     if let .error e ← atomicSwapExecutable target prev wrapper.toUTF8 backupCurrent then return .error e
     -- Cleanup is best effort. Never signal failure after committing the swap.
@@ -1189,26 +1256,23 @@ private def installHarnessAt
         else if ← flatBin.pathExists then pure destDir.toString
         else return .error s!"codex binary not found after extract under {destDir}"
       let vRoot := (← IO.FS.realPath vRoot).toString
-      let exe := vRoot ++ "/bin/codex"
-      let some before ← sha256FileFast exe
-        | return .error "could not hash candidate Codex"
-      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, exe] }
-      let some after ← sha256FileFast exe
-        | return .error "could not recheck candidate Codex"
-      let some (root, digest) := testedCodexCandidate (vRoot, before) (vRoot, after) (probe.exitCode == 0)
-        | return .error s!"Codex {spec.version} startup probe failed or executable changed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
-      -- Older images expose only the boot-time public wrapper. Never
-      -- replace their working private launcher with an unreachable version.
-      match ← (opt / "orb" / "bin" / "codex").symlinkMetadata.toBaseIO with
-        | .error (.noFileOrDirectory ..) => pure ()
-        | .error _ => return .error "cannot inspect public Codex installation"
-        | .ok _ =>
-          let some vendor ← provisionedCodexVendor? opt
-            | return .error "public Codex installation unavailable"
-          let publicExe := vendor / "bin" / "codex"
-          let .ok info ← publicExe.symlinkMetadata.toBaseIO | return .error "public Codex target missing"
-          unless info.type == .file && (← sha256FileFast publicExe.toString) == some digest do
-            return .error "stage the matching public Codex generation before private promotion"
+      let (root, digest) ← match ← probeCodexVendor vRoot with
+        | .ok chosen => pure chosen
+        | .error e => return .error s!"Codex {spec.version} on {arch}: {e}; retaining previous launcher"
+      -- On a managed public installation, stage the shared generation before
+      -- switching the private one. No private directory permissions change.
+      if ← (opt / "orb" / "codex").pathExists then
+        if (← approvedCodexVendor? opt digest).isNone then
+          return .error "stage the matching public Codex generation before private promotion"
+      else
+        -- Older images expose only the boot-time public wrapper. Never
+        -- replace their working private launcher with an unreachable version.
+        match ← (opt / "orb" / "bin" / "codex").symlinkMetadata.toBaseIO with
+          | .error (.noFileOrDirectory ..) => pure ()
+          | .error _ => return .error "cannot inspect public Codex installation"
+          | .ok _ =>
+            if (← provisionedCodexVendor? opt (some digest)).isNone then
+              return .error "stage the matching public Codex generation before private promotion"
       let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
         s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\n{codexRootAssignment root}\n" ++
