@@ -370,6 +370,10 @@ private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
     "UPDATE missions SET backend='codex',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "usage restart fixture")
   seedPollerRun store mid jid
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) VALUES(?1,?2,'mockgoalchecks','running',?3);"
+    #[jid, mid, renderCompact (.obj #[("proxy_token_sha256", .null)])]
+    | throw (IO.userError "direct submission fixture")
   let chunk := "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"done\"}}\n" ++
     "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}\n"
   let len := chunk.utf8ByteSize
@@ -383,9 +387,18 @@ private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
         mockNodeReply conn "200 OK" (slice off (if off == 0 then chunk else ""))
       withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
       withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (slice len "")
-    spawnRemoteJobPoller store none none none sup root mid "codex" "mockgoalchecks" jid "" off
+    let (resumeOff, ref?) ← remotePollResume store mid jid
+    check (resumeOff == off && ref? == some "") "durable direct job restores native route and offset"
+    let shutdown ← IO.mkRef false
+    spawnRemoteJobPoller { store with closedRef := shutdown } none none none sup root mid "codex" "mockgoalchecks" jid
+      (ref?.getD "") resumeOff 1 (usageRouteKnown := ref?.isSome)
     IO.ofExcept responder.get
     let idle := sup.mu.atomically do return (← get).isEmpty
+    if off == 0 then
+      -- Exceed the 2.1 s fast retry budget, then signal this poller's shutdown.
+      IO.sleep 3300
+      check (!(← idle)) "ledger outage keeps a poller attached beyond fast retries"
+      shutdown.set true
     let deadline := (← IO.monoMsNow) + 10000
     while !(← idle) && (← IO.monoMsNow) < deadline do
       IO.sleep 20

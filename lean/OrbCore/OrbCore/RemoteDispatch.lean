@@ -1783,6 +1783,25 @@ private def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (
     | .ok value => return .ok value
   return ← action
 
+/-- After the short write retry budget, keep only the idempotent terminal
+    charge alive. Do not fetch logs or launch the harness again. Each attempt
+    checks the durable owner in the transaction before writing. -/
+private def awaitRemoteUsage (store : CoreStore) (charge : IO (Except String Unit)) :
+    IO (Except String Unit) := do
+  let mut result ← retryAnswerWrite charge
+  let mut seconds := 1
+  while !result.isOk do
+    if let .error "event_generation_fenced" := result then break
+    if seconds == 1 then
+      IO.eprintln "[orb-core] native usage unavailable, retaining terminal checkpoint and retrying"
+    for _ in [:seconds] do
+      if ← store.closedRef.get then return result
+      IO.sleep 1000
+    if ← store.closedRef.get then return result
+    result ← charge
+    seconds := min 30 (2 * seconds)
+  return result
+
 /-- Synchronize `claimed_generation` on an already-claimed (`phase = 1`) queue item after
     `activateRemoteGoalOnMission` or `submitRemoteMissionTurn` advances `missions.run_generation`,
     so `stepQueueItem` (`op = 1`, `confirmDelivered`) satisfies `claimedGeneration == runGeneration`
@@ -3652,7 +3671,7 @@ partial def spawnRemoteJobPoller
                   match ← writeUsage false with
                   | .error "event_generation_fenced" => writeUsage true
                   | other => pure other
-                match ← retryAnswerWrite charge with
+                match ← awaitRemoteUsage store charge with
                 | .ok _ => pure ()
                 | .error "event_generation_fenced" =>
                   -- An owner change can fence billing even for a live run.
