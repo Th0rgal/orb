@@ -11,6 +11,22 @@ Several PRs are ready (reviewed, green on their own) and would otherwise land
 one after another, each push to master cancelling the previous master run and
 each deploy waiting for its own CI. On 30 Nov five PRs took hours this way.
 
+## Moving a stacked PR to master
+
+Keep a dependent PR in draft while its parent lands. Rebase the child onto
+the landed tree, verify the diff, change its base to master and then mark
+it ready for review. The order matters. Editing the base alone triggers
+triage, but neither CI nor Nix subscribes to the edited event. A green
+triage result can therefore coexist with a missing CI OK.
+
+Before including the PR, verify that the CI workflow ran for this PR and
+head against the current master. Check the merge candidate again after a
+base change. If a ready PR was already retargeted and has no such run,
+confirm that no matching run is queued or active. With auto-merge off,
+the PR owner can return it to draft and mark it ready again. Wait for the
+ready run to pass, including Plan and CI OK. A cancelled draft run or an
+older green run on the parent branch cannot supply that evidence.
+
 ## Procedure
 
 ```bash
