@@ -40,6 +40,8 @@ stage_public_codex() (
   local generation=$base/$pair
   # Publishing the managed root disables PATH fallback. On first install
   # publish it atomically with the approved pair, never before the probe.
+  # Early staging and activation run before enrollment creates these parents.
+  mkdir -p "$bin"
   exec 9>"$base.install.lock"
   flock -x 9
   [[ ! -L $base && ( ! -e $base || -d $base ) ]] || exit 1
