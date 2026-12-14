@@ -73,6 +73,12 @@ preserves the current and previous launchers and marks displaced generations und
 If the boot ID cannot be read or validated, automatic cleanup is skipped. Never infer that
 an unmarked candidate is unused.
 
+If the private launcher is missing while a private candidate remains, managed
+jobs are refused until repair even before the first rollback exists. This also applies
+during the first installation or after an interrupted promotion. Finish the
+private installation before admitting work. Do not remove candidate directories
+to force a public or PATH fallback.
+
 Budget one extracted archive per successful promotion within a boot (over 340 MiB each
 for Codex 0.177.3 on x86-64). Failed installation attempts clean their own staging directories.
 Long-lived hosts need disk monitoring. For manual cleanup, drain and stop the node and all

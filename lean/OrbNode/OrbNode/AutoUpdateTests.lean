@@ -127,6 +127,19 @@ if tag == 'late-crash':
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
+  -- The very first promotion has no rollback launcher. Losing the active
+  -- wrapper must not reclassify this node as unmanaged on either job lane.
+  let launcher := System.FilePath.mk bin / "codex"
+  let held := System.FilePath.mk bin / "held"
+  let privateOpt := System.FilePath.mk root / "no-public-installation"
+  IO.FS.rename launcher held
+  try
+    check "missing first launcher prevents shared and confined PATH fallback"
+      (!(← bindCodexLauncher root codexLauncherPrelude true false privateOpt).isOk &&
+       !(← bindCodexLauncher root codexLauncherPrelude true true privateOpt).isOk)
+    check "missing first launcher triggers drift" (!(← codexInstallationIntact root))
+  finally
+    IO.FS.rename held launcher
   let #[initial] := (← (System.FilePath.mk tools / "codex").readDir)
     | throw (IO.userError "expected one generation")
   IO.FS.removeFile (initial.path / "bin" / "codex")
@@ -145,6 +158,7 @@ if tag == 'late-crash':
     ((← runShell command) == "shadow" && (← runShell bound) == "first")
   let .ok raw ← bindCodexLauncher root command false | throw (IO.userError "raw binding")
   let opt := System.FilePath.mk root / "opt"
+  IO.FS.createDirAll (root ++ "/other/tools/codex")
   let .ok absent ← bindCodexLauncher (root ++ "/other") command true false opt
     | throw (IO.userError "unmanaged binding")
   check "unmarked and unmanaged jobs unchanged" (raw == command && absent == command)
@@ -200,6 +214,12 @@ if tag == 'late-crash':
     | throw (IO.userError "matching previous public generation missing")
   let .ok latest ← bindCodexLauncher (root ++ "/other") command true true opt
     | throw (IO.userError "newer public generation missing")
+  IO.FS.rename launcher held
+  try
+    check "missing private launcher cannot select a different approved public default"
+      (!(← bindCodexLauncher root command true true opt).isOk)
+  finally
+    IO.FS.rename held launcher
   check "confined rollback ignores a newer public default"
     ((← runShell previous) == "first" && (← runShell latest) == "unmatched")
   IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
@@ -279,7 +299,6 @@ if tag == 'late-crash':
   let some current := entries.find? (fun entry => active.contains entry.fileName)
     | throw (IO.userError "missing active generation")
   IO.FS.removeFile (current.path / "bin" / "codex")
-  let launcher := System.FilePath.mk bin / "codex"
   let pruned ← pruneBrokenManagedWrapper launcher "codex"
   let missing ← IO.Process.output { cmd := launcher.toString, args := #["--version"] }
   check "missing executable cannot launch" (!(← bindCodexLauncher root command true).isOk)

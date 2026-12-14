@@ -1056,18 +1056,27 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
   let bindVendor (vendor : System.FilePath) :=
     let helpers := shellSingleQuote (vendor / "codex-path").toString
     bind (vendor / "bin" / "codex").toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest
+  let root := System.FilePath.mk stateDir / "tools" / "codex"
   let publicRoot := opt / "orb" / "codex"
   match ← launcher.symlinkMetadata.toBaseIO with
   | .error (.noFileOrDirectory ..) =>
     if (← (System.FilePath.mk (launcher.toString ++ ".prev")).pathExists) then
       return .error "managed Codex launcher missing"
+    -- A first promotion has no .prev. A surviving private generation
+    -- means we cannot establish which digest to bind. Do not select an
+    -- unrelated public default or PATH command while awaiting repair.
+    match ← root.readDir.toBaseIO with
+    | .error (.noFileOrDirectory ..) => pure ()
+    | .error e => return .error s!"cannot inspect managed Codex generations: {e}"
+    | .ok entries =>
+      if entries.any (fun entry => entry.fileName.startsWith ".candidate-") then
+        return .error "managed Codex launcher missing"
     if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
     if ← publicRoot.pathExists then return .error "approved public Codex unavailable"
     return .ok command
   | .error e => return .error s!"cannot inspect managed Codex launcher: {e}"
   | .ok _ => pure ()
   let launcher ← IO.FS.realPath launcher
-  let root := System.FilePath.mk stateDir / "tools" / "codex"
   if ← root.pathExists then
     if let some (_, exe, digest) ← managedCodexTarget? (← IO.FS.realPath root) launcher.toString then
       -- Confined users cannot traverse /var/lib/orb-node (0750). Only use
