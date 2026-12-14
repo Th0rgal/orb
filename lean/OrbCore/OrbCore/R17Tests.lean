@@ -1067,6 +1067,28 @@ private def runCarbonRegressionChecks
       jvFast.fieldBool? "ok" == some true &&
       (((jvFast.fieldOrNull "result").fieldArr? "warnings").getD #[]).size == 1)
       s!"ModelLifecycle suppresses SUPERSEDED_MODEL on unoffered/exhausted/slow/boundary advisory and keeps fast advisory (elapsed={slowElapsed}ms/{boundaryElapsed}ms, miss={rawMissing}, blk={rawBlocked}, slow={rawSlow}, bnd={rawBoundary}, fast={rawFast})"
+    -- Direct `withBoundedAdvisoryMs` boundary regressions:
+    -- 1. Completed before deadline (30ms < 200ms) but observed only when the observer wakes at the deadline (`pollStepMs := 250`).
+    let preDeadlineObservedAtTimeout ← OrbCore.McpGateway.withBoundedAdvisoryMs 200
+      (do IO.sleep 30; pure (some (.str "timely-before-deadline"))) (pollStepMs := 250)
+    -- 2. Exact-deadline completion (`doneElapsed >= budgetMs`) is rejected even if `.finished` when observed.
+    let exactDeadlineRejected ← OrbCore.McpGateway.withBoundedAdvisoryMs 60
+      (do
+        let innerStart ← IO.monoMsNow
+        while (← IO.monoMsNow) - innerStart < 60 do
+          IO.sleep 1
+        pure (some (.str "at-deadline"))) (pollStepMs := 80)
+    -- 3. Zero-budget immediately rejects without hanging.
+    let zeroBudgetRejected ← OrbCore.McpGateway.withBoundedAdvisoryMs 0
+      (pure (some (.str "zero-budget")))
+    -- 4. Throwing advisory callback fails open to `none`.
+    let exceptionSuppressed ← OrbCore.McpGateway.withBoundedAdvisoryMs 150
+      (throw (IO.userError "simulated advisory exception"))
+    check (preDeadlineObservedAtTimeout == some (.str "timely-before-deadline") &&
+      exactDeadlineRejected.isNone &&
+      zeroBudgetRejected.isNone &&
+      exceptionSuppressed.isNone)
+      s!"ModelLifecycle withBoundedAdvisoryMs preserves pre-deadline completion observed at timeout and rejects exact-deadline/zero-budget/exception (pre={preDeadlineObservedAtTimeout.map renderCompact}, exact={exactDeadlineRejected.map renderCompact}, zero={zeroBudgetRejected.map renderCompact}, err={exceptionSuppressed.map renderCompact})"
   finally
     match prevPubWarn with | some v => setenvVar "SANDBOXED_PUBLIC_URL" v | none => unsetenvVar "SANDBOXED_PUBLIC_URL"
     match prevTokWarn with | some v => setenvVar "R17_WARN_NODE_TOK" v | none => unsetenvVar "R17_WARN_NODE_TOK"

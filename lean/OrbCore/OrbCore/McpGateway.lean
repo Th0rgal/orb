@@ -495,27 +495,46 @@ def capabilityComputeJson (catalog : JVal) : JVal :=
       ("note", .str "Each turn (and the builds it starts) runs in one systemd scope; on a managed VM one turn may use 80% of the RAM (about 13.7 GB of 16 GB) and one slice caps all turns together at that budget. Fleet nodes split 80% over their slots.")])]
 
 /-- Run a non-blocking advisory lookup within a strict millisecond budget (`budgetMs`), failing open
-    to `none` on timeout or exception so advisory metadata never delays action receipt settlement. -/
-private def withBoundedAdvisoryMs (budgetMs : Nat) (act : IO (Option JVal)) : IO (Option JVal) := do
+    to `none` on timeout or exception so advisory metadata never delays action receipt settlement.
+    Completion is measured on the dedicated task's own monotonic timestamp (`doneAt - start < budgetMs`)
+    so a result that completed before the deadline is preserved even when the observer wakes at `budgetMs`. -/
+def withBoundedAdvisoryMs (budgetMs : Nat) (act : IO (Option JVal)) (pollStepMs : UInt32 := 5) : IO (Option JVal) := do
+  if budgetMs == 0 then
+    return none
+  let stepCap : Nat := if pollStepMs == 0 then 1 else pollStepMs.toNat
   let start ← IO.monoMsNow
   let t ← IO.asTask (prio := .dedicated) do
-    try act catch _ => pure none
+    try
+      let v ← act
+      let doneAt ← IO.monoMsNow
+      pure (v, doneAt - start)
+    catch _ =>
+      let doneAt ← IO.monoMsNow
+      pure (none, doneAt - start)
   let mut out : Option JVal := none
   while true do
-    let elapsed := (← IO.monoMsNow) - start
-    if elapsed ≥ budgetMs then
-      IO.cancel t
-      break
     let st ← IO.getTaskState t
     if st == .finished then
       match ← IO.wait t with
-      | .ok v =>
-        if (← IO.monoMsNow) - start < budgetMs then
+      | .ok (v, doneElapsed) =>
+        if doneElapsed < budgetMs then
           out := v
       | .error _ => out := none
       break
+    let elapsed := (← IO.monoMsNow) - start
+    if elapsed ≥ budgetMs then
+      let stAtDeadline ← IO.getTaskState t
+      if stAtDeadline == .finished then
+        match ← IO.wait t with
+        | .ok (v, doneElapsed) =>
+          if doneElapsed < budgetMs then
+            out := v
+        | .error _ => out := none
+      else
+        IO.cancel t
+      break
     let rem := budgetMs - elapsed
-    let stepMs : UInt32 := if rem < 10 then rem.toUInt32 else 10
+    let stepMs : UInt32 := (Nat.min stepCap rem).toUInt32
     IO.sleep stepMs
   return out
 
