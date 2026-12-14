@@ -493,6 +493,40 @@ class OrbAnswerRecoveryTest {
     }
 
     @Test
+    fun acceptedCheckpointSupersedesEvictedOrdinaryWriteAfterReload() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "checkpoint-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+            ) { _, _ -> error("already covered") }!!
+            OrbReadCache.saveRows(key, result.rows, debounceMs = 60_000)
+            val old = rowWriterJob(key)!!
+            repeat(OrbReadCache.MAX_ROW_KEYS) { OrbReadCache.saveRowsMemoryOnly("other_$it", emptyList()) }
+            assertEquals(false, OrbReadCache.hasRowsInMemory(key))
+            val expected = OrbReadCache.loadRows(key)
+            assertEquals(listOf(saved), expected.map { it.raw })
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", expected, result.rows, result) { true })
+            OrbReadCache.flushPendingWrites()
+            old.join()
+            // A second load started on a cold empty cache before this commit.
+            // Eviction of the now durable checkpoint must not revive its CAS.
+            repeat(OrbReadCache.MAX_ROW_KEYS) { OrbReadCache.saveRowsMemoryOnly("other_$it", emptyList()) }
+            assertEquals(false, OrbReadCache.hasRowsInMemory(key))
+            assertEquals(false, OrbReadCache.commitAnswer(account, "m", emptyList(), result.rows, result) { true })
+            OrbReadCache.clearMemory()
+            val wire = OrbDisk.read(key)
+            val rows = OrbReadCache.loadRows(key)
+            assertEquals(Action.RETRY, OrbAnswerRecovery.restore(account, "m", rows, wire)?.action)
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
+
+    @Test
     fun interruptedOrSupersededCommitLeavesOldCursorWithOldRows() = kotlinx.coroutines.runBlocking {
         OrbDisk.setAccountScope("https://test.invalid", "checkpoint-${System.nanoTime()}")
         OrbReadCache.clearMemory()

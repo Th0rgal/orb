@@ -9,6 +9,12 @@ import org.junit.Before
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 
+// Wait for the real IO job, including a flush racing a later mutation.
+internal fun rowWriterJob(key: String): kotlinx.coroutines.Job? {
+    val field = OrbReadCache::class.java.getDeclaredField("writeJobs").apply { isAccessible = true }
+    return (field.get(OrbReadCache) as Map<*, *>)[key] as? kotlinx.coroutines.Job
+}
+
 /** OrbReadCache has no TTL: entries live until replaced, cleared, or the account scope changes. */
 class OrbReadCacheTest {
     private val key = "test_rows_${System.nanoTime()}"
@@ -23,6 +29,59 @@ class OrbReadCacheTest {
     fun tearDown() {
         OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
+    }
+
+    private fun evict(key: String) {
+        repeat(OrbReadCache.MAX_ROW_KEYS) { OrbReadCache.saveRowsMemoryOnly("other_$it", emptyList()) }
+        assertFalse(OrbReadCache.hasRowsInMemory(key))
+    }
+
+    @Test
+    fun eventWriterSurvivesEvictionWithoutNeedingReload() = runBlocking {
+        val events = "mission_events_$key"
+        val rows = listOf(OrbRow(mapOf("id" to "pending")))
+        OrbReadCache.saveRows(events, rows, debounceMs = 1500)
+        val pending = rowWriterJob(events)!!
+        evict(events)
+        pending.join()
+        assertEquals(rows.map { it.raw }, OrbJSON.dictList(OrbDisk.read(events)))
+        assertNull(rowWriterJob(events))
+    }
+
+    @Test
+    fun reloadingEvictedRowsKeepsPendingSnapshotUntilNewWriterWins() = runBlocking {
+        val events = "mission_events_$key"
+        OrbDisk.write(events, listOf(mapOf("id" to "older")))
+        OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "pending"))), debounceMs = 60_000)
+        val old = rowWriterJob(events)!!
+        evict(events)
+        assertEquals("pending", OrbReadCache.loadRows(events).single().id)
+        OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "newest"))), debounceMs = 60_000)
+        evict(events)
+        OrbReadCache.flushPendingWrites()
+        old.join()
+        rowWriterJob(events)?.join()
+        assertEquals("newest", OrbJSON.dictList(OrbDisk.read(events)).single()["id"])
+        assertNull(rowWriterJob(events))
+    }
+
+    @Test
+    fun clearAndAccountSwitchInvalidateEvictedPendingWrite() = runBlocking {
+        val events = "mission_events_$key"
+        for (switch in listOf(false, true)) {
+            OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "pending"))), debounceMs = 60_000)
+            val job = rowWriterJob(events)!!
+            evict(events)
+            if (switch) {
+                OrbDisk.setAccountScope("https://other.invalid", key)
+                assertTrue(OrbReadCache.loadRows(events).isEmpty())
+            }
+            OrbReadCache.clearMemory()
+            OrbReadCache.flushPendingWrites()
+            job.join()
+            assertTrue(OrbReadCache.loadRows(events).isEmpty())
+            assertNull(OrbDisk.read(events))
+        }
     }
 
     @Test

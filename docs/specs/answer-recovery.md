@@ -188,6 +188,13 @@ terminal and body. A restored cursor alone cannot mark an answer complete.
 Android's current list keys constrain this pilot to sequences
 that fit positive signed 32-bit integers. Release builds ignore the file.
 
+Eviction from the memory cache does not cancel a pending disk write. A
+reload uses the current account's pending rows until the write settles.
+Flushing wakes the same writer. Clearing the cache, publishing a newer
+event snapshot or accepting a checkpoint revokes the prior writer before
+it can rename its file. A cold checkpoint based on an empty read cannot
+overwrite a populated file even if its memory entry has since been evicted.
+
 Core sends a numeric storage row ID and an optional string event ID.
 A missing or null event ID supplies no evidence. A known ID must match
 exactly, including during preview replacement. Treat opaque identifiers
