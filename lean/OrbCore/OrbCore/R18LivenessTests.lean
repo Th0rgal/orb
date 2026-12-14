@@ -2098,6 +2098,8 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (stReopen == 200 &&
         (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
       s!"reopening the archived source clears its transfer supersession (got {stReopen})"
+    let (stUnchanged, _) ← sendRest app jwt "POST" statusPath "{\"status\":\"paused\"}"
+    check (stUnchanged == 200) "a repeated plain status is a successful no-op"
     let (stDelayed, _) ← transfer revision generation
     check (stDelayed == 409 &&
         (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
@@ -2128,7 +2130,10 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       if (← notices.get).contains "t-barrier" then break
       IO.sleep 10
     stopNotices
-    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst", "t-src", "t-fresh", "t-barrier"])
+    -- Two transfer pairs, plain ancestor archive, source reopen and a
+    -- fresh pair. No extra source hint on replay or repeated pause.
+    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst",
+        "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
       s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
 

@@ -47,8 +47,11 @@ The repair creates a receipt. A refused fence or failed receipt rolls back
 the entire handoff.
 
 Only a new link advances the source revision, even if the source was
-already acknowledged. After commit, Core invalidates both presentations
-without changing the successor's status. See `testTransferArchiveSuccessor`.
+already acknowledged. Each committed handoff or legacy repair invalidates
+each endpoint once without changing the successor's status. A replay emits
+no presentation hints. A plain status change invalidates the requested view
+once, and repeating the unchanged status adds no hint when nothing changed.
+See `testTransferArchiveSuccessor`.
 
 ## Review card
 

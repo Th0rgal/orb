@@ -7343,6 +7343,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             if !(← isBroadcastHubBridged st.broadcastHub?) then
               publishControlEvent st.broadcastHub? "mission_status_changed" payload (some changedId)
           discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
+          -- Transfer commits already invalidate both endpoints in the store.
+          -- A plain status change still invalidates the requested view once.
+          if !transfer then emitMissionPresentationNotice st.store mid "mission_updated"
         return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape nextStatus}}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
       | .error "mission_running" =>
@@ -11333,7 +11336,10 @@ def dispatchCoreRequest (st : CoreAppState) (req : HttpRequest) (nowEpochSec : U
           let isCollectionAction :=
             mid == "search" || (segs.length == 4 && (mid == "reconcile" || mid == "reconcile-pending"))
           let isBtwContextOnly := sub == ["btw", "context"]
-          if !mid.isEmpty && !isCollectionAction && !isBtwContextOnly then
+          -- POST status owns its notifications. A successful response may
+          -- also be a replay, which must not invalidate either view.
+          let handledStatus := req.method == "POST" && sub == ["status"]
+          if !mid.isEmpty && !isCollectionAction && !isBtwContextOnly && !handledStatus then
             let kind :=
               if sub == ["settings"] || sub == ["cyber"] || sub == ["permission-mode"] || sub == ["budget"] then
                 "mission_settings_updated"
