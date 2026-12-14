@@ -1755,6 +1755,17 @@ enum class OrbInboxFilterMode(val title: String) {
     All("All")
 }
 
+/** LazyColumn has one header, optionally one working block, then a
+ * section heading before each nonempty set of cards. */
+internal fun inboxFocusIndex(target: String, needs: List<String>, finished: List<String>, working: Boolean): Int? {
+    val firstCard = if (working) 3 else 2
+    val needsIndex = needs.indexOf(target)
+    if (needsIndex >= 0) return firstCard + needsIndex
+    val finishedIndex = finished.indexOf(target)
+    if (finishedIndex < 0) return null
+    return firstCard + finishedIndex + if (needs.isEmpty()) 0 else needs.size + 1
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrbInboxView(
@@ -1877,6 +1888,7 @@ fun OrbInboxView(
 
     val listState = rememberLazyListState()
     var highlightedItemId by remember { mutableStateOf<String?>(null) }
+    var focusEpoch by remember { mutableIntStateOf(0) }
 
     val unreadCount = remember(allItems) { allItems.count { it.isUnread } }
     val attentionCount = remember(allItems) { allItems.count { it.isAttention } }
@@ -1977,6 +1989,7 @@ fun OrbInboxView(
         }
         selectedProjectSlug = null
         highlightedItemId = matched.id
+        focusEpoch += 1
         if (target.expandPeek) {
             if (peekedItemId != matched.id) {
                 togglePeek(matched)
@@ -1989,31 +2002,18 @@ fun OrbInboxView(
             replyingItemId = matched.id
             replyDraft = ""
         }
-        delay(120L)
-        val targetKey = if (matched.kind == OrbInboxKind.NeedsInput) "needs-${matched.id}" else "done-${matched.id}"
-        val idx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetKey }?.index
-        if (idx != null) {
-            runCatching { listState.animateScrollToItem(idx) }
-        } else {
-            val allNeeds = allItems.filter {
-                (if (filterMode == OrbInboxFilterMode.Unread) it.isUnread else true) && it.kind == OrbInboxKind.NeedsInput
-            }
-            val allDone = allItems.filter {
-                (if (filterMode == OrbInboxFilterMode.Unread) it.isUnread else true) && it.kind == OrbInboxKind.Finished
-            }
-            val needsIdx = allNeeds.indexOfFirst { it.id == matched.id }
-            val doneIdx = allDone.indexOfFirst { it.id == matched.id }
-            val computedIndex = when {
-                needsIdx >= 0 -> 2 + needsIdx
-                doneIdx >= 0 -> 1 + (if (allNeeds.isNotEmpty()) 1 + allNeeds.size else 0) + 1 + doneIdx
-                else -> 0
-            }
-            runCatching { listState.animateScrollToItem(computedIndex) }
-        }
+    }
+
+    // Consuming pendingInboxFocus resets the preceding effect's key. Scroll
+    // after that recomposition, with the same filtered rows as the LazyColumn.
+    val focusItem = highlightedItemId
+    LaunchedEffect(focusEpoch) {
+        val target = focusItem ?: return@LaunchedEffect
+        val index = inboxFocusIndex(target, needsInputItems.map { it.id }, finishedItems.map { it.id },
+            showRunningSection && workingMissions.isNotEmpty())
+        if (index != null) launch { listState.animateScrollToItem(index) }
         delay(2600L)
-        if (highlightedItemId == matched.id) {
-            highlightedItemId = null
-        }
+        highlightedItemId = null
     }
 
     fun dismissWithUndo(item: OrbInboxItem) {
