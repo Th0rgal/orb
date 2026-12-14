@@ -476,6 +476,31 @@ class ClientPersistenceInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"persistent writes not in .*orb/src/newCache\.ts"):
             checker.validate_persistence_inventory(_MINI_TABLE, root)
 
+    def test_android_direct_storage_writes_require_inventory(self) -> None:
+        rel = "android_dashboard/app/src/main/java/NewCache.kt"
+        root = self._mini_repo(_MINI_SOURCES)
+        for write in (
+            "tmp.outputStream().use { it.write(bytes); it.fd.sync() }",
+            "context.contentResolver.openOutputStream(uri)?.use { out -> out.write(bytes) }",
+            "openFileOutput(name, MODE_PRIVATE)", "java.io.FileOutputStream(tmp)",
+            "file.bufferedWriter().use { it.write(text) }", "file.writer()", "file.printWriter()",
+            "file.appendText(text)", "file.appendBytes(bytes)", "java.io.FileWriter(file)",
+            "Files.write(path, bytes)", "Files.writeString(path, text)", "Files.newBufferedWriter(path)",
+            "java.nio.file.Files.newOutputStream(path)", "file.writeText (text)", "file.writeBytes(bytes)",
+            "prefs.edit { putString(key, value) }", "prefs.edit(commit = true) { clear() }",
+            "prefs.edit ( ).clear().apply()",
+        ):
+            with self.subTest(write=write):
+                (root / rel).write_text(write, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "persistent writes not in .*NewCache.kt"):
+                    checker.validate_persistence_inventory(_MINI_TABLE, root)
+
+    def test_android_nonstorage_edits_and_reads_do_not_require_inventory(self) -> None:
+        rel = "android_dashboard/app/src/main/java/Editor.kt"
+        code = "queue.edit(id, content); file.inputStream(); stream.write(bytes); ByteArrayOutputStream()"
+        root = self._mini_repo({**_MINI_SOURCES, rel: code})
+        self.assertEqual(len(checker.validate_persistence_inventory(_MINI_TABLE, root)), 2)
+
     def test_rejects_a_filter_that_does_not_apply_the_rule(self) -> None:
         sources = dict(_MINI_SOURCES)
         sources["orb/src/persistentCache.ts"] = (
