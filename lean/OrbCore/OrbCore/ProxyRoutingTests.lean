@@ -1061,6 +1061,35 @@ where
       ptClass == "ok" && ptUsage.input == 12 && ptUsage.output == 99)
     s!"raw passthrough crossing headCap mid-UTF8/mid-line must keep valid UTF-8, ok status, and usage: ok={ptOk} size={ptCopy.size} validUtf8={(String.fromUTF8? ptCopy).isSome} class={ptClass} usage={repr ptUsage}"
 
+  -- (f) Multi-hundred-chunk buffered tool-call stream (held after `signals.tool` without advancing
+  --     `flushEnd`) must scan incrementally in linear time and emit exact bytes on completion.
+  let leadComment := ": keepalive\n\n"
+  let leadStart := "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}],\"model\":\"gpt-test\"}\n\n"
+  let leadVisible := "data: {\"choices\":[{\"delta\":{\"content\":\"Checking...\"}}]}\n\n"
+  let toolStart := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"text\\\":\\\"\"}}]}}]}\n\n"
+  let toolDelta := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"0123456789abcdef0123456789abcdef\"}}]}}]}\n\n"
+  let toolFinish := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":31,\"completion_tokens\":77}}\n\ndata: [DONE]\n\n"
+  let fullToolStream := (leadComment ++ leadStart ++ leadVisible ++ toolStart ++
+      String.join (List.replicate 600 toolDelta) ++ toolFinish).toUTF8
+  let emittedRef ← IO.mkRef ByteArray.empty
+  let toolChunkPump : BodyPump := fun emit => do
+    let mut off := 0
+    while off < fullToolStream.size do
+      let next := Nat.min fullToolStream.size (off + 47)
+      if !(← emit (fullToolStream.extract off next)) then return (ByteArray.empty, false)
+      off := next
+    return (ByteArray.empty, true)
+  let t0 ← IO.monoMsNow
+  let (tcCopy, tcOk) ← recoverBufferedStream "text/event-stream" toolChunkPump (pure ()) (fun _ => pure none) none
+    (fun chunk => do emittedRef.modify (· ++ chunk); pure true) (maxCopyBytes := fullToolStream.size + 4096)
+  let dtMs := (← IO.monoMsNow) - t0
+  let downstreamBytes ← emittedRef.get
+  let tcClass := classifyProxyStreamOutcome "text/event-stream" true tcCopy tcOk false
+  let tcUsage := extractProxyUsage tcCopy
+  check (tcOk && downstreamBytes == fullToolStream && tcClass == "ok" &&
+      tcUsage.input == 31 && tcUsage.output == 77 && dtMs < 2000)
+    s!"chunked buffered tool-call SSE stream must emit exact bytes in linear time: ok={tcOk} eq={downstreamBytes == fullToolStream} class={tcClass} usage={repr tcUsage} dtMs={dtMs}"
+
  runR30ContextSizeAndReasoningStrip : IO Unit := do
   -- Helper: read a full HTTP/1.1 request (headers + exact Content-Length body) over loopback.
   let readFullHttpRequest (fd : Fd) : IO String := do

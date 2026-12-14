@@ -445,12 +445,11 @@ export function getJwt(): string | null {
 // orb-locald on desktop and only reaches localStorage in a plain browser.
 const REFRESH_KEY = "orb.refreshToken";
 const USERNAME_KEY = "orb.username";
+import { orbJwtV2Identity, sessionScopeIdentity } from "./tokenClaims";
 /** True when `next` renews the session `prev` belongs to: same user, role and session epoch. */
 export function isRenewalOf(next: string | null | undefined, prev: string | null | undefined): boolean {
-  const identity = (token: string | null | undefined) =>
-    /^orb-jwt-v2[:~]([^:~]+[:~][^:~]+[:~]\d+)[:~]\d+\./.exec(token ?? "")?.[1]?.replaceAll("~", ":");
-  const a = identity(next);
-  return !!a && a === identity(prev) && next !== prev;
+  const a = orbJwtV2Identity(next);
+  return !!a && a === orbJwtV2Identity(prev) && next !== prev;
 }
 
 /** Store a renewed session's credentials (the lazy `sessionRenewal` module calls this). */
@@ -1554,8 +1553,20 @@ const catalogMemory = new Map<string, unknown>();
 
 function catalogStorageKey(path: string, token = getJwt()): string {
   let hash = 2166136261;
-  for (const c of `${getApiUrl()}:${token ?? ""}`) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  for (const c of `${getApiUrl()}:${sessionScopeIdentity(token)}`) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
   return `orb.catalog:${hash >>> 0}:${path}`;
+}
+
+function pruneStaleCatalogKeys(keepKey: string, path: string): void {
+  const suffix = `:${path}`;
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k !== keepKey && k.startsWith("orb.catalog:") && k.endsWith(suffix)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch { /* ignore storage errors */ }
 }
 
 /** The last `/api/providers/backend-models` catalog this connection loaded (memory or the
@@ -1574,7 +1585,7 @@ export function lastBackendModels(): Record<string, BackendModelOption[]> | unde
 async function cachedCatalog<T>(path:string, valid?: (value: unknown) => boolean, force = false, allowCachedFallback = true):Promise<T>{
  const version=connectionVersion(),token=getJwt();
  const key=catalogStorageKey(path,token);
- try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}return value;}
+ try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}return value;}
  catch(error){
   if(!allowCachedFallback||version!==connectionVersion()||getJwt()!==token||error instanceof ApiError)throw error;
   if(catalogMemory.has(key)){const mem=catalogMemory.get(key);if(!valid || valid(mem))return mem as T;}

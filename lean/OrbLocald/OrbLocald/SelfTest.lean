@@ -2702,6 +2702,29 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
       if (← assertTrue "native_chrome_cold_sqlite_ui_sidebar_hydration" coldOk) then
         ncPassed := ncPassed + 1
 
+      -- Bound `ui_sidebar` retention to newest 8 scopes so historical scope rotation cannot bloat SQLite
+      for idx in [2:13] do
+        let _ ← dispatchRpcCommand seedRef "ui_cache_put" (.obj #[
+          ("kind", .str "sidebar"),
+          ("key", .str s!"scope:cold:{idx}"),
+          ("saved_at", .nat (1700000000000 + idx)),
+          ("raw", .str persistedPayload)
+        ])
+      let evictedOldSidebarRes ← dispatchRpcCommand seedRef "ui_cache_get" (.obj #[
+        ("kind", .str "sidebar"),
+        ("key", .str "scope:cold:1")
+      ])
+      let keptNewestSidebarRes ← dispatchRpcCommand seedRef "ui_cache_get" (.obj #[
+        ("kind", .str "sidebar"),
+        ("key", .str "scope:cold:12")
+      ])
+      ncTotal := ncTotal + 1
+      let sidebarBoundOk : Bool :=
+        (match evictedOldSidebarRes with | .ok .null => true | _ => false) &&
+        (match keptNewestSidebarRes with | .ok (.str s) => !s.isEmpty | _ => false)
+      if (← assertTrue "ui_sidebar_bounded_to_newest_scopes" sidebarBoundOk) then
+        ncPassed := ncPassed + 1
+
       -- Mixed ISO-8601 precision (`01:00:00.000Z` vs `02:00:00Z`) + explicit move back to root (`folder: ""`, `project: null`)
       let tsOlderMs := OrbLocald.NativeChrome.parseUpdatedAtMs (.obj #[("updated_at", .str "2026-11-12T01:00:00.000Z")])
       let tsNewerNoFracMs := OrbLocald.NativeChrome.parseUpdatedAtMs (.obj #[("updated_at", .str "2026-11-12T02:00:00Z")])

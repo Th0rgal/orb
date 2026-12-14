@@ -602,10 +602,12 @@ private def uiDraftsSqlitePath? (st : LocaldState) : Option System.FilePath :=
 private def maxUiCacheRawBytes : Nat := 8388608
 private def hotUiCacheTranscripts : Nat := 32
 private def maxUiCacheTranscripts : Nat := 250
+private def maxUiSidebarScopes : Nat := 8
 private def maxUiDraftRawBytes : Nat := 16777216
 private def maxUiDraftEntries : Nat := 512
 
 private def uiCacheSchemaSql : String :=
+  "PRAGMA auto_vacuum = INCREMENTAL;" ++
   "CREATE TABLE IF NOT EXISTS ui_sidebar (scope_key TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, payload_json TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS ui_transcript_raw (record_key TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, tier TEXT NOT NULL DEFAULT 'hot', payload_json TEXT NOT NULL);" ++
   "CREATE INDEX IF NOT EXISTS idx_ui_transcript_raw_saved_at ON ui_transcript_raw(saved_at);" ++
@@ -647,6 +649,19 @@ private def ensurePrivateSqliteHandle
   | .ok db =>
     let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle
       "ALTER TABLE ui_transcript_raw ADD COLUMN tier TEXT NOT NULL DEFAULT 'hot';"
+    -- Migrate pre-existing `auto_vacuum = 0` caches that accumulated ≥16 MiB and ≥50% free pages
+    -- (e.g. from historical session-token scope churn) to `INCREMENTAL` once on open.
+    if let (.ok avRows, .ok pcRows, .ok flRows) :=
+        (← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA auto_vacuum;" #[],
+         ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA page_count;" #[],
+         ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA freelist_count;" #[]) then
+      let firstNat (rows : Array (Array String)) : Nat :=
+        if rows.size ≥ 2 && rows[1]!.size ≥ 1 then rows[1]![0]!.trimAscii.toString.toNat?.getD 0 else 0
+      let av := firstNat avRows
+      let pc := firstNat pcRows
+      let fl := firstNat flRows
+      if av == 0 && fl > 4096 && fl * 2 ≥ pc then
+        let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;"
     discard <| OrbBin.PosixExt.chmod dbPathStr 0o600
     for suf in #["-wal", "-shm"] do
       let side := dbPathStr ++ suf
@@ -693,6 +708,9 @@ private def replaceTranscriptSlice (h : UInt64) (key scope mission head : String
 
 private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
+    "DELETE FROM ui_sidebar WHERE scope_key NOT IN (SELECT scope_key FROM ui_sidebar ORDER BY saved_at DESC, scope_key DESC LIMIT ?1);"
+    #[s!"{maxUiSidebarScopes}"]
+  let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_raw WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
@@ -701,6 +719,7 @@ private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_meta WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_meta ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
+  let _ ← OrbBin.Sqlite.sqliteExecRaw h "PRAGMA incremental_vacuum(256);"
   match ← OrbBin.Sqlite.sqliteQueryRowsRaw h
       "SELECT record_key FROM ui_transcript_raw WHERE tier = 'hot' AND record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1) ORDER BY saved_at ASC;"
       #[s!"{hotUiCacheTranscripts}"] with
@@ -5885,7 +5904,11 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
             match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
                 "INSERT INTO ui_sidebar (scope_key, saved_at, payload_json) VALUES (?1, ?2, ?3) ON CONFLICT(scope_key) DO UPDATE SET saved_at = excluded.saved_at, payload_json = excluded.payload_json WHERE excluded.saved_at >= ui_sidebar.saved_at;"
                 #[key, s!"{savedAt}", rawJson] with
-            | .ok _ => return .ok .null
+            | .ok _ =>
+              let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
+                "DELETE FROM ui_sidebar WHERE scope_key NOT IN (SELECT scope_key FROM ui_sidebar ORDER BY saved_at DESC, scope_key DESC LIMIT ?1);"
+                #[s!"{maxUiSidebarScopes}"]
+              return .ok .null
             | .error e => return .error e
           else
             if let .ok erows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
