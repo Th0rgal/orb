@@ -159,8 +159,10 @@ scripts/check-capability-matrix.sh
 (cd orb && pnpm install --frozen-lockfile && pnpm build && pnpm check:bundle && pnpm test && pnpm test:browser)
 ```
 
-Never push to `master` directly: open a PR and merge only when every check is
-green (pending counts as not green). Things CI checks that are easy to miss:
+Always open a PR for `master`. Wait for every blocking check to pass.
+Only the [two named CI advisories](docs/ci/batch-merge.md) can remain
+pending or fail without delaying a batch. The person landing the batch
+owns follow-up on each failed advisory. Things CI checks that are easy to miss:
 zero `.rs` files remain in the repo and every C shim stays `<= 220` LOC; Lean
 must pass `turbo-lean --json audit-spec` with no horizontal-packing warnings;
 Android unit tests load the JNI kernel once per JVM, so tests fork per class.

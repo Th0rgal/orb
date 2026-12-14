@@ -30,7 +30,9 @@ Wait for CI OK and all blocking checks on the batch. The CLI reports pending
 or failed Orb performance and Android lint advisory jobs without delaying the
 merge. Only the two exact job names in the CI workflow qualify. Unknown jobs,
 the release APK check and the ordinary performance job still block on failure.
-A successful CI OK from another workflow cannot satisfy this check.
+The tool checks that the CI OK run belongs to the CI workflow file, the
+batch PR and its current head. Outstanding batch and member reviews block
+landing. The person landing the batch follows up on any failed advisory.
 
 To land the reviewed batch, run
 
