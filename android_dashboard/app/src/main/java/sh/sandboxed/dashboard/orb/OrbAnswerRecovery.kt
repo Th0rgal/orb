@@ -224,18 +224,18 @@ internal object OrbAnswerRecovery {
             val before = old.dict("metadata")
             val after = row.dict("metadata")
             if (preview(row) != false) return@all false
-            if (projection) {
-                // Older history can retain just the projected top-level
-                // fields. Validate every known copy against merge's defaults.
-                fun matches(key: String, default: Any): Boolean {
-                    val value = after?.get(key) ?: default
-                    return (old.raw[key] ?: value) == value && (before?.get(key) ?: value) == value
-                }
-                return@all matches("bubble_id", "text_delta_latest") && matches("revision", 0) &&
-                    old.messageSuccess() == true && row.messageSuccess() == true
+            // preview validated both copies. Only projected history can
+            // omit known fields or contain defaults added by merge.
+            val merged = history && old.raw["role"] == "assistant" && old.raw["canonical"] is Boolean
+            fun matches(key: String, default: Any): Boolean {
+                val prior = old.raw[key] ?: before?.get(key)
+                val incomingValue = row.raw[key] ?: after?.get(key)
+                if (prior == incomingValue || (projection && prior == null)) return true
+                return (projection || merged) && incomingValue == null && prior == default && before?.get(key) == null
             }
-            old.messageSuccess() == row.messageSuccess() &&
-                before?.get("bubble_id") == after?.get("bubble_id") && before?.get("revision") == after?.get("revision")
+            if (!matches("bubble_id", "text_delta_latest") || !matches("revision", 0)) return@all false
+            if (projection) old.messageSuccess() == true && row.messageSuccess() == true
+            else old.messageSuccess() == row.messageSuccess()
         }
     }
 

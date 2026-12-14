@@ -388,6 +388,52 @@ class OrbAnswerRecoveryTest {
     }
 
     @Test
+    fun immutableIdentityFollowsBothWireLocations() = kotlinx.coroutines.runBlocking {
+        suspend fun accepts(old: OrbDict, incoming: OrbDict, history: Boolean = false): Boolean {
+            val rows = listOf(OrbRow(old))
+            return OrbAnswerRecovery.anchor(
+                "account", "m", delivery(0, 94, listOf(incoming)), null, null,
+                if (history) emptyList() else rows, if (history) rows else emptyList(), { true }
+            ) { error("no reanchor") } != null
+        }
+        for ((key, pair) in mapOf("revision" to (1 to 2), "bubble_id" to ("a" to "b"))) {
+            fun copies(value: Any) = listOf(
+                saved + (key to value),
+                saved + ("metadata" to metadata + (key to value)),
+            )
+            val conflict = saved + (key to pair.first) + ("metadata" to metadata + (key to pair.second))
+            assertEquals(key, false, accepts(conflict, conflict))
+            for (old in copies(pair.first)) {
+                for (other in copies(pair.second)) assertEquals(key, false, accepts(old, other))
+                for (same in copies(pair.first)) assertEquals(key, true, accepts(old, same))
+                assertEquals(key, false, accepts(saved, old))
+                assertEquals(key, false, accepts(old, saved))
+            }
+        }
+        Unit
+    }
+
+    @Test
+    fun historyPreservesTopLevelIdentityAndReplaysDefaults() = kotlinx.coroutines.runBlocking {
+        for (incoming in listOf(saved + mapOf("revision" to 3, "bubble_id" to "b"), saved)) {
+            val merged = OrbConversationHistory.merge(emptyList(), listOf(OrbRow(incoming))).single().raw
+            assertEquals(incoming["revision"] ?: 0, merged["revision"])
+            assertEquals(incoming["bubble_id"] ?: "text_delta_latest", merged["bubble_id"])
+            for (old in listOf(merged, merged - setOf("event_type", "metadata", "id"))) {
+                suspend fun accepts(row: OrbDict) = OrbAnswerRecovery.anchor(
+                    "account", "m", delivery(0, 94, listOf(incoming)), null, null,
+                    emptyList(), listOf(OrbRow(row)), { true }
+                ) { error("no reanchor") } != null
+                assertEquals(true, accepts(old))
+                if (incoming == saved) assertEquals(true, accepts(old - setOf("revision", "bubble_id")))
+                assertEquals(false, accepts(old + ("revision" to 9)))
+                assertEquals(false, accepts(old + ("bubble_id" to "other")))
+            }
+        }
+        Unit
+    }
+
+    @Test
     fun immutableRowsCannotChangeMeaningOrBecomePreviews() = kotlinx.coroutines.runBlocking {
         val original = saved + ("event_id" to "event")
         for (different in listOf(
