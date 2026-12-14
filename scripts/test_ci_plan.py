@@ -1319,6 +1319,46 @@ class PlannerCoverageTest(unittest.TestCase):
                 self.assertIn("if: steps.modules.outputs.cache-hit != 'true'", body)
                 self.assertIn("run: pnpm install --frozen-lockfile", body)
 
+    def test_ubuntu_packages_use_one_source_and_stop_on_update_failure(self):
+        script = (ROOT / "scripts/ci_harden_ubuntu_apt.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "ubuntu.sources"
+            # Exercise the actual shell entry point without touching host APT or DNS.
+            script = script.replace("/etc/apt/sources.list.d/ubuntu.sources", str(source))
+            stub = root / "sudo"
+            stub.write_text("""#!/usr/bin/env bash
+if [[ $1 == apt-get ]]; then
+    echo "$*" >> "$CALLS"
+    if [[ " $* " == *" update "* ]]; then exit "$UPDATE_STATUS"; fi
+else
+    cat >/dev/null
+fi
+""")
+            stub.chmod(0o755)
+            calls = root / "calls"
+            for present, status in [(True, 100), (True, 0), (False, 0)]:
+                with self.subTest(present=present, status=status):
+                    if present:
+                        source.write_text("Types: deb\\n")
+                    else:
+                        source.unlink()
+                    calls.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", script, "ci-apt", "wireguard-tools", "iproute2"],
+                        stdin=subprocess.DEVNULL,
+                        env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                                 CALLS=str(calls), UPDATE_STATUS=str(status)))
+                    self.assertEqual(result.returncode, status)
+                    commands = calls.read_text().splitlines()
+                    self.assertEqual(len(commands), 1 if status else 2)
+                    for command in commands:
+                        self.assertEqual(f"Dir::Etc::sourcelist={source}" in command, present)
+                        self.assertEqual("Dir::Etc::sourceparts=-" in command, present)
+                    self.assertIn(" update", commands[0])
+                    if not status:
+                        self.assertIn("install -y --no-install-recommends wireguard-tools iproute2", commands[1])
+
     def test_apt_hardening_uses_https_for_ubuntu_archives(self):
         script = (ROOT / "scripts/ci_harden_ubuntu_apt.sh").read_text()
         self.assertIn('replace("http://archive.ubuntu.com", "https://archive.ubuntu.com")', script)
