@@ -66,7 +66,7 @@ private def testManagedCodexPreparation (cfg : NodeConfig) (user missionId : Str
     let expected ← IO.FS.realPath (System.FilePath.mk managed / "codex")
     assertTrue "Codex resolves managed launcher after login in shared and confined preparation"
       (job.execUnixUser == unixUser && job.args.contains "-lc" &&
-       (actual == expected.toString || (!unixUser.isEmpty && actual == "/opt/orb/bin/codex")))
+       (actual == expected.toString || (!unixUser.isEmpty && (actual.startsWith "/opt/orb/codex/" || actual.startsWith "/opt/sandboxed-tools/codex/"))))
 
 private def testNativeFileAdmission : IO Unit := do
   let grant := "orb-agy-v1_private-fixture"

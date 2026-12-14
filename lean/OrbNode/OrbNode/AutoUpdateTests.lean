@@ -72,7 +72,7 @@ private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : 
   let _ ← IO.Process.run { cmd := "ln", args := #["-s", "tools-real", tools] }
   -- Emulate the nonce contract of the real loopback probe. All candidates
   -- advertise the same version. The mutating candidate even passes the probe.
-  let install (tag : String) : IO (Except String Unit) := do
+  let install (tag : String) (publicOpt : System.FilePath := System.FilePath.mk root / "empty-opt") : IO (Except String Unit) := do
     IO.FS.writeFile exe (s!"#!{python} -I\ntag = '{tag}'\n" ++ r#"
 import json, sys, urllib.request, urllib.error
 if sys.argv[1] == '--version':
@@ -113,7 +113,7 @@ if tag == 'late-crash':
     let some digest ← sha256FileFast archive | throw (IO.userError "fixture hash failed")
     installDownloadedHarnessFromFile tools bin {
       name := "codex", bin := "codex", version := "1.2.3", format := "codex-npm-tgz", sha256 := digest
-    } archive
+    } archive publicOpt
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
@@ -156,6 +156,44 @@ if tag == 'late-crash':
   IO.FS.writeFile publicExe "#!/bin/sh\necho 1.2.3\n"
   check "confined rejects same version with different bytes"
     (!(← bindCodexLauncher root command true true opt).isOk)
+  let some digest ← sha256FileFast exe | throw (IO.userError "missing executable")
+  let staged := opt / "orb" / "codex" / digest
+  IO.FS.createDirAll (staged / "bin")
+  let stagedExe := staged / "bin" / "codex"
+  IO.FS.writeBinFile stagedExe (← IO.FS.readBinFile exe)
+  let _ ← chmod stagedExe.toString 0o755
+  check "staged public bytes alone are not approval"
+    (!(← bindCodexLauncher root command true true opt).isOk && !(← install "first" opt).isOk)
+  IO.FS.writeFile (staged / ".orb-probe") s!"orb-codex-probe-v1 {digest}\n"
+  let .ok pinned ← bindCodexLauncher root command true true opt
+    | throw (IO.userError "staged generation not recognized")
+  check "matching public generation works before pointer switch"
+    ((← runShell pinned) == "first" && !(← install "unmatched" opt).isOk && (← identity "") == "first")
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
+  let .ok publicOnly ← bindCodexLauncher (root ++ "/other") command true true opt
+    | throw (IO.userError "public-only generation missing")
+  check "public-only launch checks tested generation" ((← runShell publicOnly) == "first")
+  -- Public activation can lead the private rollout. The private previous
+  -- generation still resolves its own tested bytes, even after rollback.
+  let some newerDigest ← sha256FileFast exe | throw (IO.userError "missing newer fixture")
+  let newer := opt / "orb" / "codex" / newerDigest
+  IO.FS.createDirAll (newer / "bin")
+  IO.FS.writeBinFile (newer / "bin" / "codex") (← IO.FS.readBinFile exe)
+  let _ ← chmod (newer / "bin" / "codex").toString 0o755
+  IO.FS.writeFile (newer / ".orb-probe") s!"orb-codex-probe-v1 {newerDigest}\n"
+  IO.FS.writeFile (publicBin / "codex.prev") s!"#!/bin/sh\nV={staged}\n"
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={newer}\n"
+  let .ok previous ← bindCodexLauncher root command true true opt
+    | throw (IO.userError "matching previous public generation missing")
+  let .ok latest ← bindCodexLauncher (root ++ "/other") command true true opt
+    | throw (IO.userError "newer public generation missing")
+  check "confined rollback ignores a newer public default"
+    ((← runShell previous) == "first" && (← runShell latest) == "unmatched")
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
+  IO.FS.writeFile stagedExe "changed"
+  check "changed public generation fails closed"
+    (!(← bindCodexLauncher root command true true opt).isOk &&
+      !(← bindCodexLauncher (root ++ "/other") command true true opt).isOk)
   let original ← IO.FS.readFile (bin ++ "/codex")
   IO.FS.writeFile (bin ++ "/codex") (original.replace "# generation " "# broken ")
   check "invalid launcher metadata never downgrades to legacy"

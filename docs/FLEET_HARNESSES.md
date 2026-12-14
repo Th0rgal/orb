@@ -1,6 +1,6 @@
 # Managed native harnesses
 
-Fleet nodes and managed VMs run native harness executables under
+Most native harnesses on fleet nodes and managed VMs live under
 `/opt/sandboxed-tools/<harness>/<version>/`, with public commands in `/usr/local/bin`.
 
 ## Who installs them: the node itself
@@ -22,6 +22,38 @@ Requirements on a node:
 
 To check a node: it appears in Core's `node_update_status.json` with
 `auto_update.cli_bundle_version` equal to the manifest's `cli_bundle.version`.
+
+## Codex on managed x86_64 guests
+
+The private node installer and the public guest installer both run a local
+Responses turn without account credentials. The process must return the
+challenge as a completed assistant message, finish the turn and exit cleanly.
+The private launcher records the executable digest. Confined users run the
+same verified bytes from a public directory because the node's state is private.
+Core-generated turns opt in to absolute launcher selection. Ordinary shell jobs
+keep their existing PATH behavior.
+
+For an existing guest, install the probe-capable node first. Use the reviewed
+copy of the provisioning script as root on that guest. The two modes below
+do not stop the daemon or read enrollment credentials.
+
+1. Run `bash orb-node-provision.sh --stage-codex`. This verifies the archive
+   and executable pins, stages a root-owned generation at
+   `/opt/orb/codex/<executable-sha256>` and runs the probe as `orbnode`.
+   Confirm the matching `.orb-probe` receipt. Older nodes cannot issue one.
+   A failed probe leaves the active launcher untouched.
+2. Roll the matching private release to a drained canary. Check an actual
+   shared and confined turn, including the resolved executable digest.
+   Existing private generations can still select their matching public copy.
+3. Run `bash orb-node-provision.sh --activate-codex` to recheck the candidate
+   and switch `/opt/orb/bin/codex`. Verify public-only launches before expanding
+   the rollout. A fresh image runs this step during provisioning. A minimal
+   guest without system Python 3 can enroll, but must install it and activate
+   Codex before taking Codex work.
+4. To roll back, drain jobs and use the previous reviewed provisioning script
+   with the old approved pins and the same activation command. Restore the
+   corresponding private release. Verify turns before admitting work. Keep
+   prior public generations while any node launcher or rollback refers to them.
 
 ## Private Codex generation lifetime
 

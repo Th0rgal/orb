@@ -104,6 +104,12 @@ def runCli (args : List String) : IO UInt32 := do
     runOpenCodeAcp rest
   | "pi-rpc" :: rest =>
     runPiRpc rest
+  -- Older nodes answer this capability request with only their version,
+  -- never starting a second daemon or claiming a successful probe.
+  | ["--version", "--codex-probe", root] =>
+    match ← OrbNode.AutoUpdate.probeCodexVendor root with
+    | .error e => IO.eprintln e; return 1
+    | .ok (_, digest) => IO.println s!"orb-codex-probe-v1 {digest}"; return 0
   | "--version" :: _ | "-V" :: _ =>
     let sha ← resolveNodeBuildSha
     if sha.isEmpty then

@@ -976,6 +976,16 @@ theorem failedCodexProbe_noSwap (tested observed : String × String) :
     testedCodexCandidate tested observed false = none := by
   simp [testedCodexCandidate]
 
+/-- The system provisioner and private installer require identical evidence. -/
+def probeCodexVendor (root : String) : IO (Except String (String × String)) := do
+  let exe := root ++ "/bin/codex"
+  let some before ← sha256FileFast exe | return .error "could not hash candidate Codex"
+  let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, exe] }
+  let some after ← sha256FileFast exe | return .error "could not recheck candidate Codex"
+  let some chosen := testedCodexCandidate (root, before) (root, after) (probe.exitCode == 0)
+    | return .error s!"Codex startup probe failed or executable changed: {(probe.stderr.take 220).toString}"
+  return .ok chosen
+
 private def codexRootAssignment (root : String) : String :=
   "V='" ++ String.intercalate "'\\''" (root.splitOn "'") ++ "'"
 
@@ -999,21 +1009,46 @@ private def managedCodexTarget? (parent : System.FilePath) (launcher : String) :
       return some (generation, root / "bin" / "codex", digest)
   return none
 
-/-- Both node provisioners publish this wrapper outside the daemon's private
-    state. Recognize only their versioned vendor layout. Never evaluate shell. -/
-private def provisionedCodexVendor? (opt : System.FilePath) : IO (Option System.FilePath) := do
-  let launcher := opt / "orb" / "bin" / "codex"
-  let .ok info ← launcher.symlinkMetadata.toBaseIO | return none
-  if info.type != .file || info.byteSize > 8192 then return none
-  let .ok text ← (IO.FS.readFile launcher).toBaseIO | return none
-  let some assignment := (text.splitOn "\n").find? (·.startsWith "V=") | return none
-  let base := (opt / "sandboxed-tools" / "codex").toString ++ "/"
-  let value := (assignment.drop 2).toString
-  unless value.startsWith base do return none
-  let [version, "vendor", triple] := ((value.drop base.length).toString.splitOn "/") | return none
-  unless version.toList.any Char.isDigit && version.all (fun c => c.isDigit || c == '.') &&
-      (triple == "x86_64-unknown-linux-musl" || triple == "aarch64-unknown-linux-musl") do return none
-  return some (System.FilePath.mk value)
+private def matchesCodexDigest (vendor : System.FilePath) (digest : String) : IO Bool := do
+  let exe := vendor / "bin" / "codex"
+  let .ok info ← exe.symlinkMetadata.toBaseIO | return false
+  return info.type == .file && (← sha256FileFast exe.toString) == some digest
+
+/-- Only use a published, successfully probed generation. A directory can
+    already exist while a probe is running or after a failed attempt. -/
+private def approvedCodexVendor? (opt : System.FilePath) (digest : String) : IO (Option System.FilePath) := do
+  unless isValidSha256Hex digest do return none
+  let vendor := opt / "orb" / "codex" / digest
+  let .ok receipt ← (IO.FS.readFile (vendor / ".orb-probe")).toBaseIO | return none
+  unless receipt == s!"orb-codex-probe-v1 {digest}\n" && (← matchesCodexDigest vendor digest) do return none
+  return some vendor
+
+/-- Support the old image while it is being migrated. A digest-bound job
+    may use the previous public version, but only when its bytes match. -/
+private def provisionedCodexVendor? (opt : System.FilePath) (expected : Option String := none) :
+    IO (Option System.FilePath) := do
+  if let some digest := expected then
+    if let some path ← approvedCodexVendor? opt digest then return some path
+  for name in (if expected.isSome then #["codex", "codex.prev"] else #["codex"]) do
+    let launcher := opt / "orb" / "bin" / name
+    let .ok info ← launcher.symlinkMetadata.toBaseIO | continue
+    if info.type != .file || info.byteSize > 8192 then continue
+    let .ok text ← (IO.FS.readFile launcher).toBaseIO | continue
+    let some assignment := (text.splitOn "\n").find? (·.startsWith "V=") | continue
+    let value := (assignment.drop 2).toString
+    let current := (opt / "orb" / "codex").toString ++ "/"
+    if expected.isNone && value.startsWith current then
+      return ← approvedCodexVendor? opt (value.drop current.length).toString
+    let base := (opt / "sandboxed-tools" / "codex").toString ++ "/"
+    unless value.startsWith base do continue
+    let [version, "vendor", triple] := ((value.drop base.length).toString.splitOn "/") | continue
+    unless version.toList.any Char.isDigit && version.all (fun c => c.isDigit || c == '.') &&
+        (triple == "x86_64-unknown-linux-musl" || triple == "aarch64-unknown-linux-musl") do continue
+    let vendor := System.FilePath.mk value
+    if let some digest := expected then
+      unless ← matchesCodexDigest vendor digest do continue
+    return some vendor
+  return none
 
 /-- Resolve once for both Runner lanes. Never search or rewrite arbitrary
     shell text. Binding in the command survives login and payload PATH changes. -/
@@ -1024,12 +1059,16 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
   let launcher := System.FilePath.mk (managedToolsBinDir stateDir) / "codex"
   let rest := (command.drop codexLauncherPrelude.length).toString
   let bind (path : String) := "readonly orb_codex_launcher=" ++ shellSingleQuote path ++ " || exit 127; "
-  let provisioned := opt / "orb" / "bin" / "codex"
+  let bindVendor (vendor : System.FilePath) :=
+    let helpers := shellSingleQuote (vendor / "codex-path").toString
+    bind (vendor / "bin" / "codex").toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest
+  let publicRoot := opt / "orb" / "codex"
   match ← launcher.symlinkMetadata.toBaseIO with
   | .error (.noFileOrDirectory ..) =>
     if (← (System.FilePath.mk (launcher.toString ++ ".prev")).pathExists) then
       return .error "managed Codex launcher missing"
-    if (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+    if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
+    if ← publicRoot.pathExists then return .error "approved public Codex unavailable"
     return .ok command
   | .error e => return .error s!"cannot inspect managed Codex launcher: {e}"
   | .ok _ => pure ()
@@ -1039,14 +1078,13 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
     if let some (_, exe, digest) ← managedCodexTarget? (← IO.FS.realPath root) launcher.toString then
       -- Confined users cannot traverse /var/lib/orb-node (0750). Only use
       -- their public installation when it has exactly the probed bytes.
-      let vendor? ← if confined then provisionedCodexVendor? opt else pure (exe.parent.bind (·.parent))
-      let some vendor := vendor? | return .error "managed Codex needs a matching public installation"
-      let selected := vendor / "bin" / "codex"
-      let .ok info ← selected.symlinkMetadata.toBaseIO | return .error "managed Codex target missing"
-      unless info.type == .file && (← sha256FileFast selected.toString) == some digest do
-        return .error "managed Codex target changed"
-      let helpers := shellSingleQuote (vendor / "codex-path").toString
-      return .ok (bind selected.toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest)
+      if confined then
+        let some vendor ← provisionedCodexVendor? opt (some digest)
+          | return .error "managed Codex needs a matching public installation"
+        return .ok (bindVendor vendor)
+      let some vendor := exe.parent.bind (·.parent) | return .error "invalid Codex target"
+      unless ← matchesCodexDigest vendor digest do return .error "managed Codex target missing or changed"
+      return .ok (bindVendor vendor)
   -- Invalid metadata must not downgrade a tested installation to a legacy one.
   let info ← launcher.metadata
   if info.type != .file then return .error "invalid managed Codex launcher"
@@ -1054,7 +1092,9 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
     if let .ok text ← (IO.FS.readFile launcher).toBaseIO then
       if text.startsWith "#!/bin/sh\n# tested-sha256 " then return .error "invalid managed Codex metadata"
   -- A pre-generation installation still has an explicit local launcher.
-  if confined && (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+  if confined then
+    if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
+    if ← publicRoot.pathExists then return .error "approved public Codex unavailable"
   return .ok (bind launcher.toString ++ rest)
 
 /-- The state directory belongs to a single Linux host. A job may still
@@ -1126,7 +1166,7 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
 
 private def installHarnessAt
     (destDir : System.FilePath) (toolsBin : String) (spec : CliHarnessSpec)
-    (archivePath : String) : IO (Except String Unit) := do
+    (archivePath : String) (opt : System.FilePath) : IO (Except String Unit) := do
   let binDir := System.FilePath.mk toolsBin
   if let .error e ← (IO.FS.createDirAll destDir).toBaseIO then
     return .error s!"mkdir {destDir} failed: {e}"
@@ -1163,14 +1203,14 @@ private def installHarnessAt
         else if ← flatBin.pathExists then pure destDir.toString
         else return .error s!"codex binary not found after extract under {destDir}"
       let vRoot := (← IO.FS.realPath vRoot).toString
-      let exe := vRoot ++ "/bin/codex"
-      let some before ← sha256FileFast exe
-        | return .error "could not hash candidate Codex"
-      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, exe] }
-      let some after ← sha256FileFast exe
-        | return .error "could not recheck candidate Codex"
-      let some (root, digest) := testedCodexCandidate (vRoot, before) (vRoot, after) (probe.exitCode == 0)
-        | return .error s!"Codex {spec.version} startup probe failed or executable changed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
+      let (root, digest) ← match ← probeCodexVendor vRoot with
+        | .ok chosen => pure chosen
+        | .error e => return .error s!"Codex {spec.version} on {arch}: {e}; retaining previous launcher"
+      -- On a managed public installation, stage the shared generation before
+      -- switching the private one. No private directory permissions change.
+      if ← (opt / "orb" / "codex").pathExists then
+        if (← approvedCodexVendor? opt digest).isNone then
+          return .error "stage the matching public Codex generation before private promotion"
       let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
         s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\n{codexRootAssignment root}\n" ++
@@ -1188,20 +1228,21 @@ private def installHarnessAt
 /-- Install only verified bytes. A same-version retry must never extract over
     the current or previous launcher's binary, even with an identical pin. -/
 def installDownloadedHarnessFromFile
-    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
+    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String)
+    (opt : System.FilePath := "/opt") : IO (Except String Unit) := do
   let some gotSha ← sha256FileFast archivePath
     | return .error "could not hash downloaded harness"
   if gotSha != spec.sha256.toLower then
     return .error s!"sha256 mismatch: expected {spec.sha256}, got {gotSha}"
   let parent := System.FilePath.mk toolsRoot / spec.name
   if spec.format != "codex-npm-tgz" then
-    return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath
+    return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath opt
   let candidate := parent / s!".candidate-{← newUuidV4}"
   try
     IO.FS.createDirAll parent
     IO.FS.createDir candidate
   catch e => return .error s!"could not reserve Codex candidate: {e}"
-  let result ← try installHarnessAt candidate toolsBin spec archivePath
+  let result ← try installHarnessAt candidate toolsBin spec archivePath opt
                catch e => pure (.error s!"Codex candidate failed: {e}")
   if let .error _ := result then
     discard <| (IO.FS.removeDirAll candidate).toBaseIO

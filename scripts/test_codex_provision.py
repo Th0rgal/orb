@@ -1,0 +1,88 @@
+"""Run the production staging function in a private prefix, without enrollment."""
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = (ROOT / 'scripts/orb-node-provision.sh').read_text()
+
+
+class CodexProvision(unittest.TestCase):
+    def test_pins_and_image(self):
+        manifest = (ROOT / "lean/OrbCore/OrbCore/NodeRelease.lean").read_text()
+        pins = dict(line.split("=", 1) for line in SCRIPT.splitlines() if line.startswith("CODEX_"))
+        self.assertIn(pins["CODEX_URL"].replace("$CODEX_VERSION", pins["CODEX_VERSION"]), manifest)
+        self.assertIn(pins["CODEX_SHA256"], manifest)
+        recipe = ROOT / "deploy/managed-images/orb-node-base.recipe.sh"
+        self.assertIn('orb-node-provision.sh" --activate-codex', recipe.read_text())
+        for script in (recipe, ROOT / "scripts/orb-node-provision.sh"):
+            subprocess.run(["bash", "-n", script], check=True)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.opt = Path(tmp.name)
+        self.bin = self.opt / 'orb/bin'
+        self.bin.mkdir(parents=True)
+        self.launcher = self.bin / 'codex'
+        self.launcher.write_text('old launcher')
+        self.archive = self.opt / 'pinned.tgz'
+        binary = b'#!/bin/sh\necho candidate\n'
+        self.digest = hashlib.sha256(binary).hexdigest()
+        self.generation = self.opt / 'orb/codex' / self.digest
+        with tarfile.open(self.archive, 'w:gz') as tar:
+            info = tarfile.TarInfo('package/vendor/x86_64-unknown-linux-musl/bin/codex')
+            info.mode = 0o755
+            info.size = len(binary)
+            tar.addfile(info, io.BytesIO(binary))
+        self.pin = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+
+    def stage(self, mode, response, success=True):
+        node = self.bin / 'sandboxed-node'
+        node.write_text('#!/bin/sh\n[ "$1 $2" = "--version --codex-probe" ] && '
+                        '[ -x "$3/bin/codex" ] || exit 3\necho ' + response + '\n')
+        node.chmod(0o755)
+        helper = SCRIPT[SCRIPT.index('verify_sha256()'):SCRIPT.index('case ${1:-}')]
+        helper = helper.replace('/opt/orb/', '"$OPT"/orb/').replace('PATH=/usr/bin:/bin', 'PATH="$PATH"')
+        run = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
+                              'as_node() { "$@"; }\ncurl() { cp "$OPT/pinned.tgz" "${!#}"; }\n'
+                              + helper + 'stage_public_codex "$1"', 'fixture', mode],
+                             env={'PATH': os.environ['PATH'], 'CODEX_URL': 'fixture',
+                                  'OPT': str(self.opt), 'CODEX_EXE_SHA256': self.digest,
+                                  'CODEX_SHA256': self.pin}, capture_output=True, timeout=10)
+        self.assertEqual(run.returncode == 0, success, run.stderr)
+
+    def test_probe_and_activation(self):
+        good = 'orb-codex-probe-v1 ' + self.digest
+        for rejected in ('sandboxed-node 1.3.0', 'orb-codex-probe-v1 wrong'):
+            self.stage('activate', rejected, False)
+            self.assertEqual(self.launcher.read_text(), 'old launcher')
+            self.assertFalse((self.generation / '.orb-probe').exists())
+        self.stage('stage', good)
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+        self.assertEqual((self.generation / '.orb-probe').read_text().strip(), good)
+        self.archive.unlink()  # activation rechecks the approved candidate offline
+        for _ in range(2):
+            self.stage('activate', good)
+            self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
+            self.assertEqual(subprocess.check_output([self.launcher]), b'candidate\n')
+        before = self.launcher.read_bytes()
+        (self.generation / 'bin/codex').write_bytes(b'changed')
+        self.stage('activate', good, False)
+        self.assertEqual(self.launcher.read_bytes(), before)
+        self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
+
+    def test_bad_archive_never_promoted(self):
+        self.archive.write_bytes(b'changed')
+        self.stage('activate', 'orb-codex-probe-v1 ' + self.digest, False)
+        self.assertFalse(self.generation.exists())
+        self.assertEqual(self.launcher.read_text(), 'old launcher')
+
+
+if __name__ == '__main__':
+    unittest.main()
