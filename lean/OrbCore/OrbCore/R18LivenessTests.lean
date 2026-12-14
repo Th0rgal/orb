@@ -1860,6 +1860,15 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
         require (← retire)
         check (!(← held "job-c2-other") && (← held "job-c2-live"))
           "C2: stale generation closes and releases its own job exactly once"
+      -- A previous process may already have committed a terminal receipt.
+      for phase in #["completed", "failed", "aborted"] do
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE mission_runs SET execution_state=?1 WHERE id='c2-other';" #[phase])
+        OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+          ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-other") }, ())
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-live"))
+          s!"C2: exact {phase} receipt releases the orphan loan"
       let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!repeated) "C2: replay of settled cancellation is inert"
       check ((← queryCell store.missionsDb
