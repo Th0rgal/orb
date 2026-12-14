@@ -99,8 +99,8 @@
     installPhase = ''
       runHook preInstall
       # Drop Lean's bundled static OpenSSL archives so Nix's bintools-wrapper
-      # (-L${leanToolchain}/lib from nativeBuildInputs) cannot shadow Nix's
-      # dynamic OpenSSL in buildInputs.
+      # (-L.../lib from nativeBuildInputs) cannot shadow Nix's dynamic OpenSSL
+      # in buildInputs.
       rm -f "$out/lib/libcrypto.a" "$out/lib/libssl.a"
       test -x "$out/bin/lean"
       test -x "$out/bin/lake"
