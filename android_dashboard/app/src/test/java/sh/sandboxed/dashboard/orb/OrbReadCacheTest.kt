@@ -48,13 +48,34 @@ class OrbReadCacheTest {
         val lock = locks.getOrPut(events) { Any() }
         val read = java.util.concurrent.FutureTask { OrbReadCache.loadRows(events) }
         val reader = Thread(read)
+        // JVM unit tests run on the JDK, but compile against the Android SDK
+        // which omits java.lang.management. Read one atomic ThreadInfo snapshot.
+        val threads = Class.forName("java.lang.management.ManagementFactory")
+            .getMethod("getThreadMXBean").invoke(null)
+        val info = Class.forName("java.lang.management.ThreadMXBean")
+            .getMethod("getThreadInfo", Long::class.javaPrimitiveType)
+        val writer = Thread.currentThread().id
+        val lockName = lock.javaClass.name + "@" + Integer.toHexString(System.identityHashCode(lock))
+        fun waitingForWriter(): Boolean {
+            val snapshot = info.invoke(threads, reader.id) ?: return false
+            fun field(name: String) = snapshot.javaClass.getMethod(name).invoke(snapshot)
+            return field("getThreadState") == Thread.State.BLOCKED &&
+                field("getLockOwnerId") == writer && field("getLockName") == lockName
+        }
         synchronized(lock) {
             reader.start()
             val deadline = System.nanoTime() + 5_000_000_000L
-            while (!read.isDone && reader.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                Thread.yield()
+            // A transient block on another monitor (e.g. class loading) is
+            // not evidence that the reader waited for this key's writer.
+            var blocked = false
+            while (!read.isDone && System.nanoTime() < deadline) {
+                if (waitingForWriter()) {
+                    blocked = true
+                    break
+                }
+                Thread.sleep(1)
             }
-            assertEquals(Thread.State.BLOCKED, reader.state)
+            assertTrue("cold reader must wait for the per-key writer", blocked)
             val newest = listOf(OrbRow(mapOf("id" to "newest")))
             OrbReadCache.saveRowsMemoryOnly(events, newest)
             OrbDisk.write(events, newest.map { it.raw })
