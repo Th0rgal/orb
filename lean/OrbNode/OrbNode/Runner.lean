@@ -1734,7 +1734,8 @@ private def cleanupIsolatedCheckout (iso? : Option String) : IO Unit := do
 private def prepareJobOutsideLockInner
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
-    (execUnixUser : String := "") (callerRole : String := "admin") : IO (Except String PreparedJobSpec) := do
+    (execUnixUser : String := "") (callerRole : String := "admin")
+    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
   if cfg.dedicatedOwner?.isSome then return .error "native_owner_executor_unavailable"
   let kind := (payload.fieldStr? "kind").getD "raw_command"
   let isUserConfined := !execUnixUser.isEmpty
@@ -1819,7 +1820,10 @@ private def prepareJobOutsideLockInner
       artifacts := arts.filterMap JVal.asStr?
   else
     let cmdStr := (payload.fieldStr? "command").getD "true"
-    args := #["-lc", cmdStr]
+    match ← OrbNode.AutoUpdate.bindCodexLauncher cfg.autoUpdateStateDir cmdStr
+        ((payload.fieldBool? "managed_codex").getD false) isUserConfined codexOpt with
+    | .error e => return .error e
+    | .ok bound => args := #["-lc", bound]
     if isUserConfined then
       envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
       envPairs := mergeEnvPair envPairs "SANDBOXED_JOB_ID" jid
@@ -1935,9 +1939,10 @@ private def cleanupPartialJobCheckout (workDir : String) (jid : String) (payload
 def prepareJobOutsideLock
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
-    (execUnixUser : String := "") (callerRole : String := "admin") : IO (Except String PreparedJobSpec) := do
+    (execUnixUser : String := "") (callerRole : String := "admin")
+    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
   match ← (prepareJobOutsideLockInner cfg jid missionId payload logPath forced sideLane coordLane
-      execUnixUser callerRole).toBaseIO with
+      execUnixUser callerRole codexOpt).toBaseIO with
   | .ok (.ok spec) => return .ok spec
   | .ok (.error msg) =>
     cleanupPartialJobCheckout cfg.workDir jid payload

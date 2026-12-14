@@ -13,6 +13,10 @@ namespace OrbNode.AutoUpdate
 
 open LeanSys.Auth
 
+/-- Wire-compatible default for Core-generated Codex jobs. Older nodes run
+    this assignment unchanged. New nodes bind it only on explicit opt-in. -/
+def codexLauncherPrelude : String := "orb_codex_launcher=codex; "
+
 /-- Process-wide SHA-256 cache of release binaries, keyed by path and validated by size and
     modification time. Defined here, not in `OrbNode.ProcessState`, so that module names no
     file-system type (turbo-lean reads such names as host reads). -/
