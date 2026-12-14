@@ -350,7 +350,9 @@ build_lean_package() {
     if [[ -n "${LEAN_CC:-}" ]] && command -v lean >/dev/null 2>&1; then
       local lean_prefix
       lean_prefix="$(lean --print-prefix)"
-      export LIBRARY_PATH="$lean_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+      if [[ ":${LIBRARY_PATH:-}:" != *":$lean_prefix/lib:"* ]]; then
+        export LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$lean_prefix/lib"
+      fi
     fi
     if [[ "${ORB_SKIP_TURBO_LEAN:-0}" != "1" ]] && command -v turbo-lean >/dev/null 2>&1; then
       local -a tl_flags=(--max-memory-mb "${ORB_TURBO_LEAN_MAX_MB:-6144}")
