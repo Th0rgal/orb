@@ -47,6 +47,14 @@ retains that specific attempt. Protocol decoding, durable storage,
 Core dispatch uniqueness, generated bindings and device behavior need
 separate integration tests.
 
+In an open desktop cloud conversation, keep a row for each composer
+attempt while attachments are prepared. If preparation fails after a
+new edit, keep Retry on that row and leave the editor intact. A retry
+before dispatch prepares a fresh attempt in the same position. After
+dispatch, replay the original request body and ID on transport failure.
+`hermes-end-to-end.test.tsx` exercises two preparation failures followed
+by one successful send with a newer draft still present.
+
 ## Scalar boundary
 
 At baseline 0c12f2dcb the typed journal is the reference. The production

@@ -247,6 +247,7 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
     id: string;
     text: string;
     images: DraftImage[];
+    preparing?: boolean;
     failure?: { error: string; retry: () => void };
   }[]>([]);
   const [sendError, setSendError] = createSignal<string | null>(null);
@@ -264,17 +265,16 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
   });
   const failedSend = () => outgoing().find(row => row.failure);
   const sendingRows = () => outgoing().filter(row => !row.failure);
-  const send = async (text: string, images: DraftImage[] = []) => {
+  const send = async (text: string, images: DraftImage[] = [], _files?: unknown, id = crypto.randomUUID()) => {
     const current = execution();
     if ((!text.trim() && !images.length) || !current || !cloudCanSend(current)) return false;
     const mission = p.id, version = connectionVersion();
-    const id = crypto.randomUUID();
     const selectedModel = model(), params = modelParams();
     const row = { id, text, images };
     let body: string | undefined;
     const activeScope = () => !disposed && p.id === mission && connectionVersion() === version;
     const submit = async (): Promise<boolean | "retained"> => {
-      if (!activeScope() || outgoing().some(item => item.id === id && !item.failure)) return false;
+      if (!activeScope() || outgoing().some(item => item.id === id && !item.preparing && !item.failure)) return false;
       setOutgoing(rows => rows.some(item => item.id === id)
         ? rows.map(item => item.id === id ? row : item) : [...rows, row]);
       setSendError(null);
@@ -395,7 +395,26 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
       <div class="cloud-conversation-meta"><ProviderLogo type={s().provider}/><span>{cloudNames[s().provider]}</span><span role="status">{cloudPhase('submitting')}</span></div>
     </>}</Show>
     <Show when={execution()}>{e => <>
-      <Show when={account()?.capabilities.follow_up}><Composer active={isSlotActive()} allowConcurrentSend onPending={() => {}} onSendError={setSendError} textOnly={!account()?.capabilities.attachments} imagesOnly={Boolean(account()?.capabilities.attachments) && e().selection.provider !== 'hermes'} directFileUpload={e().selection.provider === 'hermes'} picker={false} scope={`cloud:${p.id}`} placeholder="Send follow-up" busy={active()} disabled={!cloudCanSend(e())} onSend={send}
+      <Show when={account()?.capabilities.follow_up}><Composer active={isSlotActive()} allowConcurrentSend missionId={p.id}
+        onPending={(draft, id) => {
+          if (!id) return;
+          if (!draft) {
+            // The editor restored the draft unless another owner retained it.
+            setOutgoing(rows => rows.filter(row => row.id !== id || !row.preparing));
+            return;
+          }
+          const row = { id, text: draft.text, images: draft.images, preparing: true };
+          setOutgoing(rows => draft.replaces
+            ? rows.map(item => item.id === draft.replaces ? row : item) : [...rows, row]);
+        }}
+        onDetachedFailure={(id, text, images, retry) => {
+          const failure = { error: sendError() ?? "Message preparation failed.", retry: () => {
+            if (outgoing().some(row => row.id === id && row.failure)) retry();
+          } };
+          setSendError(null);
+          setOutgoing(rows => rows.map(item => item.id === id ? { id, text, images, failure } : item));
+        }}
+        onSendError={setSendError} textOnly={!account()?.capabilities.attachments} imagesOnly={Boolean(account()?.capabilities.attachments) && e().selection.provider !== 'hermes'} directFileUpload={e().selection.provider === 'hermes'} picker={false} scope={`cloud:${p.id}`} placeholder="Send follow-up" busy={active()} disabled={!cloudCanSend(e())} onSend={send}
         onStop={account()?.capabilities.cancel && e().turns.some(t => t.phase === 'queued' || (t.external_id && ['running','submitting','waiting_user'].includes(t.phase))) ? () => void cancel() : undefined}/></Show>
       <ErrorToast error={sendError() ?? failedSend()?.failure?.error ?? null} title="Couldn’t send your message" onDismiss={() => {
           if (sendError()) setSendError(null);
