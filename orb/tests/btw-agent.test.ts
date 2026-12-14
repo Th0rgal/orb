@@ -900,6 +900,14 @@ it('bases every queued follow-up on delivered context so deleting or promoting a
  expect(edited).toContain('<main_conversation_update>\ndelta 5->8\n</main_conversation_update>');
  expect(edited).toContain('Current request:\nEdited follow-up one');
  expect(edited).not.toContain('Follow-up one');
+ const prior=btwSession('q-parent')!.queuedCursors![0];
+ const {rekeyBtwQueuedCursor}=await import('../src/btwAgent');
+ rekeyBtwQueuedCursor('q-parent','q-side','msg-2','replacement');
+ await stopBtw('q-parent','q-side');
+ expect(btwSession('q-parent')?.queuedCursors).toEqual([{...prior,id:'replacement'}]);
+ expect(btwSession('q-parent')?.conversationCursor?.sequence).toBe(5);
+ await stopBtw('q-parent');
+ expect(btwSession('q-parent')?.queuedCursors).toBeUndefined();
 });
 
 it('transitions watchBtw from Turn 1 to dequeued Turn 2, merges concurrent queuedCursors, and polls incrementally with since',async()=>{

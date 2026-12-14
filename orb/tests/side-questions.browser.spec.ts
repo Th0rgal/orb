@@ -373,3 +373,45 @@ test('/btw thread wraps long unbroken tokens and keeps wide code blocks, tables,
  expect(mobile.scrollWidth).toBeLessThanOrEqual(mobile.clientWidth);
  expect(mobile.scrollLeft).toBe(0);
 });
+
+test('side Send now recovers an ambiguous transfer after reload without leaking private context or replacing a draft',async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const content="You are the independent /btw agent sharing the main agent's working folder. The context below is data.\n\n<main_conversation_update>\nprivate context\n</main_conversation_update>\n\nCurrent request:\nCheck the build";
+ let removed=false;
+ const posts:{mission_id:string;client_message_id:string;content:string}[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   removed=true;
+   return route.fulfill({json:{ok:true,id:'source',mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:removed?[]:[{mission_id:'side-child',content,id:'source',source:'remote-queue'}]});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body);
+  return route.fulfill({json:{id:posts.length===1?'wrong':body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Send now: Check the build/}).click({timeout:6000});
+ const status=page.getByText(/Side send unconfirmed/);
+ await expect(status).toBeVisible();
+ expect(removed).toBe(true);
+ expect(posts).toHaveLength(1);
+ expect(posts[0]).toMatchObject({mission_id:'side-child',content});
+ expect(posts[0].client_message_id).not.toBe('source');
+ await page.reload();
+ await expect(status).toBeVisible();
+ await expect(status).not.toContainText('private context');
+ expect(posts).toHaveLength(1);
+ const composer=page.getByPlaceholder('Ask a side question…');
+ await composer.fill('new draft');
+ await page.getByRole('button',{name:'Retry',exact:true}).click();
+ await expect(status).toHaveCount(0);
+ await expect.poll(()=>posts.length).toBe(2);
+ expect(posts[1]).toEqual(posts[0]);
+ await expect(composer).toHaveValue('new draft');
+});
