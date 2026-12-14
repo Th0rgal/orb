@@ -60,17 +60,20 @@ object OrbConversationHistory {
         return fetched.take(splitAt) + stillPending + fetched.drop(splitAt)
     }
 
-    fun merge(history: List<OrbRow>, events: List<OrbRow>, covered: Boolean = false): List<OrbRow> {
+    fun merge(
+        history: List<OrbRow>, events: List<OrbRow>, covered: Boolean = false,
+        onProjected: ((OrbRow, OrbRow) -> Unit)? = null,
+    ): List<OrbRow> {
         val trailingOptimistic = history.takeLastWhile { isOptimisticLocal(it) }
         if (trailingOptimistic.isNotEmpty()) {
             val authHistory = history.dropLast(trailingOptimistic.size)
-            val mergedAuth = merge(authHistory, events, covered)
+            val mergedAuth = merge(authHistory, events, covered, onProjected)
             return preserveOptimistic(history, mergedAuth)
         }
         val missions = (history + events).mapNotNull { it.str("mission_id") }.distinct()
         if (missions.size > 1 && history.any { it.str("mission_id") == null }) return history
         if (missions.size > 1) return missions.flatMap { mission ->
-            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission }, covered)
+            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission }, covered, onProjected)
         }
         val incoming = events.sortedBy { it.int("sequence", "seq") ?: 0 }.mapNotNull { event ->
             val type = event.str("event_type", "type")
@@ -84,7 +87,7 @@ object OrbConversationHistory {
                 "bubble_id" to (event.raw["bubble_id"] ?: metadata["bubble_id"] ?: "text_delta_latest"),
                 "revision" to (event.raw["revision"] ?: metadata["revision"] ?: 0)) +
                 (event.int("sequence", "seq")?.let { mapOf("sequence" to it) } ?: emptyMap()) +
-                (sender?.let { mapOf("sender_username" to it) } ?: emptyMap()))
+                (sender?.let { mapOf("sender_username" to it) } ?: emptyMap())).also { onProjected?.invoke(event, it) }
         }
         if (history.isEmpty()) return incoming
         if (history.all { it.int("sequence") != null } && incoming.all { it.int("sequence") != null }) {
