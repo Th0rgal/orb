@@ -194,7 +194,8 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   }
   onCleanup(()=>unregister?.());
  });
- onCleanup(()=>{abort?.abort();});
+ let disposed=false;
+ onCleanup(()=>{disposed=true;abort?.abort();});
  let ready:Promise<void>=Promise.resolve();
  let reconnectSession:(sideId:string)=>Promise<void>=async sideId=>{await p.onOpenSession?.(sideId);};
  let watchActiveSession:((agent:NonNullable<ReturnType<typeof btwSession>>,initialAttachments?:SideAttachment[])=>void)|undefined;
