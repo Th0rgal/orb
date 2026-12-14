@@ -1121,12 +1121,43 @@ theorem restartWakeupPhase_retired (g m : Nat) :
 theorem restartWakeupPhase_remoteBound (g o m : Nat) (r : Bool) :
     restartWakeupPhase 2 g o m true r = 2 := by simp [restartWakeupPhase]
 
+def schedulerSavedPromptSql : String :=
+  -- Only previously claimed rows can have a persisted wake-up prompt.
+  "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN (" ++
+  "SELECT e.payload FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' " ++
+  "AND e.seq>c.scheduler_prompt_after AND CASE WHEN json_valid(e.payload) THEN " ++
+  "json_extract(e.payload,'$.source')='wakeup' AND json_extract(e.payload,'$.continuation_id')=c.id AND " ++
+  "(json_extract(e.payload,'$.wakeup_request_id')=c.request_id OR (c.source='user-decision' " ++
+  "AND c.request_id=c.id AND json_type(e.payload,'$.wakeup_request_id') IS NULL)) END " ++
+  "ORDER BY e.seq DESC LIMIT 1) END"
+
+/-- The global page must not dispatch a child independently during the primary's
+    retry delay or while a claimed launch is in flight. Its own replay lookup
+    still needs the original child. Match both
+    identities so replacement immediately releases a new occurrence. -/
+def schedulerHeldSql (primaryFilter : String) : String :=
+  "WITH saved AS MATERIALIZED (SELECT c.mission_id,c.run_generation," ++ schedulerSavedPromptSql ++
+  " AS receipt FROM mission_continuations c WHERE " ++ primaryFilter ++ " AND c.scheduler_prompt_after IS NOT NULL), " ++
+  "held AS MATERIALIZED (SELECT s.mission_id,s.run_generation,i.value AS id,r.value AS request_id " ++
+  "FROM saved s JOIN json_each(s.receipt,'$.coalesced_continuation_ids') i " ++
+  "JOIN json_each(s.receipt,'$.coalesced_request_ids') r ON r.key=i.key) "
+
 /-- Server startup only, after listen ownership. Opening a store for a CLI
     must never steal a live scheduler claim. The writer lock covers selection
     through mutation. An unmarked legacy/manual claim has unknown delivery. -/
 def recoverSchedulerClaims (st : CoreStore) : IO (Except String Unit) :=
   withImmediateTx st.missionsDb do
     let query := execParamQueryUnlocked st.missionsDb
+    -- Local reservation commits the generation increment before launch.
+    -- A crash can skip settlement. Retire only children named in the exact
+    -- saved occurrence, even if a follow-up already carried them forward.
+    let reserved := "c.phase=2 AND c.dispatch_job_id='' AND c.run_generation=c.scheduler_generation+1"
+    if let .error e ← query
+        (schedulerHeldSql reserved ++
+         "UPDATE mission_continuations AS child SET phase=4,error='coalesced:local_reservation' " ++
+         "WHERE child.phase=1 AND child.dispatch_job_id='' AND child.trigger_kind IN ('child_mission_terminal','child_mission') " ++
+         "AND EXISTS(SELECT 1 FROM held h WHERE h.mission_id=child.mission_id AND h.id=child.id AND h.request_id=child.request_id);") #[] then
+      return .error e
     -- Before scheduler markers, only Core could claim a resolved non-client
     -- decision. A local reservation advances both generations atomically and
     -- records the new run. Equality alone therefore cannot rule out delivery.

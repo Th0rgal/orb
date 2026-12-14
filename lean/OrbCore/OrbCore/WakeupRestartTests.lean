@@ -664,6 +664,15 @@ private def verifyCompletedRetry : IO Unit := do
         "FROM missions WHERE id IN ('m','goal','stop','bad','ack','bound','advanced');")
       sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,due_epoch,request_id,trigger_kind,prompt) " ++
         "VALUES('child','m',1,2,'r','child_mission_terminal','notice');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) " ++
+        "VALUES('folded','advanced',3,1,2000000000,'original','child_mission_terminal','notice')," ++
+        "('replaced-child','advanced',3,1,2000000000,'new','child_mission_terminal','replacement');")
+      let .ok _ ← appendMissionEvent first "advanced" "user_message"
+          (OrbBin.Json.renderCompact (.obj #[("source", .str "wakeup"), ("continuation_id", .str "advanced"),
+            ("wakeup_request_id", .str "advanced"), ("coalesced_continuation_ids", .arr #[.str "folded", .str "replaced-child"]),
+            ("coalesced_request_ids", .arr #[.str "original", .str "old"])])) "t1"
+        | throw (IO.userError "local wakeup receipt")
+      sql db "UPDATE missions SET run_generation=3 WHERE id='advanced';"
       sql db "INSERT INTO missions(id,status,run_generation) VALUES('live','awaiting_user',1);"
       sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id," ++
         "scheduler_generation,reason,job_id) VALUES " ++
@@ -677,6 +686,10 @@ private def verifyCompletedRetry : IO Unit := do
       let db := st.missionsDb
       for _ in [:2] do
         let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "completed startup")
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='folded';") == "4")
+          "reserved companion cannot reappear after carry-forward"
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='replaced-child';") == "1")
+          "replacement request survives reservation recovery"
         check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='m';") == "1")
           "ordinary completed owner recovers"
         check ((← cellOf db ("SELECT COUNT(*) FROM mission_continuations WHERE phase=3 " ++

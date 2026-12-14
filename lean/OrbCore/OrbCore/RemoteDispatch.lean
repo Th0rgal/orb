@@ -5484,27 +5484,6 @@ def interruptHungRemoteTurns
       (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
   return interrupted
 
-private def schedulerSavedPromptSql : String :=
-  -- Only previously claimed rows can have a persisted wake-up prompt.
-  "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN (" ++
-  "SELECT e.payload FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' " ++
-  "AND e.seq>c.scheduler_prompt_after AND CASE WHEN json_valid(e.payload) THEN " ++
-  "json_extract(e.payload,'$.source')='wakeup' AND json_extract(e.payload,'$.continuation_id')=c.id AND " ++
-  "(json_extract(e.payload,'$.wakeup_request_id')=c.request_id OR (c.source='user-decision' " ++
-  "AND c.request_id=c.id AND json_type(e.payload,'$.wakeup_request_id') IS NULL)) END " ++
-  "ORDER BY e.seq DESC LIMIT 1) END"
-
-/-- The global page must not dispatch a child independently during the primary's
-    retry delay or while a claimed launch is in flight. Its own replay lookup
-    still needs the original child. Match both
-    identities so replacement immediately releases a new occurrence. -/
-private def schedulerHeldSql : String :=
-  "WITH saved AS MATERIALIZED (SELECT c.mission_id,c.run_generation," ++ schedulerSavedPromptSql ++
-  " AS receipt FROM mission_continuations c WHERE c.phase IN (1,2) AND c.scheduler_prompt_after IS NOT NULL), " ++
-  "held AS MATERIALIZED (SELECT s.mission_id,s.run_generation,i.value AS id,r.value AS request_id " ++
-  "FROM saved s JOIN json_each(s.receipt,'$.coalesced_continuation_ids') i " ++
-  "JOIN json_each(s.receipt,'$.coalesced_request_ids') r ON r.key=i.key) "
-
 /-- The global due page and the lookup of previously recorded children must
     use the same columns and eligibility rules. -/
 private def schedulerColumnsSql : String :=
@@ -5620,7 +5599,7 @@ def tickContinuationScheduler
   -- whose generation still matches stay armed without consuming page slots, so even
   -- hundreds of blocked owners or non-terminal durable jobs cannot starve idle work (`RUN-11`).
   let dueRes ← execParamQuery store.missionsDb
-    (schedulerHeldSql ++ schedulerColumnsSql ++
+    (schedulerHeldSql "c.phase IN (1,2)" ++ schedulerColumnsSql ++
      "FROM mission_continuations c LEFT JOIN missions m ON m.id=c.mission_id " ++
      "WHERE (c.phase = 1 AND (COALESCE(m.placement_kind,'') <> 'client' " ++
      "OR COALESCE(m.status,'') IN ('cancelled','failed','not_feasible','acknowledged') " ++
