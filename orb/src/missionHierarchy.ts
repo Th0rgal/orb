@@ -1,4 +1,5 @@
 import projectHistoryRules from "./projectHistoryRules.json";
+import { snapshotAdmitted } from "./missionSnapshot";
 /**
  * Sticky mission hierarchy. Spec: orb/docs/specs/sidebar-hierarchy.md.
  *
@@ -844,10 +845,18 @@ type OpenRow = HierarchyFields & { status: string; updated_at?: string | null; c
  * a finished parent.
  */
 export function openBeyondPage<M extends OpenRow>(history: readonly M[], extra: readonly M[], now = Date.now()): M[] {
-  const byId = new Map<string, OpenRow>();
-  for (const m of history) byId.set(m.id, m);
-  for (const m of extra) if (!byId.has(m.id)) byId.set(m.id, m);
+  return projectPageRows(history, extra, now).beyond;
+}
+
+export function projectPageRows<M extends OpenRow>(history: readonly M[], live: readonly M[], now = Date.now()) {
+  const byId = new Map<string, M>();
+  for (const page of [history, live]) for (const row of page) {
+    const prev = byId.get(row.id);
+    if (!prev || (prev !== row && snapshotAdmitted(prev, row))) byId.set(row.id, row);
+  }
   const listed = new Set(history.map(m => m.id));
+  const pageRows = [...listed].map(id => byId.get(id)!);
+  const extra = [...byId.values()].filter(row => !listed.has(row.id));
   const at = (m: M) => Date.parse(m.updated_at || m.created_at || "") || 0;
   const parentOf = (m: M) => nonEmpty(m.parent_mission_id) ?? nonEmpty(m.callback_parent_mission_id);
   const isArchivedStatus = (status: string) => status === "archived" || status === "acknowledged" || status === "deleted";
@@ -856,13 +865,13 @@ export function openBeyondPage<M extends OpenRow>(history: readonly M[], extra: 
   // non-archived root missions up to the `pageSize` root budget so folders never go empty.
   const historyTruncated = history.length >= projectHistoryRules.pageSize;
   const rootsInHistory = historyTruncated
-    ? history.filter(m => !parentOf(m) && !isBtwMission(m, byId)).length
+    ? pageRows.filter(m => !parentOf(m) && !isBtwMission(m, byId)).length
     : projectHistoryRules.pageSize;
   const extraRootBudget = Math.max(0, projectHistoryRules.pageSize - rootsInHistory);
   const rescuedRoots = new Set<string>();
   if (extraRootBudget > 0) {
     const rootCandidates = extra
-      .filter(m => !listed.has(m.id) && !parentOf(m) && !isBtwMission(m, byId) && !isArchivedStatus(m.status))
+      .filter(m => !parentOf(m) && !isBtwMission(m, byId) && !isArchivedStatus(m.status))
       .sort((a, b) => at(b) - at(a));
     for (const m of rootCandidates) {
       if (rescuedRoots.size >= extraRootBudget) break;
@@ -871,12 +880,12 @@ export function openBeyondPage<M extends OpenRow>(history: readonly M[], extra: 
   }
   const wanted = extra.filter(
     m =>
-      !listed.has(m.id) &&
       !isBtwMission(m, byId) &&
       (rescuedRoots.has(m.id) ||
         LIVE_OPEN.has(m.status) ||
         (RECENT_OPEN.has(m.status) && now - at(m) <= RECENT_OPEN_MS)),
   );
   const ids = new Set([...listed, ...wanted.map(m => m.id)]);
-  return wanted.filter(m => { const p = parentOf(m); return !p || LIVE_OPEN.has(m.status) || ids.has(p); });
+  const beyond = wanted.filter(m => { const p = parentOf(m); return !p || LIVE_OPEN.has(m.status) || ids.has(p); });
+  return { pageRows, beyond };
 }

@@ -13,7 +13,10 @@ type Fenced = { updated_at?: string | null; run_generation?: number | null; stat
 export const SNAPSHOT_EXECUTION_FIELDS = ["remote_job", "queue_wait", "execution", "terminal_reason", "recovery"] as const;
 
 // Encode each comparison independently. Equal and unavailable both carry no order.
-// Keep finite numbers in JS so a large revision is never narrowed to an ABI byte.
+function fence(value: number | null | undefined) {
+  return value != null && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function relation(prev: number | null | undefined, next: number | null | undefined): number {
   if (prev == null || next == null || !Number.isFinite(prev) || !Number.isFinite(next)) return 0;
   return next < prev ? 1 : next > prev ? 2 : 0;
@@ -23,8 +26,8 @@ function relation(prev: number | null | undefined, next: number | null | undefin
 export function snapshotAdmitted(prev: Fenced, next: Fenced): boolean {
   const before = prev.updated_at, after = next.updated_at;
   return orbSnapshotAdmitted(
-    relation(prev.run_generation, next.run_generation),
-    relation(prev.state_revision, next.state_revision),
+    relation(fence(prev.run_generation), fence(next.run_generation)),
+    relation(fence(prev.state_revision), fence(next.state_revision)),
     !before || !after || before === after ? 0 : relation(Date.parse(before), Date.parse(after)),
   );
 }

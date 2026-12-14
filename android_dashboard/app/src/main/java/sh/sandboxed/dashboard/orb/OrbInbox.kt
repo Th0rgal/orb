@@ -1757,6 +1757,9 @@ enum class OrbInboxFilterMode(val title: String) {
 
 /** LazyColumn has one header, optionally one working block, then a
  * section heading before each nonempty set of cards. */
+internal fun inboxFocusId(target: String, cards: List<String>, working: List<OrbRow>, byId: Map<String, OrbRow>?): String? =
+    OrbMissionTree.focusId(target, cards + working.map { it.id }, byId)
+
 internal fun inboxFocusIndex(target: String, needs: List<String>, finished: List<String>, working: Boolean): Int? {
     val firstCard = if (working) 3 else 2
     val needsIndex = needs.indexOf(target)
@@ -1976,10 +1979,17 @@ fun OrbInboxView(
         }
     }
 
-    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, chainedMissionsById) {
+    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, workingMissions, chainedMissionsById) {
         val target = OrbNotifications.pendingInboxFocus ?: return@LaunchedEffect
-        val id = OrbMissionTree.focusId(target.missionId, allItems.map { it.id }, chainedMissionsById)
+        val id = inboxFocusId(target.missionId, allItems.map { it.id }, workingMissions, chainedMissionsById)
             ?: return@LaunchedEffect
+        if (workingMissions.any { it.id == id }) {
+            showRunningSection = true
+            highlightedItemId = id
+            focusEpoch += 1
+            OrbNotifications.consumeInboxFocus()
+            return@LaunchedEffect
+        }
         val matched = allItems.firstOrNull { it.id == id } ?: return@LaunchedEffect
         OrbNotifications.consumeInboxFocus()
 
@@ -2009,8 +2019,9 @@ fun OrbInboxView(
     val focusItem = highlightedItemId
     LaunchedEffect(focusEpoch) {
         val target = focusItem ?: return@LaunchedEffect
-        val index = inboxFocusIndex(target, needsInputItems.map { it.id }, finishedItems.map { it.id },
-            showRunningSection && workingMissions.isNotEmpty())
+        val index = if (showRunningSection && workingMissions.any { it.id == target }) 1 else inboxFocusIndex(
+            target, needsInputItems.map { it.id }, finishedItems.map { it.id }, showRunningSection && workingMissions.isNotEmpty()
+        )
         if (index != null) launch { listState.animateScrollToItem(index) }
         delay(2600L)
         highlightedItemId = null
@@ -2333,6 +2344,7 @@ fun OrbInboxView(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .background(if (highlightedItemId == mission.id) OrbStyle.elevated else Color.Transparent)
                                         .drawBehind { drawLine(OrbStyle.border, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) }
                                         .heightIn(min = 48.dp)
                                         .orbPressClickable(

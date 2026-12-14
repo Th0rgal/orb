@@ -38,7 +38,7 @@ import {
   excludeBtwMissions,
   isBtwMission,
   normalizeMissionFolder,
-  openBeyondPage,
+  projectPageRows,
   partialList,
   resetMissionHierarchy,
   resolveLocalAckOpId,
@@ -2260,10 +2260,9 @@ async function projectRows(slug: string, priority?: RequestPriority): Promise<Mi
   const live: Mission[][] = [firstLive];
   for (let offset = pageSize; live[live.length - 1].length === pageSize && offset < openLimit; offset += pageSize)
     live.push(await api<Mission[]>(`/api/control/missions?project=${project}&limit=${pageSize}&offset=${offset}`, undefined, undefined, priority));
-  const byId = new Map<string, Mission>();
-  for (const row of [...history, ...openBeyondPage(history, live.flat())]) if (!byId.has(row.id)) byId.set(row.id, row);
+  const { pageRows, beyond } = projectPageRows(history, live.flat());
   const at = (m: Mission) => Date.parse(m.updated_at || m.created_at || "") || 0;
-  return [...byId.values()].sort((a, b) => at(b) - at(a));
+  return [...pageRows, ...beyond].sort((a, b) => at(b) - at(a));
 }
 function checkMissionRead(version: number): void {
   if (version !== connectionVersion()) throw new Error("The backend changed. Try again; your draft is kept.");

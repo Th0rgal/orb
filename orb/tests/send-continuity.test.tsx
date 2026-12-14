@@ -18,9 +18,32 @@ function installDraftStore(){
  return records;
 }
 const state=vi.hoisted(()=>({event:undefined as undefined|((event:any)=>void),starts:0,stops:0}));
-vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:(_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};}}));
+vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:vi.fn((_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};})}));
 vi.mock('../src/api',async()=>({...await vi.importActual('../src/api'),sendMissionMessage:vi.fn(),getMission:vi.fn(async()=>({id:'accepted',status:'active',history:[],created_at:'',updated_at:''}))}));
 afterEach(()=>{vi.unstubAllGlobals();state.event=undefined;state.starts=0;state.stops=0;});
+it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %s',async gap=>{
+ const {getMission}=await import('../src/api');
+ const {streamMission}=await import('../src/stream');
+ const id=`goal-${gap}`;
+ const initial:Mission={id,status:'awaiting_user',history:[],created_at:'',updated_at:'',remote_node_id:'worker',
+  goal_mode:true,run_generation:2,state_revision:1,terminal_reason:'awaiting_wakeup'};
+ const read=vi.mocked(getMission).mockResolvedValue(initial);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ const view=render(()=><NativeMissionView id={id} initial={initial}/>);
+ await waitFor(()=>expect(screen.getByText('Goal in progress')).toBeDefined());
+ const [,receive,lagged,ready,,,disconnect]=vi.mocked(streamMission).mock.calls.find(call=>call[0]===id)!;
+ ready!();
+ const recover=()=>{if(gap==='lag')lagged();else{disconnect!();ready!();}};
+ read.mockResolvedValue({...initial,state_revision:2,terminal_reason:null,execution:{terminal_reason:'remote_goal_blocked'}});
+ recover();
+ await waitFor(()=>expect(screen.getByText('Resume Goal')).toBeDefined());
+ expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain('Goal blocked');
+ receive({type:'goal_status',data:{status:'blocked'}});
+ read.mockResolvedValue({...initial,state_revision:3});
+ recover();
+ await waitFor(()=>expect(screen.queryByText('Resume Goal')).toBeNull());
+ expect(screen.getByText('Goal in progress')).toBeDefined();
+});
 it('keeps the initial bubble mounted across native identity allocation and canonical receipt',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
  const [id,setId]=createSignal('');

@@ -6,6 +6,15 @@ import org.junit.Test
 
 /** Mirrors orb/tests/inboxClassification.test.ts against the same shared fixture. */
 class OrbInboxClassificationTest {
+    @Test fun focusResolvesToWorkingHeadInsteadOfOldCard() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        val rows = OrbJSON.dictList(cases.first()["missions"]).map { OrbRow(it) }
+        val index = checkNotNull(OrbMissionTree.linkedSnapshotIndex(rows))
+        val working = rows.filter { it.str("status") == "active" }
+        assertEquals("c", inboxFocusId("a", emptyList(), working, index))
+        assertEquals("c", inboxFocusId("a", listOf("a"), working, index))
+    }
+
     @Test fun focusUsesVisibleSectionsAndOptionalWorkingBlock() {
         val needs = listOf("n1", "n2")
         val finished = listOf("f1", "f2")

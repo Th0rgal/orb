@@ -72,6 +72,23 @@ class OrbSupersedeChainTest {
     }
 
     @Test
+    fun projectPagesAdmitBeforeFiltering() {
+        val old = OrbRow("a", mapOf("status" to "completed", "run_generation" to 1, "state_revision" to 90))
+        val current = OrbRow("a", mapOf("status" to "active", "run_generation" to 2, "state_revision" to 1))
+        for ((history, live) in listOf(old to current, current to old)) {
+            val (page, beyond) = OrbMissionTree.projectPageRows(listOf(history), listOf(live))
+            org.junit.Assert.assertSame(current, page.single())
+            assertEquals(0, beyond.size)
+        }
+        val ended = OrbRow("a", mapOf("status" to "completed", "run_generation" to 3))
+        assertEquals(0, OrbMissionTree.openBeyondPage(emptyList(), listOf(current, ended)).size)
+        for (invalid in listOf(-1, 1.5, 9_007_199_254_740_992L)) {
+            val row = OrbRow("a", mapOf("run_generation" to invalid, "state_revision" to 2))
+            org.junit.Assert.assertSame(row, OrbMissionTree.projectPageRows(listOf(current), listOf(row)).first.single())
+        }
+    }
+
+    @Test
     fun sharedSnapshotAdmission() {
         val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/snapshot-admission.json")["cases"])
         check(cases.isNotEmpty())

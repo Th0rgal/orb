@@ -1,5 +1,9 @@
 # Inbox presentation
 
+Android notification focus resolves against cards and working missions together.
+If the confirmed head is working, consume focus and reveal its section rather
+than opening a reply or peek on the superseded card.
+
 Run `pnpm exec playwright test --config=playwright.inbox.config.ts` from `orb/`
 for the dedicated Chromium/WebKit checks. Committed visual references are macOS
 captures and are compared by this configuration on macOS. The general browser

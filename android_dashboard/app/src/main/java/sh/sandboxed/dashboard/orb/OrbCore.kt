@@ -1172,13 +1172,14 @@ object OrbMissionTree {
     /** Open missions older than the history page (`sidebar-hierarchy.md` M2):
      * live ones always; stopped ones within 7 days; children only when live or their parent is listed. */
     fun openBeyondPage(history: List<OrbRow>, extra: List<OrbRow>, nowMs: Long = System.currentTimeMillis()): List<OrbRow> {
-        for (m in history) observe(m)
-        for (m in extra) observe(m)
-        val byId = LinkedHashMap<String, OrbRow>(history.size + extra.size)
-        for (m in history) byId.putIfAbsent(m.id, m)
-        for (m in extra) byId.putIfAbsent(m.id, m)
+        return projectPageRows(history, extra, nowMs).second
+    }
+
+    internal fun projectPageRows(history: List<OrbRow>, live: List<OrbRow>, nowMs: Long = System.currentTimeMillis()): Pair<List<OrbRow>, List<OrbRow>> {
+        val byId = checkNotNull(snapshotIndex(live, history)) { SNAPSHOT_ERROR }
+        for (row in byId.values) observe(row)
         val listed = history.mapTo(mutableSetOf()) { it.id }
-        val wanted = extra.filter { m ->
+        val wanted = byId.values.filter { m ->
             if (m.id in listed || isBtwMission(m, byId)) return@filter false
             val status = (m.str("status", "state") ?: "").lowercase()
             if (status in LIVE_OPEN_STATES) return@filter true
@@ -1192,7 +1193,7 @@ object OrbMissionTree {
             addAll(listed)
             for (m in wanted) add(m.id)
         }
-        return wanted.filter { m ->
+        return listed.map { byId.getValue(it) } to wanted.filter { m ->
             val p = parentId(m) ?: return@filter true
             val status = (m.str("status", "state") ?: "").lowercase()
             status in LIVE_OPEN_STATES || p in ids
@@ -1453,6 +1454,7 @@ object OrbMissionTree {
     private fun versionNumber(value: Any?): Long? = when (value) {
         is Int -> value.toLong()
         is Long -> value
+        is Double -> value.takeIf { it.isFinite() && it % 1.0 == 0.0 }?.toLong()
         else -> null
     }?.takeIf { it in 0L..9_007_199_254_740_991L } // exact JSON integers on both clients
 
@@ -3726,9 +3728,8 @@ class OrbCore private constructor(context: Context) {
             while (true) {
                 val page = fetchRows("/api/control/missions?project=$encoded&all=true&limit=100&offset=$offset", null)
                 val existingIds = history.mapTo(mutableSetOf()) { it.id }
-                val fresh = page.filter { it.id !in existingIds }
-                history.addAll(fresh)
-                if (page.size < 100 || fresh.isEmpty()) break
+                history.addAll(page)
+                if (page.size < 100 || page.none { it.id !in existingIds }) break
                 offset += page.size
             }
         } else {
@@ -3744,10 +3745,8 @@ class OrbCore private constructor(context: Context) {
             for (page in livePages) liveRows.addAll(page)
         }
 
-        val byId = LinkedHashMap<String, OrbRow>()
-        val beyond = if (includeArchived) emptyList() else OrbMissionTree.openBeyondPage(history, liveRows)
-        for (row in history + beyond) byId.putIfAbsent(row.id, row)
-        val merged = byId.values.sortedByDescending {
+        val (pageRows, beyond) = OrbMissionTree.projectPageRows(history, liveRows)
+        val merged = (pageRows + beyond).sortedByDescending {
             OrbJSON.dateEpochMs(it.str("updated_at", "created_at")) ?: 0L
         }
         val ownIds = merged.mapTo(mutableSetOf()) { it.id }
