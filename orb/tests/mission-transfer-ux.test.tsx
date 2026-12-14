@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Mission } from "../src/api";
 import { classifyProcessLaunchFailure, describeError, isNonResumableError } from "../src/ErrorNotice";
 import { MissionFailure } from "../src/missionLaunch";
-import { executionPhaseLabel } from "../src/missionStatus";
+import { remoteGoalPhase } from "../src/remoteGoal";
+import { executionPhaseLabel, statusEventPatch } from "../src/missionStatus";
 import { storedToStream } from "../src/stream";
 import { Transcript } from "../src/Transcript";
 import { buildTranscript, visibleTranscript, type StreamItem } from "../src/transcriptModel";
@@ -262,5 +263,51 @@ describe("unified executionPhaseLabel & TurnRecap", () => {
     expect(second.container.textContent).not.toContain("Waiting");
     expect(second.container.querySelectorAll(".turn-recap-actions button")).toHaveLength(0);
     second.unmount();
+  });
+});
+
+describe("turn-scoped autonomous decisions", () => {
+  const at = "2026-01-03T10:00:00Z";
+  const old = { question: "Old quota question", chosen: "fallback", reason: "timeout" as const, timestamp: "2026-01-01T10:00:00Z" };
+  const fresh = { ...old, question: "Current choice", timestamp: at };
+  const mission: Mission = { id: "wake", title: "Test", status: "awaiting_user", history: [], created_at: old.timestamp, updated_at: at, autonomous_decisions: [old] };
+  const user: StreamItem = { kind: "user", key: "wake", text: "continue", at };
+  const answer: StreamItem = { kind: "text", key: "answer", text: "progress", live: false };
+  function recap(m: Mission, items: StreamItem[]) {
+    return render(() => <TurnRecap mission={m} items={items} busy={false} onDraft={() => {}} />).container;
+  }
+  it("does not restore historical timeouts when the scheduler yields or history is partial", () => {
+    for (const items of [[user, answer], [answer], [{ ...user, at: undefined }]]) {
+      expect(recap(mission, items).querySelector(".turn-recap")).toBeNull();
+    }
+  });
+  it("suppresses even a cached waiting digest between scheduled runs", () => {
+    vi.spyOn(inboxDigest, "getCachedInboxDigest").mockReturnValue({ updatedMs: Date.parse(at), verdict: "waiting", outcome: "waiting", task: "test" });
+    for (const status of ["active", "pending", "awaiting_user", "awaiting_wakeup"]) {
+      const m = { ...mission, status, terminal_reason: status === "awaiting_user" ? "awaiting_wakeup" : null };
+      expect(recap(m, [user, answer]).querySelector(".turn-recap")).toBeNull();
+    }
+  });
+  it("keeps decisions on the current turn even with a later queued prompt", () => {
+    const m = { ...mission, status: "completed", autonomous_decisions: [old, fresh, { ...fresh, reason: "afk" as const, question: "AFK choice" }] };
+    const view = recap(m, [user, answer, { ...user, key: "next", queued: true, at: "2026-01-04T00:00:00Z" }]);
+    expect(view.textContent).toContain("Current choice");
+    expect(view.textContent).toContain("AFK choice");
+    expect(view.textContent).not.toContain("Old quota question");
+  });
+  it("does not describe an already resolved choice as waiting", () => {
+    const view = recap({ ...mission, autonomous_decisions: [fresh] }, [user]);
+    expect(view.querySelector(".turn-recap-head")?.textContent).toBe("Automatic decision");
+  });
+  it("preserves scheduled wake-up reasons during history replay", () => {
+    const ev = storedToStream({ id: 2, sequence: 2, timestamp: at, event_type: "mission_status_changed", content: "", metadata: { status: "awaiting_user", reason: "awaiting_wakeup" } });
+    expect(ev?.data.reason).toBe("awaiting_wakeup");
+    const waiting = statusEventPatch("awaiting_user", ev?.data.reason, null);
+    expect(remoteGoalPhase(waiting.status, waiting.terminal_reason)).toBe("active");
+    expect(remoteGoalPhase("awaiting_wakeup", null)).toBe("active");
+    const next = statusEventPatch("active", undefined, { phase: "observed", node_state: "succeeded" });
+    expect(next).toMatchObject({ status: "active", terminal_reason: null, remote_job: null });
+    const blocked = statusEventPatch("awaiting_user", "remote_goal_blocked", null);
+    expect(remoteGoalPhase(blocked.status, blocked.terminal_reason)).toBe("blocked");
   });
 });

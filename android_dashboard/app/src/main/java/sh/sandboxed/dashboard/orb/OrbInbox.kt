@@ -1755,16 +1755,28 @@ enum class OrbInboxFilterMode(val title: String) {
     All("All")
 }
 
+/** LazyColumn has one header, optionally one working block, then a
+ * section heading before each nonempty set of cards. */
+internal fun inboxFocusIndex(target: String, needs: List<String>, finished: List<String>, working: Boolean): Int? {
+    val firstCard = if (working) 3 else 2
+    val needsIndex = needs.indexOf(target)
+    if (needsIndex >= 0) return firstCard + needsIndex
+    val finishedIndex = finished.indexOf(target)
+    if (finishedIndex < 0) return null
+    return firstCard + finishedIndex + if (needs.isEmpty()) 0 else needs.size + 1
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrbInboxView(
     core: OrbCore,
+    inboxRows: List<OrbRow>,
+    chainedMissionsById: Map<String, OrbRow>?,
     onSelectMission: (mission: OrbRow, project: OrbRow) -> Unit,
     onSelectProject: (OrbRow) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val projects by core.projects.collectAsState()
-    val missions by core.missions.collectAsState()
     val scope = rememberCoroutineScope()
 
     var filterMode by remember { mutableStateOf(OrbInboxFilterMode.Unread) }
@@ -1791,9 +1803,9 @@ fun OrbInboxView(
             }
         }
     }
-    LaunchedEffect(missions, filterMode, OrbInboxSettings.inboxEnabled, OrbInboxSettings.aiSummary, OrbInboxSettings.summaryMode, OrbInboxSettings.model, OrbInboxSettings.includeAutonomous) {
+    LaunchedEffect(inboxRows, filterMode, OrbInboxSettings.inboxEnabled, OrbInboxSettings.aiSummary, OrbInboxSettings.summaryMode, OrbInboxSettings.model, OrbInboxSettings.includeAutonomous) {
         val accountScope = OrbDisk.currentScope()
-        val candidates = missions.filter { m ->
+        val candidates = inboxRows.filter { m ->
             val st = (m.str("status", "state") ?: "").lowercase()
             MissionState.of(st)?.unreadResponse == true && !OrbInboxModel.isSubagent(m)
         }.sortedByDescending { it.str("updated_at", "completed_at", "started_at", "created_at") ?: "" }
@@ -1852,7 +1864,7 @@ fun OrbInboxView(
 
     val allItems = remember(
         projects,
-        missions,
+        inboxRows,
         OrbInboxModel.revision,
         OrbMissionUnreadStore.revision,
         OrbInboxDigestStore.revision,
@@ -1860,11 +1872,11 @@ fun OrbInboxView(
         eventsVersion,
         answeredCallIds.size
     ) {
-        OrbInboxModel.build(projects, missions, answeredCallIds.keys)
+        OrbInboxModel.build(projects, inboxRows, answeredCallIds.keys)
     }
 
-    val workingMissions = remember(projects, missions, OrbInboxSettings.includeAutonomous) {
-        OrbInboxModel.workingMissions(projects, missions)
+    val workingMissions = remember(projects, inboxRows, OrbInboxSettings.includeAutonomous) {
+        OrbInboxModel.workingMissions(projects, inboxRows)
     }
 
     val hasLoaded by core.hasLoadedSuccessfully.collectAsState()
@@ -1876,6 +1888,7 @@ fun OrbInboxView(
 
     val listState = rememberLazyListState()
     var highlightedItemId by remember { mutableStateOf<String?>(null) }
+    var focusEpoch by remember { mutableIntStateOf(0) }
 
     val unreadCount = remember(allItems) { allItems.count { it.isUnread } }
     val attentionCount = remember(allItems) { allItems.count { it.isAttention } }
@@ -1921,13 +1934,8 @@ fun OrbInboxView(
         item.failedChildren.forEach { OrbMissionUnreadStore.markSeen(it.row) }
     }
 
-    val chainedMissionsById = remember(missions) {
-        OrbMissionTree.snapshotIndex(OrbMissionTree.linkSupersedeChains(missions))
-    }
-
     fun openLatestMission(mission: OrbRow, project: OrbRow) {
-        val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
-        val latest = chainedMissionsById[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+        val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
         val resolvedProject = if (latest.id != mission.id) OrbInboxModel.resolveProject(latest, projects) else project
         onSelectMission(latest, resolvedProject)
     }
@@ -1970,20 +1978,18 @@ fun OrbInboxView(
 
     LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, chainedMissionsById) {
         val target = OrbNotifications.pendingInboxFocus ?: return@LaunchedEffect
-        val latestTargetId = OrbMissionTree.latestVersionId(target.missionId) { chainedMissionsById[it] }
-        val matched = allItems.firstOrNull {
-            it.id.equals(latestTargetId, ignoreCase = true) ||
-                it.id.lowercase().startsWith(latestTargetId.lowercase()) ||
-                it.id.equals(target.missionId, ignoreCase = true) ||
-                it.id.lowercase().startsWith(target.missionId.lowercase())
-        } ?: return@LaunchedEffect
+        val id = OrbMissionTree.focusId(target.missionId, allItems.map { it.id }, chainedMissionsById)
+            ?: return@LaunchedEffect
+        val matched = allItems.firstOrNull { it.id == id } ?: return@LaunchedEffect
         OrbNotifications.consumeInboxFocus()
 
-        if (!matched.isUnread && filterMode == OrbInboxFilterMode.Unread) {
+        if ((!matched.isUnread && filterMode == OrbInboxFilterMode.Unread) ||
+            (!matched.isAttention && filterMode == OrbInboxFilterMode.Attention)) {
             filterMode = OrbInboxFilterMode.All
         }
         selectedProjectSlug = null
         highlightedItemId = matched.id
+        focusEpoch += 1
         if (target.expandPeek) {
             if (peekedItemId != matched.id) {
                 togglePeek(matched)
@@ -1996,31 +2002,18 @@ fun OrbInboxView(
             replyingItemId = matched.id
             replyDraft = ""
         }
-        delay(120L)
-        val targetKey = if (matched.kind == OrbInboxKind.NeedsInput) "needs-${matched.id}" else "done-${matched.id}"
-        val idx = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetKey }?.index
-        if (idx != null) {
-            runCatching { listState.animateScrollToItem(idx) }
-        } else {
-            val allNeeds = allItems.filter {
-                (if (filterMode == OrbInboxFilterMode.Unread) it.isUnread else true) && it.kind == OrbInboxKind.NeedsInput
-            }
-            val allDone = allItems.filter {
-                (if (filterMode == OrbInboxFilterMode.Unread) it.isUnread else true) && it.kind == OrbInboxKind.Finished
-            }
-            val needsIdx = allNeeds.indexOfFirst { it.id == matched.id }
-            val doneIdx = allDone.indexOfFirst { it.id == matched.id }
-            val computedIndex = when {
-                needsIdx >= 0 -> 2 + needsIdx
-                doneIdx >= 0 -> 1 + (if (allNeeds.isNotEmpty()) 1 + allNeeds.size else 0) + 1 + doneIdx
-                else -> 0
-            }
-            runCatching { listState.animateScrollToItem(computedIndex) }
-        }
+    }
+
+    // Consuming pendingInboxFocus resets the preceding effect's key. Scroll
+    // after that recomposition, with the same filtered rows as the LazyColumn.
+    val focusItem = highlightedItemId
+    LaunchedEffect(focusEpoch) {
+        val target = focusItem ?: return@LaunchedEffect
+        val index = inboxFocusIndex(target, needsInputItems.map { it.id }, finishedItems.map { it.id },
+            showRunningSection && workingMissions.isNotEmpty())
+        if (index != null) launch { listState.animateScrollToItem(index) }
         delay(2600L)
-        if (highlightedItemId == matched.id) {
-            highlightedItemId = null
-        }
+        highlightedItemId = null
     }
 
     fun dismissWithUndo(item: OrbInboxItem) {
@@ -2118,6 +2111,9 @@ fun OrbInboxView(
             ) {
                 item(key = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (chainedMissionsById == null) {
+                            Text(OrbMissionTree.SNAPSHOT_ERROR, color = OrbStyle.error, fontSize = 12.sp)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Include autonomous agents", fontSize = 12.sp, color = OrbStyle.textSecondary, modifier = Modifier.weight(1f))
                             androidx.compose.material3.Switch(checked = OrbInboxSettings.includeAutonomous, onCheckedChange = { OrbInboxSettings.update(newIncludeAutonomous = it) }, modifier = Modifier.testTag("inbox.includeAutonomous"))
@@ -2341,8 +2337,7 @@ fun OrbInboxView(
                                         .heightIn(min = 48.dp)
                                         .orbPressClickable(
                                             onPressDown = {
-                                                val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
-                                                val latest = chainedMissionsById[headId] ?: mission
+                                                val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
                                                 core.prefetchMissionSingle(
                                                     latest.id,
                                                     isCloud = latest.str("backend")?.startsWith("cloud_") == true

@@ -5678,6 +5678,9 @@ def renderStoredMissionEventJson
         extraMetaPairs := extraMetaPairs.push ("account_action", action)
     if let some (.obj mPairs) := jv.field? "metadata" then
       extraMetaPairs := extraMetaPairs ++ mPairs
+    if evType == "mission_status_changed" then
+      if let some reason := jv.fieldStr? "reason" then
+        extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != "reason")).push ("reason", .str reason)
     if message then
       -- A history read must not turn a preview into a complete answer.
       -- Keep malformed and conflicting copies visible to strict readers.

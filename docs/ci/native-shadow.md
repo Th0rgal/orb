@@ -24,7 +24,10 @@ test execution, artifact certification or deployment.
   This predicts checks to exercise, not a byte change in each peer.
 - `jobs` keeps the union of both domain selections and adds cross-platform
   consumers. For example, JSON under `orb/src` embedded in a Lean desktop
-  module affects both web and native checks.
+  module affects both web and native checks. Docker consumes the staged
+  binaries via the warm `lean-bins` artifact and runs `orb-airvpn-sidecar-test`
+  separately. A change affecting either predicts Docker even when the ordinary
+  path-based PR matrix would omit it.
 - `fallback` requests all work when a graph or diff is unavailable, an input
   is unclassified, or a change touches unsupported native inputs such as
   C shims, package metadata or runtime fixtures. Embedding a native fixture

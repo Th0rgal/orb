@@ -16,6 +16,10 @@ function seconds(value: number): bigint {
 }
 const byte = (raw: bigint, shift: bigint) => Number((raw >> shift) & 255n);
 
+export function orbSnapshotAdmitted(generation: number, revision: number, updated: number): boolean {
+  return kernel.orb_snapshot_admitted(generation, revision, updated) === 1;
+}
+
 export function orbWorkfoldStep(itemKind: number, isCumulative: boolean, isNonEmpty: boolean, toolAhead: boolean,
   nextIsTool: boolean, foldHasTool: boolean): WorkfoldVerdict {
   const raw = kernel.orb_workfold_step(enum8(itemKind), b8(isCumulative), b8(isNonEmpty), b8(toolAhead), b8(nextIsTool), b8(foldHasTool));

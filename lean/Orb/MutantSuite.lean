@@ -1029,4 +1029,13 @@ theorem kill_m45_privdUserExec_rootUidBypass :
       privdUserExecStep 1 1 0 0 1 0 2001 1 1 1 := by
   decide
 
+/-- Regress to revision-first comparison. A stale run with higher revision
+    must lose even if its timestamp is also newer. -/
+@[inline, export orb_mut_m46]
+def m46_snapshot_revisionFirst (generation revision updated : UInt8) : UInt8 :=
+  snapshotAdmitted revision generation updated
+
+theorem kill_m46_snapshot_revisionFirst :
+    m46_snapshot_revisionFirst 1 2 2 ≠ snapshotAdmitted 1 2 2 := by decide
+
 end Orb.MutantSuite

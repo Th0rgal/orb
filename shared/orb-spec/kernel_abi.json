@@ -6449,6 +6449,31 @@
         "method": "orbMeasureAnswerStep",
         "ret": "jlong"
       }
+    },
+    {
+      "name": "orb_snapshot_admitted",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "generation",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "revision",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "updated",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        }
+      ],
+      "jni": {
+        "method": "orbSnapshotAdmitted",
+        "ret": "jlong"
+      }
     }
   ]
 }
