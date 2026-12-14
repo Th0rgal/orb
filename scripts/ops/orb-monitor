@@ -421,8 +421,11 @@ def core_token():
 
 
 def post_inbox(text):
-    """Append the report to the monitor's own mission and mark it as waiting on
-    the user, which is what puts a mission in the Orb Inbox."""
+    """Append the report, then reopen the monitor mission in the Inbox.
+
+    The ordinary status route refuses live runs. A report has no execution
+    receipt and must never settle or supersede a turn to deliver an alert.
+    """
     mission = ENV("ORB_MONITOR_INBOX_MISSION", "").strip()
     token = core_token()
     if not mission or not token:
@@ -431,7 +434,7 @@ def post_inbox(text):
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
     try:
         for path, body in (("client-transcript", {"role": "assistant", "content": text}),
-                           ("client-status", {"status": "awaiting_user"})):
+                           ("status", {"status": "awaiting_user"})):
             req = urllib.request.Request(f"{base}/{path}", data=json.dumps(body).encode(), headers=headers, method="POST")
             urllib.request.urlopen(req, timeout=8).read()
         return True

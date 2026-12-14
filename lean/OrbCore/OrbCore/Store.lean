@@ -1073,18 +1073,22 @@ def insertMissionRunUnlocked
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs, effActor]
   else
     let verb := if orReplace then "INSERT OR REPLACE" else "INSERT"
-    if hasRunId && hasStartedAt && hasOwnerActorId && hasScopeUnit then
+    if hasRunId then
+      -- Older databases can have a run_id without a heartbeat column. Do
+      -- not discard the actor that client receipt settlement checks.
+      let actorCol := if hasOwnerActorId then ",owner_actor_id" else ""
+      let actorVal := if hasOwnerActorId then ",?8" else ""
+      let hasScopeArg := hasOwnerActorId && hasScopeUnit
+      let scopeCol := if hasScopeArg then ",scope_unit" else ""
+      let scopeVal := if hasScopeArg then ",NULLIF(?9,'')" else ""
+      let startCol := if hasStartedAt then ",started_at" else ""
+      let startVal := if hasStartedAt then ",?7" else ""
+      let args := #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
+      let args := if hasOwnerActorId then args.push effActor else args
       sqliteQueryRowsRaw db.handle
-        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,owner_actor_id,scope_unit,terminal_reason,remote_job_id,started_at,updated_at) VALUES(?1,?1,?2,CAST(?3 AS INTEGER),?4,?8,NULLIF(?9,''),?5,?6,?7,?7);"
-        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs, effActor, scopeUnit]
-    else if hasRunId && hasStartedAt then
-      sqliteQueryRowsRaw db.handle
-        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,started_at,updated_at) VALUES(?1,?1,?2,?3,?4,?5,?6,?7,?7);"
-        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
-    else if hasRunId then
-      sqliteQueryRowsRaw db.handle
-        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at) VALUES(?1,?1,?2,?3,?4,?5,?6,?7);"
-        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
+        (s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at{startCol}{actorCol}{scopeCol}) " ++
+         s!"VALUES(?1,?1,?2,CAST(?3 AS INTEGER),?4,?5,?6,?7{startVal}{actorVal}{scopeVal});")
+        (if hasScopeArg then args.push scopeUnit else args)
     else if hasOwnerActorId && hasScopeUnit then
       sqliteQueryRowsRaw db.handle
         s!"{verb} INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id,scope_unit,terminal_reason,remote_job_id,updated_at) VALUES(?1,?2,?3,?4,?8,NULLIF(?9,''),?5,?6,?7);"
