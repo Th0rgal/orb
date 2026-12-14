@@ -46,8 +46,21 @@ jobs:
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$IMAGE" > "$RUNNER_TEMP/avd-install.log" 2>&1 &
           install_pid=$!
-          (cd android_dashboard && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest)
-          (cd before-recovery/android_dashboard && ./gradlew :app:assembleDebug)
+          # A cold runner can hit Maven Central's rate limit on test dependencies.
+          # Retry assembly once for that download failure only, never device tests.
+          assemble_apks() (
+            cd "$1"
+            shift
+            log=$(mktemp "$RUNNER_TEMP/assembly.XXXXXX")
+            ./gradlew "$@" 2>&1 | tee "$log" && exit 0
+            status=$?
+            grep -Eq "Could not GET 'https://repo[.]maven[.]apache[.]org/maven2/[^']+'[.] Received status code 429 " "$log" || exit "$status"
+            echo "::warning::Maven Central rate limited APK assembly. Retrying once in 60 seconds."
+            sleep 60
+            ./gradlew "$@"
+          )
+          assemble_apks android_dashboard :app:assembleDebug :app:assembleDebugAndroidTest
+          assemble_apks before-recovery/android_dashboard :app:assembleDebug
           wait "$install_pid" || { tail -100 "$RUNNER_TEMP/avd-install.log"; exit 1; }
 
       - name: Cold boot and replay on x86_64
