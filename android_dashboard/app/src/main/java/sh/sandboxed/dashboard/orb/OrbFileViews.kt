@@ -568,7 +568,7 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit): Un
     var files by remember { mutableStateOf<List<OrbFileRef>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var workspace by remember { mutableStateOf(false) }
+    var workspace by remember { mutableStateOf<OrbFileScope?>(null) }
     var sessions by remember { mutableStateOf<List<OrbFileSession>>(emptyList()) }
     // The source being browsed: the workspace, or an earlier session of the chain.
     var browsing by remember(scope) { mutableStateOf(scope) }
@@ -588,10 +588,15 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit): Un
         }
     }
     val currentDir = browse.lastOrNull()
-    LaunchedEffect(currentDir, browsing) {
+    // A revision learned from this listing pins subsequent reads without fetching the same directory twice.
+    LaunchedEffect(currentDir, scope, browsing.source) {
         val dir = currentDir ?: return@LaunchedEffect
         entries = emptyList(); browseError = null
-        try { entries = service.list(browsing, dir) } catch (e: Throwable) { browseError = e.message }
+        try {
+            val (pinned, listed) = service.list(browsing, dir)
+            browsing = pinned
+            entries = listed
+        } catch (e: Throwable) { browseError = e.message }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = OrbStyle.background, contentColor = Color.White) {
@@ -658,9 +663,9 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit): Un
                                 tag = "files.row.${file.name}"
                             ) { viewing = file }
                         }
-                        if (workspace) {
+                        workspace?.let { selected ->
                             item { Spacer(Modifier.height(12.dp)); OrbSectionLabel("Workspace") }
-                            item { OrbFileRow(Icons.Default.Folder, "Browse workspace", "Read-only view of the mission’s files, wherever it runs.", "files.workspace") { browsing = scope.copy(source = "workspace"); browseTitle = "Workspace"; browse.add("") } }
+                            item { OrbFileRow(Icons.Default.Folder, "Browse workspace", "Read-only view of the mission’s files, wherever it runs.", "files.workspace") { browsing = selected; browseTitle = "Workspace"; browse.add("") } }
                         }
                         for (later in listOf(false, true)) {
                             val group = sessions.filter { it.later == later }
@@ -668,7 +673,7 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit): Un
                             item { Spacer(Modifier.height(12.dp)); OrbSectionLabel(if (later) "Later sessions" else "Earlier sessions") }
                             items(group, key = { it.id }) { session ->
                                 OrbFileRow(Icons.Default.History, session.label, "Read-only workspace of that session on the same machine.", "files.session.${session.id}") {
-                                    browsing = scope.copy(source = session.id); browseTitle = session.label; browse.add("")
+                                    browsing = scope.copy(source = session.id, sourceRevision = session.sourceRevision); browseTitle = session.label; browse.add("")
                                 }
                             }
                         }
