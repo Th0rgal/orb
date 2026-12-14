@@ -51,7 +51,6 @@ import okhttp3.sse.EventSources
 import sh.sandboxed.dashboard.util.TokenCrypto
 import java.io.File
 import java.io.IOException
-import java.io.InterruptedIOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.time.Instant
@@ -3240,7 +3239,7 @@ class OrbCore private constructor(context: Context) {
         stillCurrent: (() -> Boolean)? = null
     ): Any? = withContext(Dispatchers.IO) {
         fun checkOwner() {
-            if (stillCurrent != null && (!isActive || !stillCurrent())) throw InterruptedIOException("Conversation changed.")
+            if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
         }
         checkOwner()
         val upperMethod = method.uppercase()
@@ -3319,6 +3318,9 @@ class OrbCore private constructor(context: Context) {
                         OrbPerfMonitor.recordSlowRequest(upperMethod, path, elapsedMs, bytes.size)
                     }
                     lastIoError = null
+                    // A completed mutation must still reach its original journal.
+                    // A stale read or refusal must not advance it or renew a session.
+                    if (code !in 200..299 || upperMethod == "GET" || upperMethod == "HEAD") checkOwner()
                     if (idempotent && OrbConnection.isFastRetryableStatus(code)) {
                         if (attempt + 1 < maxAttempts) {
                             delay(250L)
@@ -3332,6 +3334,7 @@ class OrbCore private constructor(context: Context) {
                     if (code < 500) endpointCooldownUntilMs.remove(base)
                     break@outer
                 } catch (io: IOException) {
+                    if (io is OrbRequestSuperseded) throw io
                     checkOwner()
                     lastIoError = io
                     if (!idempotent) throw io
