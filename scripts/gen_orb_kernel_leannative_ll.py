@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "shared/orb-spec/kernel_abi.json"
 CABI_DIR = ROOT / "shared/orb-spec/cabi"
 UNBOXED_C = CABI_DIR / "orb_kernel_unboxed.c"
+X86_FLAGS = ["-march=x86-64", "-mtune=generic"]
 OUT_X86_64 = CABI_DIR / "orb_kernel_leannative_x86_64.ll"
 OUT_AARCH64 = CABI_DIR / "orb_kernel_leannative_aarch64.ll"
 STAMP_JSON = CABI_DIR / "orb_kernel_leannative.sha256"
@@ -1122,6 +1123,7 @@ def canonicalize_llvm_ir(ir_text: str, arch_label: str) -> str:
             [
                 clang,
                 f"--target={target}",
+                *(X86_FLAGS if arch_label == "x86_64" else []),
                 "-Wno-override-module",
                 "-O2",
                 "-S",
@@ -1384,6 +1386,7 @@ def check_ir_files() -> int:
             [
                 clang,
                 "--target=x86_64-unknown-linux-gnu",
+                *X86_FLAGS,
                 "-Wno-override-module",
                 "-O3",
                 "-fPIC",
@@ -1412,12 +1415,14 @@ def check_ir_files() -> int:
         )
         verify_object_symbols(arm_obj, expected_names, macos=False)
 
+        host_flags = [] if host_is_arm else X86_FLAGS
         host_ll = OUT_AARCH64 if host_is_arm else OUT_X86_64
         host_ll_so = tmp_dir / "leannative_host.so"
         stock_so = tmp_dir / "stock_host.so"
         subprocess.run(
             [
                 clang,
+                *host_flags,
                 "-Wno-override-module",
                 "-O3",
                 "-fPIC",
@@ -1431,6 +1436,7 @@ def check_ir_files() -> int:
         subprocess.run(
             [
                 clang,
+                *host_flags,
                 "-O3",
                 "-fPIC",
                 "-shared",
@@ -1444,7 +1450,7 @@ def check_ir_files() -> int:
         if host_is_macos:
             host_obj = tmp_dir / "host_native.o"
             subprocess.run(
-                [clang, "-Wno-override-module", "-O3", "-fPIC", "-c", str(host_ll), "-o", str(host_obj)],
+                [clang, *host_flags, "-Wno-override-module", "-O3", "-fPIC", "-c", str(host_ll), "-o", str(host_obj)],
                 check=True,
             )
             verify_object_symbols(host_obj, expected_names, macos=True)

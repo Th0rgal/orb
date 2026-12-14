@@ -490,11 +490,46 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   IO.FS.createDirAll stateDir
   let hostArch ← detectHostArch
   let oldBinBytes := mkDummyElf64 hostArch "v1-old-sandboxed-node"
-  let newBinBytes := mkDummyElf64 hostArch "v2-new-sandboxed-node"
+  -- Exercise the startup preflight with a small native ELF.
+  let newBinBytes ← if hostArch == "x86_64" && !System.Platform.isOSX then
+    IO.FS.readBinFile "/bin/true"
+  else pure (mkDummyElf64 hostArch "v2-new-sandboxed-node")
   let oldSha := bytesToHexLower (sha256Bytes oldBinBytes)
   let newSha := bytesToHexLower (sha256Bytes newBinBytes)
   IO.FS.writeBinFile binPath oldBinBytes
   let _ ← chmod binPath 0o755
+  if hostArch == "x86_64" && !System.Platform.isOSX then
+    let rejected := s!"{testDir}/incompatible"
+    let prev := binPath ++ ".prev"
+    IO.FS.writeFile prev "rollback"
+    -- --version would succeed. Neither a real SIGILL nor a failure with
+    -- misleading usage text can take the compatibility fallback.
+    for failure in #["kill -ILL $$", "exit 132", "exit 126", "exit 127", "exit 124",
+                     "echo 'configuration error' >&2; exit 2",
+                     "echo 'unknown option --other; usage: --preflight-startup' >&2; exit 2"] do
+      let usage := if failure.startsWith "echo" then "" else
+        "echo 'unrecognized option --preflight-startup' >&2\n"
+      IO.FS.writeFile rejected ("#!/bin/sh\nulimit -c 0\n[ \"$1\" = --version ] && exit 0\n" ++
+        usage ++ failure ++ "\n")
+      let result ← atomicSwapExecutableFromFile binPath prev rejected true
+      let live ← IO.FS.readBinFile binPath
+      let backup ← IO.FS.readFile prev
+      check s!"failed preflight ({failure}) preserves live node and rollback copy"
+        (!result.isOk && live == oldBinBytes && backup == "rollback")
+    let legacy := s!"{testDir}/legacy"
+    IO.FS.writeFile legacy ("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n" ++
+      "echo 'unrecognized option --preflight-startup' >&2\nexit 2\n")
+    let accepted ← atomicSwapExecutableFromFile (legacy ++ ".installed") prev legacy true
+    check "explicit unrecognized preflight option permits --version" accepted.isOk
+    -- A regular file as the parent forces ENOTDIR even when running as root.
+    let failed ← atomicSwapExecutableFromFile binPath (prev ++ "/impossible") "/bin/true" true
+    let entries ← (System.FilePath.mk testDir / "bin").readDir
+    let copyFailed := match failed with
+      | .error msg => msg.contains "backup .prev failed: copy failed"
+      | .ok () => false
+    check "backup copy failure aborts promotion and cleans the staged node"
+      (copyFailed && (← IO.FS.readBinFile binPath) == oldBinBytes &&
+       (← IO.FS.readFile prev) == "rollback" && entries.size == 2)
   let cliScriptBytes := "#!/bin/sh\necho \"9.9.9\"\n".toUTF8
   let cliSha := bytesToHexLower (sha256Bytes cliScriptBytes)
 
