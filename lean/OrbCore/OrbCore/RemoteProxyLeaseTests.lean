@@ -67,7 +67,8 @@ private def exercise (app : CoreAppState) (owner : String) : IO Unit := do
 private def recoveryProbe (app : CoreAppState) (owner state : String) : IO Unit := do
   let shutdown ← IO.mkRef false
   let store := { app.store with closedRef := shutdown }
-  let startup := state == "startup"
+  let absent := state == "startup-absent"
+  let startup := state == "startup" || absent
   let now := (← coreEpochSec) - 301
   let mid := "mission-" ++ state
   let jid := "job-" ++ state
@@ -78,12 +79,12 @@ private def recoveryProbe (app : CoreAppState) (owner state : String) : IO Unit 
     #[mid, owner, if startup then jid else ""])
   discard <| IO.ofExcept (← execParamQuery store.missionsDb
     ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
-     "VALUES(?1,?2,'leaseprobe',?4,json_object('proxy_token_sha256',?3));")
-    #[jid, mid, missionProxyTokenSha256 token, if startup then "running" else "uncertain"])
+     "VALUES(?1,?2,'leaseprobe',?4,CASE WHEN ?3='' THEN '{}' ELSE json_object('proxy_token_sha256',?3) END);")
+    #[jid, mid, if absent then "" else missionProxyTokenSha256 token, if startup then "running" else "uncertain"])
   if startup then
     discard <| IO.ofExcept (← execParamQuery store.missionsDb
       ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id,owner_actor_id,scope_unit) " ++
-       "VALUES('startup-run',?1,7,'running',?2,'remote-job:'||?2,'remote-node:leaseprobe');") #[mid, jid])
+       "VALUES('run-'||?2,?1,7,'running',?2,'remote-job:'||?2,'remote-node:leaseprobe');") #[mid, jid])
   let sup ← newRemoteJobSupervisor
   let idle := sup.mu.atomically do return (← get).isEmpty
   let .ok (listener, port) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 4 | throw (IO.userError "lease probe listen")
@@ -108,7 +109,11 @@ private def recoveryProbe (app : CoreAppState) (owner state : String) : IO Unit 
     let path := s!"/jobs/{jid}"
     let status := fun (phase : String) => renderCompact (.obj #[
       ("job_id", .str jid), ("mission_id", .str mid), ("state", .str phase)])
-    let attached ← if startup then do
+    let attached ← if absent then do
+        unless (← remotePollResume store mid jid) == (0, none) do
+          throw (IO.userError "expected successful startup read without a proxy digest")
+        reattachActiveRemoteJobsOnStartup store none none none sup store.rootDir
+      else if startup then do
         discard <| IO.ofExcept (← execParamQuery store.missionsDb
           "CREATE TEMP VIEW remote_log_offsets AS SELECT * FROM missing_offset_table;" #[])
         try
@@ -134,7 +139,12 @@ private def recoveryProbe (app : CoreAppState) (owner state : String) : IO Unit 
       unless (← authorized app token now) == (state == "running") do
         throw (IO.userError s!"incorrect immediate proxy auth for {state} recovery")
       if ← authorized app token (← coreEpochSec) then throw (IO.userError "unobserved or stale lease accepted")
-    serve path (status "running") (pure ())
+    serve path (status "running") do
+      if absent then
+        discard <| IO.ofExcept (← execParamQuery store.missionsDb
+          ("UPDATE remote_node_jobs SET payload_json=json_object('proxy_token_sha256',?3) " ++
+           "WHERE job_id=?1 AND mission_id=?2 AND payload_json='{}';") #[jid, mid, missionProxyTokenSha256 token])
+        if ← authorized app token (← coreEpochSec) then throw (IO.userError "digest alone granted proxy access")
     serve (logPath len) (page len) do
       unless ← authorized app token (← coreEpochSec) do throw (IO.userError s!"{state}: real poll did not renew")
     serve path (status "succeeded") (pure ())
@@ -151,6 +161,7 @@ private def recoveryProbe (app : CoreAppState) (owner state : String) : IO Unit 
        "JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=r.remote_job_id WHERE m.id=?1;") #[mid])
     unless rows.size == 2 && rows[1]? == some #["completed", "terminal", "succeeded"] do
       throw (IO.userError s!"{state}: expected one completed job and terminal run")
+    if ← authorized app token (← coreEpochSec) then throw (IO.userError s!"{state}: completed job retained proxy access")
   finally
     shutdown.set true
     discard <| LeanSys.Posix.closeFd listener
@@ -170,7 +181,7 @@ def run : IO Unit := do
         chainsRef := ← IO.mkRef #[], proxyCooldownsRef := ← IO.mkRef #[], seqRef := ← IO.mkRef 0 }
       let .ok owner ← createUserRecord store "lease-owner" "fixture-password" "admin" none none "2026-12-14T00:00:00Z"
         | throw (IO.userError "lease fixture owner")
-      for state in #["startup", "running", "queued"] do recoveryProbe app owner.id state
+      for state in #["startup", "startup-absent", "running", "queued"] do recoveryProbe app owner.id state
       exercise app owner.id
     finally closeCoreStore store
   finally
