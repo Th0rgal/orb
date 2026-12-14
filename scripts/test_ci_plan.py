@@ -98,7 +98,7 @@ def runner_for(expression: str, context: dict) -> str:
         if isinstance(node, ast.Name) and node.id != "format":
             raise AssertionError(f"unsupported runner name: {node.id}")
     return eval(compile(tree, "<runs-on>", "eval"), {"__builtins__": {}},
-                {"format": lambda pattern, value: pattern.format(value)})
+                {"format": lambda pattern, *values: pattern.format(*values)})
 
 
 def script_docs_inputs() -> dict[str, list[str]]:
@@ -155,7 +155,7 @@ class RunnerSelectionTest(unittest.TestCase):
             ("Th0rgal/orb", "someone/orb"),
             ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
             ("push", "pull_request", "pull_request_target", "workflow_dispatch", "schedule"),
-            ("test", "kernel-abi", "orb-desktop-shell"),
+            ("test", "kernel-abi", "orb-desktop-shell", "harness-contract"),
             ("", "0", "1"), ("", "/cache"),
         ):
             context = {"github.repository": repo, "github.ref": ref, "github.event_name": event,
@@ -170,6 +170,23 @@ class RunnerSelectionTest(unittest.TestCase):
                                     and event in {"schedule", "workflow_dispatch"}))
             self.assertEqual((writer, reader), (publish, allowed and not publish), context)
         self.assertLess(action.index("id: cc-cache"), action.index("id: cc-restore"))
+
+    def test_read_only_harness_prefers_core_objects_over_unrelated_jobs(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+        restore = action.split("id: cc-restore\n", 1)[1].split("restore-keys: |\n", 1)[1]
+        keys = list(itertools.takewhile(lambda line: line.startswith("          "), restore.splitlines()))
+        self.assertEqual(len(keys), 3)
+        own, optional, broad = [line.strip() for line in keys]
+        writer = action.split("id: cc-cache\n", 1)[1].split("key: ", 1)[1].splitlines()[0]
+        self.assertEqual(writer, own + "${{ github.sha }}")
+        self.assertEqual(own, broad + "${{ github.job }}-")
+        # Give each writer dimension a distinct value to detect swapped or missing guards.
+        for i, expr in enumerate(re.findall(r"\$\{\{ (.*?) \}\}", broad)):
+            broad = broad.replace("${{ " + expr + " }}", str(i))
+            optional = optional.replace(expr, repr(str(i)))
+        for job in ("harness-contract", "test", "kernel-abi", "parity", "orb-desktop-shell"):
+            expected = broad + "test-" if job == "harness-contract" else ""
+            self.assertEqual(runner_for(optional, {"github.job": job}), expected, job)
 
     def test_desktop_package_cache_only_publishes_warm_master_pushes(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
