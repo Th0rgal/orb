@@ -104,7 +104,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbDictation.kt` | dictation language (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbDocuments.kt` | document drafts (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbFidoTrust.kt` | FIDO trust window (SharedPreferences) | no | - | - |
-| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbFileService.kt` | cached file bytes and .origin sidecar with resolved source and path for document links (app cache) | no | - | - |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbFileService.kt` | cached file bytes and .origin sidecar with resolved source, optional opaque source revision and path for document links (app cache) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbGitHubSignIn.kt` | GitHub sign-in attempt (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbInbox.kt` | Inbox settings, digests, seen markers (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbLog.kt` | crash and activity markers (SharedPreferences) | no | - | - |

@@ -24,6 +24,7 @@ sealed class OrbFileError(message: String, val rank: Int) : Exception(message) {
     class Failed(detail: String) : OrbFileError(detail, 1)
     object MachineOffline : OrbFileError("The machine running this mission is offline or unreachable. Try again when it is back.", 2)
     object Unauthorized : OrbFileError("Your session expired. Sign in again to open this file.", 3)
+    object SourceChanged : OrbFileError("The file source changed. Reopen the workspace and try again.", 5)
     object Offline : OrbFileError("You’re offline. Connect to the internet and try again.", 4)
 
     companion object {
@@ -53,16 +54,37 @@ data class OrbWorkspaceEntry(val name: String, val path: String, val isDirectory
 /** [source] names another session of the replacement chain (`earlier:<id>`); null is the mission's own workspace. */
 data class OrbFileScope(
     val missionId: String?, val workspaceId: String?, val source: String? = null,
+    val sourceRevision: String? = null,
     // Shared only by the links of one open document. Evaluated on the IO dispatcher.
     private val documentRoots: Lazy<List<OrbDict>>? = null,
 ) {
     internal fun inDocument(document: OrbDocument, load: () -> List<OrbDict>): OrbFileScope =
-        copy(source = document.source, documentRoots = lazy(load))
+        copy(source = document.source, sourceRevision = document.sourceRevision, documentRoots = lazy(load))
     internal fun roots(load: () -> List<OrbDict>): List<OrbDict> = documentRoots?.value ?: load()
 }
 
 /** Actual source and workspace-relative path returned by this document's resolve. */
-data class OrbDocument(val source: String, val path: String) {
+data class OrbDocument(val source: String, val path: String, val sourceRevision: String? = null) {
+    internal fun fields(): OrbDict = buildMap {
+        if (source.isBlank() || sourceRevision?.isBlank() == true) throw OrbFileError.SourceChanged
+        put("source", source)
+        sourceRevision?.let { put("source_revision", it) }
+    }
+
+    /** Once a revision has been advertised, an absent revision is also a mismatch. */
+    internal fun confirmed(response: OrbDict): OrbDocument {
+        val revision = revisionOf(response)
+        if (sourceRevision != null && revision != sourceRevision) throw OrbFileError.SourceChanged
+        return copy(sourceRevision = revision)
+    }
+
+    internal fun matchesOrigin(scope: OrbFileScope, roots: () -> List<OrbDict>): Boolean {
+        if (scope.source != null && scope.source != source) return false
+        if (scope.sourceRevision != null) return sourceRevision == scope.sourceRevision
+        val current = scope.roots(roots).singleOrNull { it["id"] == source } ?: return false
+        return revisionOf(current) == sourceRevision
+    }
+
     fun target(raw: String): String? {
         if (raw.isBlank() || raw.startsWith("//") || raw.any { it.isISOControl() || it == '\\' } ||
             Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(raw)) return null
@@ -94,14 +116,25 @@ data class OrbDocument(val source: String, val path: String) {
     }
 
     companion object {
-        fun candidates(path: String, selected: String?, roots: List<OrbDict>): List<OrbDocument> {
+        internal fun revisionOf(record: OrbDict): String? {
+            if ("source_revision" !in record) return null
+            return (record["source_revision"] as? String)?.takeIf { it.isNotBlank() }
+                ?: throw OrbFileError.SourceChanged
+        }
+
+        internal fun fromOrigin(record: OrbDict): OrbDocument =
+            OrbDocument(record["source"] as String, record["path"] as String, revisionOf(record))
+
+        fun candidates(path: String, selected: String?, roots: List<OrbDict>, expectedRevision: String? = null): List<OrbDocument> {
             val pinned = selected ?: "workspace"
             val ids = if (selected != null) listOf(pinned) else
                 listOf(pinned) + roots.filter { it["group"] is String }.mapNotNull { it["id"] as? String }
             return ids.mapNotNull { id ->
                 val source = roots.singleOrNull { it["id"] == id } ?: return@mapNotNull null
                 if ((source["available"] ?: true) != true) return@mapNotNull null
-                reference(path, source["path"] as? String)?.let { OrbDocument(id, it) }
+                reference(path, source["path"] as? String)?.let {
+                    OrbDocument(id, it, expectedRevision).confirmed(source)
+                }
             }
         }
 
@@ -157,12 +190,12 @@ data class OrbDocument(val source: String, val path: String) {
 
         // Local roots intentionally omit their disk path. Only Core can attest
         // the exact mapping from an absolute reference to a relative file.
-        fun localAbsolute(path: String, selected: String?, roots: List<OrbDict>): OrbDocument? {
+        fun localAbsolute(path: String, selected: String?, roots: List<OrbDict>, expected: String? = null): OrbDocument? {
             if (!canonicalAbsolute(path)) return null
             val id = selected ?: "workspace"
             val root = roots.singleOrNull { it["id"] == id } ?: return null
             if (root["location"] != "orb-core" || root["available"] != true || root["path"] != null) return null
-            return OrbDocument(id, path)
+            return OrbDocument(id, path, expected).confirmed(root)
         }
 
         private fun canonicalAbsolute(value: String): Boolean =
@@ -180,7 +213,15 @@ data class OrbDocument(val source: String, val path: String) {
 }
 
 /** An earlier or later attempt of this mission on the same machine, browsable read-only. */
-data class OrbFileSession(val id: String, val label: String, val later: Boolean)
+data class OrbFileSession(val id: String, val label: String, val later: Boolean, val sourceRevision: String?)
+
+// Source revisions identify a workspace, not its contents. A regenerated QR
+// can have the same size and path. Offline, surface the error instead of old bytes.
+private val OrbFileRef.mutableImage: Boolean
+    get() = type == "image" || kind == OrbFileKind.Image || kind == OrbFileKind.Svg
+
+internal inline fun OrbFileRef.fetchPreview(cached: () -> File?, download: () -> File): File =
+    if (mutableImage) download() else cached() ?: download()
 
 /**
  * Fetches shared and workspace files for previews and the share sheet.
@@ -205,7 +246,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
     private fun cacheKey(ref: OrbFileRef, scope: OrbFileScope): String {
         val raw = OrbJSON.stringify(listOf(
             runCatching { core.makeURL("/") }.getOrDefault(""), sessionIdentity(core.token),
-            scope.workspaceId, scope.missionId, scope.source, ref.url, ref.path, ref.size
+            scope.workspaceId, scope.missionId, scope.source, scope.sourceRevision, ref.url, ref.path, ref.size
         ))
         val key = if (ref.kind == OrbFileKind.Markdown) "workspace-first:$raw" else raw
         return MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
@@ -216,17 +257,29 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         return File(File(cacheRoot, cacheKey(ref, scope)), name)
     }
 
-    fun cached(ref: OrbFileRef, scope: OrbFileScope): File? = destination(ref, scope).takeIf { it.isFile }
+    private fun cached(ref: OrbFileRef, scope: OrbFileScope): File? {
+        val file = destination(ref, scope).takeIf { it.isFile } ?: return null
+        // A conversation link has no source revision in its cache key. Recheck
+        // its provenance before allowing old bytes to grant sibling access.
+        if (ref.kind == OrbFileKind.Markdown) {
+            val origin = document(file) ?: return file.takeUnless { scope.source != null || File(it.path + ".origin").exists() }
+            if (!origin.matchesOrigin(scope) { rootsBlocking(scope) }) return null
+        }
+        return file
+    }
 
     /** Downloads [ref] to the cache. [progress] gets 0…1, or null while the size is unknown. */
     suspend fun fetch(ref: OrbFileRef, scope: OrbFileScope, progress: (Float?) -> Unit = {}): File {
-        cached(ref, scope)?.let { progress(1f); return it }
         val key = cacheKey(ref, scope)
         val lock = synchronized(locks) { locks.getOrPut(key) { Mutex() } }
         return lock.withLock {
             if (key != cacheKey(ref, scope)) throw OrbFileError.Unauthorized
-            cached(ref, scope)?.let { progress(1f); return@withLock it }
-            val file = withContext(Dispatchers.IO) { download(ref, scope, progress) }
+            val file = withContext(Dispatchers.IO) {
+                ref.fetchPreview(
+                    cached = { cached(ref, scope)?.also { progress(1f) } },
+                    download = { download(ref, scope, progress) },
+                )
+            }
             if (key != cacheKey(ref, scope)) {
                 file.delete()
                 throw OrbFileError.Unauthorized
@@ -254,11 +307,11 @@ class OrbFileService(private val core: OrbCore, context: Context) {
                     val published = OrbDocument.published(chip, scope, url) { roots }
                     val candidates = published?.let { listOf(it) } ?: downloadSources(chip, scope) { roots }
                     val origin = workspaceDownload(chip, scope.missionId, candidates, partial, progress,
-                        allowSuffix = published == null && OrbDocument.allowSuffix(chip, scope))
+                        allowSuffix = published == null && OrbDocument.allowSuffix(chip, scope), fileResources = ::fileResources)
                     finish(partial, target, origin)
                 }
             }
-            try { stream(url, partial, ref.label, progress); return finish(partial, target) }
+            try { stream(url, partial, ref, progress); return finish(partial, target) }
             catch (e: Throwable) {
                 coroutineContext.ensureActive()
                 remember(e)
@@ -269,7 +322,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         scope.missionId?.let { mission ->
             try {
                 val origin = workspaceDownload(ref, mission, downloadSources(ref, scope), partial, progress,
-                    allowSuffix = OrbDocument.allowSuffix(ref, scope))
+                    allowSuffix = OrbDocument.allowSuffix(ref, scope), fileResources = ::fileResources)
                 return finish(partial, target, origin.takeIf { ref.kind == OrbFileKind.Markdown })
             }
             catch (e: Throwable) { coroutineContext.ensureActive(); remember(e); if (failure.rank >= OrbFileError.MachineOffline.rank) throw failure }
@@ -284,7 +337,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         }
         if (ref.path.startsWith("/")) queries.add("/api/fs/download?path=$path")
         for (query in queries) {
-            try { stream(core.makeURL(query), partial, ref.label, progress); return finish(partial, target) }
+            try { stream(core.makeURL(query), partial, ref, progress); return finish(partial, target) }
             catch (e: Throwable) { coroutineContext.ensureActive(); remember(e); if (failure.rank >= OrbFileError.Unauthorized.rank) throw failure }
         }
         throw failure
@@ -294,7 +347,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
     // workspace evidence does not confer authority to open local siblings.
     internal fun document(file: File): OrbDocument? = runCatching {
         val record = OrbJSON.dict(OrbJSON.parse(File(file.path + ".origin").readText())) ?: return null
-        OrbDocument(record["source"] as String, record["path"] as String)
+        OrbDocument.fromOrigin(record)
     }.getOrNull()
 
     private suspend fun finish(partial: File, target: File, document: OrbDocument? = null): File {
@@ -302,7 +355,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         target.delete()
         val origin = File(target.path + ".origin")
         if (document == null) origin.delete()
-        else origin.writeText(OrbJSON.stringify(mapOf("source" to document.source, "path" to document.path)))
+        else origin.writeText(OrbJSON.stringify(document.fields() + ("path" to document.path)))
         if (!partial.renameTo(target)) throw OrbFileError.Failed("Couldn’t save ${target.name}.")
         return target
     }
@@ -320,8 +373,11 @@ class OrbFileService(private val core: OrbCore, context: Context) {
     }
 
     /** Streams a GET to disk with byte progress (large files never sit in memory). */
-    private suspend fun stream(url: String, file: File, name: String, progress: (Float?) -> Unit) {
-        val response = try { core.httpClient.newCall(authorized(Request.Builder().url(url).get()).build()).execute() }
+    private suspend fun stream(url: String, file: File, ref: OrbFileRef, progress: (Float?) -> Unit) {
+        val name = ref.label
+        val request = authorized(Request.Builder().url(url).get())
+        if (ref.mutableImage) request.header("Cache-Control", "no-cache, no-store")
+        val response = try { core.httpClient.newCall(request.build()).execute() }
         catch (e: IOException) { throw OrbFileError.from(e, name) }
         response.use { resp ->
             if (!resp.isSuccessful) throw OrbFileError.from(resp.code, resp.body?.string()?.take(400) ?: "", name)
@@ -354,6 +410,7 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         val response = try { core.httpClient.newCall(request).execute() } catch (e: IOException) { throw OrbFileError.from(e, name) }
         response.use { resp ->
             val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (resp.code == 409) throw OrbFileError.SourceChanged
             if (!resp.isSuccessful) throw OrbFileError.from(resp.code, bytes.decodeToString().take(400), name)
             return OrbJSON.dict(OrbJSON.parse(bytes)) ?: throw OrbFileError.Failed("Invalid response for $name.")
         }
@@ -367,53 +424,23 @@ class OrbFileService(private val core: OrbCore, context: Context) {
         ref: OrbFileRef, scope: OrbFileScope, load: () -> List<OrbDict> = { rootsBlocking(scope) },
     ): List<OrbDocument> {
         if (!ref.path.startsWith("/") && (scope.source == null || scope.source == "workspace")) {
-            return listOf(OrbDocument("workspace", ref.path))
+            return listOf(OrbDocument("workspace", ref.path, scope.sourceRevision))
         }
         val roots = scope.roots(load)
-        return OrbDocument.candidates(ref.path, scope.source, roots).ifEmpty {
-            listOfNotNull(OrbDocument.localAbsolute(ref.path, scope.source, roots))
+        return OrbDocument.candidates(ref.path, scope.source, roots, scope.sourceRevision).ifEmpty {
+            listOfNotNull(OrbDocument.localAbsolute(ref.path, scope.source, roots, scope.sourceRevision))
         }
-    }
-
-    private suspend fun workspaceDownload(ref: OrbFileRef, mission: String, sources: List<OrbDocument>, file: File, progress: (Float?) -> Unit, allowSuffix: Boolean = false): OrbDocument {
-        var found: Pair<String, OrbDict>? = null
-        for (candidate in sources) {
-            coroutineContext.ensureActive()
-            val source = candidate.source
-            val resolved = fileResources(mapOf("mission_id" to mission, "source" to source, "action" to "resolve", "paths" to listOf(candidate.path)), ref.label)
-            val result = OrbJSON.dictList(resolved["results"]).singleOrNull() ?: continue
-            val match = candidate.match(result, allowSuffix) ?: continue
-            found = source to match
-            break
-        }
-        val (source, match) = found ?: throw OrbFileError.NotFound(ref.label)
-        val base = mapOf("mission_id" to mission, "source" to source)
-        val path = match["path"] as? String ?: throw OrbFileError.NotFound(ref.label)
-        var total = (match["size"] as? Number)?.toLong() ?: ref.size
-        var offset = 0L
-        progress(total?.let { if (it > 0) 0f else 1f })
-        file.outputStream().use { output ->
-            while (true) {
-                coroutineContext.ensureActive()
-                val chunk = fileResources(base + mapOf("action" to "download", "path" to path, "offset" to offset), ref.label)
-                val bytes = (chunk["bytes"] as? List<*>)?.let { list -> ByteArray(list.size) { (list[it] as Number).toInt().toByte() } } ?: ByteArray(0)
-                output.write(bytes)
-                total = (chunk["size"] as? Number)?.toLong() ?: total
-                offset = (chunk["next"] as? Number)?.toLong() ?: (offset + bytes.size)
-                total?.takeIf { it > 0 }?.let { progress((offset.toFloat() / it).coerceIn(0f, 1f)) }
-                if (bytes.isEmpty() || total?.let { offset >= it } != false) break
-            }
-        }
-        progress(1f)
-        return OrbDocument(source, path)
     }
 
     /** Whether the mission has a workspace, and the other sessions of its chain on the same machine. */
-    suspend fun roots(scope: OrbFileScope): Pair<Boolean, List<OrbFileSession>> = withContext(Dispatchers.IO) {
+    suspend fun roots(scope: OrbFileScope): Pair<OrbFileScope?, List<OrbFileSession>> = withContext(Dispatchers.IO) {
         val sources = rootsBlocking(scope)
-        sources.any { it["id"] == "workspace" } to sources.filter { it["group"] is String }.map {
+        val workspace = sources.singleOrNull { it["id"] == "workspace" }?.let {
+            scope.copy(source = "workspace", sourceRevision = OrbDocument.revisionOf(it))
+        }
+        workspace to sources.filter { it["group"] is String }.map {
             val id = it["id"] as? String ?: ""
-            OrbFileSession(id, it["label"] as? String ?: id, it["group"] == "later")
+            OrbFileSession(id, it["label"] as? String ?: id, it["group"] == "later", OrbDocument.revisionOf(it))
         }
     }
 
@@ -424,11 +451,14 @@ class OrbFileService(private val core: OrbCore, context: Context) {
     }
 
     /** Read-only listing of one workspace directory ("" is the root). */
-    suspend fun list(scope: OrbFileScope, path: String): List<OrbWorkspaceEntry> = withContext(Dispatchers.IO) {
-        val mission = scope.missionId ?: return@withContext emptyList()
+    suspend fun list(scope: OrbFileScope, path: String): Pair<OrbFileScope, List<OrbWorkspaceEntry>> = withContext(Dispatchers.IO) {
+        val mission = scope.missionId ?: return@withContext scope to emptyList()
         val name = path.ifEmpty { "Workspace" }
         try {
-            OrbJSON.dictList(fileResources(mapOf("mission_id" to mission, "source" to (scope.source ?: "workspace"), "action" to "list", "path" to path), name)["entries"])
+            val directory = OrbDocument(scope.source ?: "workspace", path, scope.sourceRevision)
+            val listing = fileResources(directory.fields() + mapOf("mission_id" to mission, "action" to "list", "path" to path), name)
+            val pinned = directory.confirmed(listing)
+            scope.copy(source = pinned.source, sourceRevision = pinned.sourceRevision) to OrbJSON.dictList(listing["entries"])
                 .map { OrbWorkspaceEntry(it["name"] as? String ?: "", it["path"] as? String ?: "", it["kind"] == "dir", (it["size"] as? Number)?.toLong()) }
         } catch (e: Throwable) { throw OrbFileError.from(e, name) }
     }
@@ -440,4 +470,49 @@ class OrbFileService(private val core: OrbCore, context: Context) {
             OrbFileRefs.messages(core.request("/api/control/missions/${core.encodeComponent(mission)}/events?types=assistant_message&limit=4000&include_counts=false"))
         } catch (e: Throwable) { throw OrbFileError.from(e, "Files") }
     }
+}
+
+internal suspend fun workspaceDownload(
+    ref: OrbFileRef, mission: String, sources: List<OrbDocument>, file: File,
+    progress: (Float?) -> Unit, allowSuffix: Boolean = false, fileResources: (OrbDict, String) -> OrbDict,
+): OrbDocument {
+    var found: Pair<OrbDocument, OrbDict>? = null
+    for (candidate in sources) {
+        coroutineContext.ensureActive()
+        val resolved = fileResources(candidate.fields() + mapOf("mission_id" to mission, "action" to "resolve", "paths" to listOf(candidate.path)), ref.label)
+        val pinned = candidate.confirmed(resolved)
+        val result = OrbJSON.dictList(resolved["results"]).singleOrNull() ?: continue
+        val match = candidate.match(result, allowSuffix) ?: continue
+        found = pinned to match
+        break
+    }
+    val (selected, match) = found ?: throw OrbFileError.NotFound(ref.label)
+    var document = selected
+    val path = match["path"] as? String ?: throw OrbFileError.NotFound(ref.label)
+    var total = (match["size"] as? Number)?.toLong() ?: ref.size
+    var offset = 0L
+    progress(total?.let { if (it > 0) 0f else 1f })
+    try {
+        file.outputStream().use { output ->
+            while (true) {
+                coroutineContext.ensureActive()
+                val chunk = fileResources(document.fields() + mapOf("mission_id" to mission, "action" to "download", "path" to path, "offset" to offset), ref.label)
+                val next = document.confirmed(chunk)
+                // A legacy prefix cannot be authenticated by a later chunk.
+                if (offset > 0 && next != document) throw OrbFileError.SourceChanged
+                document = next
+                val bytes = (chunk["bytes"] as? List<*>)?.let { list -> ByteArray(list.size) { (list[it] as Number).toInt().toByte() } } ?: ByteArray(0)
+                output.write(bytes)
+                total = (chunk["size"] as? Number)?.toLong() ?: total
+                offset = (chunk["next"] as? Number)?.toLong() ?: (offset + bytes.size)
+                total?.takeIf { it > 0 }?.let { progress((offset.toFloat() / it).coerceIn(0f, 1f)) }
+                if (bytes.isEmpty() || total?.let { offset >= it } != false) break
+            }
+        }
+    } catch (error: Throwable) {
+        file.delete()
+        throw error
+    }
+    progress(1f)
+    return document.copy(path = path)
 }
