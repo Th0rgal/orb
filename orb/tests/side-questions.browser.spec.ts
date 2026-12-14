@@ -520,12 +520,23 @@ test('/btw keeps downward scrolling while new content arrives before the scroll 
  await thread.hover();
  const top=()=>thread.evaluate(el=>el.scrollTop);
  await expect.poll(top).toBeGreaterThan(900);
- const end=await top();
+ // WebKit animates wheel input. Measure each direction after momentum stops.
+ const settledTop=()=>thread.evaluate(async el=>{
+  let y=el.scrollTop, stable=0;
+  while(stable<5){
+   await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+   stable=el.scrollTop===y?stable+1:0;
+   y=el.scrollTop;
+  }
+  return y;
+ });
+ const end=await settledTop();
  await page.mouse.wheel(0,-800);
  await expect.poll(top).toBeLessThan(end-500);
- const start=await top();
+ const start=await settledTop();
  await page.mouse.wheel(0,120);
  await expect.poll(top).toBeGreaterThan(start+80);
+ await settledTop();
  const before=await thread.evaluate(el=>{
   const y=el.scrollTop;
   el.dispatchEvent(new WheelEvent('wheel',{deltaY:100}));
