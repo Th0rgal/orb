@@ -9,7 +9,7 @@ import {note} from './diagnostics';
 import {btwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
 import {forkSource} from './missionTree';
 import {localBinding,restoreLocalBindings,localAgentForLaunch,resolveLocalHarnessModel,rememberBinding,startLocal,followLocal,stopLocal,localActivities,reconcileLocalRun,recoverLocalLaunch} from './localAgents';
-import {enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
+import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
 import {extractBtwAttachmentPaths,extractBtwUserQuestion as extractBtwQuestion,isAutomaticUserEvent,replaceBtwUserQuestion as replaceBtwQuestion} from './messagePresentation';
 import {getMissionEvents,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
 import {isBackgroundSyncActive,onBackgroundSyncActiveChange} from './backgroundSync';
@@ -186,7 +186,30 @@ const locks=new Map<string,Promise<void>>();
 const launchErrors=new Map<string,{error:string;notSent:boolean}>();
 export function btwLaunchPending(parent:string):Promise<void>|undefined{return locks.get(storageKey(parent));}
 export function btwLastLaunchError(parent:string):{error:string;notSent:boolean}|undefined{return launchErrors.get(storageKey(parent));}
-export async function stopBtw(parent:string){const s=btwSession(parent);if(!s)return;if(s.queuedCursor||s.queuedCursors){delete s.queuedCursor;delete s.queuedCursors;save(parent,s);}if(s.local){await stopLocal(s.id);await flushClientLink(s.id);await setClientMissionStatus(s.id,'interrupted');}else{await currentSide(parent,s);await cancelMission(s.id);}}
+// A promoted follow-up retains the snapshot it already carried. Remap each
+// released row separately, even if a later DELETE fails. Only an observed
+// delivery of the new ID may advance the parent conversation cursor.
+export function rekeyBtwQueuedCursor(parent:string,sideId:string,source:string,id:string){
+ const s=btwSession(parent);
+ if(!s||s.id!==sideId)throw new Error('Side session changed.');
+ const entry=s.queuedCursors?.find(row=>row.id===source);
+ if(entry){entry.id=id;save(parent,s);}
+}
+export async function stopBtw(parent:string, transferringTo?:string){
+ const s=btwSession(parent);
+ if(transferringTo&&s?.id!==transferringTo)throw new Error('Side session changed.');
+ if(!s)return;
+ if(!transferringTo&&(s.queuedCursor||s.queuedCursors)){
+  delete s.queuedCursor;delete s.queuedCursors;save(parent,s);
+ }
+ if(s.local){
+  await stopLocal(s.id);await flushClientLink(s.id);await setClientMissionStatus(s.id,'interrupted');
+ }else{
+  await currentSide(parent,s);
+  if(transferringTo&&s.id!==transferringTo)throw new Error('Side session changed.');
+  await cancelMission(s.id);
+ }
+}
 export function btwActivities(parent:string){const s=btwSession(parent);return s?.local?localActivities(s.id):s?remoteActivities()[s.id]??[]:[];}
 async function upload(attachments:SideAttachment[],destination:string){
  return Promise.all(attachments.map(async a=>{const bytes=Uint8Array.from(atob(a.data_base64),c=>c.charCodeAt(0));const file=new File([bytes],a.name,{type:a.media_type});const item=await transferFile({name:a.name,file},destination);return item.path;}));
@@ -606,7 +629,7 @@ export async function queueBtwFollowUp(
  history:SideExchange[],
  attachments:SideAttachment[]=[],
  clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),
- replace=false,
+ replace:LocalQueueEdit|false=false,
 ):Promise<{id:string;missionId:string;prompt:string;queued:boolean;local:boolean}>{
  usageTelemetry.action('btw','side_question');
  const version=connectionVersion();
@@ -629,6 +652,7 @@ export async function queueBtwFollowUp(
  const local=s.local||(machine?machine.kind==='client':isClientPlacement(source));
  const node=machine?.kind==='node'?machine.id:machine?.kind==='core'?undefined:missionAssignedNode(source);
  const destination=local?'local':node??'core';
+ if(replace&&(!local||!replace.current()))throw Error('This queue edit changed. Reopen the message before saving.');
  const [uploadedPaths] = await Promise.all([
   upload(attachments,destination),
   local ? restoreLocalBindings() : Promise.resolve(),

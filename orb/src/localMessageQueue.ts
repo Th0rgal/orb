@@ -29,6 +29,7 @@ export type LocalQueueEntryBase={
 export type LocalQueueQueuedEntry=LocalQueueEntryBase&{
  kind:'queued';
  heldAt?:number;
+ holdId?:string;
  retryAfter?:number;
  autoResumed?:boolean;
  cut?:'restart'|'connection'|'background';
@@ -70,7 +71,7 @@ export type LocalQueueEntry=
  |LocalQueueAcceptedEntry
  |LocalQueueErrorEntry;
 
-export type QueuedLocalMessage={id:ReturnType<typeof crypto.randomUUID>;mission:string;text:string;request:StartLocal;state:'queued'|'dispatching'|'accepted'|'error';error?:string;interrupted?:boolean;autoResumed?:boolean;resumes?:number;lastSyncedText?:string;cut?:'restart'|'connection'|'background';retryAfter?:number;waiting?:boolean;delegated?:boolean;scheduled?:boolean;receipt?:ClientRunReceipt;claimedAt?:number;userSynced?:boolean;result?:PollLocal;resultStatus?:'interrupted'|'failed'|'awaiting_user';resultId?:ReturnType<typeof crypto.randomUUID>;heldAt?:number};
+export type QueuedLocalMessage={id:ReturnType<typeof crypto.randomUUID>;mission:string;text:string;request:StartLocal;state:'queued'|'dispatching'|'accepted'|'error';error?:string;interrupted?:boolean;autoResumed?:boolean;resumes?:number;lastSyncedText?:string;cut?:'restart'|'connection'|'background';retryAfter?:number;waiting?:boolean;delegated?:boolean;scheduled?:boolean;receipt?:ClientRunReceipt;claimedAt?:number;userSynced?:boolean;result?:PollLocal;resultStatus?:'interrupted'|'failed'|'awaiting_user';resultId?:ReturnType<typeof crypto.randomUUID>;heldAt?:number;holdId?:string};
 
 export function toLocalQueueEntry(raw:LocalQueueEntry|QueuedLocalMessage):LocalQueueEntry{
  const legacy=raw as Record<string,unknown>;
@@ -84,7 +85,7 @@ export function toLocalQueueEntry(raw:LocalQueueEntry|QueuedLocalMessage):LocalQ
  if(state==='dispatching')return copy({...out,kind:'dispatching'},['claimedAt','error']) as LocalQueueEntry;
  if(state==='accepted')return copy({...out,kind:'accepted'},['receipt','result','resultStatus','resultId','interrupted','error']) as LocalQueueEntry;
  if(state==='error')return copy({...out,kind:'error',error:(legacy.error as string|undefined)??'Unknown local queue error'},['interrupted','receipt','result','resultStatus','resultId']) as LocalQueueEntry;
- return copy({...out,kind:'queued'},['heldAt','retryAfter','error']) as LocalQueueEntry;
+ return copy({...out,kind:'queued'},['heldAt','holdId','retryAfter','error']) as LocalQueueEntry;
 }
 
 export function fromLocalQueueEntry(raw:LocalQueueEntry|QueuedLocalMessage):QueuedLocalMessage{
@@ -276,24 +277,26 @@ export async function confirmWakeupStops(confirmations:{mission:string;token:str
   if(changed)await saveSideThread(`${key}:wake-stops`,fences);
  });
 }
-export async function enqueueLocalMessage(request:StartLocal,text:string,options:{wakeupFence?:WakeupFence;id?:ReturnType<typeof crypto.randomUUID>;waiting?:boolean;delegated?:boolean;scheduled?:boolean;replace?:boolean}={}){
+export type LocalQueueEdit = {id:string; holdId:string; current:()=>boolean};
+export async function enqueueLocalMessage(request:StartLocal,text:string,options:{wakeupFence?:WakeupFence;id?:ReturnType<typeof crypto.randomUUID>;waiting?:boolean;delegated?:boolean;scheduled?:boolean;replace?:LocalQueueEdit|false}={}){
  const key=storageKey(),id=options.id??crypto.randomUUID();
  const optimisticRow:QueuedLocalMessage|undefined=(!options.delegated&&!options.scheduled&&!options.replace)
   ? {id,mission:request.id,text,request,state:'queued',waiting:options.waiting??true,delegated:options.delegated,scheduled:options.scheduled}
   : undefined;
- if(!options.delegated&&!options.scheduled){
-  if(options.replace){
-   publishEntries(rows=>asRows(rows).map(row=>row.id===id&&row.state==='queued'?{...row,text,request:{...request,imagePaths:[...new Set([...(request.imagePaths??[]),...(row.request.imagePaths??[]).filter(path=>text.includes(path))])]},heldAt:undefined}:row));
-  }else if(optimisticRow){
-   inFlightEnqueues.set(id,{key,row:optimisticRow});
-   publishEntries(rows=>{const list=asRows(rows);return list.some(row=>row.id===id)?list:[...list.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted)),optimisticRow];});
-  }
+ // The composer already previews edits. Publish replacements only after
+ // verifying ownership and saving under the queue lock.
+ if(optimisticRow){
+  inFlightEnqueues.set(id,{key,row:optimisticRow});
+  publishEntries(rows=>{const list=asRows(rows);return list.some(row=>row.id===id)?list:[...list.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted)),optimisticRow];});
  }
  let persisted=false;
  try {
   await locked(key,async()=>{
    const tombs=await readSideThread<string[]>(tombKey(key))??[];
-   if(tombs.includes(id))return;
+   if(tombs.includes(id)){
+    if(options.replace)throw Error('This message was already sent or removed.');
+    return;
+   }
    const seenKey=`${key}:received`,seen=options.delegated?(await readSideThread<string[]>(seenKey)??[]):[];
    if(seen.includes(id))return;
    if(options.scheduled){
@@ -307,9 +310,12 @@ export async function enqueueLocalMessage(request:StartLocal,text:string,options
    if(options.replace){
     // An edit keeps the message's place in the queue and releases its hold.
     if(!existing||existing.state!=='queued')throw Error('This message was already sent. Your edit is still in the composer.');
+    const edit=options.replace;
+    if(existing.mission!==request.id||edit.id!==id||!existing.holdId||existing.holdId!==edit.holdId||
+       !held(existing)||!edit.current())throw Error('This queue edit changed. Reopen the message before saving.');
     // Images stay attached while their marker is still in the edited text.
     const kept=(existing.request.imagePaths??[]).filter(path=>text.includes(path));
-    existing.text=text;existing.request={...request,imagePaths:[...new Set([...(request.imagePaths??[]),...kept])]};delete existing.heldAt;
+    existing.text=text;existing.request={...request,imagePaths:[...new Set([...(request.imagePaths??[]),...kept])]};delete existing.heldAt;delete existing.holdId;
    }else if(!existing){
     if(!options.delegated&&!options.scheduled){
      // A deliberate new message or Resume supersedes an earlier interrupted/errored turn that already exhausted auto-resume.
@@ -338,12 +344,28 @@ export async function enqueueLocalMessage(request:StartLocal,text:string,options
 const HOLD_MS=15*60_000;
 const held=(row:QueuedLocalMessage)=>!!row.heldAt&&Date.now()-row.heldAt<HOLD_MS;
 export async function holdQueuedMessage(id:string){
- const key=storageKey();let text:string|undefined;
- await locked(key,async()=>{const rows=await read(key),row=rows.find(r=>r.id===id);if(!row||row.state!=='queued')return;row.heldAt=Date.now();text=row.text;await write(key,rows);});
- if(text===undefined)throw Error('This message was already sent.');
- return text;
+ const key=storageKey(),holdId=crypto.randomUUID();
+ const text=await locked(key,async()=>{
+  const rows=await read(key),row=rows.find(r=>r.id===id);
+  if(!row||row.state!=='queued')throw Error('This message was already sent.');
+  row.heldAt=Date.now();
+  row.holdId=holdId;
+  await write(key,rows);
+  return row.text;
+ });
+ // An old editor may close after a new hold was acquired on this row, even
+ // within the same millisecond. Release only this claim in its original queue.
+ return {id,text,holdId,current:()=>key===storageKey(),release:async()=>{
+  await locked(key,async()=>{
+   const rows=await read(key),row=rows.find(r=>r.id===id);
+   if(row?.holdId!==holdId)return;
+   delete row.heldAt;
+   delete row.holdId;
+   await write(key,rows);
+  });
+  if(key===storageKey())wake();
+ }};
 }
-export async function releaseQueuedMessage(id:string){await update(storageKey(),id,row=>{delete row.heldAt;});wake();}
 /** Move a waiting message ahead of the other waiting messages of its conversation. */
 export async function prioritizeQueuedMessage(id:string){
  const key=storageKey();

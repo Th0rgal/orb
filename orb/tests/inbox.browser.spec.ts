@@ -207,7 +207,7 @@ test(`Inbox surfaces Needs You and Ready for Review while keeping working agents
           { role: "user", content: body.content },
         ];
       }
-      await route.fulfill({ json: { id: "msg-1", queued: false } });
+      await route.fulfill({ json: { id: route.request().postDataJSON().client_message_id, queued: false } });
       return;
     }
 

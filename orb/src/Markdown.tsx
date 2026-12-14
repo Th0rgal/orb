@@ -6,15 +6,15 @@ import {
   type WorkerMarkdownResult,
 } from "./codeHighlightClient";
 import { CodeBlock } from "./CodeBlock";
-import { isMermaidLang, MermaidBlock } from "./MermaidBlock";
 import { FileReference, FileReferenceText } from "./fileReferenceContext";
-import { For, Index, Show, lazy, Suspense, createEffect, onCleanup, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Index, Show, lazy, Suspense, ErrorBoundary, createEffect, onCleanup, createMemo, createSignal, type JSX } from "solid-js";
 import { openExternalUrl } from "./api";
 import { timed } from "./diagnostics";
 import { swallow } from "./log";
 import * as Ic from "./icons";
 import {
   createIncrementalMarkdown,
+  isMermaidLang,
   markdownText as markdownTextAst,
   parseInlineAst,
   splitWebLinks,
@@ -26,6 +26,7 @@ import {
   type ListItem,
 } from "./markdownAst";
 
+const MermaidBlock = lazy(() => import("./MermaidBlock").then(m => ({ default: m.MermaidBlock })));
 const WorkspaceImage = lazy(() => import("./WorkspaceImage").then(m => ({ default: m.WorkspaceImage })));
 
 export { safeHref, type Block, type IncrementalMarkdownParser, type InlineNode, type ListItem };
@@ -254,7 +255,10 @@ function renderBlockSlot(block: () => Block, compact?: boolean, pendingWorker: (
         }
         if (k === "pre:mermaid") {
           const pre = () => block() as Extract<Block, { t: "pre" }>;
-          return <MermaidBlock text={pre().text} complete={!pre().open} />;
+          const source = () => <CodeBlock text={pre().text} lang="" streaming={Boolean(pre().open)} />;
+          return <ErrorBoundary fallback={() => <><div role="note">Couldn't load diagram. Showing source.</div>{source()}</>}>
+            <Suspense fallback={source()}><MermaidBlock text={pre().text} complete={!pre().open} /></Suspense>
+          </ErrorBoundary>;
         }
         if (k === "p") {
           const p = () => block() as Extract<Block, { t: "p" }>;

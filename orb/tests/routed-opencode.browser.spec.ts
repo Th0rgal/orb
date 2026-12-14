@@ -102,7 +102,7 @@ test('OpenCode dock model picker switches cleanly on active and completed remote
   if((path==='/api/control/message'||path===`/api/control/missions/${missionId}/message`)&&method==='POST'){
    callOrder.push(`message:${currentModel}`);
    currentStatus='active';
-   return route.fulfill({json:{id:'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',queued:false}});
+   return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,queued:false}});
   }
   if(path===`/api/control/missions/${missionId}`){
    return route.fulfill({json:{

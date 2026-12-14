@@ -33,7 +33,7 @@ export const stillStopping = (error: unknown) => {
   return /still has a remote job|stopping/i.test(msg);
 };
 
-export type QueuedRow = { id: string; content: string; attached?: boolean };
+export type QueuedRow = { id: string; dispatchId?: string; content: string; attached?: boolean };
 type Send = (mission: string, text: string, attachments: MissionAttachment[], id: string) => Promise<MessageReceipt>;
 
 export type DeliveryResult =
@@ -60,26 +60,31 @@ export async function deliverInOrder(o: {
   onReplacement?: (replacement: Mission, text: string) => void;
 }): Promise<DeliveryResult> {
   const newId = o.newId ?? (() => crypto.randomUUID());
+  let replacement: Mission | undefined;
   for (let i = 0; i < o.rows.length; i++) {
     if (o.stale()) return { kind: "stale" };
     const row = o.rows[i];
     const text = messagePresentation(row.content).text;
     const attachments = o.attachments(text);
-    const id = newId();
-    const receipt = await retry(() => o.send(o.mission, text, attachments, id), { attempts: o.attempts, delayMs: o.delayMs ?? 250, retryable: stillStopping, stopped: o.stale });
+    const id = row.dispatchId ?? newId();
+    let receipt: MessageReceipt | undefined;
+    try {
+      receipt = replacement
+        ? await o.send(replacement.id, text, attachments, id)
+        : await retry(() => o.send(o.mission, text, attachments, id), {
+          attempts: o.attempts, delayMs: o.delayMs ?? 250, retryable: stillStopping, stopped: o.stale,
+        });
+    } catch (forwardError) {
+      if (!replacement) throw forwardError;
+      return { kind: "replaced", replacement, forwardError, undelivered: o.rows.slice(i) };
+    }
     if (!receipt || o.stale()) return { kind: "stale" };
     if (receipt.replacement) {
-      const replacement = receipt.replacement;
+      replacement = receipt.replacement;
       o.onReplacement?.(replacement, text);
-      const rest = o.rows.slice(i + 1);
-      for (let r = 0; r < rest.length; r++) {
-        const restText = messagePresentation(rest[r].content).text;
-        try { await o.send(replacement.id, restText, o.attachments(restText), newId()); }
-        catch (forwardError) { return { kind: "replaced", replacement, forwardError, undelivered: rest.slice(r) }; }
-      }
-      return { kind: "replaced", replacement, undelivered: [] };
+    } else if (!replacement) {
+      o.onDelivered(row, receipt, text, attachments);
     }
-    o.onDelivered(row, receipt, text, attachments);
   }
-  return { kind: "delivered" };
+  return replacement ? { kind: "replaced", replacement, undelivered: [] } : { kind: "delivered" };
 }
