@@ -806,3 +806,81 @@ it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing duri
   expect(fork.mock.calls[0][1]).toEqual(receipt.payload);
   expect(cancel).toHaveBeenCalledTimes(phase === "replay" ? 0 : 1);
 });
+
+it.each(["preview", "dismiss"])("a delayed %s cannot act after leaving the picker scope", async action => {
+  const attempt = transfer.putTransfer({ sourceId: mission.id, targetSignature: "sig", fence: api.transferFence(mission),
+    payload: { id: "child", idempotency_key: "child", backend: "grok", model_override: "grok-4.6", model_effort: "" },
+    stage: "source_stopped", archiveState: "idle", conflict: true, destinationId: "child" });
+  const key = transfer.transferScope(mission.id);
+  const original = localStorage.getItem(key);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.spyOn(api, "getMission").mockImplementation(async id => {
+    await gate;
+    return id === "child" ? restoredChild : mission;
+  });
+  const opened = vi.fn();
+  const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
+  fireEvent.click(await screen.findByText(action === "preview" ? "Open destination preview" : "Dismiss this transfer"));
+  expect(read).toHaveBeenCalledOnce();
+  if (action === "preview") localStorage.setItem("orb.apiUrl", "https://other.invalid");
+  else ui.unmount();
+  release();
+  await read.mock.results[0].value;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(opened).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).toBe(original);
+  if (action === "dismiss") expect(transferForSource(mission.id)).toBe(attempt);
+});
+
+it("a new connection cannot inherit a refused transfer's error or UUID", async () => {
+  vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "interrupted" });
+  const fork = vi.spyOn(forkApi, "forkMission").mockRejectedValue(new api.ApiError(400, "old rejection"));
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  const choose = async () => {
+    fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+    await vi.mocked(transfer.withTransferLock).mock.results.at(-1)!.value;
+  };
+  await choose();
+  expect(screen.queryAllByText(/old rejection/).length).toBeGreaterThan(0);
+  localStorage.setItem("orb.apiUrl", "https://other.invalid");
+  api.bumpConnectionVersion(v => v + 1);
+  expect.soft(screen.queryAllByText(/old rejection/)).toHaveLength(0);
+  await choose();
+  expect(fork).toHaveBeenCalledTimes(2);
+  expect(fork.mock.calls[0][1].id).not.toBe(fork.mock.calls[1][1].id);
+});
+
+it("closing during local fork preparation keeps an unmodified retry receipt", async () => {
+  const local = await import("../src/localFork");
+  vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "interrupted" });
+  const fork = vi.spyOn(forkApi, "forkMission");
+  const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  let saved: transfer.HarnessTransfer | undefined;
+  vi.spyOn(local, "forkWithLocalBinding").mockImplementationOnce(async (_, __, check) => {
+    saved = transferForSource(mission.id);
+    ui.unmount();
+    check!();
+    throw new Error("unexpected dispatch");
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await vi.mocked(transfer.withTransferLock).mock.results[0].value;
+  expect(fork).not.toHaveBeenCalled();
+  expect(saved?.stage).toBe("source_stopped");
+  expect(transferForSource(mission.id)).toBe(saved);
+  transfer.checkPending(saved!);
+});
+
+it("a stale picker cannot start a transfer on an endpoint selected by another window", async () => {
+  const read = vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "interrupted" });
+  const fork = vi.spyOn(forkApi, "forkMission").mockRejectedValue(new Error("unexpected dispatch"));
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  localStorage.setItem("orb.apiUrl", "https://other.invalid");
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await vi.mocked(transfer.withTransferLock).mock.results[0]?.value;
+  expect(read).not.toHaveBeenCalled();
+  expect(fork).not.toHaveBeenCalled();
+});
