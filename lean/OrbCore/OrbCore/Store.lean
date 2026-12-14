@@ -3846,6 +3846,11 @@ private def admitsTransferEdge (source target : String) (src dst : Array String)
     .confirmed 1 targetRevision (if onward.isEmpty then none else some (ids.idxOf onward))]
   return Orb.Lineage.resolve facts (fun id => if id == 0 then proposed else targetRevision) 0 2 == .current 1
 
+/-- The selected harness and, only when explicitly selected, its model. -/
+structure TransferTarget where
+  backend : String
+  model? : Option String
+
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
     `successorId` replaces `sourceId`: it must be a conversation fork of it (`fork-of:<sourceId>`),
@@ -3856,9 +3861,11 @@ private def admitsTransferEdge (source target : String) (src dst : Array String)
     Returns true only for a replay of an already committed transfer. -/
 private def adoptTransferSuccessorUnlocked
     (st : CoreStore) (sourceId successorId updatedAt : String)
-    (expectedRevision? expectedGeneration? : Option Nat) : IO (Except String Bool) := do
+    (expectedRevision? expectedGeneration? : Option Nat)
+    (target? : Option TransferTarget) : IO (Except String Bool) := do
   let q ← execParamQueryUnlocked st.missionsDb
-    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,''),state_revision,COALESCE(superseded_by_mission_id,'') " ++
+    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,''),state_revision,COALESCE(superseded_by_mission_id,'')," ++
+     "COALESCE(backend,''),COALESCE(model_override,'') " ++
      "FROM missions WHERE id IN (?1,?2);")
     #[sourceId, successorId]
   match q with
@@ -3897,6 +3904,11 @@ private def adoptTransferSuccessorUnlocked
           return .error "transfer_source_changed"
         return .ok true
     if stale then return .error "transfer_source_changed"
+    -- An edited fork cannot replace the source on the strength of its id.
+    -- A receipt above is already committed and must survive later edits.
+    if let some target := target? then
+      if succ[8]? != some target.backend || target.model?.any (fun m => succ[9]? != some m) then
+        return .error "successor_changed"
     let succGen := ((succ[4]?).bind String.toNat?).getD 1
     let reparent ← execParamQueryUnlocked st.missionsDb
       ("WITH RECURSIVE sub(root,id,superseded_by) AS (" ++
@@ -3952,7 +3964,8 @@ def setMissionStatusFromClientCascade
     (fenceArchiveFor : String → IO (Array String) := fun _ => pure #[])
     (successorId : String := "")
     (blockedBy? : Option (IO.Ref (Array String)) := none)
-    (expectedRevision? expectedGeneration? : Option Nat := none) : IO (Except String (Array String)) := do
+    (expectedRevision? expectedGeneration? : Option Nat := none)
+    (target? : Option TransferTarget := none) : IO (Except String (Array String)) := do
   let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
@@ -3983,7 +3996,7 @@ def setMissionStatusFromClientCascade
     else
       let transfer := !successorId.isEmpty
       if transfer then
-        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt expectedRevision? expectedGeneration? with
+        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt expectedRevision? expectedGeneration? target? with
         | .error e => return .error e
         | .ok true => return .ok (#[], false)
         | .ok false => pure ()
