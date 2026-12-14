@@ -1,6 +1,6 @@
 # Managed native harnesses
 
-Fleet nodes and managed VMs run native harness executables under
+Most native harnesses on fleet nodes and managed VMs live under
 `/opt/sandboxed-tools/<harness>/<version>/`, with public commands in `/usr/local/bin`.
 
 ## Who installs them: the node itself
@@ -23,6 +23,46 @@ Requirements on a node:
 To check a node: it appears in Core's `node_update_status.json` with
 `auto_update.cli_bundle_version` equal to the manifest's `cli_bundle.version`.
 
+## Codex on managed x86_64 guests
+
+The private node installer and the public guest installer both run a local
+Responses turn without account credentials. The process must return the
+challenge as a completed assistant message, finish the turn and exit cleanly.
+The private launcher records SHA-256 digests of both `bin/codex` and its
+required sibling `bin/codex-code-mode-host`. Confined users run the
+same verified bytes from a public directory because the node's state is private.
+Core-generated turns opt in to absolute launcher selection. Ordinary shell jobs
+keep their existing PATH behavior.
+
+For an existing guest, drain work and install the probe-capable node first.
+Ordinary released launchers without probe metadata remain supported. An
+experimental single-digest v1 launcher or receipt does not establish helper
+integrity. Restage it with v2 before resuming work. A private v1 launcher
+reports drift and cannot displace a known rollback during repair. Use the reviewed
+copy of the provisioning script as root on that guest. The two modes below
+do not stop the daemon or read enrollment credentials.
+
+1. Run `bash orb-node-provision.sh --stage-codex`. This verifies the archive
+   and executable pins, stages a root-owned generation at
+   `/opt/orb/codex/<codex-sha256>-<host-sha256>` and runs the probe as `orbnode`.
+   Confirm the `.orb-probe` receipt reads `orb-codex-probe-v2 <codex-sha256>-<host-sha256>`.
+   Repeat staging to repair a missing or changed helper with a verified copy.
+   A failed probe leaves the active launcher untouched.
+2. Roll the matching private release to a drained canary. Check an actual
+   shared and confined turn, including both resolved executable digests.
+   Missing or changed managed files block launch immediately and trigger
+   drift on a fresh version poll (up to 60 seconds of version caching).
+   Existing private generations can still select their matching public copy.
+3. Run `bash orb-node-provision.sh --activate-codex` to recheck the candidate
+   and switch `/opt/orb/bin/codex`. Verify public-only launches before expanding
+   the rollout. A fresh image runs this step during provisioning. A minimal
+   guest without system Python 3 can enroll, but must install it and activate
+   Codex before taking Codex work.
+4. To roll back, drain jobs and use the previous reviewed provisioning script
+   with the old approved pins and the same activation command. Restore the
+   corresponding private release. Verify turns before admitting work. Keep
+   prior public generations while any node launcher or rollback refers to them.
+
 ## Private Codex generation lifetime
 
 Keep the node state directory on one host, with one stable Linux boot ID shared by its
@@ -32,6 +72,12 @@ preserves the current and previous launchers and marks displaced generations und
 `<stateDir>/tools/codex`. A later promotion on a different boot may delete marked generations.
 If the boot ID cannot be read or validated, automatic cleanup is skipped. Never infer that
 an unmarked candidate is unused.
+
+If the private launcher is missing while a private candidate remains, managed
+jobs are refused until repair even before the first rollback exists. This also applies
+during the first installation or after an interrupted promotion. Finish the
+private installation before admitting work. Do not remove candidate directories
+to force a public or PATH fallback.
 
 Budget one extracted archive per successful promotion within a boot (over 340 MiB each
 for Codex 0.177.3 on x86-64). Failed installation attempts clean their own staging directories.
