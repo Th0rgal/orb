@@ -60,7 +60,7 @@ structure InlineRenameState where
   cursor : Nat
   selectAll : Bool := true
   preedit : String := ""
-  imeCursorScalar : Option Nat := none
+  imeCaret : ImeCaret := {}
   boxRect : Rect     -- logical px rect inside the sidebar
   deriving Repr, BEq, Inhabited
 
@@ -424,10 +424,10 @@ def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : Stri
     ⟨6 + leadPad, 35 + (rowIdx : Int) * 31 + 3, max 64 ((sidebarW : Int) - 12 - leadPad), 24⟩
 
 private def InlineRenameState.withPreedit (ir : InlineRenameState) (text : String) (cb ce : Int) : InlineRenameState :=
-  { ir with preedit := text, imeCursorScalar := preeditCursorScalar text cb ce }
+  { ir with preedit := text, imeCaret := ImeCaret.fromBytes text cb ce }
 
 private def InlineRenameState.preeditOffset (ir : InlineRenameState) : Nat :=
-  min ir.preedit.length (ir.imeCursorScalar.getD ir.preedit.length)
+  ir.imeCaret.offset ir.preedit
 
 private def InlineRenameState.caretPos (ir : InlineRenameState) : Nat :=
   (if ir.selectAll then 0 else min ir.cursor ir.text.length) + ir.preeditOffset
@@ -455,7 +455,7 @@ private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List In
   let rows := editorRows lines (ir.text.length + ir.preedit.length)
   let buf : LeanUI.Widgets.ComposerBuffer := { text := ir.text, cursorOffset := ir.cursor, imePreeditText := ir.preedit }
   let x := relXSub - pxToSub (if ir.selectAll then 8 else 6)
-  let caret := rows.head?.bind fun row => row.stops.find? (·.1 == ir.caretPos)
+  let caret := if ir.imeCaret.hidden then none else rows.head?.bind fun row => row.stops.find? (·.1 == ir.caretPos)
   let x := match caret with
     | some (_, cx) => if !ir.selectAll && x > cx then max (Int.ofNat cx) (x - pxToSub 2) else x
     | none => x
@@ -475,6 +475,13 @@ def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
     let combined := (chars.take pos ++ cleanChars ++ chars.drop pos).take 200
     let nextCur := min combined.length (pos + cleanChars.length)
     { ir with text := String.ofList combined, cursor := nextCur, selectAll := false }
+
+private def InlineRenameState.applyIme (ir : InlineRenameState) (before after : Nat)
+    (commit pre : String) (cb ce : Int) : InlineRenameState :=
+  let base := if ir.selectAll || before + after == 0 then ir else
+    let edited := deleteImeSurrounding ir.text ir.cursor before after
+    { ir with text := edited.text, cursor := edited.cursorOffset }
+  (if commit.isEmpty then base else inlineInsert base commit).withPreedit pre cb ce
 
 /-- Outcome of a key press inside the inline row rename editor. -/
 inductive InlineKeyAction where
@@ -882,14 +889,16 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         app.palette.set m
         app ← paletteEffect app e
         damage := full rt
-      | .imeBatch _ _ commit pre _ _ =>
-        let (m, e) := if commit.isEmpty then ({ pal with preedit := pre }, .none) else WpePalette.onText pal commit
-        app.palette.set { m with preedit := pre }
-        app ← paletteEffect app e
-        damage := full rt
-      | .preedit pre _ _ =>
-        if pal.preedit != pre then
-          app.palette.set { pal with preedit := pre }
+      | .imeBatch before after commit pre cb ce =>
+        let (next, effect, changed) := WpePalette.onIme pal before after commit pre cb ce
+        if changed then
+          app.palette.set next
+          app ← paletteEffect app effect
+          damage := full rt
+      | .preedit pre cb ce =>
+        let (next, _, changed) := WpePalette.onIme pal 0 0 "" pre cb ce
+        if changed then
+          app.palette.set next
           damage := full rt
       | .pointerButton _ _ 0x110 true =>
         let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
@@ -949,15 +958,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         app := { app with inlineRename := some (inlineInsert ir t) }
         damage := full rt
       | .imeBatch before after commit pre cb ce =>
-        let base :=
-          if before + after > 0 && !ir.selectAll then
-            let cs := ir.text.toList
-            let cur := min ir.cursor cs.length
-            let b0 := cur - min cur before
-            let a0 := min cs.length (cur + after)
-            { ir with text := String.ofList (cs.take b0 ++ cs.drop a0), cursor := b0 }
-          else ir
-        let next := (if commit.isEmpty then base else inlineInsert base commit).withPreedit pre cb ce
+        let next := ir.applyIme before after commit pre cb ce
         if next != ir then
           app := { app with inlineRename := some next }
           damage := full rt
@@ -1526,7 +1527,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
         else
           let (before, after) := runs.partition fun run => run.editorStart.getD 0 < ir.caretPos
           let label := fun rs => if List.isEmpty rs then [] else [chromeLabel (pxToSub 18) rs]
-          label before ++ [caretNode] ++ label after
+          label before ++ (if ir.imeCaret.hidden then [] else [caretNode]) ++ label after
       let inputBox := WidgetNode.rrect
         (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 6) 0)
           |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
@@ -1708,6 +1709,22 @@ def selfTest : IO Unit := do
   unless chromeCursorAt palClosed sb 192 false false none 400 100 == none do
     throw (IO.userError "WpeShell: web pane did not defer cursor to the page")
   let palOpen : WpePalette.Model := { isOpen := true, card := some ⟨100, 50, 400, 300⟩, hits := #[(0, ⟨110, 120, 380, 36⟩)] }
+  let (endPal, _, _) := WpePalette.onIme palOpen 0 0 "" "你好" 6 6
+  let (middle, _, moved) := WpePalette.onIme endPal 0 0 "" "你好" 3 3
+  let (hiddenPal, _, hid) := WpePalette.onIme middle 0 0 "" "你好" (-1) (-1)
+  let (shown, _, revealed) := WpePalette.onIme hiddenPal 0 0 "" "你好" 3 3
+  let (_, _, unchanged) := WpePalette.onIme shown 0 0 "" "你好" 3 3
+  let req := WpePalette.request shown 800 600 false
+  unless moved && hid && revealed && !unchanged && (WpePalette.request hiddenPal 800 600 false).imeCaret.hidden &&
+      !req.imeCaret.hidden && req.preeditParts == ("你", "好") && shown.gen == palOpen.gen do
+    throw (IO.userError "WpeShell: palette preedit cursor or cursor-only damage")
+  let (cancelled, _, _) := WpePalette.onKey hiddenPal 0xff1b 0
+  let (edited, _, _) := WpePalette.onIme { shown with query := "A你" } 3 0 "😀" "你好" 3 3
+  let (deleted, _, _) := WpePalette.onIme edited 4 0 "" "" 0 0
+  unless cancelled.isOpen && cancelled.preedit.isEmpty && cancelled.imeCaret == {} &&
+      edited.query == "A😀" && edited.imeCaret.scalar == some 1 && edited.gen == shown.gen + 1 &&
+      deleted.query == "A" && deleted.gen == edited.gen + 1 && deleted.imeCaret == {} do
+    throw (IO.userError "WpeShell: palette surrounding bytes, commit or cancellation")
   unless chromeCursorAt palOpen sb 120 false false none 200 70 == some 9 &&
          chromeCursorAt palOpen sb 120 false false none 200 130 == some 4 &&
          chromeCursorAt palOpen sb 120 false false none 20 20 == some 1 do
@@ -1755,19 +1772,28 @@ def selfTest : IO Unit := do
   let clicked := ir0.clickAtPx [measured] (pxToSub 19)
   unless clicked.cursor == 1 && !clicked.selectAll && subToDevice 192 (221 * 64) == 354 do
     throw (IO.userError "WpeShell: inline rename measured caret or fractional rounding")
-  let composed := clicked.withPreedit "你好" 3 3
+  let hidden := clicked.applyIme 0 0 "" "你好" (-1) (-1)
+  let composed := hidden.withPreedit "你好" 3 3
+  let cjk := { clicked with text := "A你B", cursor := 2 }
+  let mixed := cjk.applyIme 3 0 "好" "😀i" 4 4
+  let emoji := { clicked with text := "A😀你B", cursor := 2 }
+  unless hidden.imeCaret.hidden && hidden.cursor == clicked.cursor && !composed.imeCaret.hidden &&
+      mixed.text == "A好B" && mixed.cursor == 2 && mixed.caretPos == 3 &&
+      (emoji.applyIme 4 3 "" "" 0 0).text == "AB" && (emoji.applyIme 3 2 "" "" 0 0).text == emoji.text &&
+      ({ emoji with cursor := 1 }.applyIme 0 4 "" "" 0 0).text == "A你B" do
+    throw (IO.userError "WpeShell: inline hidden caret or multibyte IME batch")
   let parts := composed.editorRuns orbDarkTheme
   let adv := max (pxToSub 6) (style.sizeSub / 2)
   let inside := composed.clickAtPx parts (pxToSub 6 + 2 * adv)
   let beyond := composed.clickAtPx parts (pxToSub 8 + 4 * adv)
   let committed := inlineInsert inside "你"
   unless composed.caretPos == 2 && parts.map (·.editorStart) == [some 0, some 1, some 2, some 3] &&
-      inside.cursor == 1 && committed.text == "O你ld" && committed.imeCursorScalar.isNone &&
+      inside.cursor == 1 && committed.text == "O你ld" && committed.imeCaret == {} &&
       beyond.cursor == 2 && (inlineInsert beyond "é").text == "Oléd" do
     throw (IO.userError "WpeShell: inline preedit hit mapping")
   let pending := ir0.withPreedit "ni" 1 1
   let .edit restored := inlineOnKey pending 0xff1b 0 | throw (IO.userError "inline preedit cancel")
-  unless pending.caretPos == 1 && restored.imeCursorScalar.isNone && restored.text == "Old" &&
+  unless pending.caretPos == 1 && restored.imeCaret == {} && restored.text == "Old" &&
       restored.selectAll && (inlineInsert pending "你").text == "你" do
     throw (IO.userError "WpeShell: preedit cancellation or replacement")
   let ir1 := inlineInsert ir0 "New!"

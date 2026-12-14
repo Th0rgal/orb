@@ -31,6 +31,7 @@ structure Model where
   selected : Nat := 0
   selectedAll : Bool := false
   preedit : String := ""
+  imeCaret : ImeCaret := {}
   /-- Generation of the newest query sent, and of the answer shown. -/
   gen : Nat := 0
   applied : Nat := 0
@@ -73,12 +74,12 @@ def requery (m : Model) : Model × Effect :=
   (m, .js (jsQuery m))
 
 def openPalette (m : Model) : Model × Effect :=
-  let (m, q) := requery { m with isOpen := true, query := "", preedit := "", items := #[], selected := 0, selectedAll := false,
+  let (m, q) := requery { m with isOpen := true, query := "", preedit := "", imeCaret := {}, items := #[], selected := 0, selectedAll := false,
                                  hits := #[], card := none }
   (m, q)
 
 def close (m : Model) : Model :=
-  { m with isOpen := false, preedit := "", items := #[], pendingEnter := false, selectedAll := false, hits := #[], card := none,
+  { m with isOpen := false, preedit := "", imeCaret := {}, items := #[], pendingEnter := false, selectedAll := false, hits := #[], card := none,
            gen := m.gen + 1, applied := m.gen + 1 }
 
 def activate (m : Model) (i : Nat) : Model × Effect :=
@@ -86,15 +87,20 @@ def activate (m : Model) (i : Nat) : Model × Effect :=
   | some it => if it.target.isEmpty then (close m, .blur false) else (close m, .activate it.row.kind it.target)
   | none => (m, .none)
 
-/-- Typed text (`.text`: the runtime's xkb UTF-8 for the key, compose included, or an IME commit)
-    goes into the query, as `gdk_keyval_to_unicode` + `g_string_append_unichar` do. -/
+def onIme (m : Model) (before after : Nat) (commit pre : String) (cb ce : Int) : Model × Effect × Bool :=
+  if !m.isOpen then (m, .none, false) else
+  let clean := String.ofList (commit.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f)
+  let base := if m.selectedAll && !clean.isEmpty then "" else if m.selectedAll || before + after == 0 then m.query else
+    (deleteImeSurrounding m.query m.query.length before after).text
+  let query := if clean.isEmpty then base else ((base ++ clean).take 256).toString
+  let caret := ImeCaret.fromBytes pre cb ce
+  let next := { m with query, selectedAll := m.selectedAll && clean.isEmpty, preedit := pre, imeCaret := caret }
+  let (next, effect) := if query != m.query then requery next else (next, .none)
+  (next, effect, query != m.query || next.selectedAll != m.selectedAll || m.preedit != pre || m.imeCaret != caret)
+
 def onText (m : Model) (text : String) : Model × Effect :=
-  let clean := String.ofList (text.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f)
-  if !m.isOpen then (m, .none) else
-  if clean.isEmpty then ({ m with preedit := "" }, .none) else
-  if !m.selectedAll && m.query.length ≥ 256 then ({ m with preedit := "" }, .none) else
-    let base := if m.selectedAll then "" else m.query
-    requery { m with query := (base ++ clean).take 256 |>.toString, selectedAll := false, preedit := "" }
+  let (next, effect, _) := onIme m 0 0 text "" 0 0
+  (next, effect)
 
 /-- `orb_leanui_palette_key` for a key press (LeanUI mods: shift 1, ctrl 2, alt 4, logo 8). Returns
     whether the palette took the key; while open it takes every key. Characters arrive separately
@@ -112,7 +118,7 @@ def onKey (m : Model) (sym mods : UInt32) (isRepeat : Bool := false) : Model × 
     return (m, q, true)  -- the window adds the blur
   if !m.isOpen then return (m, .none, false)
   if !m.preedit.isEmpty && (sym == 0xff1b || sym == 0xff08) then
-    return ({ m with preedit := "" }, .none, true)
+    return ({ m with preedit := "", imeCaret := {} }, .none, true)
   let count := m.items.size
   match sym with
   | 0xff1b => return (close m, .blur false, true)  -- Escape
@@ -186,7 +192,7 @@ def applyResult (m : Model) (result : Json) : Model × Effect := Id.run do
 /-- The paint request for a window of `w`×`h` logical pixels. -/
 def request (m : Model) (w h : Nat) (light : Bool) : PaletteRequest :=
   { width := w, height := h, scale := 1, light, selectedIdx := m.selected, query := m.query,
-    items := (m.items.map (·.row)).toList, selectedAll := m.selectedAll, preedit := m.preedit }
+    items := (m.items.map (·.row)).toList, selectedAll := m.selectedAll, preedit := m.preedit, imeCaret := m.imeCaret }
 
 /-- Records the item and card hit regions of a painted palette scene (device pixels). -/
 def applyHits (m : Model) (scene : SceneOutput) : Model :=

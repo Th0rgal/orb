@@ -745,6 +745,7 @@ structure DesktopState where
       mission switch, `Ctrl+N`, Cloud send) so Wayland `zwp_text_input_v3` cycles disable/enable
       even when the focused widget keeps the same `EntityId` (`1`). -/
   imeResetGen : Nat := 0
+  imeCursorHidden : Bool := false
   deriving Repr, Inhabited
 
 def settingsFooter : ChromeSidebarRow :=
@@ -791,21 +792,37 @@ def MissionSummaryCard.isRunning (card : MissionSummaryCard) : Bool :=
 def DesktopState.openCloud (st : DesktopState) (mission : String) : DesktopState :=
   { st with screen := .cloud, composerDragOwner := none, cloudMission := mission, cloudLines := none, cloudFailed := false,
             cloudPage := 0, cloudActions := [], cloudDraft := {}, cloudAttempt := "", cloudProject := "", writeError := "",
-            imeResetGen := st.imeResetGen + 1 }
+            imeResetGen := st.imeResetGen + 1, imeCursorHidden := false }
 
 def DesktopState.voiceDraft (st : DesktopState) : Bool :=
   st.hasLiveConnection && st.openMission.isNone && st.writeRequest.isNone &&
     (st.screen == .controlEmpty || st.screen == .controlPopulated)
 
-def preeditCursorScalar (text : String) (cursorBegin cursorEnd : Int) : Option Nat := Id.run do
-  if text.isEmpty then return none
+structure ImeCaret where
+  scalar : Option Nat := none
+  hidden : Bool := false
+  deriving Repr, Inhabited, BEq
+
+def ImeCaret.shouldHide (text : String) (cb ce : Int) : Bool :=
+  !text.isEmpty && cb < 0 && ce < 0
+
+def ImeCaret.fromBytes (text : String) (cursorBegin cursorEnd : Int) : ImeCaret := Id.run do
+  if text.isEmpty then return {}
+  if shouldHide text cursorBegin cursorEnd then return { hidden := true }
   let mut remaining := (if cursorBegin < 0 then cursorEnd else cursorBegin).toNat
   let mut offset := 0
   for ch in text.toList do
     if remaining < ch.utf8Size then break
     remaining := remaining - ch.utf8Size
     offset := offset + 1
-  return some offset
+  return { scalar := some offset }
+
+def ImeCaret.offset (caret : ImeCaret) (text : String) : Nat :=
+  min text.length (caret.scalar.getD text.length)
+
+def deleteImeSurrounding (text : String) (cursor before after : Nat) : ComposerBuffer :=
+  let buf : ComposerBuffer := { text, cursorOffset := cursor }
+  buf.applyImeBatch before after "" ""
 
 def editorCaretPos (buf : ComposerBuffer) : Nat :=
   let len := buf.imePreeditText.length
@@ -814,9 +831,9 @@ def editorCaretPos (buf : ComposerBuffer) : Nat :=
 def editComposition (buf : ComposerBuffer) (ev : Event) : ComposerBuffer :=
   match ev with
   | .preedit text cb ce =>
-    { buf.setPreedit text with imeCursorScalar := preeditCursorScalar text cb ce }
+    { buf.setPreedit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .imeBatch db da commit text cb ce =>
-    { buf.applyImeBatch db da commit text with imeCursorScalar := preeditCursorScalar text cb ce }
+    { buf.applyImeBatch db da commit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .text text =>
     if text.isEmpty then buf else { buf.insertTextReplacingSelection text with imeCursorScalar := none }
   | _ => buf
@@ -824,9 +841,18 @@ def editComposition (buf : ComposerBuffer) (ev : Event) : ComposerBuffer :=
 def cancelComposition (buf : ComposerBuffer) : ComposerBuffer :=
   { buf.setPreedit "" with imeCursorScalar := none }
 
+def DesktopState.withImeVisibility (st : DesktopState) (ev : Event) : DesktopState :=
+  match ev with
+  | .preedit text cb ce | .imeBatch _ _ _ text cb ce =>
+    { st with imeCursorHidden := ImeCaret.shouldHide text cb ce }
+  | .text text => if text.isEmpty then st else { st with imeCursorHidden := false }
+  | .composerReturn true => { st with imeCursorHidden := false }
+  | _ => st
+
 /-- Cancel any active IME preedit across all editable buffers while preserving committed draft text. -/
 def DesktopState.clearAllPreedit (st : DesktopState) : DesktopState :=
   { st with
+    imeCursorHidden := false
     composerDragOwner := none
     composer := cancelComposition st.composer
     cloudDraft := cancelComposition st.cloudDraft
@@ -866,7 +892,7 @@ def resetSelection (st : DesktopState) (card : Option MissionSummaryCard) : Desk
   let mid := if cloud.isSome then none else card.map (·.missionId)
   { st with
     selectionAnchor := card.map (fun c => "mission:" ++ c.missionId)
-    unconfirmedSend := none, writeError := "", imeResetGen := st.imeResetGen + 1
+    unconfirmedSend := none, writeError := "", imeResetGen := st.imeResetGen + 1, imeCursorHidden := false
     voicePhase := .idle, voiceGeneration := st.voiceGeneration + 1, openMission := mid, missionMenu := none, stream := { shown := [], pending := [], renders := 1 }, liveTurns := [], liveTurnIds := [], unmatchedCanonicalTexts := [], livePersistedCount := 0, historyHasMore := false, historyNextCursor := none, historyLoading := false, historyLoadError := false, scroll := {}
     composer := { isRunning := card.any (·.isRunning) }
     messageSent := false, missionStopped := false, missionArchived := false, sidePanelOpen := false, attachCount := 0
@@ -1468,14 +1494,14 @@ def stepSearchModal (viewport : Rect) (st : DesktopState) (spec : SearchDialogSp
     if !st.searchBuffer.imePreeditText.isEmpty then return (st, none)
     return (openItem spec.selectedIdx, some viewport)
   | .text .. | .preedit .. | .imeBatch .. =>
-    return applySearchBuffer viewport st spec (editComposition st.searchBuffer ev)
+    return applySearchBuffer viewport (st.withImeVisibility ev) spec (editComposition st.searchBuffer ev)
   | .activate id =>
     let resetSpec : SearchDialogSpec := { spec with selectedIdx := 0 }
     if id == searchEscId || id == searchBackdropId then
       return (closeSearchModal st, some viewport)
     if id == searchClearId then
       let buf : ComposerBuffer := {}
-      return ({ st with searchBuffer := buf, imeResetGen := st.imeResetGen + 1, modal := .searchPalette { spec with query := "", selectedIdx := 0 } }, some viewport)
+      return ({ st with searchBuffer := buf, imeCursorHidden := false, imeResetGen := st.imeResetGen + 1, modal := .searchPalette { spec with query := "", selectedIdx := 0 } }, some viewport)
     if id == searchOpenId then
       return (openItem spec.selectedIdx, some viewport)
     if id == searchTabAllId then return ({ st with searchFilterTab := "All", modal := .searchPalette resetSpec }, some viewport)
@@ -1547,6 +1573,7 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
       else if !st.composer.text.isEmpty then
         { st with
           messageSent := true
+          imeCursorHidden := false
           scroll := st.scroll.pinBottom
           imeResetGen := st.imeResetGen + 1
           attachCount := 0
@@ -1626,7 +1653,7 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
   let next :=
     match ev with
     | .text _ | .preedit .. | .imeBatch .. | .composerReturn true =>
-      { actionState with composer := composer }
+      { actionState.withImeVisibility ev with composer := composer }
     | _ => actionState
   let activeSettingsSec := if st.settingsSection.isEmpty then "Account" else st.settingsSection
   let actionChanged :=
@@ -2107,7 +2134,7 @@ def desktopFocusChange (before after : DesktopState) (ev : Event) : Option Nat :
 private def stepMissionMenu (st : DesktopState) (menu : MissionMenu) (ev : Event) (viewport : Rect) :
     DesktopState × Damage := Id.run do
   let update := fun m => ({ st with missionMenu := some m }, some viewport)
-  let close := ({ st with missionMenu := none }, some viewport)
+  let close := ({ st with missionMenu := none, imeCursorHidden := false }, some viewport)
   let items := missionMenuRows st menu
   match ev with
   | .scroll _ _ _ dy =>
@@ -2170,7 +2197,8 @@ private def stepMissionMenu (st : DesktopState) (menu : MissionMenu) (ev : Event
     if menu.page != .rename && menu.page != .draftDirectory then return (st, none)
     let draft := editComposition menu.draft ev
     if draft == menu.draft then return (st, none)
-    return update { menu with draft }
+    let (next, damage) := update { menu with draft }
+    return (next.withImeVisibility ev, damage)
 
 def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev : Event) :
     DesktopState × Damage := Id.run do
@@ -2234,7 +2262,7 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
       if state == .pressed && (key == 0xff1b || key == 0x1b) && st.missionMenu.isNone && st.sidePanelOpen && st.screen == .missionTranscript then
         return ({ st with sidePanelOpen := false }, some viewport)
     if let .windowFocus false := ev then
-      return ({ st with missionMenu := none, heldSelectionKeys := [] }, if st.missionMenu.isSome then some viewport else none)
+      return ({ st with missionMenu := none, heldSelectionKeys := [], imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone }, if st.missionMenu.isSome then some viewport else none)
     if let some menu := st.missionMenu then return stepMissionMenu st menu ev viewport
     if let .activate id := ev then
       if let some next := stepSharedControls st id then
@@ -2247,7 +2275,7 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
         | .composerReturn true => editComposition st.cloudDraft (.text "\n")
         | _ => editComposition st.cloudDraft ev
       if draft != st.cloudDraft then
-        return ({ st with
+        return ({ st.withImeVisibility ev with
                   cloudDraft := draft, cloudAttempt := if draft.text == st.cloudDraft.text then st.cloudAttempt else "",
                   cloudProject := (st.cloudSelectedProject.map (·.rowId)).getD "" }, some viewport)
     match ev with
