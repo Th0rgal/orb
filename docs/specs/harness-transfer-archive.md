@@ -57,6 +57,21 @@ changes:
 | `409 successor_archived` | the successor is archived |
 | `403 successor_owner_mismatch` | different owners (reachable only by an unscoped legacy caller) |
 
+**T1a. Bind the selected destination at commit.** On the dedicated
+`/transfer-archive` route, a client can send `expected_successor_backend`
+and, for an explicit selection, `expected_successor_model` alongside the
+source version. Core trims both strings and lowercases the backend. A model
+without a backend, a blank or non-string field, or either field on the
+legacy status route returns `400 invalid_transfer_target`.
+
+Before moving any worker or wake-up, Core compares the selection with the
+fork in the same write transaction. A mismatch returns `409 successor_changed`
+and preserves both conversations. An omitted model allows the provider's
+default. A valid receipt replay performs no new adoption, so a later settings
+edit cannot invalidate the completed transfer. Clients that omit both fields
+retain the previous behavior. Deploy Core first because earlier servers
+ignore these two fields.
+
 **T2. A fork is a continuation, not a sub-task.** In a transfer-archive,
 children tagged `fork-of:<their parent>` and everything below them are neither
 archived with the source nor able to block it. Forks stay stored as children

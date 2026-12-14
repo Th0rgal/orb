@@ -2072,16 +2072,38 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "refused handoffs preserve workers and reminders"
+    let targetBody := fun (fields : String) =>
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       revision ++ ",\"expected_run_generation\":" ++ generation ++ "," ++ fields ++ "}")
+    let withTarget := fun fields => sendRest app jwt "POST" transferPath (targetBody fields)
+    let selected := "\"expected_successor_backend\":\"Codex\",\"expected_successor_model\":\"astra\""
+    exec "UPDATE missions SET backend='codex',model_override='astra' WHERE id='t-dst';" #[]
+    let (legacyTarget, legacyBody) ← sendRest app jwt "POST" statusPath (targetBody selected)
+    check (legacyTarget == 400 && legacyBody.contains "invalid_transfer_target")
+      "the legacy endpoint cannot silently discard the expected destination"
+    for fields in #["\"expected_successor_model\":\"astra\"", "\"expected_successor_backend\":null",
+        "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"  \"",
+        "\"expected_successor_backend\":\"  \"", "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":7"] do
+      let (code, body) ← withTarget fields
+      check (code == 400 && body.contains "invalid_transfer_target") "never drop a malformed target"
+    for fields in #["\"expected_successor_backend\":\"pi\"",
+        "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"other\""] do
+      let (code, body) ← withTarget fields
+      check (code == 409 && body.contains "successor_changed") "an edited fork cannot replace the original"
+    check ((← cellOf "SELECT state_revision FROM missions WHERE id='t-src';") == revision &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "refusing an edited destination preserves source, workers and timers"
     exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
       "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
-    let (failed, _) ← transfer revision generation
+    let (failed, _) ← withTarget "\"expected_successor_backend\":\"codex\""
     exec "DROP TRIGGER reject_handoff;" #[]
     check (failed == 500 &&
         (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "interrupted|" &&
         (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
-    let (stOk, bodyOk) ← transfer revision generation
+    let (stOk, bodyOk) ← withTarget selected
     check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
       "the source is acknowledged and superseded by the destination"
@@ -2123,7 +2145,8 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
     exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) " ++
       "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
-    let (replay, replayBody) ← transfer revision generation
+    exec "UPDATE missions SET model_override='later' WHERE id='t-dst';" #[]
+    let (replay, replayBody) ← withTarget selected
     check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
     -- Drain the ordered queue before legacy repair can mask an extra
     -- source hint from the dedicated route's success or replay.
@@ -2211,6 +2234,18 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier", "t-src", "t-dst",
         "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
       s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
+    for id in #["choice-src", "choice-dst"] do
+      missionSql db id "interrupted" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id IN ('choice-src','choice-dst');" #[adminId]
+    exec ("UPDATE missions SET parent_mission_id='choice-src',backend='codex',model_override='resolved'," ++
+      "tags='[\"fork-of:choice-src\"]' WHERE id='choice-dst';") #[]
+    let choiceRev ← cellOf "SELECT state_revision FROM missions WHERE id='choice-src';"
+    let choiceGen ← cellOf "SELECT run_generation FROM missions WHERE id='choice-src';"
+    let (chosen, _) ← sendRest app jwt "POST" "/api/control/missions/choice-src/transfer-archive"
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"choice-dst\",\"expected_successor_backend\":\" Codex \"," ++
+       "\"expected_state_revision\":" ++ choiceRev ++ ",\"expected_run_generation\":" ++ choiceGen ++ "}")
+    check (chosen == 200 && (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='choice-src';") == "choice-dst")
+      "selecting only a backend permits a resolved default model"
   finally closeCoreStore store
 
 /-- Transfer-archive blocked by a receipt nobody settles (`docs/specs/harness-transfer-archive.md`,
