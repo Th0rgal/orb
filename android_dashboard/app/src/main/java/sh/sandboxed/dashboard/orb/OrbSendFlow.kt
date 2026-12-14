@@ -128,7 +128,9 @@ data class OrbQueuedRow(
 data class OrbDeliveredMessage(
     val id: String?,
     val content: String,
-    val sequence: Long
+    val sequence: Long,
+    /** Legacy projections can carry a server turn ID unrelated to a send. */
+    val hasSendIdentity: Boolean = false
 )
 
 /**
@@ -301,7 +303,9 @@ data class OrbFollowUpQueue(
             val rowTrimmed = row.content.trim()
             for (m in messages) {
                 if (m.sequence in used || m.sequence < 0L || after < 0L) continue
-                val delivHash = if (m.id != null && m.id in known) hashMessageId(m.id) else 0L
+                // A server turn ID is a legacy display hint. A known send key
+                // belongs to exactly one row, even when it came from another device.
+                if (m.hasSendIdentity || (m.id != null && m.id in known)) continue
                 val matched = m.content.trim() == rowTrimmed
                 val verdict = OrbKernel.followupQueueStep(
                     op = 3,
@@ -310,7 +314,7 @@ data class OrbFollowUpQueue(
                     expectedServerRev = 0,
                     clientMsgId = rowHash,
                     trackedMsgId = rowHash,
-                    deliveredMsgId = delivHash,
+                    deliveredMsgId = 0L,
                     postedAfterSeq = after,
                     turnSeq = m.sequence,
                     optimisticSending = row.sending,

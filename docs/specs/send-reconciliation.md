@@ -143,3 +143,69 @@ outstanding composer submit settles, including attachment preparation
 and draft restoration. Another ordinary send may still overlap. Changing
 the edit target cannot reroute an earlier submit. Inside a queue edit,
 `/btw` is part of the submitted text and never opens a new side question.
+
+## Android main composer
+
+Existing missions send through `OrbSendEditor.post` on direct Core, cloud
+and queued follow-up paths in `OrbConversation.kt`. Before transport,
+`OrbSendJournal.prepare` writes the exact request JSON, including references
+to uploaded files. The message UUID also supplies the idempotency header.
+Retrying the unchanged draft reuses that request, even after a restart.
+If the user edits a draft with an unresolved send, offer a separate send.
+Check the confirmed predecessor ID again at journal commit. This creates a
+new ID on explicit intent, including for identical text, and keeps the prior
+request available for late confirmation.
+A Core timeout or failed history refresh never triggers SideSystem dispatch.
+New mission creation, local-only execution, queue PATCH and side conversations
+use separate protocols. They are outside this acceptance claim.
+
+`OrbSendJournal.settle` passes exact ID, scope and revision comparisons to
+the LeanNative JNI export. The authenticated request supplies mission scope
+when the receipt omits it. Explicitly conflicting mission and sender fields
+are refused. Only an explicit true acceptance with the original ID, or a
+matching user event in the same mission with its canonical `event_id`, can
+retire the intent. Core's `Control` and `CloudHttpAndWorker` return the
+original ID in `id`. `Store` projects the same ID as `event_id`. When an
+adapter provides an explicit `client_message_id`, use that instead and
+reject conflicting or malformed copies. A queue ID or legacy server turn ID
+alone cannot confirm a different send. Legacy text matching affects display only.
+Queue edits retain their draft until a successful PATCH for the same edit.
+
+The first-turn draft has a separate launch scope per server, account, project
+and folder. Keep the text and files through validation, upload and creation.
+Only a successful response with a mission ID releases the launch draft. Copy
+later typing to the new mission first and compare edit tokens before release.
+Before moving later typing, persist an account-scoped handoff record. On
+restart, finish the transfer before exposing either draft. A matching token
+at the destination skips a duplicate revision and a different token at the
+source prevents deletion. Launch receipt recovery before the handoff record
+is a separate protocol.
+
+The single-process writer serializes edits, intent creation and reconciliation.
+A private, excluded-from-backup directory holds immutable attachment files and
+one atomically replaced manifest per scope. The path digest is only a locator.
+The manifest stores the full server, account identity, mission and composer,
+a decimal UInt64 counter, the current draft and remaining intents. A fresh
+edit token protects Compose callbacks. A new send after a refusal takes a
+new revision even if the user left the text untouched. Accepted entries are
+removed in the same replacement as their conditional clear. Duplicate
+receipts then find no entry. Unresolved requests survive a changed draft
+for later keyed confirmation. The client never automatically resubmits
+these records on launch.
+
+`OrbSendJournalTest` reopens the on-disk journal across uncertainty, equal
+text under distinct IDs, invalid evidence, queued edits, and revisions above
+2⁵³. These JVM tests exercise the real JNI call. They do not establish device
+process-death UI behavior, survival of an unfinished background draft write,
+power-loss durability, server dispatch uniqueness or multi-process locking.
+
+A queue PATCH has a separate text field. Saving or cancelling the edit
+restores the ordinary composer, including its mode and attachments.
+A legacy draft without separate queue text retains its text on detach.
+Adjacent edits to the same journal can share a pending write. Any read,
+send preparation, handoff or settlement closes that batch before enqueueing.
+
+The launch journal may move an unsent replacement only into an empty
+destination or over the exact token it previously transferred. A skipped
+or consumed handoff never claims the destination. On conflict, retain both
+drafts and open the already created mission without overwriting its editor.
