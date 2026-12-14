@@ -11,7 +11,7 @@ the batch procedure (docs/ci/batch-merge.md):
       publishes its binaries for that tree (orb_release.py).
 
   batch_merge.py land <batch-pr>
-      When every check on the batch PR is green: rebase-merge it, so master gets
+      When all blocking checks on the batch PR are green: rebase-merge it, so master gets
       the same per-PR commits and the tree CI tested (when master did not move),
       then close each member PR with a link to its commit on master.
 
@@ -29,6 +29,11 @@ import time
 
 REMOTE = "origin"
 BASE = "master"
+# Match exact workflow and check names. Unknown jobs remain blocking.
+ADVISORY = {
+    ("CI", "Orb performance (advisory)"),
+    ("CI", "android-lint / Android lint (advisory)"),
+}
 
 
 def run(*cmd: str, capture: bool = True, check: bool = True) -> str:
@@ -122,9 +127,17 @@ def land(batch: int) -> None:
     if (pr["state"] != "OPEN" or pr["isDraft"] or pr["baseRefName"] != BASE
             or not re.fullmatch(r"Batch:( #\d+)+", pr["title"])):
         raise SystemExit(f"#{batch} is not an open batch PR")
-    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket")
-    pending = [c["name"] for c in checks if c["bucket"] not in ("pass", "skipping")]
-    if pending or not any(c["name"] == "CI OK" and c["state"] == "SUCCESS" for c in checks):
+    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket,workflow")
+    pending = []
+    for c in checks:
+        if c["bucket"] in ("pass", "skipping"):
+            continue
+        if (c.get("workflow"), c["name"]) in ADVISORY:
+            print(f"Advisory: {c['name']} {c['state']}", file=sys.stderr)
+        else:
+            pending.append(c["name"])
+    if pending or not any(c.get("workflow") == "CI" and c["name"] == "CI OK"
+                          and c["state"] == "SUCCESS" for c in checks):
         raise SystemExit(f"#{batch} is not green yet: {', '.join(pending) or 'missing successful CI OK'}")
     run("git", "fetch", "--quiet", REMOTE, f"pull/{batch}/head")
     members = verify_members(pr["headRefOid"], [int(n) for n in re.findall(r"#(\d+)", pr["title"])])

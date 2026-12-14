@@ -1,4 +1,5 @@
 """Use actual Git trees with a local bare remote. Never contact GitHub."""
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -76,11 +77,11 @@ class BatchTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "missing member receipt"):
             self.verify()
 
-    def simulate_land(self, *, changed=False, wrong_tree=False, strict=True):
+    def simulate_land(self, *, changed=False, wrong_tree=False, strict=True, extra=()):
         head = self.git("rev-parse", "HEAD")
         self.git("push", "origin", "HEAD:refs/pull/10/head")
         info = dict(self.member, title="Batch: #7", headRefOid=head)
-        statuses = [dict(name="CI OK", state="SUCCESS", bucket="pass")]
+        statuses = [dict(name="CI OK", workflow="CI", state="SUCCESS", bucket="pass"), *extra]
         real = batch.run
         closed = []
 
@@ -111,6 +112,31 @@ class BatchTests(unittest.TestCase):
                 patch.object(batch, "gh_json", side_effect=response), patch.object(batch, "run", side_effect=intercept):
             batch.land(10)
         return closed
+
+    def test_advisory_jobs_do_not_block(self):
+        extra = [
+            dict(workflow="CI", name="Orb performance (advisory)", state="FAILURE", bucket="fail"),
+            dict(workflow="CI", name="android-lint / Android lint (advisory)", state="IN_PROGRESS", bucket="pending"),
+        ]
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.assertEqual(self.simulate_land(extra=extra), ["7"])
+        for check in extra:
+            self.assertIn(f"Advisory: {check['name']} {check['state']}", log.getvalue())
+
+    def test_unrecognized_failures_stay_blocking(self):
+        for workflow, name in [("Other", "Orb performance (advisory)"),
+                               ("CI", "Orb performance"), ("CI", "Test (advisory)"),
+                               ("CI", "android-apk / Verify unsigned release")]:
+            with self.subTest(workflow=workflow, name=name):
+                with self.assertRaisesRegex(SystemExit, "not green"):
+                    self.simulate_land(extra=[dict(workflow=workflow, name=name, state="FAILURE", bucket="fail")])
+
+    def test_wrong_workflow_cannot_supply_required_gate(self):
+        self.member["title"] = "Batch: #7"
+        checks = [dict(workflow="Other", name="CI OK", state="SUCCESS", bucket="pass")]
+        with patch.object(batch, "gh_json", return_value=checks):
+            with self.assertRaisesRegex(SystemExit, "missing successful CI OK"):
+                batch.land(10)
 
     def test_missing_strict_rule(self):
         with self.assertRaisesRegex(SystemExit, "strict GitHub Actions"):
