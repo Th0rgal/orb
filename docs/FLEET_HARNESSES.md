@@ -9,8 +9,8 @@ Each node's `sandboxed-node` keeps its harnesses current on its own. Its AutoUpd
 (`lean/OrbNode/OrbNode/AutoUpdate.lean`) sends a heartbeat to Core's
 `/api/node-releases/heartbeat`. Core answers with the release manifest, whose `cli_bundle`
 pins each harness: version, official download URL and sha256. Pi, Claude Code, Codex, OpenCode
-and Antigravity are all included. When the node is idle and its installed versions drift from
-the bundle, it installs the bundle into `/opt/sandboxed-tools` **as the node's own user**.
+and Antigravity are all included. CLI updates can run while jobs are active. The node installs
+drifted harnesses as its own user, using its local state directory for managed Codex.
 Nothing runs as root, and no login credentials are copied.
 
 Requirements on a node:
@@ -22,6 +22,21 @@ Requirements on a node:
 
 To check a node: it appears in Core's `node_update_status.json` with
 `auto_update.cli_bundle_version` equal to the manifest's `cli_bundle.version`.
+
+## Private Codex generation lifetime
+
+Keep the node state directory on one host, with one stable Linux boot ID shared by its
+installers and jobs. Do not mount it into other hosts or containers with different boot IDs.
+A job may need its original helper files even after two more promotions. Each promotion
+preserves the current and previous launchers and marks displaced generations under
+`<stateDir>/tools/codex`. A later promotion on a different boot may delete marked generations.
+If the boot ID cannot be read or validated, automatic cleanup is skipped. Never infer that
+an unmarked candidate is unused.
+
+Budget one extracted archive per successful promotion within a boot (over 340 MiB each
+for Codex 0.177.3 on x86-64). Failed installation attempts clean their own staging directories.
+Long-lived hosts need disk monitoring. For manual cleanup, drain and stop the node and all
+jobs, verify both launcher targets, and preserve both.
 
 ## Retired: the root updater timers (1 Dec 2026)
 

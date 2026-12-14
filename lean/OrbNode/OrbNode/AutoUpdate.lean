@@ -942,6 +942,39 @@ private def displacedCodexGeneration? (prev : String) : IO (Option String) := do
   let some uuid := parseUuidCanonical? id | return none
   return some (".candidate-" ++ uuid)
 
+/-- The state directory belongs to a single Linux host. A job may still
+    need the helper files of its launch generation after multiple upgrades.
+    Only reclaim explicitly retired generations from a previous boot. An
+    unmarked directory may belong to another installer still probing it. -/
+private def retireCodex (parent : System.FilePath) (wrapper prev : String)
+    (displaced : Option String) : IO Unit := do
+  let some boot := parseUuidCanonical? (← IO.FS.readFile "/proc/sys/kernel/random/boot_id")
+    | return ()
+  let backupInfo ← (System.FilePath.mk prev).symlinkMetadata
+  unless backupInfo.type == .file && backupInfo.byteSize ≤ 8192 do return ()
+  let backup ← IO.FS.readFile prev
+  let protectedGen := fun (g : String) => wrapper.contains g || backup.contains g
+  for entry in ← parent.readDir do
+    let ["", "retired", id, retiredBoot] := entry.fileName.splitOn "." | continue
+    unless parseUuidCanonical? id == some id && parseUuidCanonical? retiredBoot == some retiredBoot do
+      continue
+    let .ok marker ← entry.path.symlinkMetadata.toBaseIO | continue
+    unless marker.type == .dir do continue
+    let generation := ".candidate-" ++ id
+    if protectedGen generation || displaced == some generation then
+      -- A restored rollback or newly displaced target may be in use again.
+      discard <| (IO.FS.removeDir entry.path).toBaseIO
+    else if retiredBoot != boot then
+      let old := parent / generation
+      if let .ok info ← old.symlinkMetadata.toBaseIO then
+        if info.type == .dir then
+          if let .ok () ← (IO.FS.removeDirAll old).toBaseIO then
+            discard <| (IO.FS.removeDir entry.path).toBaseIO
+  if let some generation := displaced then
+    unless protectedGen generation do
+      let ["", id] := generation.splitOn ".candidate-" | return ()
+      IO.FS.createDir (parent / s!".retired.{id}.{boot}")
+
 private def promoteCodex (candidate : System.FilePath) (target wrapper : String) :
     IO (Except String Unit) := do
   let some parent := candidate.parent | return .error "missing candidate parent"
@@ -953,12 +986,7 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
     let displaced ← displacedCodexGeneration? prev
     if let .error e ← atomicSwapExecutable target prev wrapper.toUTF8 then return .error e
     -- Cleanup is best effort. Never signal failure after committing the swap.
-    if let some generation := displaced then
-      let old := parent / generation
-      if let .ok backup ← (IO.FS.readFile prev).toBaseIO then
-        if !wrapper.contains generation && !backup.contains generation then
-          if let .ok info ← old.symlinkMetadata.toBaseIO then
-            if info.type == .dir then discard <| (IO.FS.removeDirAll old).toBaseIO
+    discard <| (retireCodex parent wrapper prev displaced).toBaseIO
     return .ok ()
   finally
     discard <| lock.unlock.toBaseIO
