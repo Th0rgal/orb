@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearConnection, setConnection, storeRenewedSession, transferFence } from "../src/api";
 import { putTransfer, restoreTransfer, transferForSource, transferScope } from "../src/forkTransfer";
 import { historyScope } from "../src/resourceCache";
 import { readJson, readString, resetStorageCache, writeJson, writeString } from "../src/storage";
+import { isMultiplexSyncActive, setMultiplexSyncEnabledForTest } from "../src/stream";
 import { sessionScopeIdentity } from "../src/tokenClaims";
 
 describe("session-scoped local caches and quota recovery", () => {
@@ -116,6 +117,38 @@ describe("session-scoped local caches and quota recovery", () => {
       restoreTransfer(sourceId);
     } finally {
       Storage.prototype.setItem = origSetItem;
+    }
+  });
+
+  it("emits zero storage.write warnings across repeated orb-jwt-v2 session renewals and activates multiplex sync gating", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const origSetItem = Storage.prototype.setItem;
+    try {
+      setConnection("https://orbcore.thomas.md", "orb-jwt-v2:u-thomas:admin:4:1797200000.sig0");
+      setMultiplexSyncEnabledForTest(true);
+      expect(isMultiplexSyncActive()).toBe(true);
+      const baselineScope = historyScope();
+      localStorage.setItem("orb.catalog:stale:/api/providers/backend-models", "c".repeat(2048));
+
+      Storage.prototype.setItem = function (k: string, v: string) {
+        if (this === localStorage && localStorage.getItem("orb.catalog:stale:/api/providers/backend-models") !== null) {
+          throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+        }
+        return origSetItem.call(this, k, v);
+      };
+
+      for (let i = 1; i <= 12; i++) {
+        storeRenewedSession(`orb-jwt-v2:u-thomas:admin:4:${1797200000 + i * 300}.sig${i}`);
+        expect(historyScope()).toBe(baselineScope);
+        expect(writeJson(`orb.btw:v1:[${JSON.stringify(baselineScope)},"inbox-state:v1"]`, { tick: i })).toBe(true);
+      }
+
+      const storageWarns = warnSpy.mock.calls.filter(args => String(args[0] ?? "").includes("storage.write"));
+      expect(storageWarns).toEqual([]);
+    } finally {
+      Storage.prototype.setItem = origSetItem;
+      setMultiplexSyncEnabledForTest(false);
+      warnSpy.mockRestore();
     }
   });
 });

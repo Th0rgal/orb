@@ -3922,6 +3922,21 @@ private def syncLocalOriginToCore (stRef : IO.Ref LocaldState) (missionId : Stri
   if shouldRetryNext then
     syncLocalOriginToCore stRef missionId apiUrl tok remainingPasses
 
+/-- VPN-exit-allocating Core grant endpoints (`/antigravity-grant`, `/google-ai-plan-grant`)
+    may cold-start and dual-stack-verify an AirVPN WireGuard tunnel after a Core deploy
+    (`AirVpnTunnel.startVerified`, 15–35 s). Give them a 60 s stream deadline instead of 15 s. -/
+def corePostTimeoutMs (subPath : String) : UInt32 :=
+  if subPath.endsWith "/antigravity-grant" || subPath.endsWith "/google-ai-plan-grant" then
+    60000
+  else
+    15000
+
+/-- A stream deadline expiry on a long-timeout grant POST means TCP/TLS/HTTP2 reached Core and Core
+    is still inside `AccountVpnPool.allocate`. Retrying alternate hostnames for the same Core would
+    only queue duplicate tunnel allocations behind the first one. -/
+def shouldRetryNextCoreOrigin (timeoutMs : UInt32) (err : String) : Bool :=
+  !(timeoutMs ≥ 45000 && err.contains "stream deadline exceeded")
+
 private def postCoreJson
     (st : LocaldState)
     (apiUrl : String)
@@ -3941,6 +3956,7 @@ private def postCoreJson
     ("Authorization", s!"Bearer {tok}"),
     ("Content-Type", "application/json")
   ] ++ extraHdrs
+  let timeoutMs := corePostTimeoutMs subPath
   let origins := candidateOriginsFor apiUrl
   let mut lastNetErr := "no candidate HTTPS origin"
   for orig in origins do
@@ -3949,14 +3965,16 @@ private def postCoreJson
       let res ←
         match st.h2Pool? with
         | some pool =>
-          match ← pool.request 1 "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 8000 15000 with
+          match ← pool.request 1 "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 8000 timeoutMs with
           | .ok pooled => pure (.ok pooled.response)
           | .error e => pure (.error e)
         | none =>
-          OrbNetLeaf.TlsHttp.httpsRequest "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 15000
+          OrbNetLeaf.TlsHttp.httpsRequest "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true timeoutMs
       match res with
       | .ok up => return .ok (up.status, up.body)
-      | .error e => lastNetErr := e
+      | .error e =>
+        lastNetErr := e
+        if !shouldRetryNextCoreOrigin timeoutMs e then break
   return .error s!"error sending request ({subPath}): {lastNetErr}"
 
 private def getCoreJson

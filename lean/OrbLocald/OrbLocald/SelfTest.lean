@@ -3888,6 +3888,17 @@ def main : IO UInt32 := do
   if (← assertTrue "client_inbox_sync_launches_turn_settles_and_leaves_invalid_cwd_pending" inboxSyncOk) then
     passed := passed + 1
 
+  total := total + 1
+  let grantTimeoutOk :=
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/antigravity-grant" == 60000 &&
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/google-ai-plan-grant" == 60000 &&
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/proxy-token" == 15000 &&
+    !shouldRetryNextCoreOrigin 60000 "HTTP/2 stream deadline exceeded" &&
+    shouldRetryNextCoreOrigin 60000 "TLS connect timed out" &&
+    shouldRetryNextCoreOrigin 15000 "HTTP/2 stream deadline exceeded"
+  if (← assertTrue "core_grant_post_uses_60s_deadline_and_avoids_duplicate_pool_retries" grantTimeoutOk) then
+    passed := passed + 1
+
   try IO.FS.removeDirAll tmpStateDir catch _ => pure ()
 
   IO.println s!"orb-locald-test: {passed}/{total} checks passed"
