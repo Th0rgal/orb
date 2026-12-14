@@ -537,4 +537,13 @@ test('/btw keeps downward scrolling while new content arrives before the scroll 
  });
  await thread.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
  expect(await top()).toBeGreaterThan(before+90);
+ const after=await thread.evaluate(el=>{
+  const y=el.scrollTop;
+  el.dispatchEvent(new WheelEvent("wheel",{deltaY:-100}));
+  el.scrollTop-=100;
+  el.append(document.createElement("hr"));
+  return y;
+ });
+ await thread.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ expect(await top()).toBeLessThan(after-90);
 });

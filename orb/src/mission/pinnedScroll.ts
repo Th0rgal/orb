@@ -84,9 +84,9 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     // `scrollTop` on row remeasure) is layout, never an unhandled user scroll.
     // A direct-flow thread (/btw) can append a reply before the wheel's
     // scroll event. With overflow anchoring off, growth cannot clamp the
-    // viewport down. Keep that move without overriding virtual-row corrections.
-    const grewWhileMovingDown = !content && el.scrollHeight > lastScrollHeight && el.scrollTop > lastTop;
-    if (!fromKeeper && !pinned() && intent() && (el.scrollHeight === lastScrollHeight || grewWhileMovingDown) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+    // viewport. Keep that move without overriding virtual-row corrections.
+    const directGrowth = !content && el.scrollHeight > lastScrollHeight;
+    if (!fromKeeper && !pinned() && intent() && (el.scrollHeight === lastScrollHeight || directGrowth) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
       remember();
       return;
     }
