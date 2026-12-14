@@ -9,6 +9,7 @@ import { peekTranscript } from "./missionCache";
 import { getMissionEventPage, storedToStream } from "./stream";
 import { dismissToast, notify } from "./toast";
 import { buildTranscript, type StreamItem } from "./transcriptModel";
+import { quotaSafeStorage } from "./storage";
 
 export type TransferStage = "preparing" | "source_stopped" | "destination_starting" | "running" | "failed";
 export type TransferArchiveState = "idle" | "archiving" | "archived" | "failed";
@@ -86,7 +87,7 @@ function liveKey(id: string) {
 function savePending(t: HarnessTransfer) {
   const key = transferScope(t.sourceId);
   if (!key || !t.fence) throw new Error("Wait for a confirmed account and source version before transferring.");
-  localStorage.setItem(key, pendingReceipt(t));
+  quotaSafeStorage.setItem(key, pendingReceipt(t));
   delete t.restoredReceipt;
 }
 

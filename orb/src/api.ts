@@ -434,7 +434,7 @@ async function transportFetchDirect(target: string, path: string, init?: Request
 export function setApiUrl(url: string) {
   const clean = url.trim().replace(/\/+$/, "");
   if (clean !== getApiUrl()) resetTransportState();
-  localStorage.setItem(URL_KEY, clean);
+  quotaSafeStorage.setItem(URL_KEY, clean);
 }
 
 export function getJwt(): string | null {
@@ -446,6 +446,7 @@ export function getJwt(): string | null {
 const REFRESH_KEY = "orb.refreshToken";
 const USERNAME_KEY = "orb.username";
 import { orbJwtV2Identity, sessionScopeIdentity } from "./tokenClaims";
+import { quotaSafeStorage } from "./storage";
 /** True when `next` renews the session `prev` belongs to: same user, role and session epoch. */
 export function isRenewalOf(next: string | null | undefined, prev: string | null | undefined): boolean {
   const a = orbJwtV2Identity(next);
@@ -454,8 +455,8 @@ export function isRenewalOf(next: string | null | undefined, prev: string | null
 
 /** Store a renewed session's credentials (the lazy `sessionRenewal` module calls this). */
 export function storeRenewedSession(token: string, refreshToken?: string): void {
-  if (refreshToken && !nativeInvoke()) localStorage.setItem(REFRESH_KEY, refreshToken);
-  localStorage.setItem(JWT_KEY, token);
+  if (refreshToken && !nativeInvoke()) quotaSafeStorage.setItem(REFRESH_KEY, refreshToken);
+  quotaSafeStorage.setItem(JWT_KEY, token);
 }
 
 /** The browser-only refresh credential (desktop keeps it in orb-locald). */
@@ -580,7 +581,7 @@ function disconnectNativeSync(){
 function adoptSignedOutConnection(saved: { api_url?: string; token?: string; username?: string } | null | undefined): void {
   if (!saved?.api_url || saved.token || getJwt()) return;
   setApiUrl(saved.api_url);
-  if (saved.username) localStorage.setItem(USERNAME_KEY, saved.username);
+  if (saved.username) quotaSafeStorage.setItem(USERNAME_KEY, saved.username);
 }
 
 type ConnectionOptions = { persist?: boolean; refreshToken?: string; username?: string };
@@ -603,9 +604,9 @@ export function setConnection(url: string, token: string, options?: ConnectionOp
   const changed = url.replace(/\/+$/,"")!==getApiUrl() || token!==getJwt();
   if (changed && url.replace(/\/+$/,"") === getApiUrl() && isRenewalOf(token, getJwt())) {
     // A renewed token for the same session swaps the bearer only (docs/specs/session-refresh.md).
-    localStorage.setItem(JWT_KEY, token);
-    if (options?.username) localStorage.setItem(USERNAME_KEY, options.username);
-    if (!nativeInvoke() && options?.refreshToken) localStorage.setItem(REFRESH_KEY, options.refreshToken);
+    quotaSafeStorage.setItem(JWT_KEY, token);
+    if (options?.username) quotaSafeStorage.setItem(USERNAME_KEY, options.username);
+    if (!nativeInvoke() && options?.refreshToken) quotaSafeStorage.setItem(REFRESH_KEY, options.refreshToken);
     if(options?.persist!==false)persistDesktopConnection(desktopCredential(getApiUrl(), token, options));
     return;
   }
@@ -613,10 +614,10 @@ export function setConnection(url: string, token: string, options?: ConnectionOp
   if(changed){resetMissionHierarchy();ancestorCache.clear();if(hadJwt && !accountHandoff())void clearPersistentCache();resetCurrentUserState();}
   resetNetworkHealth();
   setApiUrl(url);
-  localStorage.setItem(JWT_KEY, token);
-  if (options?.username) localStorage.setItem(USERNAME_KEY, options.username);
+  quotaSafeStorage.setItem(JWT_KEY, token);
+  if (options?.username) quotaSafeStorage.setItem(USERNAME_KEY, options.username);
   if (!nativeInvoke()) {
-    if (options?.refreshToken) localStorage.setItem(REFRESH_KEY, options.refreshToken);
+    if (options?.refreshToken) quotaSafeStorage.setItem(REFRESH_KEY, options.refreshToken);
     else if (changed) localStorage.removeItem(REFRESH_KEY);
   }
   setSessionExpired(false);
@@ -2379,7 +2380,7 @@ function readOutbox(storageKey = outboxStorageKey()): OutboxEntry[] {
 function writeOutbox(entries: OutboxEntry[], storageKey = outboxStorageKey()): void {
   try {
     if (!entries.length) localStorage.removeItem(storageKey);
-    else localStorage.setItem(storageKey, JSON.stringify(entries.slice(-OUTBOX_MAX)));
+    else quotaSafeStorage.setItem(storageKey, JSON.stringify(entries.slice(-OUTBOX_MAX)));
   } catch { /* ignore quota errors */ }
 }
 

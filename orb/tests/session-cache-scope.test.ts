@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clearConnection, setConnection, storeRenewedSession } from "../src/api";
+import { clearConnection, setConnection, storeRenewedSession, transferFence } from "../src/api";
+import { putTransfer, restoreTransfer, transferForSource, transferScope } from "../src/forkTransfer";
 import { historyScope } from "../src/resourceCache";
 import { readJson, readString, resetStorageCache, writeJson, writeString } from "../src/storage";
 import { sessionScopeIdentity } from "../src/tokenClaims";
@@ -66,6 +67,53 @@ describe("session-scoped local caches and quota recovery", () => {
         ),
       ).toEqual({ seq: 7 });
       expect(writeString("orb.inbox.sequence.v1", "42")).toBe(true);
+    } finally {
+      Storage.prototype.setItem = origSetItem;
+    }
+  });
+
+  it("persists durable mission transfer receipts when localStorage is full of rebuildable caches instead of throwing QuotaExceededError", () => {
+    setConnection("https://orbcore.thomas.md", "orb-jwt-v2:u-thomas:admin:4:1797200000.deadbeef");
+    localStorage.setItem("orb.software.inventory.v1:https://orbcore.thomas.md:3330724886", "s".repeat(2048));
+    localStorage.setItem("orb.btw:v1:[\"https://orbcore.thomas.md\",\"authenticated\",\"orb:inbox-digest:v7\"]", "d".repeat(2048));
+
+    const origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k: string, v: string) {
+      if (
+        this === localStorage &&
+        (localStorage.getItem("orb.software.inventory.v1:https://orbcore.thomas.md:3330724886") !== null ||
+          localStorage.getItem("orb.btw:v1:[\"https://orbcore.thomas.md\",\"authenticated\",\"orb:inbox-digest:v7\"]") !== null)
+      ) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      return origSetItem.call(this, k, v);
+    };
+
+    try {
+      const sourceId = "ef235b8e-f69f-4a54-a463-843803dceca5";
+      const fence = transferFence({ state_revision: 277, run_generation: 138 });
+      const saved = putTransfer({
+        sourceId,
+        targetSignature: "antigravity:gemini-4-carbon::standard:",
+        payload: {
+          id: "dest-1",
+          idempotency_key: "dest-1",
+          backend: "antigravity",
+          model_override: "gemini-4-carbon",
+          model_effort: "",
+        },
+        fence,
+        stage: "source_stopped",
+        archiveState: "idle",
+      });
+      expect(saved.stage).toBe("source_stopped");
+      const scope = transferScope(sourceId);
+      expect(scope).toContain(sourceId);
+      expect(localStorage.getItem(scope)).toContain("\"backend\":\"antigravity\"");
+      expect(localStorage.getItem("orb.software.inventory.v1:https://orbcore.thomas.md:3330724886")).toBeNull();
+      expect(localStorage.getItem("orb.btw:v1:[\"https://orbcore.thomas.md\",\"authenticated\",\"orb:inbox-digest:v7\"]")).toBeNull();
+      expect(transferForSource(sourceId)?.payload.backend).toBe("antigravity");
+      restoreTransfer(sourceId);
     } finally {
       Storage.prototype.setItem = origSetItem;
     }
