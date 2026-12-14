@@ -1303,6 +1303,29 @@ object OrbMissionTree {
         }
     }
 
+    // Match desktop snapshotAdmitted for overlapping list and project pages.
+    private fun snapshotAdmitted(prev: OrbRow, next: OrbRow): Boolean {
+        for (field in listOf("run_generation", "state_revision")) {
+            val a = versionNumber(prev.raw[field]) ?: continue
+            val b = versionNumber(next.raw[field]) ?: continue
+            if (a != b) return b > a
+        }
+        val a = OrbJSON.dateEpochMs(prev.str("updated_at")) ?: return true
+        val b = OrbJSON.dateEpochMs(next.str("updated_at")) ?: return true
+        return b >= a
+    }
+
+    fun snapshotIndex(rows: List<OrbRow>, known: List<OrbRow> = rows): Map<String, OrbRow> {
+        val byId = LinkedHashMap<String, OrbRow>()
+        fun admit(m: OrbRow) {
+            val prev = byId[m.id]
+            if (prev == null || snapshotAdmitted(prev, m)) byId[m.id] = m
+        }
+        if (known !== rows) known.forEach(::admit)
+        rows.forEach(::admit)
+        return byId
+    }
+
     /**
      * F3 (`orb/docs/specs/sidebar-hierarchy.md`, desktop `linkSupersedeChains`): a harness transfer
      * stores its destination X as a child of the source P and sets `P.superseded_by_mission_id = X`.
@@ -1311,31 +1334,19 @@ object OrbMissionTree {
      * successor that is a version of P (its child or `fork-of:P`) forms a chain.
      */
     fun linkSupersedeChains(rows: List<OrbRow>, known: List<OrbRow> = rows): List<OrbRow> {
-        val byId = LinkedHashMap<String, OrbRow>(known.size + rows.size)
-        for (m in known) byId[m.id] = m
-        for (m in rows) byId[m.id] = m
+        val byId = snapshotIndex(rows, known)
         fun versionSuccessor(p: OrbRow): String? {
             val next = p.supersededSuccessorId() ?: return null
             val x = byId[next] ?: return null
             return if (x.str("parent_mission_id")?.trim() == p.id || forkSource(x) == p.id) next else null
         }
-        if (byId.values.none { versionSuccessor(it) != null }) return rows
-        fun newest(id: String): String {
-            val seen = mutableSetOf(id)
-            var current = id
-            while (true) {
-                val row = byId[current] ?: break
-                if (isLive(row)) break
-                val next = versionSuccessor(row) ?: break
-                if (!seen.add(next)) break
-                current = next
-            }
-            return current
-        }
+        if (byId.values.none { it.supersededSuccessorId() != null }) return rows
+        val heads = mutableMapOf<String, String>()
+        fun newest(id: String): String = heads.getOrPut(id) { latestVersionId(id) { byId[it] } }
         return rows.map { m ->
             val parent = m.str("parent_mission_id")?.trim()?.takeIf { it.isNotEmpty() } ?: return@map m
             val p = byId[parent] ?: return@map m
-            if (versionSuccessor(p) == m.id) {
+            if (versionSuccessor(p) == m.id && newest(parent) != parent) {
                 if (forkSource(m) != null) m
                 else OrbRow(m.id, m.raw + ("tags" to OrbJSON.strList(m.raw, "tags") + "fork-of:$parent"))
             } else if (forkSource(m) == parent) {
@@ -1347,26 +1358,91 @@ object OrbMissionTree {
         }
     }
 
-    /** The newest version of a conversation: follows version successors (F3) through known, stopped,
-     * superseded rows. Entry points that name an old id (Inbox, notifications) open this. */
+    /** Core resolves the complete chain in one authorized snapshot. Validate
+     * only the projection against the local cache, never invent a partial head. */
     fun latestVersionId(id: String, lookup: (String) -> OrbRow?): String {
+        val source = lookup(id) ?: return id
+        if (!source.raw.containsKey("lineage")) return legacyVersion(id, lookup)
+        return projectedVersion(source, id, lookup, mutableSetOf(id))
+    }
+
+    private fun projectedVersion(source: OrbRow, id: String, lookup: (String) -> OrbRow?, seen: MutableSet<String>): String {
+        val decision = source.dict("lineage") ?: return id
+        val path = decision["path"] as? List<*> ?: return id
+        val version = versionNumber(decision["revision"]) ?: return id
+        if (source.id != id || !source.transferArchived() || decision["kind"] != "current" ||
+            version != versionNumber(source.raw["state_revision"]) || path.isEmpty() || seen.size + path.size > 16) return id
+        var head = id
+        for ((index, raw) in path.withIndex()) {
+            val hop = OrbJSON.dict(raw) ?: return id
+            val key = hop["id"] as? String ?: return id
+            val revision = versionNumber(hop["revision"]) ?: return id
+            val generation = versionNumber(hop["generation"]) ?: return id
+            if (key.isBlank() || !seen.add(key) || (index == 0 && key != source.supersededSuccessorId())) return id
+            val row = lookup(key)
+            if (row != null) {
+                if (row.raw.containsKey("lineage")) {
+                    val nested = row.dict("lineage") ?: return id
+                    if (nested["kind"] != "current" || versionNumber(nested["revision"]) != revision) return id
+                    val suffix = if ("path" in nested) nested["path"] as? List<*> ?: return id else emptyList<Any>()
+                    if (suffix.size != path.size - index - 1) return id
+                    for ((offset, entry) in suffix.withIndex()) {
+                        val cached = OrbJSON.dict(entry) ?: return id
+                        val expected = OrbJSON.dict(path[index + 1 + offset]) ?: return id
+                        if (cached["id"] != expected["id"] ||
+                            versionNumber(cached["revision"]) != versionNumber(expected["revision"]) ||
+                            versionNumber(cached["generation"]) != versionNumber(expected["generation"])) return id
+                    }
+                }
+                val next = OrbJSON.dict(path.getOrNull(index + 1))?.get("id")
+                if (row.id != key || versionNumber(row.raw["state_revision"]) != revision ||
+                    versionNumber(row.raw["run_generation"]) != generation ||
+                    (next != null && !row.transferArchived()) ||
+                    row.supersededSuccessorId() != next) return id
+            }
+            head = key
+        }
+        return head
+    }
+
+    private fun OrbRow.transferArchived() = str("status") == "acknowledged" || str("status") == "archived"
+
+    private fun versionNumber(value: Any?): Long? = when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it in 0L..9_007_199_254_740_991L } // exact JSON integers on both clients
+
+    // Compatibility for unprojected older servers. Never stop at an intermediate ID.
+    private fun legacyVersion(id: String, lookup: (String) -> OrbRow?): String {
         val seen = mutableSetOf(id)
         var current = id
-        while (true) {
-            val row = lookup(current) ?: return current
-            if (isLive(row)) return current
-            val next = row.supersededSuccessorId() ?: return current
-            val successor = lookup(next) ?: return current
-            if (successor.str("parent_mission_id")?.trim() != current && forkSource(successor) != current) return current
-            if (!seen.add(next)) return current
+        repeat(16) {
+            val row = lookup(current) ?: return id
+            val next = row.supersededSuccessorId()
+            if (row.raw.containsKey("lineage")) {
+                if (next == null) {
+                    val d = row.dict("lineage") ?: return id
+                    val revision = versionNumber(d["revision"]) ?: return id
+                    return if (d["kind"] == "current" && revision == versionNumber(row.raw["state_revision"]) &&
+                        (!d.containsKey("path") || (d["path"] as? List<*>)?.isEmpty() == true)) current else id
+                }
+                val head = projectedVersion(row, current, lookup, seen)
+                return if (head == current) id else head
+            }
+            if (next == null) return current
+            if (isLive(row) || !seen.add(next)) return id
+            val successor = lookup(next) ?: return id
+            if (successor.str("parent_mission_id")?.trim() != current && forkSource(successor) != current) return id
             current = next
         }
+        return id
     }
 
     /** Resolve [mission] to the newest version row in [missions] (for Inbox, deep links, and notifications). */
     fun latestVersion(mission: OrbRow, missions: List<OrbRow>): OrbRow {
         if (mission.id.isBlank() || missions.isEmpty()) return mission
-        val byId = linkSupersedeChains(missions).associateBy { it.id }
+        val byId = snapshotIndex(linkSupersedeChains(missions))
         val headId = latestVersionId(mission.id) { byId[it] }
         return byId[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
     }

@@ -20,7 +20,7 @@ import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionM
 import type { PendingMove } from "./moves";
 import { isBtwMission, normalizeMissionFolder, suppressShadowedOptimisticMissions, withHierarchy } from "./missionHierarchy";
 import { isArchivedMission } from "./missionStatus";
-import { forkSource, hasTypedSuperseded, missionParent, supersededSuccessorId } from "./missionTree";
+import { forkSource, hasTypedSuperseded, linkSupersedeChains, missionParent, supersededSuccessorId } from "./missionTree";
 import { nativeInvoke } from "./native";
 
 export type NativeChromeMissionWire = {
@@ -110,7 +110,11 @@ function wireTimestamp(value?: string | null): number {
 }
 
 export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWire {
-  const forkOf = (forkSource(m) ?? "").trim();
+  return serializeProjectedMission(m, withHierarchy(m));
+}
+
+function serializeProjectedMission(m: Mission, placement: Mission, resolved = false): NativeChromeMissionWire {
+  const forkOf = (forkSource(placement) ?? "").trim();
   const hasProject = m.project !== undefined;
   const hasFolder = m.folder !== undefined;
   return {
@@ -119,14 +123,16 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
     status: m.status || "completed",
     ...(hasProject ? { project: (m.project ?? "").trim() || null } : {}),
     ...(hasFolder ? { folder: (m.folder ?? "").trim() } : {}),
-    parent_mission_id: (missionParent(withHierarchy(m)) ?? "").trim(),
+    parent_mission_id: (missionParent(placement) ?? "").trim(),
     fork_of: forkOf,
     is_fork: Boolean(forkOf),
     is_btw: isBtwMission(m),
     // Core archives by tagging `archived` (`POST /missions/:id/archive`), not only by status.
     acknowledged: isArchivedMission(m),
-    superseded: hasTypedSuperseded(m),
-    superseded_by_mission_id: supersededSuccessorId(m) ?? "",
+    superseded: hasTypedSuperseded(placement),
+    // Do not let the compatibility walker in older orb-locald reconstruct a
+    // partial or conflicting path from a projected source.
+    superseded_by_mission_id: resolved || placement.lineage !== undefined ? "" : supersededSuccessorId(placement) ?? "",
     created_at_ms: wireTimestamp(m.created_at),
     updated_at_ms: wireTimestamp(m.updated_at || m.created_at),
   };
@@ -248,9 +254,19 @@ export function buildNativeChromeSyncArgs(
     ...(snap.archivedMissions ?? []),
     ...Object.values(snap.projectMissions).flat(),
   ];
+  // Resolve once over all loaded pages before splitting the wire into buckets.
+  const enriched = allMissionsPool.map(m => withHierarchy(m));
+  // Mixed pages can have a legacy prefix before a projected conflict.
+  // Once resolved here, never let locald re-walk a truncated prefix.
+  const resolved = enriched.some(m => m.lineage !== undefined);
+  const placements = resolved
+    ? linkSupersedeChains(enriched) : enriched;
+  const projected = new Map<Mission, Mission>();
+  allMissionsPool.forEach((m, i) => projected.set(m, placements[i]));
+  const serialize = (m: Mission) => serializeProjectedMission(m, projected.get(m) ?? withHierarchy(m), resolved);
   const projectMissionsWire: Record<string, NativeChromeMissionWire[]> = {};
   for (const [slug, rows] of Object.entries(snap.projectMissions)) {
-    projectMissionsWire[slug] = suppressShadowedOptimisticMissions(rows, allMissionsPool).map(serializeNativeChromeMission);
+    projectMissionsWire[slug] = suppressShadowedOptimisticMissions(rows, allMissionsPool).map(serialize);
   }
   return {
     scope: snap.scope,
@@ -263,9 +279,9 @@ export function buildNativeChromeSyncArgs(
     settings_badge: snap.settingsBadge,
     settings_dots: [...snap.settingsDots],
     projects,
-    missions: suppressShadowedOptimisticMissions(snap.missions, allMissionsPool).map(serializeNativeChromeMission),
-    completed_missions: snap.completedMissions.map(serializeNativeChromeMission),
-    archived_missions: (snap.archivedMissions ?? []).map(serializeNativeChromeMission),
+    missions: suppressShadowedOptimisticMissions(snap.missions, allMissionsPool).map(serialize),
+    completed_missions: snap.completedMissions.map(serialize),
+    archived_missions: (snap.archivedMissions ?? []).map(serialize),
     project_missions: projectMissionsWire,
   };
 }

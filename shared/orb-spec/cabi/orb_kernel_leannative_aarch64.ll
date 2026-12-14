@@ -8500,6 +8500,180 @@ probe_orb_send_reconcile_step.exit:               ; preds = %entry, %common.ret.
   ret i8 %res
 }
 
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define dso_local i64 @orb_measure_answer_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10, i64 %a11, i64 %a12) local_unnamed_addr #0 {
+entry:
+  %ext1 = zext i8 %a1 to i64
+  %ext3 = zext i8 %a3 to i64
+  %t14.i = icmp eq i8 %a0, 1
+  %t19.i = icmp ult i8 %a1, 3
+  %or.cond.i = select i1 %t14.i, i1 %t19.i, i1 false
+  %t23.i = icmp ult i8 %a2, 9
+  %or.cond5.i = select i1 %or.cond.i, i1 %t23.i, i1 false
+  br i1 %or.cond5.i, label %b6.i, label %probe_orb_measure_answer_step.exit
+
+b6.i:                                             ; preds = %entry
+  %t27.not.i = icmp eq i8 %a2, 0
+  br i1 %t27.not.i, label %jp5.thread.i, label %b8.i
+
+b8.i:                                             ; preds = %b6.i
+  %t30.not.i = icmp eq i8 %a2, 8
+  br i1 %t30.not.i, label %b20.i, label %b10.i
+
+b10.i:                                            ; preds = %b8.i
+  %t33.i = icmp ult i8 %a2, 6
+  br i1 %t33.i, label %jp5.i, label %b14.i
+
+b14.i:                                            ; preds = %b10.i
+  %t39.not.i = icmp eq i8 %a3, 0
+  br i1 %t39.not.i, label %b32.i, label %probe_orb_measure_answer_step.exit
+
+b20.i:                                            ; preds = %b8.i
+  %v184_451.i = and i64 %ext3, 236
+  %t46.not.i = icmp eq i64 %v184_451.i, 0
+  br i1 %t46.not.i, label %b32.i, label %probe_orb_measure_answer_step.exit
+
+b32.i:                                            ; preds = %jp5.i, %b20.i, %b14.i
+  %t58.i = icmp eq i64 %a11, 0
+  %t62.i = icmp eq i64 %a12, 0
+  %or.cond14.not63.i = select i1 %t58.i, i1 %t62.i, i1 false
+  %t67.i = icmp ne i64 %a6, 0
+  %or.cond16.i = select i1 %or.cond14.not63.i, i1 %t67.i, i1 false
+  br i1 %or.cond16.i, label %b44.i, label %probe_orb_measure_answer_step.exit
+
+b44.i:                                            ; preds = %jp5.thread.i, %b32.i
+  %t70.i = icmp eq i64 %a7, 0
+  %t73.i = icmp eq i64 %a8, 0
+  %or.cond19.not69.i = select i1 %t70.i, i1 true, i1 %t73.i
+  %t76.i = icmp eq i64 %a9, 0
+  %or.cond21.not68.i = select i1 %or.cond19.not69.i, i1 true, i1 %t76.i
+  %0 = add i64 %a4, -60001
+  %1 = icmp ult i64 %0, -60000
+  %or.cond25.not67.i = select i1 %or.cond21.not68.i, i1 true, i1 %1
+  %v140_85.i = add nuw nsw i64 %a4, 1
+  %t86.not.i = icmp ult i64 %v140_85.i, %a5
+  %or.cond65.i = select i1 %or.cond25.not67.i, i1 true, i1 %t86.not.i
+  br i1 %or.cond65.i, label %probe_orb_measure_answer_step.exit, label %b56.i
+
+b56.i:                                            ; preds = %b44.i
+  %t89.i = icmp eq i8 %a1, 0
+  %t93.i = icmp ne i64 %a5, 0
+  %or.cond29.i = select i1 %t89.i, i1 %t93.i, i1 false
+  %or.cond29.not.i = xor i1 %or.cond29.i, true
+  %t104.i = icmp ne i8 %a1, 1
+  %or.cond32.i = select i1 %t104.i, i1 true, i1 %t93.i
+  %or.cond66.i = select i1 %or.cond29.not.i, i1 %or.cond32.i, i1 false
+  br i1 %or.cond66.i, label %jp1.i, label %probe_orb_measure_answer_step.exit
+
+jp1.i:                                            ; preds = %b56.i
+  %v75_113.i = add nuw nsw i64 %ext1, 1
+  %t115.i = shl i64 %a5, 8
+  %v78_116.i = or disjoint i64 %t115.i, %v75_113.i
+  %t117.i = icmp ne i64 %a6, %a8
+  %t121.i = icmp ne i64 %a7, %a9
+  %or.cond35.i = select i1 %t117.i, i1 true, i1 %t121.i
+  br i1 %or.cond35.i, label %probe_orb_measure_answer_step.exit, label %b94.i
+
+b94.i:                                            ; preds = %jp1.i
+  switch i8 %a2, label %b98.i [
+    i8 7, label %probe_orb_measure_answer_step.exit
+    i8 8, label %b112.i
+  ]
+
+b98.i:                                            ; preds = %b94.i
+  %v89_131.i = mul nuw nsw i64 %a4, 1000
+  %t132.not.i = icmp ugt i64 %v89_131.i, %a10
+  br i1 %t132.not.i, label %b100.i, label %probe_orb_measure_answer_step.exit
+
+b100.i:                                           ; preds = %b98.i
+  %v94_1362.i = and i64 %ext3, 3
+  %t137.i = icmp ne i64 %v94_1362.i, 3
+  %2 = trunc i64 %a10 to i32
+  %t142.lhs.trunc.i = add nuw nsw i32 %2, 999
+  %t14270.i = udiv i32 %t142.lhs.trunc.i, 1000
+  %narrow.i = add nuw nsw i32 %t14270.i, 1
+  %v100_144.i = zext nneg i32 %narrow.i to i64
+  %or.cond41.i = select i1 %t137.i, i1 true, i1 %t93.i
+  %jphi0_31.i = select i1 %or.cond41.i, i64 %a5, i64 %v100_144.i
+  %t170.i = shl i64 %jphi0_31.i, 8
+  br i1 %t27.not.i, label %b154.i, label %b128.i
+
+b112.i:                                           ; preds = %b94.i
+  %v105_153.i = mul nuw nsw i64 %a4, 1000
+  %t154.not.i = icmp ult i64 %a10, %v105_153.i
+  br i1 %t154.not.i, label %probe_orb_measure_answer_step.exit, label %b114.i
+
+b114.i:                                           ; preds = %b112.i
+  %t157.not.i = icmp ne i8 %a3, 19
+  %brmerge.i = or i1 %t89.i, %t157.not.i
+  %.mux.i = select i1 %t157.not.i, i64 12, i64 8
+  br i1 %brmerge.i, label %probe_orb_measure_answer_step.exit, label %b120.i
+
+b120.i:                                           ; preds = %b114.i
+  %v116_164.i = add nuw nsw i64 %ext1, 5
+  %v117_165.i = or disjoint i64 %t115.i, %v116_164.i
+  br label %probe_orb_measure_answer_step.exit
+
+b128.i:                                           ; preds = %b100.i
+  switch i8 %a2, label %b136.i [
+    i8 1, label %b148.i
+    i8 2, label %b146.i
+    i8 3, label %b144.i
+    i8 4, label %b142.i
+  ]
+
+b136.i:                                           ; preds = %b128.i
+  %t186.not.i = icmp eq i8 %a2, 5
+  %v51_190.i = or disjoint i64 %t170.i, 11
+  %spec.select.i = select i1 %t186.not.i, i64 %v51_190.i, i64 9
+  br label %probe_orb_measure_answer_step.exit
+
+b142.i:                                           ; preds = %b128.i
+  %v53_192.i = or disjoint i64 %t170.i, 10
+  br label %probe_orb_measure_answer_step.exit
+
+b144.i:                                           ; preds = %b128.i
+  %v55_194.i = or disjoint i64 %t170.i, 5
+  br label %probe_orb_measure_answer_step.exit
+
+b146.i:                                           ; preds = %b128.i
+  %v57_196.i = or disjoint i64 %t170.i, 3
+  br label %probe_orb_measure_answer_step.exit
+
+b148.i:                                           ; preds = %b128.i
+  %v59_200.i = or disjoint i64 %t170.i, 2
+  %spec.select51.i = select i1 %t137.i, i64 %v78_116.i, i64 %v59_200.i
+  br label %probe_orb_measure_answer_step.exit
+
+b154.i:                                           ; preds = %b100.i
+  %t202.i = icmp ne i8 %a3, 15
+  %t206.i = icmp eq i64 %a11, 0
+  %or.cond54.not64.i = select i1 %t202.i, i1 true, i1 %t206.i
+  %t209.i = icmp ne i64 %a11, %a12
+  %or.cond56.i = select i1 %or.cond54.not64.i, i1 true, i1 %t209.i
+  br i1 %or.cond56.i, label %probe_orb_measure_answer_step.exit, label %b164.i
+
+b164.i:                                           ; preds = %b154.i
+  %t215.i = shl nuw nsw i64 %v100_144.i, 24
+  %v69_213.i = or disjoint i64 %t215.i, 4
+  %v72_216.i = add i64 %v69_213.i, %t170.i
+  br label %probe_orb_measure_answer_step.exit
+
+jp5.i:                                            ; preds = %b10.i
+  %t36.i = icmp ult i8 %a3, 4
+  br i1 %t36.i, label %b32.i, label %probe_orb_measure_answer_step.exit
+
+jp5.thread.i:                                     ; preds = %b6.i
+  %t51.i = icmp ult i8 %a3, 16
+  %t67.old.i = icmp ne i64 %a6, 0
+  %or.cond62.i = select i1 %t51.i, i1 %t67.old.i, i1 false
+  br i1 %or.cond62.i, label %b44.i, label %probe_orb_measure_answer_step.exit
+
+probe_orb_measure_answer_step.exit:               ; preds = %entry, %b14.i, %b20.i, %b32.i, %b44.i, %b56.i, %jp1.i, %b94.i, %b98.i, %b112.i, %b114.i, %b120.i, %b136.i, %b142.i, %b144.i, %b146.i, %b148.i, %b154.i, %b164.i, %jp5.i, %jp5.thread.i
+  %common.ret.op.i = phi i64 [ %v117_165.i, %b120.i ], [ %v53_192.i, %b142.i ], [ %v55_194.i, %b144.i ], [ %v57_196.i, %b146.i ], [ %v72_216.i, %b164.i ], [ 255, %entry ], [ 255, %b14.i ], [ 255, %b20.i ], [ 255, %b32.i ], [ 255, %b44.i ], [ %v78_116.i, %jp1.i ], [ %v78_116.i, %b98.i ], [ %.mux.i, %b114.i ], [ %v78_116.i, %b112.i ], [ 12, %b94.i ], [ %v78_116.i, %b154.i ], [ 255, %jp5.i ], [ 255, %b56.i ], [ %spec.select.i, %b136.i ], [ %spec.select51.i, %b148.i ], [ 255, %jp5.thread.i ]
+  ret i64 %common.ret.op.i
+}
+
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.fshl.i64(i64, i64, i64) #1
 
