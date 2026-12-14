@@ -313,6 +313,9 @@ export function RemoteQueue(p: {
     const terminal = !!p.terminal;
     const removed = new Set<string>();
     let removing = target.id;
+    // Capture the original journal scope. A replacement component may
+    // have read the still-blocked reservation while DELETE was in flight.
+    const notifySettled = p.onTransferSettled;
     let transferring = false;
     const ready: PendingRemoteQueueItem[] = [];
     const stale = () => destroyed || version !== connectionVersion() || mission !== p.mission;
@@ -415,7 +418,7 @@ export function RemoteQueue(p: {
           if (!stale()) setQueueError(e instanceof Error ? e.message : String(e), target.id);
         }
       }
-      if (transferring && !stale()) p.onTransferSettled?.();
+      if (transferring) notifySettled?.();
       setWorking(false);
     }
   };

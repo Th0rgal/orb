@@ -1,6 +1,6 @@
 import { swallow } from "./log";
 import { copyText } from "./clipboard";
-import { prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
+import { observeQueueSettlement, queueSettlementNotifier, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
 import {createStore, reconcile} from "solid-js/store";
 import {NativeInteraction} from "./NativeInteraction";
 import * as btwMod from "./btwAgent";
@@ -822,6 +822,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
  createEffect(on([sideScope,transferTick],([scope])=>{
   setPendingTransfers([]);
   if(!scope)return;
+  onCleanup(observeQueueSettlement(scope,refreshTransfers));
   let live=true;
   onCleanup(()=>{live=false;});
   void recoverRemoteSends(scope).then(rows=>{
@@ -1065,7 +1066,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
        editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        onEdit={row=>void queuedEdit.start(row)}
        prepareImmediate={prepareSideImmediate}
-       onTransferSettled={refreshTransfers}
+       onTransferSettled={queueSettlementNotifier(sideScope())}
        onSendImmediate={sendSideImmediate}
        pending={!editingQueued()?pendingQueued():undefined}
         confirmed={confirmedQueued()}

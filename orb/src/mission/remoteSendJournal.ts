@@ -21,6 +21,17 @@ export function remoteSendScope(mission: string): string | undefined {
   return "remote-sends:v1:" + JSON.stringify([getApiUrl().replace(/\/+$/, ""), mode, account ?? null, mission]);
 }
 
+// Keep the durable journal authoritative. A panel can remount between
+// reserving the source and finishing its DELETE, even in one webview.
+const settlements = new EventTarget();
+export function observeQueueSettlement(scope: string, refresh: () => void) {
+  settlements.addEventListener(scope, refresh);
+  return () => settlements.removeEventListener(scope, refresh);
+}
+export function queueSettlementNotifier(scope?: string) {
+  return scope ? () => settlements.dispatchEvent(new Event(scope)) : undefined;
+}
+
 // IndexedDB updates are atomic. The locald fallback serializes this webview's
 // writes, so take a Web Lock too when other same-origin windows are possible.
 async function update(scope: string, change: (rows: RemoteSend[]) => RemoteSend[] | undefined) {

@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { retireQueueTransferBySource, prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
+import { observeQueueSettlement, queueSettlementNotifier, retireQueueTransferBySource, prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
 
 const fixture = vi.hoisted(() => ({ account: "one", endpoint: "https://one.test", records: new Map<string, RemoteSend[]>() }));
 vi.mock("../src/api", () => ({
@@ -70,4 +70,23 @@ it("retires only blocked reservations belonging to the settled queue source", as
   expect(await recoverRemoteSends(scope)).toHaveLength(2);
   await retireQueueTransferBySource(scope, "a");
   expect(await recoverRemoteSends(scope)).toEqual([released]);
+});
+
+it("notifies only the current owner of the captured journal scope", () => {
+  const scope = remoteSendScope("m")!;
+  const notify = queueSettlementNotifier(scope)!;
+  const old = vi.fn(), current = vi.fn(), foreign = vi.fn();
+  observeQueueSettlement(scope, old)();
+  const dispose = observeQueueSettlement(scope, current);
+  fixture.account = "two";
+  const disposeForeign = observeQueueSettlement(remoteSendScope("m")!, foreign);
+  try {
+    notify();
+    expect(current).toHaveBeenCalledOnce();
+    expect(old).not.toHaveBeenCalled();
+    expect(foreign).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+    disposeForeign();
+  }
 });

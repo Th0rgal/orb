@@ -416,6 +416,47 @@ test('side Send now recovers an ambiguous transfer after reload without leaking 
  await expect(composer).toHaveValue('new draft');
 });
 
+test('a remounted side panel observes DELETE settlement without a second reload',async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const content='Survive navigation';
+ let deleting=false,release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const posts:{mission_id:string;client_message_id:string;content:string}[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   deleting=true;
+   await gate;
+   return route.fulfill({json:{ok:true,id:'source',mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:deleting?[]:[{mission_id:'side-child',content,id:'source',source:'remote-queue'}]});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body);
+  return route.fulfill({json:{id:body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Send now: Survive navigation/}).click({timeout:6000});
+ await expect.poll(()=>deleting).toBe(true);
+ await page.evaluate(()=>window.dispatchEvent(new Event('remount-side')));
+ await expect(page.getByText(/Queue removal unconfirmed/)).toBeVisible();
+ const retry=page.getByRole('button',{name:'Retry',exact:true});
+ await expect(retry).toHaveCount(0);
+ release();
+ await expect(retry).toBeVisible();
+ expect(posts).toHaveLength(0);
+ await retry.click();
+ await expect.poll(()=>posts.length).toBe(1);
+ await expect(page.getByText(/Side send unconfirmed/)).toHaveCount(0);
+ expect(posts).toHaveLength(1);
+ expect(posts[0]).toMatchObject({mission_id:'side-child',content});
+ expect(posts[0].client_message_id).not.toBe('source');
+});
+
 test('side Send now delivers the released prefix and retires a concurrently claimed source',async({page})=>{
  await mockFlakyFollowUp(page,0);
  const rows=['First queued','Already claimed'].map((content,index)=>({

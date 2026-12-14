@@ -120,6 +120,11 @@ already-removed response. Never restore successfully removed rows on a
 partial failure. If removal is uncertain after restart, preserve a copy
 for inspection and keep it ineligible for automatic or manual dispatch.
 
+When a queue operation finishes in the same webview, notify the current
+observer of the original journal scope, even after navigation. A reopened
+panel that read a blocked reservation must offer Retry upon release. The
+notification triggers a reread only. It never authorizes or posts a send.
+
 An archive-and-fork response moves the remaining reservations to the new
 scope before forwarding. Each copy precedes retirement in the old scope.
 The two writes are separate, so a crash can expose both copies. Cross-scope

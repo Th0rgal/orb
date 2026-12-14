@@ -115,7 +115,7 @@ import { deliverInOrder } from "./sendQueue";
 import { missionActivity, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
-import { type RemoteSend, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
+import { type RemoteSend, observeQueueSettlement, queueSettlementNotifier, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
 import { createOptimisticList } from "./optimisticList";
 import { followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
@@ -1837,6 +1837,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     drafts.retain(row => !row.journal || row.journal === scope);
     setUnresolved([]);
     if (!scope) return;
+    onCleanup(observeQueueSettlement(scope, () => reloadTransfers(n => n + 1)));
     let live = true;
     onCleanup(() => { live = false; });
     void recoverRemoteSends(scope).then(rows => {
@@ -2214,7 +2215,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
             onEdit={row => void queuedEdit.start(row)}
             prepareImmediate={prepareImmediate}
-            onTransferSettled={() => reloadTransfers(n => n + 1)}
+            onTransferSettled={queueSettlementNotifier(remoteSendScope(p.id))}
             onSendImmediate={sendRemoteImmediate}
             pending={!clientPlaced() && !sendError() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,content:item.text})) : undefined}
             confirmed={confirmedRemote()}
