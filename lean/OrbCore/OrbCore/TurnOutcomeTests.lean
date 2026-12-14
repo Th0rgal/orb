@@ -887,23 +887,29 @@ def r24_same_key_retry_returns_stored_receipt (store : CoreStore) (root : String
     "replay does not insert another note"
 
 def r24_failed_remote_cancel_survives_ledger_rewrite (store : CoreStore) (root : String) (claims : McpSessionClaims) : IO Unit := do
-  let .ok _ ← execParamQuery store.missionsDb
-      "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" #[]
-    | throw (IO.userError "cancel table fixture failed")
-  let .ok _ ← execParamQuery store.missionsDb
-      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-cancel-job','m-tools','','running');" #[]
-    | throw (IO.userError "cancel job fixture failed")
-  let args := JVal.obj #[("mission_id", .str "m-tools"), ("idempotency_key", .str "r24-cancel-failed")]
+  -- Keep the local write-failure case independent. A job without a current
+  -- run or a node ID is fenced before delivery and cannot test missing transport.
+  let claims := { claims with missionId := "r24-remote" }
+  let setup (sql : String) : IO Unit := do
+    let .ok _ ← execParamQuery store.missionsDb sql #[] | throw (IO.userError sql)
+  setup "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('r24-remote','active',1,'r24-cancel-job');"
+  setup "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('r24-run','r24-remote',1,'running','r24-cancel-job');"
+  setup "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-cancel-job','r24-remote','r24-missing-node','running');"
+  setup "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-unowned','r24-remote','r24-missing-node','running');"
+  let args := JVal.obj #[("mission_id", .str claims.missionId), ("idempotency_key", .str "r24-cancel-failed")]
   discard <| OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
   check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-cancel-job';") == "cancel_requested")
-    "helper records cancellation intent despite missing node; only the node's receipt settles it"
+    "missing node leaves the owned stop pending until a receipt arrives"
+  check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-unowned';") == "running")
+    "a newer unowned job is not a cancellation target"
   check ((← cellOf store.projectsDb "SELECT state FROM mcp_actions_v1 WHERE retry_key='r24-cancel-failed';") == "uncertain")
     "failed cancellation remains uncertain after ledger rewrite"
   let replay ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
   let receipt := ((OrbBin.Json.parse replay).toOption.getD .null).fieldOrNull "result"
-  check (receipt.fieldStr? "state" == some "uncertain" && receipt.fieldStr? "accepted" == some "unknown")
-    "retry preserves unknown remote cancellation outcome"
-  check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id='m-tools';") != "cancelled")
+  check (receipt.fieldStr? "state" == some "uncertain" && receipt.fieldStr? "accepted" == some "unknown" &&
+    receipt.fieldStr? "message" == some "remote cancellation not confirmed for this job")
+    "retry preserves the unconfirmed delivery outcome for the owned job"
+  check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id='r24-remote';") == "active")
     "failed remote cancellation does not claim mission termination"
 
 def r24_invalid_send_settles (store : CoreStore) (root : String) (claims : McpSessionClaims) : IO Unit := do
@@ -979,8 +985,10 @@ def r24_cancel_write_failure (store : CoreStore) (root : String) (claims : McpSe
   try
     let args := JVal.obj #[("mission_id", .str "m-tools"), ("idempotency_key", .str "r24-cancel-write")]
     let raw ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
-    check (((OrbBin.Json.parse raw).toOption.getD .null |>.fieldOrNull "result").fieldStr? "state" == some "uncertain")
-      "failed mission cancellation write is not success"
+    let receipt := ((OrbBin.Json.parse raw).toOption.getD .null).fieldOrNull "result"
+    check (receipt.fieldStr? "state" == some "uncertain" &&
+      receipt.fieldStr? "message" == some "mission cancellation write failed")
+      "the local cancellation reached the failing write and did not report success"
   finally
     let .ok _ ← execParamQuery store.missionsDb "DROP TRIGGER r24_deny_cancel;" #[]
       | throw (IO.userError "cancel trigger cleanup failed")
