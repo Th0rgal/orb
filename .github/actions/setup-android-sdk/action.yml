@@ -59,6 +59,6 @@ runs:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.move(os.path.join(extract_dir, "cmdline-tools"), dest)
         PY
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_HOME}" \
+          (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_HOME}" \
             "platform-tools" "platforms;android-36" "build-tools;35.0.0" >/dev/null
         fi
