@@ -197,6 +197,7 @@ uint32_t orb_privd_user_exec_step(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, u
 uint8_t orb_recover_answer_step(uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 uint8_t orb_send_reconcile_step(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint64_t);
 uint64_t orb_measure_answer_step(uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+uint8_t orb_snapshot_admitted(uint8_t, uint8_t, uint8_t);
 #ifdef __cplusplus
 }
 #endif

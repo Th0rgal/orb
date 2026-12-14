@@ -1050,6 +1050,9 @@ object OrbKernel {
         rendered: Long
     ): Long
 
+    @JvmStatic
+    external fun orbSnapshotAdmitted(generation: Int, revision: Int, updated: Int): Long
+
     data class WorkfoldVerdict(val foldItem: Boolean, val foldHasToolNext: Boolean)
 
     private fun bInt(v: Boolean): Int = if (v) 1 else 0

@@ -1,5 +1,6 @@
 import LeanUI.Defs
 import LeanUI.WebView
+import LeanUI.WebView.Session
 import LeanUI.Runtime
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
@@ -368,7 +369,8 @@ def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
   else if st == .released then held else mods
 
 /-- Logical SubPx (1/64 px) to device pixels at `scale120`. -/
-@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int := v * scale120 / (64 * 120)
+@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int :=
+  WebView.HybridInputSession.roundSubToDev scale120 v
 
 /-- Device width of the sidebar (0 when hidden). -/
 def sidebarDevW (scale120 : Nat) (visible : Bool) (logicalW : Nat := sidebarDefaultW) : Nat :=
@@ -419,6 +421,35 @@ def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : Stri
     ⟨x0, rr.y + 3, max 64 (rr.right - x0 - 4), 24⟩
   | none =>
     ⟨6 + leadPad, 35 + (rowIdx : Int) * 31 + 3, max 64 ((sidebarW : Int) - 12 - leadPad), 24⟩
+
+/-- Use the same independently shaped prefix, composition and suffix on both
+    paint and hit-test paths. Preedit replaces a selection only on commit. -/
+private def InlineRenameState.editorRuns (ir : InlineRenameState) (theme : Theme) : List InlineRun :=
+  let style := chromeText theme theme.palette.textPrimary
+  let synth := LeanUI.Widgets.overlaySynthRun
+  let cs := ir.text.toList
+  let cur := min ir.cursor cs.length
+  let before := if ir.selectAll then (if ir.preedit.isEmpty then ir.text else "") else String.ofList (cs.take cur)
+  let after := if ir.selectAll then "" else String.ofList (cs.drop cur)
+  LeanUI.Widgets.buildComposerEditorRuns (
+    (if before.isEmpty then [] else [synth style before]) ++
+    (if ir.preedit.isEmpty then [] else [synth { style with color := theme.palette.accent, underline := true } ir.preedit]) ++
+    (if after.isEmpty then [] else [synth style after]))
+
+private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List InlineRun)
+    (relXSub : Int) : InlineRenameState := Id.run do
+  if ir.selectAll && !ir.preedit.isEmpty then return ir
+  let lines := (wrapInlineRuns (pxToSub 100000) (pxToSub 18) runs).1
+  let rows := editorRows lines (ir.text.length + ir.preedit.length)
+  let buf : LeanUI.Widgets.ComposerBuffer := { text := ir.text, cursorOffset := ir.cursor, imePreeditText := ir.preedit }
+  let x := relXSub - pxToSub (if ir.selectAll then 8 else 6)
+  -- The painted caret takes two pixels between the composition and suffix.
+  let stop := min ir.text.length ir.cursor + ir.preedit.length
+  let caret := rows.head?.bind fun row => row.stops.find? (·.1 == stop)
+  let x := match caret with
+    | some (_, cx) => if !ir.selectAll && x > cx then max (Int.ofNat cx) (x - pxToSub 2) else x
+    | none => x
+  return { ir with selectAll := false, cursor := buf.displayToCommittedScalar (hitTestEditorRows rows x 0) }
 
 /-- Insert printable text into an `InlineRenameState` at `ir.cursor` (or replacing all if `selectAll`). -/
 def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
@@ -756,7 +787,7 @@ private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
 
 /-- Routes queued input, follows the window size, handles page messages, and takes the newest
     web frame. -/
-def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
+def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := do
   let mut app := rt.app
   let sc := rt.wayland.scale120
   let m0 ← app.sidebar.get
@@ -868,11 +899,17 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       match ev with
       | .pointerMove x y =>
         app := { app with pointer := (subToDevice sc x, subToDevice sc y) }
-      | .pointerButton _ _ btn true =>
-        let (dx, dy) := app.pointer
-        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+      | .pointerButton x y btn true =>
+        app := { app with pointer := (subToDevice sc x, subToDevice sc y) }
+        let (lx, ly) := (x / (subPerPx : Int), y / (subPerPx : Int))
         if btn == 0x110 && ir.boxRect.contains lx ly then
-          app := { app with inlineRename := some { ir with selectAll := false, cursor := ir.text.toList.length } }
+          let theme := if (← app.sidebar.get).light then orbLightTheme else orbDarkTheme
+          let (_, field) ← shape rt.atlas sc (chromeLabel (pxToSub 18) (ir.editorRuns theme))
+          let runs := match field with
+            | .mk _ _ _ _ (.text _ shaped _) _ => shaped
+            | _ => []
+          let next := ir.clickAtPx runs (x - ir.boxRect.x * subPerPx)
+          app := { app with inlineRename := some next }
           damage := full rt
         else
           app ← commitInlineRename app ir
@@ -916,9 +953,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           app := { app with inlineRename := some next }
           damage := full rt
       | .preedit pre _ _ =>
-        let next :=
-          if !pre.isEmpty && ir.selectAll then { ir with text := "", cursor := 0, selectAll := false, preedit := pre }
-          else { ir with preedit := pre }
+        let next := { ir with preedit := pre }
         if next != ir then
           app := { app with inlineRename := some next }
           damage := full rt
@@ -1467,8 +1502,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
   if let some ir := rt.app.inlineRename then
     if m.visible && ir.boxRect.w > 0 && ir.boxRect.h > 0 then
       let r := ir.boxRect
-      let txtStyle := { (chromeText theme palC.textPrimary) with lineHeightSub := pxToSub 18 }
-      let preStyle := { txtStyle with color := palC.accent, underline := true }
+      let runs := ir.editorRuns theme
       let caretNode : WidgetNode :=
         WidgetNode.rrect
           (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 15))
@@ -1479,16 +1513,12 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
           [WidgetNode.rrect
             (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 2) 0))
             palC.accentMuted (CornerRadii.uniform (pxToSub 2)) BorderStyle.none
-            [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle ir.text]]]
+            [chromeLabel (pxToSub 18) runs]]
         else
-          let cs := ir.text.toList
-          let cur := min ir.cursor cs.length
-          let pre := String.ofList (cs.take cur)
-          let post := String.ofList (cs.drop cur)
-          (if pre.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle pre]]) ++
-          (if ir.preedit.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun preStyle ir.preedit]]) ++
-          [caretNode] ++
-          (if post.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle post]])
+          let split := if ir.selectAll then ir.preedit.length else min ir.cursor ir.text.length + ir.preedit.length
+          let (before, after) := runs.partition fun run => run.editorStart.getD 0 < split
+          let label := fun rs => if List.isEmpty rs then [] else [chromeLabel (pxToSub 18) rs]
+          label before ++ [caretNode] ++ label after
       let inputBox := WidgetNode.rrect
         (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 6) 0)
           |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
@@ -1589,7 +1619,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
     let fd ← WebView.fd wv
     let rt ← try
-        runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
+        runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) ||
             PageWatchdog.needsTimer rt.app.watchdog)
@@ -1710,6 +1740,24 @@ def selfTest : IO Unit := do
   sidebar.set (WpeSidebar.applyRows {} rowsJson)
   let ir0 : InlineRenameState :=
     { rowIdx := 0, mode := "mission", id := "m:1", original := "Old", text := "Old", cursor := 3, selectAll := true, boxRect := ⟨30, 38, 160, 24⟩ }
+  let style := chromeText orbDarkTheme orbDarkTheme.palette.textPrimary
+  let run := LeanUI.Widgets.overlaySynthRun style ir0.text
+  let advances := [pxToSub 11, pxToSub 3, pxToSub 8]
+  let measured := { run with glyphs := (run.glyphs.zip advances).map fun (g, adv) => { g with xAdvance := adv } }
+  let clicked := ir0.clickAtPx [measured] (pxToSub 19)
+  unless clicked.cursor == 1 && !clicked.selectAll && subToDevice 192 (221 * 64) == 354 do
+    throw (IO.userError "WpeShell: inline rename measured caret or fractional rounding")
+  let composed := { ir0 with cursor := 1, selectAll := false, preedit := "你好" }
+  let parts := composed.editorRuns orbDarkTheme
+  let adv := max (pxToSub 6) (style.sizeSub / 2)
+  let inside := composed.clickAtPx parts (pxToSub 6 + 2 * adv)
+  let beyond := composed.clickAtPx parts (pxToSub 8 + 4 * adv)
+  unless inside.cursor == 1 && beyond.cursor == 2 && (inlineInsert beyond "é").text == "Oléd" do
+    throw (IO.userError "WpeShell: inline preedit hit mapping")
+  let pending := { ir0 with preedit := "ni" }
+  let .edit restored := inlineOnKey pending 0xff1b 0 | throw (IO.userError "inline preedit cancel")
+  unless restored.text == "Old" && restored.selectAll && (inlineInsert pending "你").text == "你" do
+    throw (IO.userError "WpeShell: preedit cancellation or replacement")
   let ir1 := inlineInsert ir0 "New!"
   let .edit ir2 := inlineOnKey ir1 0xff08 0 | throw (IO.userError "WpeShell: inline BackSpace")
   unless ir2.text == "New" && !ir2.selectAll do

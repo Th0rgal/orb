@@ -92,7 +92,17 @@ def refusal? (harness model : String) (nowEpoch : Nat) : Option String :=
     | some p =>
       if !model.trimAscii.toString.startsWith (p ++ "/") then
         some s!"In this harness the Google AI Ultra plan models are named {p}/…"
+      else if !models.any (·.1 == bareModel model) then
+        some "Choose a model offered by the Google AI Ultra plan."
       else none
+
+/-- A local turn must consume the exact route it requested, including the
+    harness-specific provider namespace. A grant for another turn is unusable. -/
+def matchesLocalGrant (mission harness model : String) (grant : JVal) : Bool :=
+  grant.fieldStr? "mission_id" == some mission &&
+  grant.fieldStr? "harness" == some harness.trimAscii.toString.toLower &&
+  grant.fieldStr? "model" == some model.trimAscii.toString &&
+  (grant.fieldStr? "account_id").any fun id => !id.trimAscii.isEmpty
 
 /-- What a plan turn's end says about the plan sign-in it ran on. -/
 inductive Status where
@@ -155,12 +165,19 @@ def classify? (err? : Option String) : Option (Status × String) :=
   match err? with
   | none => some (.ok, "")
   | some e =>
-    let l := e.toLower
-    if hasSub l "monthly" && hasSub l "allowance" then some (.monthly, resetHint e)
+    let l := e.trimAscii.toString.toLower
+    let bare := if l.startsWith "error:" then (l.drop 6).toString.trimAscii.toString else l
+    -- Match the two provider refusals, not words occurring independently in
+    -- diagnostic text (even "refused" contains "used").
+    if hasSub l "you've reached your monthly google ai ultra allowance" ||
+        hasSub l "monthly google ai ultra allowance reached" then
+      some (.monthly, resetHint e)
     else if hasSub l "sign-in is no longer valid" || hasSub l "sign-in expired" ||
         hasSub l "run /connect" || hasSub l "run /login" ||
-        hasSub l "provider authentication required" || hasSub l "authentication required" ||
-        hasSub l "provider not connected" || hasSub l "not connected" ||
+        hasSub l "provider authentication required" || hasSub l "authentication required for provider" ||
+        bare == "authentication required" || hasSub l "provider not connected" ||
+        hasSub l "provider is not connected" || bare == "not connected" ||
+        bare == "google-ai-plan: not connected" || bare == "google-ai-ultra: not connected" ||
         hasSub l "not signed in" || hasSub l "not authenticated" ||
         hasSub l "invalid_grant" || hasSub l "unauthorized" then
       some (.reconnect, "")
@@ -377,8 +394,25 @@ def selfTest : IO Unit := do
       (refusal? "opencode" "google-ai-ultra/gemini-4-neon" now).isSome &&
       (refusal? "codex" "google-ai-plan/gemini-4-carbon" now).isSome &&
       (refusal? "pi" "google-ai-ultra/gemini-4-neon" pilotEndEpoch).isSome &&
+      (refusal? "pi" "google-ai-ultra/gpt-6.3-astra" now).isSome &&
+      (refusal? "opencode" "google-ai-plan/" now).isSome &&
       refusal? "pi" "orb/builtin/smart" now == none do
     throw (IO.userError "GoogleAiPlan: refusal?")
+  let grant := JVal.obj #[("mission_id", .str "m"), ("harness", .str "pi"),
+    ("model", .str "google-ai-ultra/gemini-4-neon"), ("account_id", .str "a")]
+  unless matchesLocalGrant "m" "pi" "google-ai-ultra/gemini-4-neon" grant &&
+      matchesLocalGrant "m" " Pi " " google-ai-ultra/gemini-4-neon " grant &&
+      !matchesLocalGrant "other" "pi" "google-ai-ultra/gemini-4-neon" grant &&
+      !matchesLocalGrant "m" "opencode" "google-ai-ultra/gemini-4-neon" grant &&
+      !matchesLocalGrant "m" "pi" "google-ai-ultra/gemini-4-carbon" grant do
+    throw (IO.userError "GoogleAiPlan: local grant identity")
+  for err in #["transport: socket not connected", "HTTP 407 Proxy authentication required",
+      "429 Too Many Requests", "503 could not read monthly allowance",
+      "Connection refused while reading monthly Google AI Ultra allowance",
+      "Monthly Google AI Ultra allowance not reached",
+      "Monthly allowance used: 2%", "retry limit exceeded fetching monthly allowance"] do
+    unless (classify? (some err)).isNone && !switchesAccount (some err) do
+      throw (IO.userError "GoogleAiPlan: a transient failure must leave the plan sign-in alone")
   let oc := "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset."
   let pi := "Monthly Google AI Ultra allowance reached (resets in 3d 4h). Use a Gemini API key until then."
   unless classify? (some oc) == some (.monthly, "12 days") && classify? (some pi) == some (.monthly, "3d 4h") &&
@@ -445,7 +479,11 @@ def selfTest : IO Unit := do
   unless classify? (some "Authentication required: provider authentication required") == some (.reconnect, "") &&
       switchesAccount (some "Authentication required: provider authentication required") &&
       classify? (some "Provider not connected") == some (.reconnect, "") &&
-      switchesAccount (some "Provider not connected") do
+      switchesAccount (some "Provider not connected") &&
+      switchesAccount (some "Error: authentication required for provider") &&
+      switchesAccount (some "Error: provider is not connected") &&
+      switchesAccount (some "Error: authentication required") &&
+      switchesAccount (some "Google-AI-Ultra: not connected") do
     throw (IO.userError "GoogleAiPlan: classify? ACP auth required")
   unless isPlanProviderId "google-ai-plan" && isPlanProviderId "google-ai-ultra" && !isPlanProviderId "minimax" &&
       qualifiedPlanModel? "pi" "gemini-4-neon" == some "google-ai-ultra/gemini-4-neon" &&

@@ -4481,6 +4481,7 @@ def recordNativeHarnessUsageUnlocked (store : CoreStore) (nowEpochSec : UInt64)
     (harness model missionId parentMissionId requestedModel : String)
     (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "")
     (conversationId : String := "") : IO (Except String Unit) := do
+  if inputTokens + outputTokens + cacheReadTokens == 0 then return .ok ()
   let h := harness.trimAscii.toString.toLower
   let provider := match h with
     | "antigravity" | "agy" => "antigravity"

@@ -1303,27 +1303,66 @@ object OrbMissionTree {
         }
     }
 
-    // Match desktop snapshotAdmitted for overlapping list and project pages.
-    private fun snapshotAdmitted(prev: OrbRow, next: OrbRow): Boolean {
-        for (field in listOf("run_generation", "state_revision")) {
-            val a = versionNumber(prev.raw[field]) ?: continue
-            val b = versionNumber(next.raw[field]) ?: continue
-            if (a != b) return b > a
-        }
-        val a = OrbJSON.dateEpochMs(prev.str("updated_at")) ?: return true
-        val b = OrbJSON.dateEpochMs(next.str("updated_at")) ?: return true
-        return b >= a
+    const val SNAPSHOT_ERROR = "Orb's native kernel is unavailable. Update Orb to resolve overlapping mission versions."
+
+    private fun observation(previous: Long?, incoming: Long?): Int = when {
+        previous == null || incoming == null || previous == incoming -> 0
+        incoming < previous -> 1
+        else -> 2
     }
 
-    fun snapshotIndex(rows: List<OrbRow>, known: List<OrbRow> = rows): Map<String, OrbRow> {
-        val byId = LinkedHashMap<String, OrbRow>()
-        fun admit(m: OrbRow) {
-            val prev = byId[m.id]
-            if (prev == null || snapshotAdmitted(prev, m)) byId[m.id] = m
+    // Only repeated IDs need the kernel. A missing library or an older JNI
+    // surface invalidates the entire lookup, never just the second row.
+    internal class SnapshotAdmission(
+        private val loaded: () -> Boolean = { OrbKernel.nativeLoaded },
+        private val decide: (Int, Int, Int) -> Long = { generation, revision, updated ->
+            OrbKernel.orbSnapshotAdmitted(generation, revision, updated)
         }
-        if (known !== rows) known.forEach(::admit)
-        rows.forEach(::admit)
-        return byId
+    ) {
+        fun admitted(prev: OrbRow, next: OrbRow): Boolean? {
+            if (!loaded()) return null
+            val previousTime = prev.str("updated_at")
+            val incomingTime = next.str("updated_at")
+            return try {
+                decide(
+                    observation(versionNumber(prev.raw["run_generation"]), versionNumber(next.raw["run_generation"])),
+                    observation(versionNumber(prev.raw["state_revision"]), versionNumber(next.raw["state_revision"])),
+                    if (previousTime == incomingTime || previousTime == null || incomingTime == null) 0
+                    else observation(OrbJSON.dateEpochMs(previousTime), OrbJSON.dateEpochMs(incomingTime))
+                ) == 1L
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            }
+        }
+    }
+
+    private val nativeAdmission = SnapshotAdmission()
+
+    internal fun snapshotIndex(
+        rows: List<OrbRow>, known: List<OrbRow> = rows, admission: SnapshotAdmission = nativeAdmission
+    ): Map<String, OrbRow>? {
+        val byId = LinkedHashMap<String, OrbRow>()
+        fun add(page: List<OrbRow>): Boolean {
+            for (m in page) {
+                val prev = byId[m.id]
+                if (prev === m) continue
+                if (prev == null || (admission.admitted(prev, m) ?: return false)) byId[m.id] = m
+            }
+            return true
+        }
+        if (known !== rows && !add(known)) return null
+        return if (add(rows)) byId else null
+    }
+
+    // Resolve duplicates before projecting lineage. Re-indexing projected
+    // duplicates could compare partial snapshots twice with different winners.
+    internal fun linkedSnapshotIndex(
+        rows: List<OrbRow>, admission: SnapshotAdmission = nativeAdmission
+    ): Map<String, OrbRow>? {
+        val byId = snapshotIndex(rows, admission = admission) ?: return null
+        val admitted = if (byId.size == rows.size) rows else byId.values.toList()
+        val linked = linkRows(admitted, byId)
+        return if (linked === admitted) byId else linked.associateBy { it.id }
     }
 
     /**
@@ -1334,7 +1373,11 @@ object OrbMissionTree {
      * successor that is a version of P (its child or `fork-of:P`) forms a chain.
      */
     fun linkSupersedeChains(rows: List<OrbRow>, known: List<OrbRow> = rows): List<OrbRow> {
-        val byId = snapshotIndex(rows, known)
+        val byId = snapshotIndex(rows, known) ?: return rows
+        return linkRows(rows, byId)
+    }
+
+    private fun linkRows(rows: List<OrbRow>, byId: Map<String, OrbRow>): List<OrbRow> {
         fun versionSuccessor(p: OrbRow): String? {
             val next = p.supersededSuccessorId() ?: return null
             val x = byId[next] ?: return null
@@ -1442,9 +1485,24 @@ object OrbMissionTree {
     /** Resolve [mission] to the newest version row in [missions] (for Inbox, deep links, and notifications). */
     fun latestVersion(mission: OrbRow, missions: List<OrbRow>): OrbRow {
         if (mission.id.isBlank() || missions.isEmpty()) return mission
-        val byId = snapshotIndex(linkSupersedeChains(missions))
-        val headId = latestVersionId(mission.id) { byId[it] }
-        return byId[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+        return latestFromIndex(mission, linkedSnapshotIndex(missions))
+    }
+
+    internal fun latestFromIndex(mission: OrbRow, byId: Map<String, OrbRow>?): OrbRow {
+        if (byId == null) return mission
+        return byId[latestVersionId(mission.id) { byId[it] }] ?: mission
+    }
+
+    /** Prefer the confirmed head even when the source sorts before it. Short
+     * links are usable only when their prefix names one distinct mission. */
+    internal fun focusId(target: String, visible: Collection<String>, byId: Map<String, OrbRow>?): String? {
+        if (target.isBlank()) return null
+        val known = byId?.keys ?: visible
+        val source = known.firstOrNull { it.equals(target, ignoreCase = true) }
+            ?: known.filter { it.startsWith(target, ignoreCase = true) }.distinct().singleOrNull()
+            ?: return null
+        val latest = latestVersionId(source) { byId?.get(it) }
+        return visible.firstOrNull { it == latest } ?: visible.firstOrNull { it == source }
     }
 
     fun nest(
