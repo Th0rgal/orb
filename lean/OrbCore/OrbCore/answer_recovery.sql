@@ -9,14 +9,28 @@ WITH latest AS (
 SELECT json_object(
   'version',1,'mission',m.id,'projection','events',
   'epoch',CAST(m.owner_epoch AS TEXT),'generation',CAST(m.run_generation AS TEXT),
-  'job',m.placement_job_id,'through',?4,'after',?5,
+  'job',json_extract(t.p,'$.metadata.answer_job'),'through',?4,'after',?5,
   'terminal',CAST(t.seq AS TEXT),'outcome',json_extract(t.p,'$.metadata.answer_outcome'),
   'message',json_extract(t.p,'$.metadata.answer_sequence')
 )
 FROM missions m JOIN latest t
 WHERE m.id=?1 AND CAST(m.run_generation AS TEXT)=?2 AND CAST(m.state_revision AS TEXT)=?3
-  AND m.owner_epoch>0 AND m.placement_job_id<>''
+  AND m.owner_epoch>0
   AND json_extract(t.p,'$.status')=m.status
   AND json_extract(t.p,'$.metadata.answer_generation')=?2
-  AND json_extract(t.p,'$.metadata.answer_job')=m.placement_job_id
+  AND CASE WHEN m.placement_kind='client' THEN
+    json_extract(t.p,'$.metadata.answer_source')='client'
+    AND json_type(t.p,'$.metadata.answer_job')='text'
+    AND CASE json_extract(t.p,'$.metadata.answer_outcome')
+      WHEN 'text' THEN m.status IN ('completed','awaiting_user')
+      WHEN 'cancelled' THEN m.status='interrupted'
+      WHEN 'failed' THEN m.status='failed'
+      WHEN 'incomplete' THEN m.status IN ('completed','awaiting_user','interrupted')
+      ELSE 0 END
+    AND m.terminal_reason='client_runner' AND COALESCE(m.superseded_by_mission_id,'')=''
+    AND EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id AND r.generation=m.run_generation
+      AND r.id=json_extract(t.p,'$.metadata.answer_job') AND r.id<>''
+      AND r.execution_state='terminal' AND r.terminal_reason='client_runner' AND r.owner_actor_id='orb-client')
+  ELSE m.placement_job_id<>'' AND json_extract(t.p,'$.metadata.answer_source') IS NULL
+    AND json_extract(t.p,'$.metadata.answer_job')=m.placement_job_id END
   AND json_extract(t.p,'$.metadata.answer_outcome') IN ('text','no_output','failed','cancelled','incomplete')

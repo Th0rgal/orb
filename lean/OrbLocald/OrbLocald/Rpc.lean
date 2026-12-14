@@ -4333,7 +4333,7 @@ private def settleCoreClientRunReceipt
     (status : String := "interrupted")
     (assistantText : String := "")
     (activities : Array OrbBin.ClaudeControl.LocalActivityItem := #[])
-    : IO (Except String Unit) := do
+    (cancelled : Bool := false) : IO (Except String Unit) := do
   if OrbBin.PosixExt.parseUuidCanonical? runId != some runId || gen == 0 || gen > 0x7fffffffffffffff then
     return .error "Invalid local settlement receipt"
   let trimmedText := assistantText.trimAscii.toString
@@ -4364,8 +4364,13 @@ private def settleCoreClientRunReceipt
     ("status", .str status),
     ("generation", JVal.uint64 gen)
   ]
-  let settlePayload : JVal := .obj settleFields
-  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}")]
+  -- An interrupted launch or dead process alone does not establish a user stop.
+  let stopped := cancelled && status == "interrupted"
+  let settlePayload : JVal := .obj (if stopped then
+    settleFields.push ("cancelled", .bool true) else settleFields)
+  -- A desktop interruption may have arrived without the stop evidence.
+  let suffix := if stopped then ":cancelled" else ""
+  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}{suffix}")]
   match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-status" settlePayload idemHdr with
   | .error e => return .error e
   | .ok (setStatus, setBody) =>
@@ -4395,7 +4400,7 @@ def installReattachedSettleHook : IO Unit := do
       -- process. Inspecting the current run cannot recover its identity.
       if let some runId := finalRs.receiptRunId? then
         let stNow ← stRef.get
-        discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities
+        discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities finalRs.stopping
 
 /-- Inspect and settle any orphaned Core `client-run` receipt on this machine.
     Returns `.ok (some true)` when a receipt was settled, `.ok (some false)` when Core confirmed
@@ -4451,7 +4456,7 @@ private def reconcileCoreClientRunIfSupported
         let settleStatus := terminalStatusForLocalRun rs
         let settleText := rs.text
         let settleActs := rs.activities
-        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs with
+        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs rs.stopping with
         | .error e => return .error e
         | .ok () =>
           let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
@@ -5451,7 +5456,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           discard <| IO.asTask do
             discard <| settleCoreClientRunReceipt
               stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
-              settledRunId settledGen termStatus finalRs.text finalRs.activities
+              settledRunId settledGen termStatus finalRs.text finalRs.activities finalRs.stopping
             let hook ← postSettleInboxSyncHookRef.get
             hook stRef (.obj #[("connection", .obj #[("api_url", .str epRaw), ("token", .str tokRaw)])])
     }
