@@ -1195,7 +1195,7 @@ fun OrbConversationPage(
                         if (canary) expectedEvents = OrbReadCache.answerBase(cid)
                         val baseEvents = when {
                             cid != targetId -> OrbReadCache.loadRowsAsync("mission_events_$cid")
-                            canary -> mergeMissionEvents(expectedEvents, events)
+                            canary -> mergeMissionEvents(expectedEvents, OrbAnswerRecovery.liveOverlay(expectedEvents, events))
                             else -> events
                         }
                         val existingForCid = OrbConversationHistory.forMission(baseEvents, cid)

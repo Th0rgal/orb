@@ -796,6 +796,27 @@ class OrbAnswerRecoveryTest {
     }
 
     @Test
+    fun reloadedLiveRowDoesNotBlockAuthoritativeAnswer() = kotlinx.coroutines.runBlocking {
+        val live = OrbLiveEventReducer.streamFrameToStoredRow("m", "user_message",
+            mapOf("sequence" to 91, "id" to "user", "content" to "question"))!!
+        val copy = OrbRow(live.raw.toMutableMap())
+        val persisted = OrbRow(live.raw + ("id" to 10))
+        assertEquals(emptyList<OrbRow>(), OrbAnswerRecovery.liveOverlay(listOf(persisted), listOf(copy)))
+        assertEquals(listOf(persisted), OrbAnswerRecovery.liveOverlay(listOf(copy), listOf(persisted)))
+        assertEquals(listOf(copy), OrbAnswerRecovery.liveOverlay(emptyList(), listOf(copy)))
+        val result = OrbAnswerRecovery.recover(
+            "account", "m", delivery(0, 94, listOf(saved)), null, null, listOf(live), emptyList(), { true }
+        ) { _, _ -> error("already covered") }!!
+        assertEquals(Action.COMPLETE, result.observation.action)
+        fun checkRow(row: OrbRow) = OrbAnswerRecovery.checkpoint(
+            "account", "m", listOf(live), listOf(row) + result.rows, result, allowRowsOnly = true
+        )
+        assertEquals(true, checkRow(copy) != null)
+        assertNull(checkRow(OrbRow(copy.raw + ("content" to "modified"))))
+        assertNull(checkRow(OrbRow(copy.raw + ("event_id" to "different"))))
+    }
+
+    @Test
     fun multiplexFrameAndItsMessageCacheCanReconcileWithStoredRows() = kotlinx.coroutines.runBlocking {
         fun live(type: String, seq: Int, id: String) = OrbLiveEventReducer.streamFrameToStoredRow(
             "m", type, mapOf("sequence" to seq, "id" to id, "content" to "saved")

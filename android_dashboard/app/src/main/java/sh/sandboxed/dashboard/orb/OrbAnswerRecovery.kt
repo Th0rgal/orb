@@ -176,9 +176,16 @@ internal object OrbAnswerRecovery {
         val incomplete get() = observation.action == Action.RETRY || observation.action == Action.REFUSED
     }
 
+    // A Compose snapshot may predate the authoritative replacement already
+    // committed by warm sync. Never overlay an unstored copy on that row.
+    fun liveOverlay(base: List<OrbRow>, visible: List<OrbRow>): List<OrbRow> {
+        val persisted = base.asSequence().filter(::stored).mapNotNull { it.int("sequence", "seq") }.toSet()
+        return visible.filterNot { it.raw["id"] == null && it.int("sequence", "seq") in persisted }
+    }
+
     // Only the new /open events can attest body identity. Disk snapshots do not
     // retain the epoch. Check existing rows separately before replacing a preview.
-    private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>, history: Boolean = false): Boolean {
+    private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>, history: Boolean = false, checkpoint: Boolean = false): Boolean {
         if (incoming.any { preview(it) == null }) return false
         val delivered = incoming.associateBy { it.int("sequence") }
         return base.all { old ->
@@ -186,7 +193,7 @@ internal object OrbAnswerRecovery {
             val type = row.raw["event_type"]
             // The merged cache also contains untouched live rows. They are
             // not a replacement or evidence of an authoritative answer.
-            if (old === row && old.raw["id"] == null) return@all true
+            if (checkpoint && old.raw["id"] == null && old.raw == row.raw) return@all true
             if (!stored(row)) return@all false
             val projection = history && old.raw["event_type"] == null
             if (projection) {
@@ -313,7 +320,7 @@ internal object OrbAnswerRecovery {
         if (existing.any { old ->
                 val seq = old.int("sequence")
                 seq != null && seq.toLong() > observation.through.toLong() && seq !in retained
-            } || !compatible(existing, rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes })) return null
+            } || !compatible(existing, rows.filter { it.str("event_type") in OrbConversationHistory.eventTypes }, checkpoint = true)) return null
         // Only representation limits may omit the trailer. The same scope,
         // immutable-row and compare-and-set checks apply to ordinary rows.
         val body = observation.body
