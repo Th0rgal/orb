@@ -98,6 +98,10 @@
     '';
     installPhase = ''
       runHook preInstall
+      # Drop Lean's bundled static OpenSSL archives so Nix's bintools-wrapper
+      # (-L${leanToolchain}/lib from nativeBuildInputs) cannot shadow Nix's
+      # dynamic OpenSSL in buildInputs.
+      rm -f "$out/lib/libcrypto.a" "$out/lib/libssl.a"
       test -x "$out/bin/lean"
       test -x "$out/bin/lake"
       runHook postInstall
@@ -121,7 +125,7 @@
   resolvedTurboLean =
     if turbo-lean != null
     then turbo-lean
-    else callPackage ./turbo-lean.nix {inherit leanToolchain;};
+    else callPackage ./turbo-lean.nix {};
 
   # The Lean build is split into one derivation per Lake package layer, so Nix
   # caches each layer and a change rebuilds only the packages that depend on it:
