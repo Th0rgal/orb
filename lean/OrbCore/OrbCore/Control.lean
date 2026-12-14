@@ -3494,7 +3494,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := !finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn
+      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn finalSnap.generation ""
       else pure none
     if let some (_, some why) := planVerdict? then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?

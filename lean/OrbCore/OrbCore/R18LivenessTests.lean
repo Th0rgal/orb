@@ -1777,6 +1777,18 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-orphan';") == "terminal")
         "C2: fenced cancellation still closes its own orphan run"
 
+      -- The replaced job can still have a loan. Only its durable terminal
+      -- receipt permits abandoning that exact loan, even after a retry.
+      let loan := fun (mission jobId : String) =>
+        ({ mission, jobId, account := "test", harness := "pi", tokenSha := jobId,
+           startedAt := 1, expires := 9999999999 } : OrbCore.GoogleAiPlanAccounts.Lease)
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := #[loan "m-c2-busy" "job-c2-live", loan "m-c2-busy" "job-c2-other",
+          loan "m-c2-replaced" "cancelled-old", loan "m-c2-replaced" "replacement"] }, ())
+      let held := fun (job : String) => do
+        return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any (·.jobId == job)
+      check (← held "cancelled-old") "C2: old loan present before cancellation"
+
       -- Stale generation & mismatched jobId refused on active mission
       let appliedStaleGen ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 1)
       check (!appliedStaleGen) "C2: late cancel refused on stale generation (1 < 2)"
@@ -1800,6 +1812,10 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-replaced';") == "terminal")
         "C2: same-generation replacement does not strand a cancelled run"
 
+      check (!(← held "cancelled-old") && (← held "replacement"))
+        "C2: superseded cancellation releases only its own loan"
+      check (← held "job-c2-live") "C2: wrong generation cannot release the current job"
+
       -- A failed notice must leave the run and its checkpoint reattachable.
       discard <| require (← execParamQuery store.missionsDb
         ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
@@ -1813,6 +1829,7 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       let failedCancel ← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2
       discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_cancel_fail;" #[])
       check (!failedCancel.isOk) "C2: failed notice insertion reported"
+      check (← held "job-c2-live") "C2: failed notice retains the loan for retry"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
         "C2: failed cancel notice rolls back mission"
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "running")
@@ -1832,6 +1849,17 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
         "C2: matching cancel never closes a different job"
       check ((← queryCell store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id='job-c2-live';").isEmpty)
         "C2: committed cancellation clears its checkpoint"
+      -- The stale completion can arrive after the current turn already settled.
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TRIGGER c2_close_fail BEFORE UPDATE ON mission_runs WHEN OLD.id='c2-other' " ++
+         "BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;") #[])
+      let retire := retireSupersededRemoteTurn store "m-c2-busy" "job-c2-other" 1 "completed" nowIso
+      check (!(← retire).isOk && (← held "job-c2-other")) "C2: failed run closure retains the loan"
+      discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_close_fail;" #[])
+      for _ in [:2] do
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-live"))
+          "C2: stale generation closes and releases its own job exactly once"
       let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!repeated) "C2: replay of settled cancellation is inert"
       check ((← queryCell store.missionsDb
@@ -2178,6 +2206,25 @@ private def localPlanAdmission (root : String) : IO Unit := do
     let (unavailable, reason) ← request "plan-local" "google-ai-ultra/gemini-4-neon"
     check (unavailable == 503 && reason.contains "google_ai_plan_unavailable")
       "a valid route without a supervisor reports service availability"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET placement_job_id='new-job',run_generation=2 WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET model_override='google-ai-ultra/gemini-4-neon' WHERE id='plan-remote';" #[])
+    let verdict := settlePlanFailover store root "plan-remote" "2026-12-11T00:00:00Z" now
+      (some "You've reached your monthly Google AI Ultra allowance in third-party apps.") false true
+    check ((← verdict 1 "new-job").isNone) "stale generation cannot report plan exhaustion"
+    check ((← verdict 2 "old-job").isNone) "stale placement cannot report plan exhaustion"
+    check ((← verdict 2 "new-job").any (·.1 == "failed")) "current owner sees the missing next account"
+    let arm := armPlanFailover store "plan-remote" "retry me" "2026-12-11T00:00:00Z" now
+    check (!(← arm 1 "new-job")) "late failure cannot adopt a new generation"
+    check (!(← arm 2 "old-job")) "late failure cannot adopt a replacement job"
+    check (← arm 2 "new-job") "matching failure arms a retry"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET status='cancelled' WHERE id='plan-remote';" #[])
+    check (!(← arm 2 "new-job")) "cancellation prevents a retry"
+    let rows ← require (← execParamQuery store.missionsDb
+      "SELECT run_generation FROM mission_continuations WHERE mission_id='plan-remote';" #[])
+    check (rows.size == 2 && rows[1]?.bind (·[0]?) == some "2") "only the current job enqueued work"
   finally
     closeCoreStore store
 

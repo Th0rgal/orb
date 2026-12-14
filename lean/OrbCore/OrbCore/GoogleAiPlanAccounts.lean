@@ -268,9 +268,45 @@ def release (root mission token : String) : IO Unit :=
   update root fun st =>
     ({ st with leases := st.leases.filter (fun l => l.mission != mission || l.tokenSha != expected) }, ())
 
-/-- Lend the sign-in of `harness` on `account` to one turn of `mission` for `ttl` seconds: the
-    sign-in and the turn's write-back token. A newer turn of the same mission replaces its lease;
-    while another mission's turn holds the sign-in it is refused. -/
+private def safeSegment (s : String) : String :=
+  String.ofList (s.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
+
+/-- Only the generated host directory belongs to a grant. Pi also stores sessions there.
+    Called under stateLock so an expired callback cannot clean a successor's files. -/
+private def cleanHostFiles (root : String) (l : Lease) : IO Unit := do
+  let safe := safeSegment l.mission
+  unless !safe.isEmpty && (l.harness == "pi" || l.harness == "opencode") &&
+      l.dir == s!"{root}/core-turns/google-ai-plan/{l.harness}/{safe}" do
+    throw (IO.userError "google_ai_plan_invalid_directory")
+  try
+    if l.harness == "pi" then IO.FS.removeFile (System.FilePath.mk l.dir / "auth.json")
+    else IO.FS.removeDirAll l.dir
+  catch
+    | .noFileOrDirectory .. => pure ()
+    | e => throw e
+
+private def dropHost (root mission jobId : String) (token? : Option String) : IO Unit :=
+  stateLock.atomically do
+    let st ← load root
+    let some l := st.leases.find? (fun l => l.mission == mission && l.jobId == jobId &&
+        !l.dir.isEmpty && token?.all (fun token => sha token == l.tokenSha)) | return ()
+    cleanHostFiles root l
+    save root { st with leases := st.leases.filter (·.tokenSha != l.tokenSha) }
+
+/-- A prepared host launch was rejected before starting. Never record a provider outcome. -/
+def abandonHostTurn (root mission : String) (generation : UInt64) : IO Unit :=
+  dropHost root mission s!"local-{mission}-{generation}" none
+
+/-- Definitive refusal or superseded completion. No provider outcome for unstarted jobs. -/
+def abandonRemoteTurn (root mission jobId : String) : IO Unit := do
+  if jobId.isEmpty then return
+  stateLock.atomically do
+    let st ← load root
+    let leases := st.leases.filter fun l => !(l.mission == mission && l.jobId == jobId && l.dir.isEmpty)
+    if leases.size < st.leases.size then save root { st with leases }
+
+/-- Only unbound local grants may replace one another before expiry. A node grant
+    precedes durable admission, so it must never displace another job on refusal. -/
 def lend (root mission account harness : String) (clock : IO Nat) (dir bin : String := "")
     (ttl : Nat := 6 * 3600) (jobId : String := "") : IO (Except String (String × String)) := do
   let token ← newToken
@@ -281,7 +317,9 @@ def lend (root mission account harness : String) (clock : IO Nat) (dir bin : Str
     let now ← clock
     -- A host callback still owns its per-mission directory until cleanup,
     -- even if the user reconnected. Do not let a new setup overwrite it.
-    if st.leases.any (fun l => l.mission == mission && !l.dir.isEmpty && l.expires > now) then
+    if st.leases.any (fun l => l.expires > now &&
+        ((!dir.isEmpty && l.dir == dir) || (l.mission == mission &&
+          (!l.dir.isEmpty || (!l.retired && (!l.jobId.isEmpty || !jobId.isEmpty)))))) then
       return .error "google_ai_plan_login_in_use"
     let live := st.leases.filter fun l => l.expires > now && l.mission != mission
     let view := { st with leases := live }
@@ -289,8 +327,16 @@ def lend (root mission account harness : String) (clock : IO Nat) (dir bin : Str
     unless usable view account harness now do return .error "google_ai_plan_login_unavailable"
     let .ok login ← OrbCore.Managed.openPlanLogin root (slotOf account harness)
       | return .error "google_ai_plan_login_unavailable"
+    -- Keep failed cleanups for another sweep, blocking reuse only for that owner or directory.
+    let mut retained := live
+    for l in st.leases do
+      if !l.dir.isEmpty && l.expires ≤ now then
+        try cleanHostFiles root l
+        catch _ =>
+          if l.mission == mission || l.dir == dir then return .error "google_ai_plan_dir_unavailable"
+          retained := retained.push l
     let lease : Lease := { mission, account, harness, jobId, tokenSha := sha token, startedAt := now, expires := now + ttl, dir, bin }
-    save root { st with leases := live.push lease }
+    save root { st with leases := retained.push lease }
     return .ok (login, token)
 
 def leaseFor? (st : State) (token : String) (now : Nat) : Option Lease :=
@@ -324,7 +370,7 @@ def finish (root mission : String) (err? : Option String) (now : Nat)
         | none => st.logins
         | some outcome => st.logins.map fun l =>
           if l.account == lease.account && l.harness == lease.harness then applyOutcome l now outcome else l
-      ({ logins, leases := st.leases.filter (·.tokenSha != lease.tokenSha) }, some lease)
+      ({ logins, leases := st.leases.filter (·.tokenSha != lease.tokenSha) }, if lease.retired || lease.expires ≤ now then none else some lease)
 
 /-- `PUT /api/google-ai-plan/turn-login` from the machine that ran a turn, authorised by the
     turn's lease token alone: `login_b64` (what the harness left behind) is kept, and `finished`
@@ -345,9 +391,6 @@ def handleTurnLogin (root token : String) (body : JVal) (now : Nat) : IO (Nat ×
 /-! ## Turns on Core's host -/
 
 private def hostCacheDir (root : String) : String := s!"{root}/core-turns/google-ai-plan/opencode-cache"
-
-private def safeSegment (s : String) : String :=
-  String.ofList (s.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
 
 /-- The OpenCode or Pi binary on Core at the plan's minimum version: `opencode-v2` before
     `opencode` (nodes keep OpenCode 1.x as `opencode`), `pi`. -/
@@ -391,30 +434,31 @@ def prepareHostTurn (root mission account harness bin : String) (clock : IO Nat)
       (jobId := s!"local-{mission}-{generation}") with
     | .ok l => pure l
     | .error e => return .error e
-  let fail : String → IO (Except String (Array (String × String))) := fun e => do
-    release root mission token
-    return .error e
-  if harness == "opencode" then
-    try IO.FS.removeDirAll dir catch _ => pure ()
-  for d in #[dir, s!"{dir}/data", s!"{dir}/config", s!"{dir}/state", hostCacheDir root] do
-    if let .error _ ← OrbBin.PosixExt.ensurePrivateDir0700 d then
-      return ← fail "google_ai_plan_dir_unavailable"
-  let some file := OrbBin.GoogleAiPlan.loginFile? harness login | fail "google_ai_plan_login_unreadable"
-  if harness == "pi" then
-    if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (System.FilePath.mk dir / "auth.json") file.toUTF8 then
-      return ← fail "google_ai_plan_dir_unavailable"
-    return .ok #[("PI_CODING_AGENT_DIR", dir)]
-  let env := OrbBin.GoogleAiPlan.openCodeEnv dir (hostCacheDir root)
-  let path := System.FilePath.mk dir / "login.json"
-  if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 path file.toUTF8 then
-    return ← fail "google_ai_plan_dir_unavailable"
-  let out? ← try some <$> IO.Process.output {
-      cmd := bin
-      args := #["auth", "import", path.toString, "--standalone"]
-      env := env.map fun (k, v) => (k, some v) } catch _ => pure none
-  try IO.FS.removeFile path catch _ => pure ()
-  unless out?.any (·.exitCode == 0) do return ← fail "OpenCode could not import the Google AI Ultra plan sign-in."
-  return .ok env
+  let setup : IO (Except String (Array (String × String))) := do
+    if harness == "opencode" then
+      try IO.FS.removeDirAll dir catch _ => pure ()
+    for d in #[dir, s!"{dir}/data", s!"{dir}/config", s!"{dir}/state", hostCacheDir root] do
+      if let .error _ ← OrbBin.PosixExt.ensurePrivateDir0700 d then
+        return .error "google_ai_plan_dir_unavailable"
+    let some file := OrbBin.GoogleAiPlan.loginFile? harness login | return .error "google_ai_plan_login_unreadable"
+    if harness == "pi" then
+      if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (System.FilePath.mk dir / "auth.json") file.toUTF8 then
+        return .error "google_ai_plan_dir_unavailable"
+      return .ok #[("PI_CODING_AGENT_DIR", dir)]
+    let env := OrbBin.GoogleAiPlan.openCodeEnv dir (hostCacheDir root)
+    let path := System.FilePath.mk dir / "login.json"
+    if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 path file.toUTF8 then
+      return .error "google_ai_plan_dir_unavailable"
+    let out? ← try some <$> IO.Process.output {
+        cmd := bin
+        args := #["auth", "import", path.toString, "--standalone"]
+        env := env.map fun (k, v) => (k, some v) } catch _ => pure none
+    try IO.FS.removeFile path catch _ => pure ()
+    unless out?.any (·.exitCode == 0) do return .error "OpenCode could not import the Google AI Ultra plan sign-in."
+    return .ok env
+  let result ← try setup catch _ => pure (.error "google_ai_plan_dir_unavailable")
+  if !result.isOk then dropHost root mission s!"local-{mission}-{generation}" (some token)
+  return result
 
 /-- What the harness of a Core-host turn left behind: Pi's `auth.json`, or OpenCode's export. -/
 private def readBack (root : String) (lease : Lease) : IO (Option String) := do
@@ -440,10 +484,7 @@ def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) (g
   -- Expiry can allow another generation to reuse the directory meanwhile.
   stateLock.atomically do
     if (← load root).leases.any (·.tokenSha == lease.tokenSha) then
-      if lease.harness == "pi" then
-        try IO.FS.removeFile (System.FilePath.mk lease.dir / "auth.json") catch _ => pure ()
-      else
-        try IO.FS.removeDirAll lease.dir catch _ => pure ()
+      cleanHostFiles root lease
   let ended? ← finish root mission err? now (some lease) (jobId := jobId)
   return ended?.isSome
 

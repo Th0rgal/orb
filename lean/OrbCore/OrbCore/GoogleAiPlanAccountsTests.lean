@@ -186,12 +186,23 @@ private def lendTests (root : String) : IO Unit := do
   -- A delayed poller must not take the replacement job's lease by mission.
   let lendJob := fun (job : String) =>
     lend root "remote" "acct-1" "opencode" (pure (now + 47)) (jobId := job)
-  check (← lendJob "job-old").isOk "first job"
+  let .ok (_, originalToken) ← lendJob "job-old" | check false "first job"; return
+  discard <| connect root "acct-other" "opencode" "[{\"id\":\"second\"}]" (now + 47)
+  check (!(← lend root "remote" "acct-other" "opencode" (pure (now + 47)) (jobId := "busy")).isOk &&
+    (leaseFor? (← load root) originalToken (now + 47)).isSome &&
+    usable (← load root) "acct-other" "opencode" (now + 47)) "busy admission preserves original job and alternate slot"
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"new\"}]" (now + 47)
   let .ok (_, replacementToken) ← lendJob "job-new" | check false "replacement job"; return
   check ((← finish root "remote" (some monthlyErr) (now + 48) (jobId := "job-old")).isNone &&
     (← finish root "remote" (some monthlyErr) (now + 48)).isNone &&
     (leaseFor? (← load root) replacementToken (now + 48)).isSome) "job identity survives a reload"
   check (← finish root "remote" none (now + 49) (jobId := "job-new")).isSome "current job can finish"
+  let .ok (_, pending) ← lendJob "job-pending" | check false "pending grant"; return
+  abandonRemoteTurn root "remote" "job-old"
+  check (leaseFor? (← load root) pending (now + 49)).isSome "stale refusal preserves pending grant"
+  abandonRemoteTurn root "remote" "job-pending"
+  check ((leaseFor? (← load root) pending (now + 49)).isNone &&
+    usable (← load root) "acct-1" "opencode" (now + 49)) "rejected admission releases only its own slot"
   -- Selection before a slow VPN probe cannot authorize a grant after cutoff.
   let cutoff := OrbBin.GoogleAiPlan.pilotEndEpoch
   let clock ← IO.mkRef (cutoff - 1)
@@ -259,6 +270,19 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
   check (!(← System.FilePath.pathExists auth)) "the lent sign-in leaves the host"
   let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "pi") | check false "sealed pi"
   check (hasSub sealed "\"h2\"") "Pi's refreshed sign-in is kept"
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 3).isOk "prepare rejected host launch"
+  abandonHostTurn root "mission-pi" 2
+  check (← System.FilePath.pathExists auth) "older pre-start refusal cannot abandon current grant"
+  abandonHostTurn root "mission-pi" 3
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "matching pre-start refusal cleans files and releases grant"
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 4).isOk "prepare expiring grant"
+  IO.FS.writeFile s!"{dir}/session" "keep"
+  let later := now + 6 * 3600
+  let .ok (_, t) ← lend root "other" "acct-2" "pi" (pure later) | check false "expired slot"; return
+  check (!(← System.FilePath.pathExists auth) && (← System.FilePath.pathExists s!"{dir}/session"))
+    "expiry sweep removes only Pi sign-in, preserving sessions"
+  release root "other" t
   -- OpenCode, with a fake OpenCode 2.5.1 that stores the import in its data directory.
   let fake := s!"{tmp}/opencode-v2"
   writeExec fake ("#!/bin/sh\ncase \"$1 $2\" in\n" ++
@@ -268,6 +292,11 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
     "printf '[{\"id\":\"c1\",\"refresh\":\"o3\"}]' > \"$XDG_DATA_HOME/opencode/cred.json\"; echo '{\"type\":\"text\"}';;\n" ++
     "  *) echo 'opencode v2.5.1';;\nesac\n")
   discard <| connect root "acct-2" "opencode" "[{\"id\":\"c1\",\"refresh\":\"o1\"}]" now
+  let broken := s!"{tmp}/broken-import"
+  writeExec broken "#!/bin/sh\nmkdir -p \"$XDG_DATA_HOME/opencode\"; touch \"$XDG_DATA_HOME/opencode/cred.json\"; exit 1\n"
+  check (!(← prepareHostTurn root "mission-oc" "acct-2" "opencode" broken (pure now) 2).isOk &&
+    !(← System.FilePath.pathExists s!"{root}/core-turns/google-ai-plan/opencode/mission-oc") &&
+    usable (← load root) "acct-2" "opencode" now) "failed import removes private files and releases grant"
   let .ok ocEnv ← prepareHostTurn root "mission-oc" "acct-2" "opencode" fake (pure now) 3 | check false "prepare opencode"; return
   let some data := (ocEnv.find? (·.1 == "XDG_DATA_HOME")).map (·.2) | check false "opencode env"; return
   check (hasSub (← IO.FS.readFile s!"{data}/opencode/cred.json") "o1") "OpenCode imported the lent sign-in"

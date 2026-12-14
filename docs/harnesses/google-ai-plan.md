@@ -108,6 +108,15 @@ harness directory. A second grant for the same mission waits for that
 directory to be released or the host lease to expire. Pi retains its session
 directory between turns.
 
+A busy or stale remote submission cannot replace a live job grant.
+A definite rejection releases only that submission's grant. An ambiguous
+POST retains it because the node may already be running. A retry requires
+a matching live completion, and the continuation insert rechecks the
+generation, active or pending status and remote job in the same statement.
+Failed host imports and rejected starts remove temporary sign-in files.
+The next successful grant also sweeps expired host grants, keeping Pi
+sessions and retaining failed cleanups for another attempt.
+
 On upgrade, drain active plan turns before switching Core. Leases from an
 older Core without a job ID remain readable but a poller or host callback
 cannot infer ownership by mission alone. An unmatched lease can block reuse

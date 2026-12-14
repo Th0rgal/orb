@@ -1236,6 +1236,20 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
   | .ok rs => return ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD 1 > 0
   | .error _ => return true
 
+/-- A new launch or cancellation can race account selection. Recheck ownership in
+    the write itself. A successful statement matching zero rows armed nothing. -/
+def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowSec expectedGen : UInt64)
+    (expectedJob : String) : IO Bool := do
+  let cid ← newUuidV4
+  let armed ← execParamQuery store.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','google_ai_plan_failover',?4,?1,'','google-ai-plan-failover','','',1,?5,?5 FROM missions " ++
+     "WHERE id=?2 AND COALESCE(run_generation,1)=CAST(?6 AS INTEGER) AND status IN ('active','pending') " ++
+     "AND (?7='' OR placement_job_id=?7) RETURNING id;")
+    #[cid, missionId, s!"{nowSec}", prompt, nowIso, toString expectedGen, expectedJob]
+  let .ok rows := armed | return false
+  return rows.size > 1
+
 /-- A Google AI Ultra plan turn that Google refused on its sign-in (monthly allowance used, sign in
     again, not eligible: `GoogleAiPlan.switchesAccount`) before it produced anything runs again at
     once, with the same prompt, on the next usable account: `GoogleAiPlanAccounts.finish` already
@@ -1246,14 +1260,20 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
     `finish`. Returns the mission status to write and the error to show instead of the turn's own,
     or `none` when this is not such a turn. One rule for Core-host and node turns. -/
 def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
-    (err? : Option String) (produced : Bool) (wasPlanTurn : Bool := false) : IO (Option (String × Option String)) := do
-  if produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
-  let some mission ← getMission? store missionId | return none
-  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride
-  unless isExplicitPlan || wasPlanTurn do return none
-  let harness := mission.backend.trimAscii.toString.toLower
+    (err? : Option String) (produced wasPlanTurn : Bool) (expectedGen : UInt64) (expectedJob : String) : IO (Option (String × Option String)) := do
+  if !wasPlanTurn || produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
+  -- Read routing inputs and placement in one snapshot. MissionRecord omits
+  -- placement_job_id. The insert checks this ownership again after selection.
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT COALESCE(model_override,''),backend,COALESCE(owner_user_id,'') FROM missions " ++
+       "WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status IN ('active','pending') " ++
+       "AND (?3='' OR placement_job_id=?3);") #[missionId, toString expectedGen, expectedJob]
+    | return none
+  if rows.size != 2 then return none
+  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel (cell rows[1]! 0)
+  let harness := (cell rows[1]! 1).trimAscii.toString.toLower
   let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
-  let candidates ← planCandidates store coreWorkDir mission.ownerUserId
+  let candidates ← planCandidates store coreWorkDir (cell rows[1]! 2)
   -- For explicit `google-ai-plan/*` picks, fail clearly when no usable plan account remains.
   -- For a promoted routing chain (e.g. `builtin/smart`), still arm the immediate continuation
   -- so the retry falls through to the next routed model in the chain once plan logins are parked.
@@ -1265,12 +1285,9 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     | .ok rs => (((rs[1]?.bind (·[0]?)).bind fun p => (OrbBin.Json.parse p).toOption).bind (·.fieldStr? "content")).getD ""
     | .error _ => ""
   if prompt.trimAscii.isEmpty then return none
-  let cid ← newUuidV4
-  let armed ← execParamQuery store.missionsDb
-    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','google_ai_plan_failover',?4,?1,'','google-ai-plan-failover','','',1,?5,?5 FROM missions WHERE id=?2;")
-    #[cid, missionId, s!"{nowSec}", prompt, nowIso]
-  return if armed.isOk then some ("awaiting_user", none) else none
+  if ← armPlanFailover store missionId prompt nowIso nowSec expectedGen expectedJob then
+    return some ("awaiting_user", none)
+  return none
 
 /-- The command of an OpenCode plan turn on a node. Nodes keep OpenCode 1.x as `opencode` for
     every other turn; the plan needs OpenCode >= 2.5.1, shipped beside it as `opencode-v2`, which
@@ -1428,12 +1445,6 @@ def prepareRemoteHarnessCommand
     let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
       | .ok t => pure t
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
-    -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
-    let mut planEnv : Array (String × String) := #[]
-    if planTurn then
-      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase jobId nowSec with
-      | .ok e => planEnv := e
-      | .error e => return .error e
     let modelKey := if planTurn then "builtin/smart" else normalizePiModelKey spec.modelOverride
     let (piProvider, piModel) := if planTurn then ("google-ai-ultra", OrbBin.GoogleAiPlan.bareModel spec.modelOverride)
       else ("orb", modelKey)
@@ -1485,6 +1496,14 @@ def prepareRemoteHarnessCommand
           piStagePrelude ++ planUnsetShell ++ run ++
         "; orb_rc=$?; orb_plan_back \"$PI_CODING_AGENT_DIR/auth.json\"; rm -f \"$PI_CODING_AGENT_DIR/auth.json\"; exit $orb_rc"
       else wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++ run
+    -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
+    let mut planEnv : Array (String × String) := #[]
+    if planTurn then
+      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase jobId nowSec with
+      | .ok e => planEnv := e
+      | .error e =>
+        revokeSingleMissionProxyToken store pTok
+        return .error e
     let mut envs : Array (String × String) :=
       skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ planEnv ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
@@ -1952,6 +1971,25 @@ private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
   | .error e => return .error e
   | .ok rows =>
     if requireOwner && rows.size != 2 then return .error "remote_run_closure_failed"
+    return .ok ()
+
+/-- Close only the superseded run. A terminal receipt for this exact generation
+    and job permits releasing its loan without applying a provider outcome.
+    A failed write or a stale generation naming the current job cannot do so. -/
+def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
+    (gen : UInt64) (reason ts : String) : IO (Except String Unit) := do
+  let retire : IO (Except String Bool) := do
+    if let .error e ← closeRemoteRunUnlocked store mid job gen reason ts then return .error e
+    match ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state='terminal' LIMIT 1;")
+        #[mid, job, toString gen] with
+    | .error e => return .error e
+    | .ok rows => return .ok (rows.size == 2)
+  match ← withImmediateTx store.missionsDb retire with
+  | .error e => return .error e
+  | .ok closed =>
+    if closed then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid job
     return .ok ()
 
 def emitMissionEventAndBroadcastSeq
@@ -2865,8 +2903,7 @@ def applyLateRemoteCancelFence
     if !applied && !cancelJobId.isEmpty then
       -- A skipped notice rolls its transaction back. Close the observed
       -- cancelled run separately, without touching the current mission.
-      if let .error e ← withImmediateTx store.missionsDb
-          (closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso) then
+      if let .error e ← retireSupersededRemoteTurn store missionId cancelJobId cancelGen.toUInt64 reason nowIso then
         return .error e
     if applied && !(← isBroadcastHubBridged broadcastHub?) then
       publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
@@ -3646,8 +3683,11 @@ partial def spawnRemoteJobPoller
               if let some mr ← getMission? store missionId then
                 mRec? := some mr
                 curRunGen := mr.runGeneration
+              let retire := retryAnswerWrite
+                (retireSupersededRemoteTurn store missionId jobId capturedGen termReason nowIso)
+              if mRec?.isNone then break
               if curRunGen != capturedGen then
-                if mRec?.isSome then discard <| closeRun
+                discard <| retire
                 break
               let writeUsage : Bool → IO (Except String Unit) := fun cancelled => do
                 unless usageRouteKnown && proxyTok.isEmpty do return .ok ()
@@ -3687,7 +3727,7 @@ partial def spawnRemoteJobPoller
                     (checkAnswerOwner store missionId jobId capturedGen)) with
                 | .ok _ => if usageFenced then break
                 | .error "event_generation_fenced" =>
-                  discard <| retryAnswerWrite closeRun
+                  discard <| retire
                   break
                 | .error _ =>
                   IO.eprintln "[orb-core] remote ownership check failed, run retained for recovery"
@@ -3710,7 +3750,7 @@ partial def spawnRemoteJobPoller
                 | .ok true => pure ()
                 | .ok false =>
                   -- MCP or startup can have already settled this exact job.
-                  -- Only that receipt permits the remaining lease cleanup.
+                  -- Only that receipt permits the remaining usage effects.
                   let .ok settled ← execParamQuery store.missionsDb
                       settledCancellationSql
                       #[missionId, toString capturedGen, jobId] | break
@@ -3730,7 +3770,7 @@ partial def spawnRemoteJobPoller
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome capturedGen jobId
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
@@ -4005,12 +4045,17 @@ partial def submitRemoteMissionTurn
     | .ok p => pure p
     | .error e => return .error e
 
+  -- Only definite refusals release the grant. An ambiguous POST can still be running.
+  let rejected : IO Unit := do
+    if prep.envPairs.any (·.1 == "ORB_PLAN_LEASE") then
+      OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir spec.missionId jobId
+    if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
   -- The original job identity is minted before the node can accept work so the
   -- lease and payload refer to one id. It is persisted durably immediately
   -- before the POST, after every local validation has passed.
   let ownerUser? ← if spec.ownerUserId.isEmpty then pure none else getUserById? store spec.ownerUserId
   unless spec.ownerUserId.isEmpty || (ownerUser?.map (fun u => !u.disabled)).getD false do
-    revokeSingleMissionProxyToken store prep.proxyToken
+    rejected
     return .error "remote_owner_unavailable"
   let callerRole :=
     match ownerUser? with
@@ -4173,7 +4218,7 @@ partial def submitRemoteMissionTurn
         #[jobId, spec.missionId, effTarget, preMeta, submitNowIso, s!"{leaseExpires}"]
   match intentRes with
   | .error e =>
-    if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
+    rejected
     if e.startsWith "existing_uncertain_job:" then
       return .error s!"remote_dispatch_uncertain:{e}"
     if e.startsWith "existing_active_job:" then
@@ -4217,7 +4262,7 @@ partial def submitRemoteMissionTurn
         discard <| execParamQuery store.missionsDb
           "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
           #[jobId, submitNowIso]
-      if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
+      rejected
       return .error s!"remote_node_rejected_{status}:{respTxt}"
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
@@ -4659,7 +4704,8 @@ def reattachActiveRemoteJobsOnStartup
         let reason := if ojstate == "cancelled" then "cancelled" else "managed_worker_lost"
         if ojstate == "cancelled" then
           match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen) with
-          | .ok _ => pure ()
+          | .ok true => OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir omid ojid
+          | .ok false => pure ()
           | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
           discard <| execParamQuery store.missionsDb
