@@ -2967,11 +2967,51 @@ export function listArchivedMissions(offset = 0): Promise<Mission[]> {
   return api(`/api/control/missions?status=acknowledged&limit=100&offset=${offset}`);
 }
 
-/** Acknowledge an idle conversation, retaining its transcript and original location.
- * `successorId` names the fork that replaces it after a transfer, so Core hands the
- * conversation's live child missions and wake-ups to it (docs/specs/harness-transfer-archive.md). */
-export async function archiveMission(id: string, successorId?: string): Promise<void> {
+export interface TransferFence {
+  expected_state_revision: number;
+  expected_run_generation: number;
+}
+
+export function transferFence(mission: Pick<Mission, "state_revision" | "run_generation">): TransferFence {
+  const { state_revision: revision, run_generation: generation } = mission;
+  if (revision == null || !Number.isSafeInteger(revision) || revision < 0 ||
+      generation == null || !Number.isSafeInteger(generation) || generation < 0) {
+    throw new Error("Core did not return an exact mission version. Refresh before transferring.");
+  }
+  return { expected_state_revision: revision, expected_run_generation: generation };
+}
+
+/** A transfer must reach Core even on an already acknowledged source. Only
+ * Core can replay the handoff receipt for the original version pair. */
+export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string }]): Promise<void> {
   const version = connectionVersion();
+  if (handoff.length) {
+    const [successor, fence, intent] = handoff;
+    const backend = intent.backend.trim().toLowerCase();
+    if (!backend) throw new Error("Missing transfer backend.");
+    if (!successor?.trim() || successor === id || !fence) throw new Error("Invalid transfer destination or version.");
+    const checked = transferFence({ state_revision: fence.expected_state_revision, run_generation: fence.expected_run_generation });
+    const receipt = await api<{ ok: boolean; mission_id: string; status: string }>(
+      `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "acknowledged", successor_mission_id: successor, ...checked,
+          expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
+          expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
+      })).catch(transferRouteError);
+    if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id || receipt.status !== "acknowledged") {
+      throw new Error("Core did not confirm the transfer.");
+    }
+    const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+    if (version !== connectionVersion() || source.status !== "acknowledged" || source.superseded_by_mission_id !== successor ||
+        // A first archive advances the run generation too. Linking an
+        // already acknowledged source advances just its revision.
+        (source.run_generation !== checked.expected_run_generation && source.run_generation !== checked.expected_run_generation + 1) ||
+        transferFence(source).expected_state_revision !== checked.expected_state_revision + 1) {
+      throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
+    }
+    await confirmCoreChange({ id, status: "acknowledged" });
+    return;
+  }
   const mission = await getMission(id, { fresh: true, includeHistory: false });
   if (connectionVersion() !== version) throw new Error("Connection changed. Try again.");
   if (mission.execution?.state === "running") throw new Error("Wait for the mission to stop before archiving it.");
@@ -2983,7 +3023,7 @@ export async function archiveMission(id: string, successorId?: string): Promise<
   await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "acknowledged", ...(successorId ? { successor_mission_id: successorId } : {}) }),
+    body: JSON.stringify({ status: "acknowledged" }),
   }));
   await confirmCoreChange({ id, status: "acknowledged" });
 }
@@ -3127,6 +3167,25 @@ export async function resumeRemoteGoal(id: string, generation: number): Promise<
   noteMissionMutated(id);
 }
 
+export function transferArchiveConflict(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  try {
+    const code = JSON.parse(error.detail)?.error;
+    return (error.status === 409 && ["transfer_source_changed", "transfer_lineage_conflict", "successor_changed", "successor_archived"].includes(code))
+      || (error.status === 404 && code === "successor_not_found")
+      || (error.status === 403 && code === "successor_owner_mismatch")
+      || (error.status === 400 && code === "successor_not_fork");
+  } catch { return false; }
+}
+
+export function transferRouteError(error: unknown): never {
+  if (transferArchiveConflict(error)) throw error;
+  if (error instanceof ApiError && [404, 405, 501].includes(error.status)) {
+    throw new Error("Transfer unavailable. Refresh the original conversation and check that Core supports versioned transfers.");
+  }
+  throw error;
+}
+
 export async function cancelMission(id: string): Promise<void> {
   noteMissionMutated(id);
   await api<void>(`/api/control/missions/${id}/cancel`, withIdempotencyKey({ method: "POST" }));
@@ -3262,18 +3321,6 @@ export const CAP_SLOT_STATUSES = new Set([
 
 export function holdsCapSlot(status: string | null | undefined): boolean {
   return CAP_SLOT_STATUSES.has((status ?? "").toLowerCase());
-}
-
-/** A conversation fork preserves the source workspace (or hands off a cloud conversation into a fresh workspace) and never switches the source harness. */
-export async function forkMission(id: string, body: { backend: string; model_override: string; model_effort: string; service_tier?: CodexServiceTier; idempotency_key: string; /** Edit-and-resend: keep the history before this message and continue with `replacement`. */ replace_message_id?: string; replacement?: string; remote_node_id?: string | null; workspace_id?: string | null; working_directory?: string | null }): Promise<Mission> {
-  try {
-    return await api<Mission>(`/api/control/missions/${encodeURIComponent(id)}/fork`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-  } catch (e) {
-    if (e instanceof ApiError && [404, 405].includes(e.status)) throw new Error("This backend needs the conversation-fork update. The original mission has not been changed.");
-    throw e;
-  }
 }
 
 export function startProviderOAuth(id: string) {

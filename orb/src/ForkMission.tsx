@@ -1,19 +1,26 @@
+import { ForkConflict, isForkOf, readExistingFork } from "./forkApi";
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
 import { localBinding } from "./localAgents";
 import { runsOnThisDevice } from "./thisDevice";
 import { missionAssignedNode } from "./machines/nodes";
-import { shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
+import { connectionVersion, getMission, transferFence, shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
 import { ErrorNotice } from "./ErrorNotice";
 import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { effortLabel, supportedEfforts } from "./effort";
 import { Menu } from "./Menu";
 import { usageTelemetry } from "./usageTelemetry";
 import {
+  checkPending,
   destinationStartupOutcome,
+  dismissChangedTransfer,
   isDefinitiveRefusal,
   observeTransferDestination,
   putTransfer,
+  recordForkConflict,
+  restoreTransfer,
+  sourceStopped,
+  transferScope,
   resetTransfersForTest,
   retryTransferArchive,
   stopSource,
@@ -74,12 +81,16 @@ export function ForkMission(p: {
   const existing = createMemo(() => transferForSource(p.mission.id));
   const lockedSubmitted = createMemo(() => {
     const t = existing();
-    return !!t && (t.stage === "preparing" || t.stage === "source_stopped" || t.stage === "destination_starting" || (t.stage === "running" && t.archiveState === "failed"));
+    return !!t && (t.stage === "preparing" || t.stage === "source_stopped" || t.stage === "destination_starting" || (t.stage === "running" && t.archiveState !== "archived"));
   });
   let pendingKey = crypto.randomUUID();
   let pendingSignature = "";
 
   onMount(() => p.onOpen?.());
+  createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, () => {
+    try { restoreTransfer(p.mission.id); }
+    catch (e) { setError(String(e)); }
+  }));
   // The harness catalog refreshes while the menu is open (e.g. late Antigravity models),
   // which re-renders the rows. Hand open submenus the live row so they stay beside it.
   const live = (anchor: HTMLButtonElement | undefined, selector: string) => anchor && !anchor.isConnected ? anchor.closest('[role="menu"]')?.querySelector<HTMLButtonElement>(selector) ?? document.querySelector<HTMLButtonElement>(selector) ?? undefined : anchor;
@@ -88,15 +99,40 @@ export function ForkMission(p: {
     setEffortAnchor(a => live(a, `.fork-models [data-model="${CSS.escape(model())}"]`));
   }), { defer: true }));
 
+  const openDestination = async (attempt: HarnessTransfer) => {
+    const version = connectionVersion();
+    const id = attempt.destination?.id ?? attempt.destinationId;
+    if (!id) return;
+    const active = () => version === connectionVersion() && existing()?.payload === attempt.payload;
+    setBusy(true); setError("");
+    try {
+      const child = attempt.destination ?? await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+      if (!active()) return;
+      // A read-only preview remains available even if model settings changed.
+      if (child.id !== id || (!attempt.destination && !isForkOf(child, attempt.sourceId))) {
+        throw new Error("Could not verify the destination conversation.");
+      }
+      p.onFork(child);
+    } catch (e) {
+      if (active()) setError(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
   const fork = async (effort = "") => {
+    const source = p.mission;
+    const sourceId = source.id;
+    const version = connectionVersion(), scope = transferScope(sourceId);
+    const active = () => version === connectionVersion() && p.mission.id === sourceId && scope === transferScope(sourceId);
     const current = existing();
+    if (!scope) { setError("Wait for the connected account before transferring."); return; }
     if (busy()) return;
     if (current?.stage === "running" && current.archiveState === "failed") {
       setBusy(true); setError("");
       try {
         const archived = await retryTransferArchive(p.mission.id);
-        if (archived && current.destination) p.onFork(current.destination);
-        else if (!archived) setError(transferForSource(p.mission.id)?.error ?? "Could not archive the original conversation.");
+        if (!active()) return;
+        if (archived) await openDestination(current);
+        else setError(transferForSource(p.mission.id)?.error ?? "Could not archive the original conversation.");
       } finally { setBusy(false); }
       return;
     }
@@ -116,7 +152,11 @@ export function ForkMission(p: {
     }
 
     setBusy(true); setError("");
+    let attempt = current;
+    const stillCurrent = () => active() && transferForSource(sourceId) === attempt;
+    let checkingReceipt = retryingUncertain;
     try {
+      let fence = retryingUncertain ? current.fence : undefined;
       let payload = retryingUncertain ? current.payload : undefined;
       if (!payload) {
         if (pendingSignature !== sig) { pendingSignature = sig; pendingKey = crypto.randomUUID(); }
@@ -126,9 +166,10 @@ export function ForkMission(p: {
           model_effort: effort,
           service_tier: backend() === "codex" ? speed() : undefined,
           ...(isCloudSource() && targetNodeId ? { remote_node_id: targetNodeId } : {}),
+          id: pendingKey,
           idempotency_key: pendingKey,
         };
-        putTransfer({
+        attempt = putTransfer({
           sourceId: p.mission.id,
           targetSignature: sig,
           payload: nextPayload,
@@ -140,32 +181,72 @@ export function ForkMission(p: {
           const { checkLocalForkHarness } = await import("./localFork");
           await checkLocalForkHarness(p.mission, backend());
         }
-        await stopSource(p.mission.id);
+        if (!stillCurrent()) return;
+        const stopped = await stopSource(sourceId);
+        if (!stillCurrent()) return;
+        if (stopped.id !== sourceId || !sourceStopped(stopped) || stopped.superseded_by_mission_id) {
+          throw new Error("The original conversation changed. Refresh before transferring.");
+        }
+        fence = transferFence(stopped);
         payload = nextPayload;
-        putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, stage: "source_stopped", archiveState: "idle" });
+        attempt = putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
       }
       const { forkWithLocalBinding } = await import("./localFork");
-      const next = await forkWithLocalBinding(p.mission, payload);
+      if (!stillCurrent() || !fence || !attempt) return;
+      const savedId = retryingUncertain ? current.destinationId : undefined;
+      const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
+      if (retryingUncertain) {
+        if (!stillCurrent()) return;
+        const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
+        if (!stillCurrent()) return;
+        if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
+            stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
+          const message = "The original or destination conversation changed. Review both before continuing.";
+          putTransfer({ ...current, conflict: true, error: message });
+          setError(message);
+          return;
+        }
+      }
+      checkPending(attempt);
+      checkingReceipt = false;
+      const next = child ?? await forkWithLocalBinding(source, payload);
+      if (!stillCurrent()) return;
+      checkPending(attempt);
+      if (!next?.id || next.id === sourceId || (savedId && savedId !== next.id)) throw new Error("Invalid destination receipt.");
       const immediate = destinationStartupOutcome(next, []);
       if (immediate === "running") {
-        putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, destination: next, stage: "running", archiveState: "idle" });
+        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "running", archiveState: "idle" });
         void retryTransferArchive(p.mission.id);
       } else if (immediate === "failed") {
-        putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, destination: next, stage: "failed", archiveState: "idle" });
+        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "failed", archiveState: "idle" });
       } else {
-        putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, destination: next, stage: "destination_starting", archiveState: "idle" });
+        putTransfer({ sourceId, targetSignature: sig, payload, fence, destination: next, stage: "destination_starting", archiveState: "idle" });
         watchTransferDestination(p.mission.id, next.id);
       }
       p.onFork(next);
       usageTelemetry.action("fork", "mission");
     } catch (e) {
+      if (!stillCurrent()) return;
       const message = (e instanceof Error ? e.message : String(e))
         .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
-      const latest = transferForSource(p.mission.id);
-      if (latest?.stage === "preparing" || (latest?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
+      if (attempt?.stage === "source_stopped") {
+        try {
+          checkPending(attempt);
+          if (e instanceof ForkConflict) {
+            recordForkConflict(attempt, message);
+            setError(message);
+            return;
+          }
+        } catch (error) {
+          setError(error instanceof Error ? error.message : String(error));
+          return;
+        }
+      }
+      if (checkingReceipt || attempt?.destinationId) { setError(message); return; }
+      if (attempt?.stage === "preparing" || (attempt?.stage === "source_stopped" && isDefinitiveRefusal(e))) {
         updateTransfer(p.mission.id, () => undefined);
-      } else if (latest?.stage === "source_stopped") {
-        putTransfer({ ...latest, error: message });
+      } else if (attempt?.stage === "source_stopped") {
+        putTransfer({ ...attempt, error: message });
       }
       setError(message);
       setEffortAnchor(undefined);
@@ -173,6 +254,21 @@ export function ForkMission(p: {
     } finally {
       setBusy(false);
     }
+  };
+
+  const dismiss = async (attempt: HarnessTransfer) => {
+    if (busy() || existing() !== attempt) return;
+    setBusy(true);
+    try {
+      if (await dismissChangedTransfer(attempt)) {
+        pendingSignature = "";
+        setModelAnchor(undefined);
+        setEffortAnchor(undefined);
+        setError("");
+      }
+    } catch (e) {
+      if (existing() === attempt) setError(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
   };
 
   const openModels = (id: string, anchor: HTMLButtonElement) => {
@@ -219,10 +315,17 @@ export function ForkMission(p: {
       <Show when={displayError() && !effortAnchor()}><ErrorNotice error={displayError()} /></Show>
     </Menu>}</Show>
     <Show when={existing()?.stage === "source_stopped" && !busy()}><button type="button" class="menu-item" role="menuitem" onClick={() => void fork()}>Retry transfer</button></Show>
-    <Show when={showArchiveRetry()}>
-      <div class="menu-group" role="status">The new agent is ready. Finish archiving the original.</div>
-      <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => void fork()}>Retry archiving</button>
-      <Show when={existing()?.destination}>{dest => <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => p.onFork(dest())}>Open transferred conversation</button>}</Show>
+    <Show when={showArchiveRetry() || (existing()?.stage === "source_stopped" && existing()?.conflict)}>
+      <Show keyed when={existing()?.conflict && existing()} fallback={<div class="menu-group" role="status">The new agent is ready. Finish archiving the original.</div>}>
+        {attempt => <>
+          <div class="menu-group" role="status">Dismissal keeps both conversations.</div>
+          <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => void dismiss(attempt)}>Dismiss this transfer</button>
+        </>}
+      </Show>
+      <Show when={showArchiveRetry()}><button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => void fork()}>Retry archiving</button></Show>
+    </Show>
+    <Show keyed when={(showArchiveRetry() || !!existing()?.destinationId) && existing()}>
+      {attempt => <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => void openDestination(attempt)}>Open destination preview</button>}
     </Show>
     <Show when={displayError() && !modelAnchor()}><ErrorNotice error={displayError()} /></Show>
     <Show when={busy()}><div class="menu-group" role="status">{isCloudSource() ? "Starting workspace…" : "Transferring…"}</div></Show>

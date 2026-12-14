@@ -1,7 +1,9 @@
-import { DONE_STATUSES, isArchivable, isFailedStatus, isReady, remoteJobEnded, remoteJobFailed } from "./missionStatus";
-import { api, ApiError, archiveMission, cancelMission, forkMission, getMission, setClientMissionStatus, type CodexServiceTier, type Mission } from "./api";
+import { cancelTransferSource, type forkMission } from "./forkApi";
+import { registerTransferAccess } from "./transferAccess";
+import { DONE_STATUSES, isArchivable, isArchived, isFailedStatus, isReady, remoteJobEnded, remoteJobFailed } from "./missionStatus";
+import { ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
 import { flushClientLink } from "./clientLink";
-import { localBinding, stopLocal } from "./localAgents";
+import { localBinding, localRunActive, stopLocal } from "./localAgents";
 import { createSignal } from "solid-js";
 import { peekTranscript } from "./missionCache";
 import { getMissionEventPage, storedToStream } from "./stream";
@@ -17,28 +19,102 @@ export type HarnessTransfer = {
   payload: Parameters<typeof forkMission>[1];
   stage: TransferStage;
   archiveState: TransferArchiveState;
+  conflict?: boolean;
+  // Retain exactly what this window read, including legacy JSON key order.
+  restoredReceipt?: string;
   destination?: Mission;
+  fence?: TransferFence;
+  destinationId?: string;
   error?: string;
 };
 
 const [transfers, setTransfers] = createSignal<Readonly<Record<string, HarnessTransfer>>>({});
 const watchTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+// Persist only the fork request, its destination identity and the stopped
+// snapshot. Never serialize a mission, transcript or authentication token.
+export function transferScope(sourceId: string): string {
+  const account = currentUser()?.id;
+  const mode = authModeState();
+  if (!account && mode !== "disabled" && mode !== "single_tenant") return "";
+  return "orb.handoff.v1:" + JSON.stringify([getApiUrl(), mode, account ?? null, sourceId]);
+}
+
+// A reconnect may rehydrate durable requests, but never an in-flight promise.
+function liveKey(id: string) {
+  return connectionVersion() + ":" + transferScope(id);
+}
+
+function savePending(t: HarnessTransfer) {
+  const key = transferScope(t.sourceId);
+  if (!key || !t.fence) throw new Error("Wait for a confirmed account and source version before transferring.");
+  localStorage.setItem(key, pendingReceipt(t));
+  delete t.restoredReceipt;
+}
+
+function pendingReceipt(t: HarnessTransfer) {
+  const { sourceId, targetSignature, payload, fence } = t;
+  return JSON.stringify({ sourceId, targetSignature, payload, fence, started: t.stage === "running", destinationId: t.destination?.id ?? t.destinationId });
+}
+
+export function restoreTransfer(sourceId: string) {
+  const key = transferScope(sourceId);
+  if (!key || transferForSource(sourceId)) return;
+  const raw = localStorage.getItem(key);
+  if (!raw) return;
+  let restored: HarnessTransfer;
+  try { restored = parsePending(sourceId, raw); }
+  catch {
+    localStorage.removeItem(key);
+    throw new Error("Invalid saved transfer. Check the original conversation before starting another transfer.");
+  }
+  setTransfers(all => ({ ...all, [liveKey(sourceId)]: restored }));
+}
+
+function parsePending(sourceId: string, raw: string): HarnessTransfer {
+  const t = JSON.parse(raw);
+  if (t?.sourceId !== sourceId || typeof t.targetSignature !== "string" ||
+      !["backend","model_override","model_effort","idempotency_key"].every(k => typeof t.payload?.[k] === "string") ||
+      !t.payload.idempotency_key.trim() || t.payload.id === sourceId || t.payload.id !== t.payload.idempotency_key || !t.payload.backend ||
+      (t.payload.remote_node_id !== undefined && typeof t.payload.remote_node_id !== "string") ||
+      (t.payload.service_tier !== undefined && !["standard", "fast", "ultrafast"].includes(t.payload.service_tier)) ||
+      Object.keys(t.payload).some(k => !["id","backend","model_override","model_effort","idempotency_key","remote_node_id","service_tier"].includes(k)) ||
+      !t.fence || typeof t.started !== "boolean" || (t.started && !t.destinationId) ||
+      (t.destinationId !== undefined && (typeof t.destinationId !== "string" || t.destinationId !== t.payload.id || t.destinationId === sourceId))) {
+    throw new Error("Invalid saved transfer. Refresh the original conversation.");
+  }
+  const fence = transferFence({ state_revision: t.fence.expected_state_revision, run_generation: t.fence.expected_run_generation });
+  return { sourceId, restoredReceipt: raw, targetSignature: t.targetSignature, payload: t.payload, fence, destinationId: t.destinationId,
+    stage: t.started ? "running" : "source_stopped", archiveState: t.started ? "failed" : "idle" };
+}
+
 export function putTransfer(next: HarnessTransfer) {
-  setTransfers(all => ({ ...all, [next.sourceId]: next }));
+  const scope = liveKey(next.sourceId);
+  if ((next.stage === "source_stopped" && !next.error) || next.stage === "destination_starting" ||
+      (next.stage === "running" && next.archiveState === "idle")) savePending(next);
+  if (next.stage === "failed" || next.archiveState === "archived") forgetTransfer(next);
+  setTransfers(all => ({ ...all, [scope]: next }));
+  return next;
+}
+
+function forgetTransfer(current: HarnessTransfer) {
+  // A different window may already have reserved a later intent.
+  const key = transferScope(current.sourceId);
+  const raw = localStorage.getItem(key);
+  if (raw && JSON.parse(raw)?.payload?.idempotency_key === current.payload.idempotency_key) localStorage.removeItem(key);
 }
 
 export function updateTransfer(sourceId: string, fn: (current: HarnessTransfer) => HarnessTransfer | undefined) {
+  const scope = liveKey(sourceId);
+  const current = transferForSource(sourceId);
+  if (!current) return;
+  const updated = fn(current);
+  if (updated) return putTransfer(updated);
+  if (current.stage !== "preparing") forgetTransfer(current);
   setTransfers(all => {
-    const current = all[sourceId];
-    if (!current) return all;
-    const updated = fn(current);
-    if (!updated) {
-      const copy = { ...all };
-      delete copy[sourceId];
-      return copy;
-    }
-    return { ...all, [sourceId]: updated };
+    const copy = { ...all };
+    delete copy[scope];
+    return copy;
   });
 }
 
@@ -56,11 +132,11 @@ export function resetTransfersForTest(): void {
 }
 
 export const transferForSource = (sourceId: string | null | undefined): HarnessTransfer | undefined =>
-  sourceId ? transfers()[sourceId] : undefined;
+  sourceId ? transfers()[liveKey(sourceId)] : undefined;
 
 export const transferForDestination = (destinationId: string | null | undefined): HarnessTransfer | undefined => {
   if (!destinationId) return undefined;
-  return Object.values(transfers()).find(t => t.destination?.id === destinationId);
+  return Object.values(transfers()).find(t => t.destination?.id === destinationId && transferForSource(t.sourceId) === t);
 };
 
 export const targetKey = (backend: string, model: string, effort: string, speed?: CodexServiceTier, remoteNodeId?: string | null) =>
@@ -77,21 +153,18 @@ export function destinationStartupOutcome(
     if (it.kind === "user" && !it.queued) { lastUser = i; break; }
   }
   const afterUser = items.slice(lastUser + 1);
-  const hasOutput = liveActivity || afterUser.some(item =>
-    item.kind === "tool" || ((item.kind === "text" || item.kind === "think") && !!item.text.trim()),
-  );
-  if (hasOutput) return "running";
-
   const status = (mission?.status ?? "").toLowerCase();
   const hasError = afterUser.some(item => item.kind === "error");
   const job = mission?.remote_job;
   const jobFailed = !!job && remoteJobEnded(job) && remoteJobFailed(job);
-  if (!hasError && !jobFailed && (DONE_STATUSES.has(status) || (isReady(status) && status !== "acknowledged"))) {
-    return "running";
-  }
-  if (hasError || jobFailed || isFailedStatus(status) || status === "interrupted" || status === "cancelled" || status === "canceled") {
+  // A fork can contain the source's entire transcript before its first run.
+  if (hasError || jobFailed || isArchived(status) || mission?.superseded_by_mission_id || isFailedStatus(status) || status === "interrupted" || status === "cancelled" || status === "canceled") {
     return "failed";
   }
+  const hasOutput = liveActivity || afterUser.some(item =>
+    item.kind === "tool" || ((item.kind === "think" || (item.kind === "text" && item.live)) && !!item.text.trim()),
+  );
+  if (hasOutput || DONE_STATUSES.has(status) || isReady(status)) return "running";
   return "pending";
 }
 
@@ -114,16 +187,76 @@ export function transferArchiveRefusal(status: number, detail: string): string |
 
 const archiveRefusal = (e: unknown) => e instanceof ApiError ? transferArchiveRefusal(e.status, e.detail) : undefined;
 
-/** Archives the conversation a transfer replaced. A child's completion or a reminder can
- * wake it between the stop and the archive: stop it again and retry once. */
-async function archiveReplacedSource(source: Mission, successorId: string | undefined): Promise<void> {
-  if (!sourceStopped(source)) await stopSource(source.id);
+class SourceChanged extends Error {}
+
+export function checkPending(expected: HarnessTransfer) {
+  // Another window may have recorded a newer stop for the very same fork.
+  if (localStorage.getItem(transferScope(expected.sourceId)) !== (expected.restoredReceipt ?? pendingReceipt(expected))) {
+    throw new Error("Saved transfer changed. Reload before continuing.");
+  }
+}
+
+export function recordForkConflict(expected: HarnessTransfer, message: string) {
+  // A duplicate confirms the ID exists. Future retries must read it, never POST again.
+  const next = { ...expected, destinationId: expected.destinationId ?? expected.payload.id, conflict: true, error: message };
+  if (!expected.destinationId) savePending(next);
+  putTransfer(next);
+}
+
+export async function dismissChangedTransfer(expected: HarnessTransfer) {
+  const { sourceId } = expected;
+  const active = () => transferForSource(sourceId) === expected;
+  if (!expected.conflict || (expected.archiveState !== "failed" && expected.stage !== "source_stopped") || !active()) return false;
+  const source = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
+  transferFence(source);
+  if (!active() || source.id !== sourceId) return false;
+  checkPending(expected);
+  updateTransfer(sourceId, () => undefined);
+  dismissToast(`transfer-archive:${sourceId}`);
+  return true;
+}
+
+/** Never stop a different execution in response to a delayed refusal. */
+async function archiveReplacedSource(t: HarnessTransfer, active: () => boolean, persistStop: (next: TransferFence) => void) {
+  const { sourceId } = t;
+  if (!t.fence) throw new Error("Missing transfer receipt.");
+  let fence = t.fence;
+  const destinationId = t.destination?.id ?? t.destinationId;
+  if (!destinationId) throw new Error("Missing transfer receipt.");
+  const snapshot = () => getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
+  const guardedStop = async (source: Mission) => {
+    if (!active() || source.id !== sourceId) throw new Error("Connection changed.");
+    const observed = transferFence(source);
+    if (source.superseded_by_mission_id || observed.expected_state_revision !== fence.expected_state_revision ||
+        observed.expected_run_generation !== fence.expected_run_generation) {
+      throw new SourceChanged("The original conversation changed. Refresh before continuing.");
+    }
+    if (!sourceStopped(source)) {
+      if (localBinding(sourceId) || source.backend?.startsWith("cloud_")) {
+        throw new Error("Stop the agent before retrying the transfer.");
+      }
+      // Only a matching hosted stop receipt plus fresh detail can advance
+      // the saved version. Never adopt the version from a conflict read.
+      const stopped = await stopSource(sourceId, source);
+      if (!active()) throw new Error("Connection changed.");
+      fence = transferFence(stopped);
+      persistStop(fence);
+    }
+  };
+  const submit = async () => {
+    if (!active()) throw new Error("Connection changed.");
+    const { backend, model_override, model_effort } = t.payload;
+    await archiveMission(sourceId, destinationId, fence, { backend, model_override,
+      ...(model_effort.trim() ? { model_effort } : {}) });
+  };
+  const source = await snapshot();
+  if (!sourceStopped(source)) await guardedStop(source);
   try {
-    await archiveMission(source.id, successorId);
+    await submit();
   } catch (e) {
-    if (!archiveRefusal(e)) throw e;
-    await stopSource(source.id);
-    await archiveMission(source.id, successorId);
+    if (!active() || !archiveRefusal(e)) throw e;
+    await guardedStop(await snapshot());
+    await submit();
   }
 }
 
@@ -132,27 +265,39 @@ export async function retryTransferArchive(sourceId: string): Promise<boolean> {
   if (!current || current.stage !== "running" || current.archiveState === "archiving" || current.archiveState === "archived") {
     return current?.archiveState === "archived";
   }
-  putTransfer({ ...current, archiveState: "archiving", error: undefined });
-  window.dispatchEvent(new CustomEvent("orb:mission-archived", { detail: { id: sourceId } }));
+  const version = connectionVersion();
+  let attempt = { ...current, archiveState: "archiving" as const, error: undefined, conflict: false };
+  putTransfer(attempt);
+  const active = () => version === connectionVersion() && transferForSource(sourceId) === attempt;
   try {
-    const src = await getMission(sourceId, { fresh: true });
-    if (src.status !== "acknowledged" && src.status !== "archived") {
-      await archiveReplacedSource(src, current.destination?.id);
-    }
+    await archiveReplacedSource(attempt, active, fence => {
+      const updated = { ...attempt, fence };
+      savePending(updated);
+      attempt = updated;
+      putTransfer(attempt);
+    });
+    if (!active()) return false;
     updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "archived", error: undefined }));
     dismissToast(`transfer-archive:${sourceId}`);
     window.dispatchEvent(new CustomEvent("orb:mission-archived", { detail: { id: sourceId } }));
     return true;
   } catch (e) {
-    const message = archiveRefusal(e) ?? (e instanceof Error ? e.message : String(e));
-    updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "failed", error: message }));
-    window.dispatchEvent(new CustomEvent("orb:mission-archive-failed", { detail: { id: sourceId } }));
+    if (!active()) return false;
+    const conflict = e instanceof SourceChanged || transferArchiveConflict(e);
+    if (e instanceof ApiError && (conflict || e.status === 409)) {
+      await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
+      if (!active()) return false;
+    }
+    const message = conflict ? "The original or destination conversation changed. Review both before continuing."
+      : archiveRefusal(e) ?? (e instanceof Error ? e.message : String(e));
+    updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "failed", conflict, error: message }));
+
     notify({
       kind: "error",
       key: `transfer-archive:${sourceId}`,
       title: "The new agent is running, but the original conversation could not be archived",
       message,
-      actions: [{ label: "Retry archiving", primary: true, run: () => { void retryTransferArchive(sourceId); } }],
+      actions: [{ label: "Retry archiving", primary: true, run: () => { if (transferForSource(sourceId)?.payload === current.payload) void retryTransferArchive(sourceId); } }],
     });
     return false;
   }
@@ -170,7 +315,13 @@ export function observeTransferDestination(
   const outcome = destinationStartupOutcome(mission, items, liveActivity);
   if (outcome === "running") {
     stopWatcher(current.sourceId);
-    putTransfer({ ...current, destination: mission ?? current.destination, stage: "running", archiveState: "idle", error: undefined });
+    try {
+      putTransfer({ ...current, destination: mission ?? current.destination, stage: "running", archiveState: "idle", error: undefined });
+    } catch (e) {
+      // The starting receipt still carries the original version and destination.
+      putTransfer({ ...current, stage: "running", archiveState: "failed", error: String(e) });
+      return;
+    }
     void retryTransferArchive(current.sourceId);
     return;
   }
@@ -180,12 +331,13 @@ export function observeTransferDestination(
     return;
   }
   if (mission && mission !== current.destination) {
-    putTransfer({ ...current, destination: mission });
+    setTransfers(all => ({ ...all, [liveKey(current.sourceId)]: { ...current, destination: mission } }));
   }
 }
 
 export function watchTransferDestination(sourceId: string, destinationId: string) {
   stopWatcher(sourceId);
+  const version = connectionVersion();
   const delays = [60, 200, 500, 1000, 2000, 3500, 5000, 5000, 5000, 5000];
   let step = 0;
   const tick = () => {
@@ -204,12 +356,13 @@ export function watchTransferDestination(sourceId: string, destinationId: string
           getMission(destinationId, { fresh: true, includeHistory: false }).catch(() => null),
           cached?.length ? Promise.resolve(null) : getMissionEventPage(destinationId, { limit: 20 }).catch(() => null),
         ]);
+        if (version !== connectionVersion() || transferForSource(sourceId)?.payload !== active.payload) return;
         const items = cached?.length
           ? cached
           : page?.events?.length
             ? buildTranscript(page.events.map(storedToStream).filter((ev): ev is NonNullable<typeof ev> => ev !== null))
             : [];
-        if (freshMission || items.length) observeTransferDestination(freshMission ?? active.destination, items);
+        if (freshMission?.id === destinationId) observeTransferDestination(freshMission, items);
       } finally {
         step++;
         if (step < delays.length && transferForSource(sourceId)?.stage === "destination_starting") tick();
@@ -226,31 +379,60 @@ export function isDefinitiveRefusal(error: unknown): boolean {
 }
 
 /** Stops a conversation that another version replaces, if it is still running. */
-export async function stopSource(id: string): Promise<void> {
-  const current = await getMission(id, { includeHistory: false });
+export async function stopSource(id: string, snapshot?: Mission): Promise<Mission> {
+  const read = () => getMission(id, { fresh: true, includeHistory: false, coreOnly: true });
+  const version = connectionVersion();
+  let current = snapshot ?? await read();
+  if (version !== connectionVersion()) throw new Error("Connection changed.");
+  if (current.id !== id || current.superseded_by_mission_id) throw new Error("The original conversation changed. Refresh before continuing.");
   if (localBinding(id)) {
+    const before = transferFence(current);
     await stopLocal(id);
+    if (version !== connectionVersion()) throw new Error("Connection changed.");
     await flushClientLink(id).catch(() => {});
-    if (!sourceStopped(current)) {
-      await setClientMissionStatus(id, "interrupted");
+    if (version !== connectionVersion()) throw new Error("Connection changed.");
+    const after = await read();
+    if (version !== connectionVersion() || after.id !== id || after.superseded_by_mission_id ||
+        localRunActive(id) || after.run_generation !== before.expected_run_generation) {
+      throw new Error("The original local agent changed. Refresh before continuing.");
     }
-    return;
+    const observed = transferFence(after);
+    if (sourceStopped(after) && observed.expected_state_revision >= before.expected_state_revision) return after;
+    // Flushing the stopped process can advance its revision. Cancel only
+    // that same generation, using the fresh revision as Core's precondition.
+    if (sourceStopped(current) || observed.expected_state_revision < before.expected_state_revision) {
+      throw new Error("The original local agent changed. Refresh before continuing.");
+    }
+    current = after;
   }
-  if (sourceStopped(current)) return;
-  if (current.backend?.startsWith("cloud_")) {
-    await api(`/api/control/missions/${encodeURIComponent(id)}/cloud/cancel`, { method: "POST" });
-  } else {
-    await cancelMission(id);
-  }
+  if (sourceStopped(current)) return current;
+  const receipt = await cancelTransferSource(current);
   for (let i = 0; i < 20; i++) {
-    const m = await getMission(id, { includeHistory: false });
-    if (sourceStopped(m)) return;
+    if (version !== connectionVersion()) throw new Error("Connection changed.");
+    const m = await read();
+    if (version !== connectionVersion() || m.id !== id || m.superseded_by_mission_id) {
+      throw new Error("The original conversation changed. Refresh before continuing.");
+    }
+    if (sourceStopped(m)) {
+      const observed = transferFence(m);
+      // Cloud only acknowledges the cancellation request, then the provider
+      // settles it asynchronously within the original run generation.
+      if (receipt
+        ? observed.expected_state_revision !== receipt.expected_state_revision ||
+          observed.expected_run_generation !== receipt.expected_run_generation
+        : m.run_generation !== current.run_generation || observed.expected_state_revision <= current.state_revision!) {
+        throw new Error("The original conversation changed. Refresh before continuing.");
+      }
+      return m;
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error("The original agent has not stopped yet. Wait and retry the transfer.");
 }
 
-function sourceStopped(m: Mission): boolean {
+export function sourceStopped(m: Mission): boolean {
   return (isArchivable(m.status) || m.status === "acknowledged") && m.execution?.state !== "running"
     && !["queued", "running"].includes(m.remote_job?.node_state ?? "");
 }
+
+registerTransferAccess({ transferForSource, transferForDestination, observeTransferDestination });
