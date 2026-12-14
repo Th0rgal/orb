@@ -120,6 +120,10 @@ A retry requires
 a matching live completion, and the continuation insert rechecks the
 generation, active or pending status and remote job in the same statement.
 Failed host imports and rejected starts remove temporary sign-in files.
+Stopping a Core-host plan turn releases that generation’s grant after its
+child is reaped, even if a stop fence suppressed the completion callback.
+An older Stop cannot remove the replacement’s grant. This cleanup records
+no provider outcome. A stop during setup leaves cleanup to the launcher.
 The next successful grant also sweeps expired host grants, keeping Pi
 sessions and retaining failed cleanups for another attempt.
 

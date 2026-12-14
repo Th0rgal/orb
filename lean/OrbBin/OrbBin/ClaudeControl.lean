@@ -1031,6 +1031,9 @@ def sanitizeSpoolId? (id : String) : Option String :=
   else none
 
 structure HarnessProcessGroup extends SpawnedPgrp where
+  -- Captured by the registered child, never resolved through the mission's
+  -- latest callbacks. Concurrent Stop waiters may repeat this idempotent action.
+  afterReap : IO Unit := pure ()
   lock : Std.Mutex Unit
   state : IO.Ref HarnessGroupState
   isDirectChild : Bool := true
@@ -1296,6 +1299,9 @@ def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
   -- The warm reader owns both pipe descriptors; Stop only signals and waits.
   for g in groups do
     g.finishStop
+    -- The reader no longer owns this group and will skip finishTurn.
+    -- Release only after waiting for the child, outside the manager locks.
+    g.afterReap
     mgr.registration.atomically do
       let pending ← mgr.stoppingGroupsRef.get
       mgr.stoppingGroupsRef.set (← pending.filterM fun (_, h) => return !(← g.state.ptrEq h.state))
@@ -3245,7 +3251,8 @@ def startHarnessTurn
     -- `OrbBin.HarnessProxy.harnessProxySetup`. The model is then used as given.
     (extraEnv : Array (String × String) := #[])
     (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true)
-    (receiptRunId? : Option String := none) (freshSession : Bool := false) : IO (Except String LocalRunState) := do
+    (receiptRunId? : Option String := none) (freshSession : Bool := false)
+    (afterOneShotReap : IO Unit := pure ()) : IO (Except String LocalRunState) := do
   let effort? := resolveModelEffort harness effort?
   let resolvedBin? ←
     if !binPath.trimAscii.toString.isEmpty && (← System.FilePath.pathExists binPath.trimAscii.toString) then
@@ -3399,18 +3406,11 @@ def startHarnessTurn
       if !(← launchAllowed) then throw <| IO.userError "launch_fenced"
       let child ← spawn
       if let some flag := callbacks.oneShotSpawned? then flag.set true
-      let sp ← ownGroup child
+      let sp := { (← ownGroup child) with afterReap := afterOneShotReap }
       registerGroup sp
       return sp
     let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef trackRef true
-    let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
-      let owned ← mgr.mu.atomically do
-        let pids ← mgr.activeGroupsRef.get
-        let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
-        if live.size == pids.size then return false
-        mgr.activeGroupsRef.set live
-        return true
-      if !owned then return
+    let publishTurn := fun (code : UInt32) (errPath? : Option String) => do
       let postTurnIdx := prevTurns + 1
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
@@ -3438,6 +3438,17 @@ def startHarnessTurn
         ("state", finalSnap.toPollJVal)
       ])
       cb.onTurnFinished finalSnap
+    let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
+      let owned ← mgr.mu.atomically do
+        let pids ← mgr.activeGroupsRef.get
+        let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
+        if live.size == pids.size then return false
+        mgr.activeGroupsRef.set live
+        return true
+      if !owned then return
+      -- A stop between claiming completion and publishing it can fence the
+      -- callback. Run the same generation-bound finalizer in either case.
+      try publishTurn code errPath? finally g.afterReap
 
     if harness == "opencode" && imagePaths.isEmpty && !OrbBin.GoogleAiPlan.isPlanModel (resolvedModel?.getD "") then
       let trimmedPrompt := prompt.trimAscii.toString

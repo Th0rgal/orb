@@ -286,7 +286,42 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
   abandonHostTurn root "mission-pi" 3
   check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
     "matching pre-start refusal cleans files and releases grant"
-  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 4).isOk "prepare expiring grant"
+  -- Stop removes the group from the reader before it can call onTurnFinished.
+  -- Exercise real one-shot children and the host directory, not only the lease API.
+  let mgr ← OrbBin.ClaudeControl.newWarmHarnessManager
+  let mid := "mission-pi"
+  let sleeper := s!"{tmp}/sleeping-pi"
+  writeExec sleeper "#!/bin/sh\nexec sleep 30\n"
+  let run := fun (gen : UInt64) (bin : String) (fenceOnExit : Bool) => do
+    let .ok env ← prepareHostTurn root mid "acct-2" "pi" bin (pure now) gen
+      | check false "prepare cancellable Pi"; return
+    let spawned ← IO.mkRef false
+    let result ← OrbBin.ClaudeControl.startHarnessTurn mgr mid "pi" bin tmp "fixture"
+      (generation := gen) (callbacks := { oneShotSpawned? := some spawned }) (extraEnv := env)
+      (launchAllowed := do return !fenceOnExit || !(← spawned.get))
+      (afterOneShotReap := abandonHostTurn root mid gen)
+    check (result.isOk && (← spawned.get)) "registered Pi child"
+  run 4 sleeper false
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 4)
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "Stop returns the Pi grant before its six-hour expiry"
+  run 5 sleeper false
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 4)
+  abandonHostTurn root mid 4
+  let alive := (← OrbBin.ClaudeControl.getRunState? mgr mid).any (fun r => r.generation == 5 && !r.done) &&
+    (← System.FilePath.pathExists auth) && !usable (← load root) "acct-2" "pi" now
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 5)
+  check alive "a delayed Stop cannot kill the immediate replacement"
+  -- With a stale epoch after spawn the callback is skipped without an explicit Stop.
+  let fast := s!"{tmp}/fast-pi"
+  writeExec fast "#!/bin/sh\nexit 0\n"
+  run 6 fast true
+  for _ in [:200] do
+    if usable (← load root) "acct-2" "pi" now then break
+    IO.sleep 25
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "reader fenced after spawn releases its grant"
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 7).isOk "prepare expiring grant"
   IO.FS.writeFile s!"{dir}/session" "keep"
   let later := now + 6 * 3600
   let .ok (_, t) ← lend root "other" "acct-2" "pi" (pure later) | check false "expired slot"; return

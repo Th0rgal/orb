@@ -2101,7 +2101,7 @@ private def interruptMissionTurn
     if ← stillAtStopGen then
       try
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
+          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some (stopGen - 1).toNat)
       catch _ => pure ()
     if ← stillAtStopGen then
       try
@@ -3188,7 +3188,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     if claimRows.size <= 1 then continue
     runRef.modify fun r => { r with done := true, error? := some reason }
     -- Stop/reap the stuck or zombie process group, revoke its proxy token, and clear its manager entry.
-    OrbBin.ClaudeControl.stopHarnessRun mgr mid
+    OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some run.generation.toNat)
     revokeMissionProxyTokensForMission st.store mid
     discard <| execParamQuery st.store.missionsDb
       ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?4, updated_at=?2 " ++
@@ -3345,7 +3345,7 @@ def reapOrphanedCoreScopes
     for mid in mids do
       if let some mr ← getMission? st.store mid then
         if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
+          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some mr.runGeneration.toNat)
           revokeMissionProxyTokensForMission st.store mid
           reaped := reaped + 1
   -- 2. Verified systemd `.scope` backstop (honors `SCOPE_REAPER_ENABLED`, default true).
@@ -4047,6 +4047,15 @@ private def launchLocalCoreMissionTurn
   let binOverride := setup.bin?.getD binOverride
   let plan := OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model)
   let sessionId? := if normHarness == "opencode" && plan then none else sessionId?
+  -- Never drop a lease while setup or its child can still write. A completed
+  -- plan already settled its grant, so this exact-generation cleanup is inert.
+  let abandon := OrbCore.GoogleAiPlanAccounts.abandonHostTurn st.store.rootDir missionId nextGen
+  let afterReap : IO Unit := do
+    if plan then
+      -- A filesystem error leaves the lease for the expiry sweep, but must
+      -- not prevent teardown of this group or the next one.
+      if let .error _ ← abandon.toBaseIO then
+        IO.eprintln "[orb-core] plan grant cleanup failed after process exit"
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
   let start := fun (spawned? : Option (IO.Ref Bool)) => do
@@ -4058,8 +4067,9 @@ private def launchLocalCoreMissionTurn
         mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] { cbs with oneShotSpawned? := spawned? } (some safeRoot)
         setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
           (← mgr.launchGenerations.get).get? missionId == some nextGen)
+        (afterOneShotReap := afterReap)
   let result ← if plan then
-      startWithPlanLease (OrbCore.GoogleAiPlanAccounts.abandonHostTurn st.store.rootDir missionId nextGen)
+      startWithPlanLease abandon
         (fun spawned => start (some spawned))
     else start none
   match result with
@@ -7299,7 +7309,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
           discard <| bumpTetherGen st.macTether?
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (expected?.map Prod.snd)
+          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some (gen - 1).toNat)
         if remoteGoal then
           if expected?.isNone then discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
           let payload := renderCompact (.obj #[("status", .str "stopped"), ("run_generation", JVal.uint64 gen)])
@@ -12512,7 +12522,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
               if !(← store.closedRef.get) then
                 if let some mr ← getMission? store mid then
                   if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-                    OrbBin.ClaudeControl.stopHarnessRun warmMgr mid
+                    OrbBin.ClaudeControl.stopHarnessRunThrough warmMgr mid (some mr.runGeneration.toNat)
                     stopCoreMissionScopes mid
                     revokeMissionProxyTokensForMission store mid
     -- Only the process that owns the port fences receipts a previous process left
