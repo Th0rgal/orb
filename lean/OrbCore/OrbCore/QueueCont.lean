@@ -722,7 +722,8 @@ def bumpRunGenerationFence (st : CoreStore) (missionId nowAt : String) : IO (Exc
     if changesOf crs == 0 then return .error "fence_cas_lost"
     return .ok next
 
-private def revokeContinuationsUnlocked
+/-- Caller holds the immediate mission transaction, including its ownership check. -/
+def revokeContinuationsUnlocked
     (st : CoreStore) (missionId nowAt : String) (alsoOutbox : Bool) : IO (Except String Nat) := do
   let isoNow := normalizeContinuationIso8601 nowAt
   let armed ← execParamQueryUnlocked st.missionsDb

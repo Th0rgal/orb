@@ -414,7 +414,9 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
               let p0 := (req.path.drop 6).toString
               let jid := (p0.splitOn "/cancel")[0]?.getD ""
               let cm ← cancelModeRef.get
-              if cm == "503" then
+              if cm == "wrong" then
+                pure ("200 OK", "{\"job_id\":\"other\",\"state\":\"cancelled\"}")
+              else if cm == "503" then
                 pure ("503 Service Unavailable", "{\"error\":\"partitioned\"}")
               else
                 let _ ← cancelCountRef.modifyGet fun c => (c + 1, c + 1)
@@ -570,6 +572,62 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       if st == "cancelled" then cancelledDone := true; break
       IO.sleep 40
     check (cancelledDone && (← cancelCountRef.get) >= 1) "FLT-06 healed node received POST /cancel and finalized cancelled"
+
+    -- A watchdog expiry reserves only the observed job. A partition must
+    -- leave a retryable intent, never a successful stop or a failed mission.
+    missionSql store.missionsDb "m-watch" "active" "remote" 3
+    let watchSql := fun sql => execParamQuery store.missionsDb sql #[]
+    discard <| require (← watchSql "UPDATE missions SET placement_job_id='watch' WHERE id='m-watch';")
+    discard <| require (← watchSql
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('run-watch','m-watch',3,'running','watch');")
+    discard <| require (← watchSql
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES" ++
+       "('watch','m-watch','mockr18','running'),('other','m-watch','mockr18','running');"))
+    let watchAt := "2026-11-26T00:00:00Z"
+    let reserve := claimOwnedRemoteStop store "m-watch"
+    check ((← reserve "watch" 2 watchAt false).toOption.isNone && (← reserve "other" 3 watchAt false).toOption.isNone)
+      "stale generation and competing same-generation job cannot reserve a stop"
+    check ((← require (← observeStopTarget store "m-watch")) == (3, "watch"))
+      "an unrelated ledger entry does not hide the live owner"
+    let node ← require (← reserve "watch" 3 watchAt true)
+    let deliver := deliverRemoteStop store none (some rHub) "m-watch" "watch" node "timeout" watchAt
+    cancelModeRef.set "503"
+    check ((← deliver).isNone) "a failed watchdog stop has no receipt"
+    cancelModeRef.set "wrong"
+    check ((← deliver).isNone) "a receipt for another job cannot retire the stop"
+    let watchCell := queryCell store.missionsDb
+    check ((← watchCell "SELECT state FROM remote_node_jobs WHERE job_id='watch';") == "cancel_requested" &&
+      (← watchCell "SELECT state FROM remote_node_jobs WHERE job_id='other';") == "running" &&
+      (← watchCell "SELECT execution_state FROM mission_runs WHERE id='run-watch';") == "running" &&
+      (← watchCell "SELECT status FROM missions WHERE id='m-watch';") == "active")
+      "only the timed-out job records a retryable intent"
+    cancelModeRef.set "200"
+    check ((← deliver) == some "cancelled") "a later exact receipt settles the stop"
+    let applied ← require (← applyLateRemoteCancelFence store none "m-watch" "watch" "cancelled" "cancelled" "" watchAt 3)
+    check (applied && (← watchCell "SELECT status||':'||terminal_reason FROM missions WHERE id='m-watch';") ==
+      "failed:harness_no_output") "confirmed watchdog cancellation recovers its cause"
+    discard <| require (← watchSql "DELETE FROM remote_node_jobs WHERE job_id='other';")
+
+    -- User stop wins over a prior timeout, but only committed cancellation
+    -- revokes continuations. A transport failure leaves them recoverable.
+    missionSql store.missionsDb "m-stop" "active" "remote" 1
+    discard <| require (← watchSql
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('run-stop','m-stop',1,'running','stop');")
+    discard <| require (← watchSql
+      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) VALUES('stop','m-stop','mockr18','running','');")
+    discard <| require (← watchSql
+      "INSERT INTO mission_continuations(id,mission_id,run_generation) VALUES('stop-wakeup','m-stop',1);")
+    discard <| require (← claimOwnedRemoteStop store "m-stop" "stop" 1 watchAt true)
+    let stopNode ← require (← claimOwnedRemoteStop store "m-stop" "stop" 1 watchAt false)
+    let stop := deliverRemoteStop store none (some rHub) "m-stop" "stop" stopNode "user" watchAt
+    cancelModeRef.set "503"
+    let phase := watchCell "SELECT phase FROM mission_continuations WHERE id='stop-wakeup';"
+    check ((← stop).isNone && (← phase) == "1") "unconfirmed stop retains wakeup"
+    cancelModeRef.set "200"
+    check ((← stop) == some "cancelled") "user stop reaches the originally reserved node"
+    let stopped ← require (← applyLateRemoteCancelFence store none "m-stop" "stop" "cancelled" "cancelled" "" watchAt 1)
+    check (stopped && (← phase) == "4" && (← watchCell "SELECT status FROM missions WHERE id='m-stop';") == "cancelled")
+      "user stop revokes wakeups at settlement and supersedes the timeout"
 
     -- === FLT-07: Stale poller (gen=1) completing late cannot corrupt newer turn (gen=2) ===
     missionSql store.missionsDb "m-flt07" "active" "remote" 1
