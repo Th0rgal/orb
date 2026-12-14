@@ -52,8 +52,18 @@ internal object OrbAnswerRecovery {
     // to replace immutable content. Core may omit a flag or send null.
     private fun preview(row: OrbRow): Boolean? {
         val meta = row.dict("metadata")
-        val evidence = OrbJSON.dict(meta?.get("completion_evidence"))
-        var partial = evidence?.get("classification_source") == "partial_turn_interrupted"
+        var partial = false
+        for (fields in listOfNotNull(row.raw, meta)) {
+            val evidence = fields["completion_evidence"] ?: continue
+            val obj = OrbJSON.dict(evidence) ?: return null
+            val source = obj["classification_source"] ?: continue
+            if (source !is String) return null
+            if (source == "partial_turn_interrupted") partial = true
+        }
+        for (key in listOf("bubble_id", "revision", "success")) {
+            val top = row.raw[key] ?: continue
+            if (meta?.get(key) != null && top != meta[key]) return null
+        }
         for (key in listOf("partial", "truncated", "inbox_preview")) {
             for (value in listOf(row.raw[key], meta?.get(key))) {
                 when (value) {

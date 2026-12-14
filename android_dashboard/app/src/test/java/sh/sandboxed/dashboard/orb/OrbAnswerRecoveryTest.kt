@@ -861,4 +861,117 @@ class OrbAnswerRecoveryTest {
             OrbDisk.clearCurrentScope()
         }
     }
+
+    private fun inbox(kind: String, fields: OrbDict = emptyMap()): OrbRow? {
+        val frame = OrbJSON.dict(OrbJSON.parse(
+            """{"type":"inbox_answer_push","event_type":"$kind","mission_id":"m","sequence":91,
+            "timestamp":"2026-12-13T00:00:00Z","at":"2026-12-13T00:00:00Z","inbox_push":true,
+            "id":"seq-91","content":" saved ","success":true,"metadata":{"bubble_id":" b ","revision":3}}"""
+        ))!! + fields
+        return OrbLiveEventReducer.streamFrameToStoredRow("m", frame["type"] as String, frame)
+    }
+
+    @Test
+    fun pushedCanonicalAndOrdinaryMessagesSurviveColdRecoveryAndReopen() = kotlinx.coroutines.runBlocking {
+        assertNull(inbox("user_message"))
+        assertNull(inbox("assistant_message", mapOf("event_type" to null)))
+        for (kind in listOf("assistant_message_canonical", "assistant_message")) {
+            OrbDisk.setAccountScope("https://test.invalid", "push-${System.nanoTime()}")
+            OrbReadCache.clearMemory()
+            try {
+                val account = OrbDisk.currentScope()
+                val key = "mission_events_m"
+                val pushed = inbox(kind)!!
+                assertEquals(kind, pushed.raw["event_type"])
+                assertNull(pushed.raw["event_id"])
+                val history = OrbLiveEventReducer.inboxMessages(emptyList(), pushed, contiguous = true)
+                val preview = OrbLiveEventReducer.inboxMessages(emptyList(), pushed, contiguous = false).single()
+                assertNull(preview.raw["sequence"])
+                assertEquals(true, preview.raw["inbox_preview"])
+                assertEquals(kind == "assistant_message_canonical", preview.raw["canonical"])
+                assertEquals(kind == "assistant_message_canonical", history.single().raw["canonical"])
+                assertEquals(" b ", history.single().raw["bubble_id"])
+                assertEquals(3, history.single().raw["revision"])
+                OrbDisk.write(key, listOf(pushed.raw))
+                OrbDisk.write("mission_msgs_m", history.map { it.raw })
+                val events = OrbReadCache.answerBase("m")
+                val messages = OrbReadCache.loadRows("mission_msgs_m")
+                val persisted = saved + mapOf(
+                    "id" to 11, "sequence" to 91, "event_type" to kind, "content" to " saved ",
+                    "metadata" to mapOf("success" to true, "bubble_id" to " b ", "revision" to 3)
+                )
+                val anchor = OrbAnswerRecovery.anchor(
+                    account, "m", delivery(91, 94, listOf(saved)), 91, null, events, messages, { true }
+                ) { delivery(0, 94, listOf(persisted, saved)) }!!
+                assertNull(anchor.since)
+                val result = OrbAnswerRecovery.recover(
+                    account, "m", anchor.page, anchor.since, null, events, messages, { true }
+                ) { _, _ -> error("already covered") }!!
+                assertEquals(Action.COMPLETE, result.observation.action)
+                val initial = OrbJSON.dictList(anchor.page["events"]).map { OrbRow(it) }
+                val received = OrbLiveEventReducer.mergeMissionEvents(events, initial)
+                val rows = OrbLiveEventReducer.mergeMissionEvents(received, result.rows)
+                assertEquals(true, OrbReadCache.commitAnswer(account, "m", events, rows, result) { true })
+                OrbReadCache.clearMemory()
+                val reopened = OrbReadCache.answerBase("m")
+                assertEquals(11, reopened.first().raw["id"])
+                assertEquals(kind, reopened.first().raw["event_type"])
+                val prior = OrbAnswerRecovery.restore(account, "m", reopened, OrbDisk.read(key))!!
+                assertEquals(Action.RETRY, prior.action)
+                val replay = OrbAnswerRecovery.recover(
+                    account, "m", delivery(94, 94, emptyList()), 94, prior, reopened, messages, { true }
+                ) { after, limit ->
+                    assertEquals(92L, after)
+                    assertEquals(1, limit)
+                    delivery(92, 93, listOf(saved))
+                }!!
+                assertEquals(Action.COMPLETE, replay.observation.action)
+            } finally {
+                OrbReadCache.clearMemory()
+                OrbDisk.clearCurrentScope()
+            }
+        }
+    }
+
+    @Test
+    fun liveMessageMarkersSurviveBothWireLocationsAndRejectMalformedCopies() = kotlinx.coroutines.runBlocking {
+        suspend fun accepts(fields: OrbDict): Boolean {
+            val old = OrbLiveEventReducer.streamFrameToStoredRow("m", "assistant_message",
+                mapOf("sequence" to 93, "content" to "Checking") + fields)!!
+            return OrbAnswerRecovery.anchor(
+                "account", "m", delivery(0, 94, listOf(saved)), null, null,
+                listOf(old), OrbConversationHistory.merge(emptyList(), listOf(old)), { true }
+            ) { error("no reanchor") } != null
+        }
+        for (key in listOf("partial", "truncated", "inbox_preview")) {
+            fun markers(top: Any, nested: Any) = mapOf(key to top, "metadata" to mapOf(key to nested))
+            assertEquals(true, accepts(markers(true, false)))
+            assertEquals(true, accepts(markers(false, true)))
+            assertEquals(false, accepts(markers(false, false)))
+            assertEquals(false, accepts(markers(true, "false")))
+            assertEquals(false, accepts(markers(1, true)))
+        }
+        val interrupted = mapOf("completion_evidence" to mapOf("classification_source" to "partial_turn_interrupted"))
+        assertEquals(true, accepts(mapOf("metadata" to interrupted)))
+        assertEquals(true, accepts(interrupted))
+        assertEquals(false, accepts(interrupted + ("metadata" to mapOf("completion_evidence" to false))))
+        assertEquals(false, accepts(mapOf("partial" to true, "completion_evidence" to mapOf("classification_source" to 3))))
+        for ((key, value) in mapOf("bubble_id" to " b ", "revision" to 3, "success" to true)) {
+            assertEquals(false, accepts(mapOf("partial" to true, key to value, "metadata" to mapOf(key to "other"))))
+        }
+    }
+
+    @Test
+    fun syntheticSequenceIdentifiersAreOnlyFallbacks() {
+        val kind = "assistant_message_canonical"
+        assertNull(inbox(kind, mapOf("id_synthetic" to true))!!.raw["event_id"])
+        assertEquals("seq-91", inbox(kind, mapOf("id_synthetic" to false))!!.raw["event_id"])
+        assertEquals("seq-91", inbox(kind, mapOf("id" to null, "event_id" to "seq-91"))!!.raw["event_id"])
+        val flat = inbox(kind, mapOf("metadata" to emptyMap<String, Any>(), "bubble_id" to " b ", "revision" to 3))!!
+        assertEquals(" b ", flat.dict("metadata")!!["bubble_id"])
+        assertEquals(3, flat.dict("metadata")!!["revision"])
+        assertEquals(emptyList<OrbRow>(), OrbLiveEventReducer.inboxMessages(
+            emptyList(), inbox(kind, mapOf("metadata" to mapOf("success" to false)))!!, contiguous = false
+        ))
+    }
 }

@@ -209,7 +209,11 @@ empty read cannot overwrite a populated file even after eviction.
 Core sends a numeric storage row ID and an optional string event ID.
 Android live frames have no database row ID. Keep their sequence as a
 display key only. Core's generated `seq-N` fallback in the live payload ID
-slot supplies no opaque identity. A stored replacement must carry a numeric
+slot supplies no opaque identity. An explicit `id_synthetic=false` preserves
+even a literal `seq-N` ID. For older servers the ambiguous fallback remains
+unidentified. Use the original `event_type` of an `inbox_answer_push` for
+both ordinary and canonical answers. A gap may display a preview but supplies
+no sequence coverage. A stored replacement must carry a numeric
 ID and match every known identifier. An existing numeric ID remains binding
 even when it happens to equal the sequence. A role-only history projection
 can match the corresponding user or assistant event, including canonical
@@ -218,7 +222,10 @@ A missing or null event ID supplies no evidence. A known ID must match
 exactly, including during preview replacement. Treat opaque identifiers
 as given, without trimming. Reject blank account, mission or job names.
 At the row or metadata level, only true marks a preview and false or
-absence clears that marker. Malformed flags authorize neither completion
+absence clears that copy of the marker. Preserve both locations so neither
+can mask a preview or malformed value in the other. Reject inconsistent
+success, bubble ID or revision copies and malformed completion evidence.
+Malformed flags authorize neither completion
 nor replacement. A stored answer cannot regress to a preview or change
 success, bubble ID or revision at the same sequence.
 
