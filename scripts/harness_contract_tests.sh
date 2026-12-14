@@ -20,5 +20,6 @@ python3 -m unittest discover -s tests -p test_vibe_bridge.py
 node --test lean/OrbBin/harness/compaction/*.test.mjs
 
 python3 scripts/test_native_goal_approval.py
+python3 scripts/test_codex_provision.py
 
 echo "Harness contract tests passed."
