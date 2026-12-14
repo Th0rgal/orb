@@ -539,7 +539,8 @@ jobs:
     name: Harness Contract Tests
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max10g-ubuntu-2604' || 'ubuntu-24.04' }}
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
+    # Test can be intentionally skipped. Let a superseded run release its runner.
+    if: always() && !cancelled() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
@@ -985,7 +986,8 @@ jobs:
     # Hosted only: builds and runs Docker images; lean.ci guests have no Docker (docs/ci-lean-runners.md).
     runs-on: ubuntu-24.04
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
+    # Test can be intentionally skipped. Let a superseded run release its runner.
+    if: always() && !cancelled() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
