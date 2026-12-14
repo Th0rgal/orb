@@ -159,3 +159,40 @@ it("restores the draft when the consumer throws before taking retry ownership", 
   await vi.waitFor(() => expect(error).toHaveBeenCalledWith("stage failed"));
   expect(input.value).toBe("keep me");
 });
+
+it("does not retarget a prepared edit when another row becomes active before dispatch", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const [key, setKey] = createSignal("first-hold");
+  const send = vi.fn();
+  const pending = vi.fn();
+  render(() => <Composer scope="m:edit" missionId="edit" placeholder="Reply" busy
+    editingQueued={{key:key(),onCancel:()=>{}}} onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "first edit" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input.value).toBe("");
+  setKey("second-hold");
+  fireEvent.input(input, { target: { value: "second edit" } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(send).not.toHaveBeenCalled();
+  expect(pending).toHaveBeenLastCalledWith(null, expect.any(String));
+  expect(input.value).toBe("second edit");
+});
+
+it("cannot submit a new message or drain the queue while waiting for an edit hold", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const send = vi.fn(), drain = vi.fn();
+  const [pending,setPending] = createSignal(true);
+  render(() => <Composer scope="m:hold" missionId="hold" placeholder="Reply" busy allowConcurrentSend
+    editingQueued={{key:"hold",pending:pending(),onCancel:()=>{}}} onEmptySubmit={drain} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  expect(input.readOnly).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(drain).not.toHaveBeenCalled();
+  fireEvent.input(input, { target: { value: "draft" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(send).not.toHaveBeenCalled();
+  setPending(false);
+  expect(input.readOnly).toBe(false);
+});

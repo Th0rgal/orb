@@ -20,7 +20,7 @@ import { RemoteQueue, type PendingRemoteQueueItem, type RemoteQueueHandle } from
 import { stepFollowupEnqueueOptimistic } from './followupQueueState';
 import { QueuedMessages } from './QueuedMessages';
 import { createQueuedEdit } from './queuedEdit';
-import { queuedLocalMessages, sendQueuedNow } from './localMessageQueue';
+import { type LocalQueueEdit, queuedLocalMessages, sendQueuedNow } from './localMessageQueue';
 import { messagePresentation } from './messagePresentation';
 import { ErrorToast } from './toast';
 import { usageTelemetry } from './usageTelemetry';
@@ -654,12 +654,13 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   files:UploadedFile[],
   retryAttachments:SideAttachment[]|undefined,
   clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),
-  replace=false,
+  replace:LocalQueueEdit|false=false,
  )=>{
   const selected=key(),missionId=p.mission;
   const attachments=retryAttachments??await sideAttachments(images,files);
   if(selected!==key())return false;
   for(const file of files)text=text.replaceAll(uploadToken(file.path),`[File: ${file.source.name}]`);
+  if(replace&&(!replace.current()||!hasQueueFollowUp()))return false;
   if(!hasQueueFollowUp()){
    setQueue(rows=>[...rows,{id:clientMessageId,question:text,attachments}].slice(0,20));
    markOpen();showSide();setDraft('');
@@ -986,7 +987,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      busy={busy()}
      scope={key()}
      uploadTarget="side"
-     editingQueued={editingQueued()?{onCancel:()=>queuedEdit.finish(true)}:undefined}
+     editingQueued={queuedEdit.composerEdit()}
      onEmptySubmit={sendQueueFromSideComposer}
      onEditFirstQueued={editFirstSideQueued}
      onDraft={val=>{setDraft(val);queuedEdit.trackDraft(val);}}
@@ -1033,9 +1034,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
         if(saved)queuedEdit.finish(false);
         return saved;
        }
-      const saved=await submitQueuedFollowUp(text,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,true);
-      if(saved)queuedEdit.finish(false);
-      return saved;
+      return queuedEdit.saveLocal(edit=>submitQueuedFollowUp(text,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,edit));
      }}
      onStop={cancel}
     />

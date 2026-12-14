@@ -9,7 +9,7 @@ import {note} from './diagnostics';
 import {btwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
 import {forkSource} from './missionTree';
 import {localBinding,restoreLocalBindings,localAgentForLaunch,resolveLocalHarnessModel,rememberBinding,startLocal,followLocal,stopLocal,localActivities,reconcileLocalRun,recoverLocalLaunch} from './localAgents';
-import {enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
+import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
 import {extractBtwAttachmentPaths,extractBtwUserQuestion as extractBtwQuestion,isAutomaticUserEvent,replaceBtwUserQuestion as replaceBtwQuestion} from './messagePresentation';
 import {getMissionEvents,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
 import {isBackgroundSyncActive,onBackgroundSyncActiveChange} from './backgroundSync';
@@ -606,7 +606,7 @@ export async function queueBtwFollowUp(
  history:SideExchange[],
  attachments:SideAttachment[]=[],
  clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),
- replace=false,
+ replace:LocalQueueEdit|false=false,
 ):Promise<{id:string;missionId:string;prompt:string;queued:boolean;local:boolean}>{
  usageTelemetry.action('btw','side_question');
  const version=connectionVersion();
@@ -629,6 +629,7 @@ export async function queueBtwFollowUp(
  const local=s.local||(machine?machine.kind==='client':isClientPlacement(source));
  const node=machine?.kind==='node'?machine.id:machine?.kind==='core'?undefined:missionAssignedNode(source);
  const destination=local?'local':node??'core';
+ if(replace&&(!local||!replace.current()))throw Error('This queue edit changed. Reopen the message before saving.');
  const [uploadedPaths] = await Promise.all([
   upload(attachments,destination),
   local ? restoreLocalBindings() : Promise.resolve(),
