@@ -3,7 +3,8 @@
 compare COLD WARM takes two directories containing CI's verified.json,
 qualification.json (mode, toolchain_hash, target) and bin/{orb-locald,sandboxed-mcp}.
 Compare actual bytes by relative name, ignoring archive order, mtimes and run IDs.
-This checks consistency of already authenticated inputs, never producer identity.
+This verifies offline evidence consistency across the supplied build receipts.
+It cannot establish producer identity or prove how the builds ran.
 
 probe COLD ARCHIVE --producer SCOPE --consumer SCOPE checks a ZIP of the
 desktop cache directory plus identity.json (tree_hash, toolchain_hash).

@@ -110,7 +110,7 @@ import { projectCssColor as projectColor } from "./projectAppearance";
 import { InboxSkeleton } from "./Skeleton";
 import { type StreamEvent } from "./stream";
 import { Transcript, type StreamItem } from "./Transcript";
-import { applyStreamEvent, applyStreamEvents } from "./transcriptModel";
+import { applyStreamEvent, applyStreamEvents, reuseUnchanged } from "./transcriptModel";
 import { imageByteLimit, imageMime } from "./imageTypes";
 import "./Inbox.css";
 
@@ -269,6 +269,19 @@ function MissionFileScope(p: {
       {p.children}
     </FileReferenceContext.Provider>
   );
+}
+
+// A restored answer needs fresh attestation, but an identical projection
+// should not notify the Peek drawer again when the global cache invalidates.
+export function inboxTranscriptItems(id: string) {
+  return createMemo<StreamItem[] | undefined>(previous => {
+    transcriptVersion();
+    const snap = peekReadyTranscript(id) ?? peekTranscript(id);
+    const observation = snap?.answerObservation;
+    if (previous && snap && observation?.action === "complete" && !observation.commit)
+      return reuseUnchanged(previous, snap.items);
+    return snap?.items;
+  });
 }
 
 export function InboxPage(p: {
@@ -1186,14 +1199,7 @@ export function InboxPage(p: {
           };
           const appendLiveEvent = (ev: StreamEvent) => appendLiveBatch([ev]);
 
-          const rawTranscriptItems = createMemo<StreamItem[] | undefined>(
-            () => {
-              transcriptVersion();
-              return (peekReadyTranscript(id) ?? peekTranscript(id))?.items;
-            },
-            undefined,
-            { equals: (a, b) => a === b },
-          );
+          const rawTranscriptItems = inboxTranscriptItems(id);
 
           // Live SSE stream while Peek drawer is open so user replies and agent turns stream in real time
           createEffect(() => {

@@ -1,11 +1,14 @@
+import { createComputed, createRoot, on } from "solid-js";
 import { expect, it, vi } from "vitest";
 import trace from "../../shared/orb-spec/fixtures/answer-recovery-effects.json";
 import { page, raw, ref } from "./answerFixture";
 import { kernelAbi } from "../src/orbKernelAbi";
+import { inboxTranscriptItems } from "../src/Inbox";
 import { cacheReset } from "../src/pageCache";
 import * as persistence from "../src/persistentCache";
-import { refreshTranscript, flushPendingPersistedTranscripts } from "../src/missionCache";
-import { observeAnswer, reconcileOpen, restoreAnswer, type AnswerObservation } from "../src/answerRecovery";
+import { refreshTranscript, flushPendingPersistedTranscripts, forgetPrefetchPauses,
+  hydrateTranscriptFromDisk, peekTranscript } from "../src/missionCache";
+import { observeAnswer, reconcileOpen, type AnswerObservation } from "../src/answerRecovery";
 import * as stream from "../src/stream";
 
 const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete"];
@@ -52,20 +55,42 @@ it("replays revision evidence and shadow decisions without I/O", async () => {
 
 it("stages sparse coverage until one materialized delivery and durable anchor", async () => {
   const effects: string[] = [];
-  let durable: number | null = null;
+  const win = window as unknown as { __ORB_DESKTOP__?: unknown };
+  const host = win.__ORB_DESKTOP__;
+  let disk: { head_raw: string; events_raw: string[] } | undefined;
+  const commands: string[] = [];
+  // Only the native IPC boundary is simulated. The production adapter must
+  // serialize each event separately and rebuild the snapshot from strings.
+  win.__ORB_DESKTOP__ = { core: { invoke: async (cmd: string, args: Record<string, unknown>) => {
+    if (args.mission_id !== "m") return null;
+    commands.push(cmd);
+    if (cmd === "ui_cache_get_tail") return disk;
+    if (cmd !== "ui_cache_put_transcript") throw Error(cmd);
+    disk = { head_raw: String(args.head_raw), events_raw: [...args.events_raw as string[]] };
+    effects.push(`store:${JSON.parse(disk.head_raw).cursor}`);
+    return null;
+  } } };
+  const reset = () => {
+    forgetPrefetchPauses();
+    cacheReset();
+    persistence.resetPersistentCacheMemoryForTest();
+  };
+  const subscribe = () => createRoot(dispose => {
+    createComputed(on(inboxTranscriptItems("m"), items => {
+      effects.push(`deliver:${items?.at(-1)?.sequence}`);
+    }, { defer: true }));
+    return dispose;
+  });
   const check = (step: Step) => {
+    vi.advanceTimersByTime(20); // Drain the coalesced subscriber notification.
     flushPendingPersistedTranscripts();
     expect(effects.splice(0), step.name).toEqual(step.effects);
-    expect(durable).toBe(step.checkpoint);
+    expect(disk ? JSON.parse(disk.head_raw).answerCheckpoint.through : null).toBe(step.checkpoint);
   };
-  const save = vi.spyOn(persistence, "savePersistedTranscript").mockImplementation(async (account, id, snapshot) => {
-    const { answerCheckpoint, cursor, stream: rows } = snapshot as Awaited<ReturnType<typeof refreshTranscript>>;
-    durable = restoreAnswer(account, id, answerCheckpoint!, cursor, rows)!.through;
-    effects.push(`store:${durable}`);
-  });
   const open = vi.spyOn(stream, "getMissionOpenBundle").mockImplementation(async (_, opts) => {
     if (opts?.since === undefined) return bundle(prefix);
     const since = opts.since;
+    if (since === 94) return bundle(duplicate);
     effects.push(opts?.limit === 1 ? `body:${since + 1}` : `page:${since}`);
     if (since === 84) {
       check(prefix);
@@ -80,7 +105,9 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
     check(suffix);
     return bundle(exact, true);
   });
-  cacheReset();
+  reset();
+  vi.useFakeTimers();
+  let dispose = subscribe();
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
     const result = await refreshTranscript("m", true);
@@ -88,20 +115,45 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
     expect(result.answerObservation?.action).toBe("complete");
     expect(result.answerCheckpoint).toEqual({ scope: result.answerObservation!.scope, through: 94,
       terminal: "94", message: "93", outcome: "text", storedId: 2, retry: false });
-    for (const row of result.stream) effects.push(`deliver:${row.sequence}`);
     check(exact);
-    const replay = await reconcileOpen(() => save.mock.calls[0][0], () => {}, "m", bundle(duplicate), result.stream,
-      { cursor: result.cursor, answerObservation: result.answerObservation }, () => ({}));
-    expect(replay.observation?.commit).toBe(false);
-    expect(replay.rows).toBe(result.stream);
-    expect(replay.checkpoint).toEqual(result.answerCheckpoint);
-    expect(open).toHaveBeenCalledTimes(4);
-    expect(save).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(disk!.head_raw).answerObservation).toBeUndefined();
+    expect(disk!.events_raw.map(e => JSON.parse(e))).toEqual(result.stream);
+    dispose();
+    reset();
+    expect(peekTranscript("m")).toBeUndefined();
+    const restored = await hydrateTranscriptFromDisk("m", { syncBump: true });
+    expect(restored?.stream[0]).not.toBe(result.stream[0]);
+    expect(restored?.answerObservation?.action).toBe("pending");
+    expect(restored?.answerObservation?.body).toBeUndefined();
+    expect(restored?.cursor).toBe(94);
+    dispose = subscribe();
+    const replay = await refreshTranscript("m");
+    expect(replay.answerObservation).toMatchObject({ action: "complete", commit: false });
+    expect(replay.answerObservation?.body).toBe(replay.stream[0]);
+    expect(replay.answerCheckpoint).toEqual(result.answerCheckpoint);
+    expect(open.mock.calls.map(([, opts]) => [opts?.since, opts?.limit])).toEqual([
+      [undefined, undefined], [84, undefined], [92, undefined], [92, 1], [94, undefined],
+    ]);
     check(duplicate);
+    expect(commands).toEqual(["ui_cache_put_transcript", "ui_cache_get_tail"]);
+
+    // Prove the reopened subscription and writer are both live. A correction
+    // receives a fresh message sequence and must reach both boundaries.
+    open.mockResolvedValueOnce({ ...page, page_max_seq: 96,
+      recovery: { ...ref, after: "94", through: "96", terminal: "96", message: "95" },
+      events: [{ ...raw, id: 3, sequence: 95, revision: 3, content: "corrected" }] });
+    const correction = await refreshTranscript("m");
+    expect(correction.answerObservation?.body?.data.content).toBe("corrected");
+    vi.advanceTimersByTime(20);
+    flushPendingPersistedTranscripts();
+    expect(effects).toEqual(["deliver:95", "store:96"]);
+    expect(JSON.parse(disk!.events_raw.at(-1)!).data.content).toBe("corrected");
   } finally {
+    dispose();
     open.mockRestore();
-    save.mockRestore();
-    cacheReset();
+    reset();
+    vi.useRealTimers();
+    win.__ORB_DESKTOP__ = host;
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });

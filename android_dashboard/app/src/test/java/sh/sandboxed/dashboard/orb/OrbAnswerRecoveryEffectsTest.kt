@@ -1,8 +1,13 @@
 package sh.sandboxed.dashboard.orb
 
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Test
 import sh.sandboxed.dashboard.orb.OrbAnswerRecovery.Action
 import sh.sandboxed.dashboard.orb.OrbAnswerRecovery.Observation
@@ -118,22 +123,52 @@ class OrbAnswerRecoveryEffectsTest {
         }!!
         assertEquals(Action.COMPLETE, result.observation.action)
         assertEquals(rows(steps[4]), result.rows.map { it.raw })
+        // A successful installation atomically replaces this file and publishes
+        // a new cache list. Equal decoded bytes alone cannot detect a rewrite.
+        val file = File(System.getProperty("java.io.tmpdir"), "Orb/${account}_$key.json").toPath()
+        fun fileKey() = requireNotNull(Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
         assertEquals(true, OrbReadCache.commitAnswer(account, "m", base, result.rows, result) { true })
+        val published = OrbReadCache.answerBase("m")
+        assertNotSame(base, published)
+        published.forEach { effects.add("deliver:${it.int("sequence")}") }
+        val installed = fileKey()
+        val saved = OrbDisk.read(key)!!
         OrbReadCache.clearMemory()
         val reopened = OrbReadCache.answerBase("m")
+        assertNotSame(published.single(), reopened.single())
         assertEquals(rows(steps[4]), reopened.map { it.raw })
-        reopened.forEach { effects.add("deliver:${it.int("sequence")}") }
-        val saved = OrbDisk.read(key)!!
-        durable = OrbAnswerRecovery.restore(account, "m", reopened, saved)!!.through.toLong()
+        val restored = OrbAnswerRecovery.restore(account, "m", reopened, saved)!!
+        assertEquals(Action.RETRY, restored.action)
+        assertNull(restored.body)
+        assertNull(restored.checkedRow)
+        durable = restored.through.toLong()
         effects.add("store:$durable")
         checkStep(4)
         val replay = OrbAnswerRecovery.recover(
-            account, "m", page(steps[5]), durable, result.observation, result.rows, emptyList(), { true }
+            account, "m", page(steps[5]), durable, restored, reopened, emptyList(), { true }
         ) { _, _ -> error("duplicate must not fetch") }!!
         assertEquals(false, replay.observation.commit)
         assertEquals(Action.COMPLETE, replay.observation.action)
-        assertEquals(false, OrbReadCache.commitAnswer(account, "m", base, replay.rows, replay) { true })
+        assertEquals(rows(steps[5]), replay.rows.map { it.raw })
+        assertSame(reopened, OrbReadCache.answerBase("m"))
+        assertEquals(true, OrbReadCache.commitAnswer(account, "m", reopened, replay.rows, replay) { true })
+        val current = OrbReadCache.answerBase("m")
+        if (current !== reopened) current.forEach { effects.add("deliver:${it.int("sequence")}") }
+        if (fileKey() != installed) effects.add("store:$durable")
         assertEquals(saved, OrbDisk.read(key))
         checkStep(5)
+
+        // A stale writer must fail even when proposing the identical payload.
+        assertEquals(false, OrbReadCache.commitAnswer(account, "m", base, replay.rows, replay) { true })
+        assertEquals(false, OrbReadCache.commitAnswer(account, "m", reopened, replay.rows, replay) { false })
+        assertSame(reopened, OrbReadCache.answerBase("m"))
+        assertEquals(installed, fileKey())
+
+        // An ordinary save can remove the trailer. The same replay must repair it.
+        OrbDisk.write(key, reopened.map { it.raw })
+        assertNull(OrbAnswerRecovery.restore(account, "m", reopened, OrbDisk.read(key)))
+        assertEquals(true, OrbReadCache.commitAnswer(account, "m", reopened, replay.rows, replay) { true })
+        assertEquals(saved, OrbDisk.read(key))
+        assertNotSame(reopened, OrbReadCache.answerBase("m"))
     }
 }

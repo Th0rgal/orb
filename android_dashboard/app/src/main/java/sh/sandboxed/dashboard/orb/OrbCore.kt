@@ -2013,6 +2013,19 @@ object OrbReadCache {
         val kept = compactEvents(rows)
         val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery, allowRowsOnly) ?: return false
         return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            // A fresh /open can attest the body already restored from disk.
+            // Compare the entire checkpoint, including the notice. A pending
+            // ordinary writer could still strip its trailer, so fence it below.
+            if (!delivery.observation.commit && delivery.observation.action == OrbAnswerRecovery.Action.COMPLETE &&
+                payload.size == kept.size + 1 && expected.size == kept.size &&
+                expected.indices.all { expected[it].raw == kept[it].raw } && OrbDisk.read(key) == payload
+            ) {
+                synchronized(rowsByKey) {
+                    if (rowsByKey[key] === expected && key !in rowWrites) {
+                        return current() && account == OrbDisk.currentScope()
+                    }
+                }
+            }
             // The LRU may have lost a completed writer since the original
             // empty read. Check disk under the key lock, outside the LRU lock.
             val cold = expected.isEmpty() && OrbDisk.emptyRowFile(key, account)

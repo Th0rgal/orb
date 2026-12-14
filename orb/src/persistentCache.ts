@@ -133,6 +133,15 @@ export type PersistedTranscriptSliceResult<TSnap = unknown, TEvent = unknown> = 
 
 const memSidebar = new Map<string, PersistedSidebarPayload>();
 const memTranscripts = new Map<string, PersistedTranscriptRecord>();
+// Only native reads and acknowledged writes prove that a full checkpoint
+// reached disk. Never suppress a retry based on the optimistic memory mirror.
+const durableAnswers = new WeakMap<PersistedTranscriptRecord, { invoke: NativeInvoke; head: string; events: string[] }>();
+
+function answerHead(snapshot: Record<string, unknown>) {
+  const { estimatedBytes, ...head } = snapshot;
+  return JSON.stringify(head);
+}
+
 let knownDbTranscriptIds: Set<string> | null = null;
 let knownDbHotTranscriptIds: Set<string> | null = null;
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -217,6 +226,7 @@ function evictMemoryTranscripts(): PersistedTranscriptRecord[] {
   for (let i = 0; i < warmCutoff; i++) {
     const rec = sorted[i];
     if (rec.tier !== "warm") {
+      durableAnswers.delete(rec);
       rec.snapshot = compactWarmTranscriptSnapshot(rec.snapshot);
       rec.tier = "warm";
       demoted.push(rec);
@@ -408,13 +418,16 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
             stream: events,
           } as unknown as TSnap;
           if (startIdx === 0) {
-            memTranscripts.set(id, {
+            const record = {
               id,
               scope,
               missionId,
               savedAt: typeof res.saved_at === "number" ? res.saved_at : Date.now(),
               snapshot,
-            });
+            };
+            memTranscripts.set(id, record);
+            if (head.answerCheckpoint && events.length === totalEvents)
+              durableAnswers.set(record, { invoke: slicedInvoke, head: answerHead(head), events: res.events_raw });
             evictMemoryTranscripts();
           }
           return { snapshot, startIdx, totalEvents, ...(spineEvents.length > 0 ? { spineEvents } : {}) };
@@ -529,6 +542,9 @@ export async function savePersistedTranscript<TSnap = unknown>(
   const id = transcriptRecordKey(scope, missionId);
   const savedAt = nextSavedAt();
   const startIdx = options?.startIdx ?? 0;
+  const previous = memTranscripts.get(id);
+  const durable = previous && durableAnswers.get(previous);
+  if (previous) durableAnswers.delete(previous);
   const record: PersistedTranscriptRecord<TSnap> = {
     id,
     scope,
@@ -557,14 +573,22 @@ export async function savePersistedTranscript<TSnap = unknown>(
         openTailEvents: _openTailEvents,
         ...headRest
       } = snapObj;
+      const events = stream.map(ev => JSON.stringify(ev));
+      const head = startIdx === 0 && headRest.answerCheckpoint ? answerHead(headRest) : undefined;
+      if (head && durable?.invoke === slicedInvoke && durable.head === head &&
+          durable.events.length === events.length && events.every((event, i) => event === durable.events[i])) {
+        durableAnswers.set(record, durable);
+        return;
+      }
       await slicedInvoke("ui_cache_put_transcript", {
         scope,
         mission_id: missionId,
         saved_at: savedAt,
         start_idx: startIdx,
         head_raw: JSON.stringify(headRest),
-        events_raw: stream.map((ev) => JSON.stringify(ev)),
+        events_raw: events,
       });
+      if (head && record.tier === "hot") durableAnswers.set(record, { invoke: slicedInvoke, head, events });
       return;
     } catch (err) {
       if (isUnsupportedCacheCommandError(err)) {
