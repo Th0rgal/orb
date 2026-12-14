@@ -32,13 +32,41 @@ keep the existing launcher and report a staging error. An independent
 `/usr/local/bin/codex` symlink does not pin a generation. Only a dial-out
 single-tenant guest with no public install can promote private bytes alone.
 Once a public install exists, its pairing checks apply on both kinds of node.
-Do not use the x86_64 guest enrollment script as a fleet or ARM installer.
+Never enroll a physical host as a guest. The two static modes below are
+only for x86_64 workers. They exit before reading guest enrollment state.
 A failed first probe leaves an unmanaged PATH installation untouched. An
 existing managed directory with missing approval stays closed. When a probed
 archive lacks its public pair, the node remembers that archive and pair in
 memory and checks staging before downloading again. A new pin or restart
 can require another probe. Independent harness updates continue on failure.
 Partial progress invalidates version caches and leaves the bundle unsynced.
+
+### Public staging on static x86_64 workers
+
+Use a reviewed, root-owned copy of `scripts/orb-node-provision.sh` from
+the target release. The static modes require root for publication only.
+They probe as `sandboxed-node` using `/usr/local/bin/sandboxed-node`
+(see [the unit](../deploy/systemd/orb-node.service)). They never enroll,
+stop services or change `/usr/local/bin/codex` or `/opt/sandboxed-tools`.
+The retired root updater and the admin-only legacy harness updater do
+not prepare this public pair.
+
+1. Cordon and drain one worker. Verify the probe-capable node is installed
+   using the [fenced rollout procedure](REMOTE_NODES.md#per-node-rollout-lifecycle-and-recovery).
+   Keep the worker drained through activation. Staging the first pair
+   disables unmanaged PATH fallback, and a legacy private launcher may
+   still need an active public default for confined turns.
+2. Run `bash orb-node-provision.sh --stage-static-codex` as administrator.
+   Check the v2 receipt and both hashes as below. Then run
+   `bash orb-node-provision.sh --activate-static-codex`. This rechecks
+   the pair and atomically switches `/opt/orb/bin/codex`. Recheck the
+   matching private update through AutoUpdate, then verify both shared
+   and confined real turns before reopening work.
+3. On failure keep the worker cordoned. For rollback reactivate the previous
+   approved pins with the corresponding static installer and restore the
+   matching private release. Preserve the prior generations. If this is
+   the first install and there is no approved fallback, repair and repeat
+   the checks before admitting work. Never substitute guest switches.
 
 ## Codex on managed x86_64 guests
 

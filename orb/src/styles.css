@@ -567,8 +567,37 @@ code {
 @keyframes shimmer { to { background-position: -200% 0; } }
 .spin { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-html[data-window-focused="false"] :is(.shimmer, .spin, .mermaid-skeleton span, .live-pulse, .dot-pulse) {
+/* WPE can keep painting an unfocused window. Target repeating indicators
+   directly so changing focus does not invalidate inherited styles in the transcript. */
+html[data-window-focused="false"] .shimmer,
+html[data-window-focused="false"] .spin,
+html[data-window-focused="false"] .mermaid-skeleton span,
+html[data-window-focused="false"] .live-pulse,
+html[data-window-focused="false"] .dot-pulse,
+html[data-window-focused="false"] .sk-bar,
+html[data-window-focused="false"] .sk-lines i,
+html[data-window-focused="false"] .sk-user,
+html[data-window-focused="false"] .st-sk,
+html[data-window-focused="false"] .sd-sk-bar,
+html[data-window-focused="false"] .res-skel,
+html[data-window-focused="false"] .spend-skel,
+html[data-window-focused="false"] .spend-bar.skel,
+html[data-window-focused="false"] .mission-status-spin,
+html[data-window-focused="false"] .wake-clock-hand,
+html[data-window-focused="false"] .rdots circle,
+html[data-window-focused="false"] .launch-pulse,
+html[data-window-focused="false"] .under-link-pill.reconnecting > i,
+html[data-window-focused="false"] .under-link-pill.local-sync.is-syncing > i,
+html[data-window-focused="false"] .queue-sending,
+html[data-window-focused="false"] .context-sync-dot,
+html[data-window-focused="false"] .activity-live-icon > span,
+html[data-window-focused="false"] .settings-refresh.spinning svg,
+html[data-window-focused="false"] .agent-task-icon::after {
   animation-play-state: paused !important;
+}
+/* Let user-arrive finish even when the pending send began out of focus. */
+html[data-window-focused="false"] .user.sending {
+  animation-play-state: running, paused !important;
 }
 
 /* ---------- mission stream transcript ---------- */
