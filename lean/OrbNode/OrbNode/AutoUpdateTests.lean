@@ -490,6 +490,13 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   let staleWrap := System.FilePath.mk s!"{testDir}/stale-codex"
   IO.FS.writeFile staleWrap
     s!"#!/bin/sh\nV={testDir}/missing-0.166.0/vendor/x86_64-unknown-linux-musl\nPATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
+  let promotion ← IO.FS.Handle.mk (staleWrap.toString ++ ".install.lock") .append
+  promotion.lock
+  try
+    check "legacy pruning leaves the installer's launcher alone during promotion"
+      (!(← pruneBrokenManagedWrapper staleWrap "codex") && (← staleWrap.pathExists))
+  finally
+    promotion.unlock
   let prunedStale ← pruneBrokenManagedWrapper staleWrap "codex"
   let staleGone := !(← staleWrap.pathExists)
   check "pruneBrokenManagedWrapper removes stale codex wrapper with missing target" (prunedStale && staleGone)
