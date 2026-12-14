@@ -311,10 +311,8 @@ def findDriftedCliHarnesses
 def invalidateCliVersionCache : IO Unit :=
   cliVersionCache.atomically (set ((0 : UInt64), (#[] : Array (String × String))))
 
-/-- If `cand` in `managedToolsBinDir` is a shell wrapper (`#!/bin/sh\nV=<dir>\n...`) whose
-    target binary `<dir>/bin/<bin>` was pruned or deleted (e.g. by `update-node-codex.py`),
-    remove the stale wrapper so resolution falls through to `/usr/local/bin/<bin>` and never
-    fails with exit code 127. -/
+/-- Prune only legacy shell wrappers with missing targets. A tested
+    generation must keep its explicit launcher for admission and repair. -/
 def pruneBrokenManagedWrapper (cand : System.FilePath) (bin : String) : IO Bool := do
   let .ok md ← cand.metadata.toBaseIO | return false
   if md.type == .dir || md.byteSize == 0 || md.byteSize > 1024 then return false
@@ -327,9 +325,18 @@ def pruneBrokenManagedWrapper (cand : System.FilePath) (bin : String) : IO Bool 
   if vDir.isEmpty then return false
   let targetBin := System.FilePath.mk vDir / "bin" / bin
   if ← targetBin.pathExists then return false
-  discard <| (IO.FS.removeFile cand).toBaseIO
-  IO.eprintln s!"[sandboxed-node] auto-update: pruned stale wrapper {cand} (missing {targetBin})"
-  return true
+  -- Promotion can replace the wrapper after the initial read. Recheck
+  -- under its lock before unlinking, including when a job triggers pruning.
+  let .ok lock ← (IO.FS.Handle.mk (cand.toString ++ ".install.lock") .append).toBaseIO | return false
+  let .ok true ← lock.tryLock.toBaseIO | return false
+  try
+    let .ok current ← (IO.FS.readFile cand).toBaseIO | return false
+    if current != txt || (← targetBin.pathExists) then return false
+    let .ok () ← (IO.FS.removeFile cand).toBaseIO | return false
+    IO.eprintln s!"[sandboxed-node] auto-update: pruned stale wrapper {cand} (missing {targetBin})"
+    return true
+  finally
+    discard <| lock.unlock.toBaseIO
 
 private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := do
   let managedBin := managedToolsBinDir stateDir
