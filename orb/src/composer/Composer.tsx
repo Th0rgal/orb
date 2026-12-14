@@ -102,7 +102,7 @@ export function Composer(p: {
   onDraft?: (text: string, hasAttachments: boolean) => void;
   onSendBusy?: (busy:boolean)=>void;
   onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void; replaces?:DetachedSend["id"]} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
-  onDetachedFailure?: (id: DetachedSend["id"], text: string, images: DraftImage[], retry: () => void) => void;
+  onDetachedFailure?: (id: DetachedSend["id"], text: string, images: DraftImage[], retry: () => void, error?: string) => void | "retained";
   onSendError?: (error:string)=>void;
   projectSlug?: string;
   /** Reports what the draft currently mentions; the draft text is the source. */
@@ -846,6 +846,7 @@ export function Composer(p: {
     });
     if (!replay) { ta.value=""; resize(); }
     let accepted = false, retained = false;
+    let failure: string | undefined;
     // What a failed send puts back; an unavailable attachment drops only its own mention.
     let restoreText = original, restoreUploads = originalUploads;
     try {
@@ -886,8 +887,9 @@ export function Composer(p: {
           await saveComposerDraft(draftScope, {text:"",images:[]}).catch(swallow("composer.clearDraft", { scope: draftScope }));
         }
       }
-    } catch (error) { const message=error instanceof Error ? error.message : String(error); if (p.onSendError) p.onSendError(message); else setUploadError(message); }
-    finally {
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    } finally {
       setSendingCount(c => Math.max(0, c - 1));
       if (!accepted && !retained && currentScope() && editKey === p.editingQueued?.key && pendingSend() === intent) {
         // Publish one restored draft. An intermediate empty upload list
@@ -902,11 +904,16 @@ export function Composer(p: {
           project === p.projectSlug && destination === attachmentTarget()) {
         // A later edit owns the editor. Retry the refused or never-dispatched
         // snapshot with a fresh ID without ever assigning it to the editor.
-        p.onDetachedFailure?.(id, draftOf(restoreText, originalMode), sentImages, () => {
+        const owner = p.onDetachedFailure?.(id, draftOf(restoreText, originalMode), sentImages, () => {
           if (currentScope() && project === p.projectSlug && destination === attachmentTarget()) {
             void send({ ...intent, text: restoreText, uploads: restoreUploads });
           }
-        });
+        }, failure);
+        if (owner === "retained") failure = undefined;
+      }
+      if (failure !== undefined && currentScope()) {
+        if (p.onSendError) p.onSendError(failure);
+        else setUploadError(failure);
       }
       if (pendingSend() === intent) setPendingSend(null);
       if (!accepted && !sideMode) {

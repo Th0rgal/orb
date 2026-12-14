@@ -150,6 +150,28 @@ it("keeps the second identical send pending when the first reply arrives", async
   expect(busy).toHaveBeenLastCalledWith(false);
 });
 
+it.each([false, true])("routes a late failure only to its own attempt (scope changed: %s)", async changed => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const [scope, setScope] = createSignal("first");
+  const pending = vi.fn(), error = vi.fn(), detached = vi.fn(() => "retained" as const);
+  let reject!: (error: Error) => void;
+  const send = vi.fn(() => new Promise<boolean>((_, fail) => { reject = fail; }));
+  render(() => <Composer scope={scope()} missionId={scope()} placeholder="Reply" busy={false}
+    allowConcurrentSend onPending={pending} onSendError={error} onDetachedFailure={detached} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "first draft" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  if (changed) setScope("second");
+  fireEvent.input(input, { target: { value: "new draft" } });
+  reject(new Error("first failed"));
+  await vi.waitFor(() => expect(pending).toHaveBeenLastCalledWith(null, pending.mock.calls[0][1]));
+  if (changed) expect(detached).not.toHaveBeenCalled();
+  else expect(detached).toHaveBeenCalledWith(pending.mock.calls[0][1], "first draft", [], expect.any(Function), "first failed");
+  expect(error).not.toHaveBeenCalled();
+  expect(input.value).toBe("new draft");
+});
+
 it("restores the draft when the consumer throws before taking retry ownership", async () => {
   vi.mocked(readComposerDraft).mockResolvedValue(undefined);
   const error = vi.fn();

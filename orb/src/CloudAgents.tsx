@@ -407,12 +407,12 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
           setOutgoing(rows => draft.replaces
             ? rows.map(item => item.id === draft.replaces ? row : item) : [...rows, row]);
         }}
-        onDetachedFailure={(id, text, images, retry) => {
-          const failure = { error: sendError() ?? "Message preparation failed.", retry: () => {
+        onDetachedFailure={(id, text, images, retry, error) => {
+          const failure = { error: error ?? "Couldn’t send this message.", retry: () => {
             if (outgoing().some(row => row.id === id && row.failure)) retry();
           } };
-          setSendError(null);
           setOutgoing(rows => rows.map(item => item.id === id ? { id, text, images, failure } : item));
+          return "retained";
         }}
         onSendError={setSendError} textOnly={!account()?.capabilities.attachments} imagesOnly={Boolean(account()?.capabilities.attachments) && e().selection.provider !== 'hermes'} directFileUpload={e().selection.provider === 'hermes'} picker={false} scope={`cloud:${p.id}`} placeholder="Send follow-up" busy={active()} disabled={!cloudCanSend(e())} onSend={send}
         onStop={account()?.capabilities.cancel && e().turns.some(t => t.phase === 'queued' || (t.external_id && ['running','submitting','waiting_user'].includes(t.phase))) ? () => void cancel() : undefined}/></Show>
