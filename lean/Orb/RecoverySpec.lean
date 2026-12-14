@@ -540,4 +540,168 @@ theorem invalid_evidence :
     recoverAnswerStep 1 1 1 0 84 85 94 94 93 2 93 2 = 0 ∧
     recoverAnswerStep 1 1 1 0 84 84 80 94 93 2 93 2 = 0 := by decide
 
+/-! ## Exact scalar representation
+
+Reference actions have no bits. A rejected request has no action and can
+never commit a range. The outcome of a covered, materialized answer takes
+priority over exhaustion, including the last allowed request. -/
+
+inductive Action where
+  | pending | fetchPage | fetchBody | display | noOutput | failed | cancelled | retry
+  deriving DecidableEq
+
+abbrev Decision := Option (Action × Bool)
+
+def Action.tag : Action → UInt8
+  | .pending => 1
+  | .fetchPage => 2
+  | .fetchBody => 3
+  | .display => 4
+  | .noOutput => 5
+  | .failed => 6
+  | .cancelled => 7
+  | .retry => 8
+
+def pack : Decision → UInt8
+  | none => 0
+  | some (a, write) => if write then a.tag + 16 else a.tag
+
+def decode (code : UInt8) : Decision := do
+  if code ≥ 32 then none else
+    let a : Action ← match code &&& 15 with
+      | 1 => some .pending
+      | 2 => some .fetchPage
+      | 3 => some .fetchBody
+      | 4 => some .display
+      | 5 => some .noOutput
+      | 6 => some .failed
+      | 7 => some .cancelled
+      | 8 => some .retry
+      | _ => none
+    return (a, (code &&& 16) != 0)
+
+theorem action_roundtrip (d : Decision) : decode (pack d) = d := by
+  rcases d with _ | ⟨a, write⟩
+  · decide
+  · cases a <;> cases write <;> decide
+
+/-- Validity stated positively. Replaying a range ending at or below
+    coverage is harmless. Only an adjacent range can extend it. -/
+abbrev Admitted (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) : Prop :=
+  v = 1 ∧ scope = 1 ∧ kind ≤ 4 ∧ spent ≤ 1 ∧ lo ≤ hi ∧ (hi ≤ c ∨ lo = c) ∧
+  (row ≠ 0 ∨ rr = 0) ∧
+  ((kind = 1 ∧ 0 < m ∧ m ≤ t) ∨
+   (kind ≠ 1 ∧ m = 0 ∧ rev = 0 ∧ (kind = 0 ↔ t = 0)))
+
+def answerAction (spent : UInt8) (watermark t m rev row rr : UInt64) : Action :=
+  if t ≤ watermark ∧ (row, rr) = (m, rev) then .display
+  else if spent = 1 then .retry
+  else if t ≤ watermark then .fetchBody
+  else .fetchPage
+
+def decision (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) : Decision :=
+  if Admitted v scope kind spent c lo hi t m rev row rr then
+    let action : Action :=
+      if kind = 1 then answerAction spent (max c hi) t m rev row rr
+      else if kind = 0 then .pending
+      else if kind = 2 then .noOutput
+      else if kind = 3 then .failed
+      else .cancelled
+    some (action, decide (c < hi))
+  else none
+
+theorem packed_decision (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) :
+    recoverAnswerStep v scope kind spent c lo hi t m rev row rr =
+      pack (decision v scope kind spent c lo hi t m rev row rr) := by
+  unfold recoverAnswerStep
+  dsimp only
+  generalize ht : (if kind == 1 then m == 0 || m > t else
+    m != 0 || rev != 0 || ((kind == 0) != (t == 0))) = invalid
+  have zero : ((kind == 0) = (t == 0)) ↔ (kind = 0 ↔ t = 0) := by
+    rw [Bool.eq_iff_iff]
+    simp
+  split
+  next bad =>
+    have denied : ¬Admitted v scope kind spent c lo hi t m rev row rr := by
+      subst invalid
+      by_cases ans : kind = 1 <;> simp [Admitted, ans, zero, UInt64.lt_iff_toNat_lt,
+        UInt64.le_iff_toNat_le, UInt8.le_iff_toNat_le, UInt8.lt_iff_toNat_lt,
+        ← UInt64.toNat_inj, ← UInt8.toNat_inj] at bad ⊢ <;> omega
+    unfold decision
+    simp only [denied, ↓reduceIte]
+    rfl
+  next good =>
+    have valid : Admitted v scope kind spent c lo hi t m rev row rr := by
+      subst invalid
+      by_cases ans : kind = 1 <;> simp [Admitted, ans, zero, UInt64.lt_iff_toNat_lt,
+        UInt64.le_iff_toNat_le, UInt8.le_iff_toNat_le, UInt8.lt_iff_toNat_lt,
+        ← UInt64.toNat_inj, ← UInt8.toNat_inj] at good ⊢ <;> omega
+    unfold decision
+    rw [ite_eq_left valid]
+    have choices : kind = 0 ∨ kind = 1 ∨ kind = 2 ∨ kind = 3 ∨ kind = 4 := by
+      have bounded := valid.2.2.1
+      simp [← UInt8.toNat_inj, UInt8.le_iff_toNat_le] at bounded ⊢
+      omega
+    have watermark : max c hi = if c < hi then hi else c := by
+      rw [UInt64.max_def]
+      split <;> split <;> simp_all [← UInt64.toNat_inj, UInt64.le_iff_toNat_le,
+        UInt64.lt_iff_toNat_lt] <;> omega
+    rcases choices with h | h | h | h | h <;> subst kind <;>
+      simp [pack, Action.tag, watermark]
+    simp only [answerAction]
+    by_cases advance : c < hi <;> simp [advance] <;>
+      (repeat' split) <;> simp_all <;> grind
+
+theorem decode_decision (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) :
+    decode (recoverAnswerStep v scope kind spent c lo hi t m rev row rr) =
+      decision v scope kind spent c lo hi t m rev row rr := by
+  rw [packed_decision, action_roundtrip]
+
+/-- No valid packed action can wrap to refusal or spill into reserved bits. -/
+theorem valid_tag (a : Action) (write : Bool) :
+    let code := pack (some (a, write))
+    0 < code ∧ code ≤ 24 ∧ (code &&& 15) = a.tag ∧ ((code &&& 16) != 0) = write := by
+  cases a <;> cases write <;> decide
+
+/-- All four ABI discriminants and every range and body field are arbitrary.
+    Malformed evidence yields the literal zero code, not just a failed decoder. -/
+theorem admitted_iff (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) :
+    recoverAnswerStep v scope kind spent c lo hi t m rev row rr ≠ 0 ↔
+      Admitted v scope kind spent c lo hi t m rev row rr := by
+  rw [packed_decision]
+  unfold decision
+  split
+  next ok =>
+    refine iff_of_true ?_ ok
+    intro eq
+    apply UInt8.not_le.mpr (valid_tag _ _).1
+    exact UInt8.le_of_eq eq
+  next bad => exact iff_of_false (by decide) bad
+
+theorem commit_bit_iff (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) :
+    (recoverAnswerStep v scope kind spent c lo hi t m rev row rr &&& 16) ≠ 0 ↔
+      Admitted v scope kind spent c lo hi t m rev row rr ∧ c < hi := by
+  rw [packed_decision]
+  unfold decision
+  split
+  next ok =>
+    rw [← bne_iff_ne, (valid_tag _ _).2.2.2, decide_eq_true_eq]
+    exact (and_iff_right ok).symm
+  next bad => simp only [bad, false_and]; decide
+
+/-- Exact cursor after consuming the exported commit bit on every kind
+    of event. In particular it cannot regress or advance on a replay. -/
+theorem committed_watermark (v scope kind spent : UInt8) (c lo hi t m rev row rr : UInt64) :
+    let code := recoverAnswerStep v scope kind spent c lo hi t m rev row rr
+    (if (code &&& 16) ≠ 0 then hi else c) =
+      if Admitted v scope kind spent c lo hi t m rev row rr then max c hi else c := by
+  dsimp only
+  simp only [commit_bit_iff, UInt64.max_def]
+  by_cases ok : Admitted v scope kind spent c lo hi t m rev row rr
+  · rw [ite_eq_left ok]
+    simp only [and_iff_right ok]
+    split <;> split <;> simp_all [← UInt64.toNat_inj, UInt64.lt_iff_toNat_lt,
+      UInt64.le_iff_toNat_le] <;> omega
+  · simp only [ok, false_and, ↓reduceIte]
+
 end Orb.RecoverySpec
