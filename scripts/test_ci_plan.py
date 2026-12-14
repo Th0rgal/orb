@@ -585,6 +585,16 @@ class PlanTest(unittest.TestCase):
             else:
                 self.assertRegex(ci, rf"(?m)^  {re.escape(j)}:$", j)
 
+    def test_superseded_builds_can_stop_without_skipping_the_required_gate(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        conditions = dict(re.findall(r"(?m)^  ([a-z0-9-]+):\n(?:    .*\n)*?    if: (.+)$", ci))
+        self.assertEqual(conditions["ci-ok"], "always()")
+        for job in ("harness-contract", "docker"):
+            key = job.replace("-", "_")
+            self.assertEqual(conditions[job],
+                f"always() && !cancelled() && (needs.plan.outputs.run_{key} == 'true') && "
+                "(needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')")
+
     def test_ci_jobs_are_gated_or_always(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
