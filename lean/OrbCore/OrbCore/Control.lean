@@ -7320,6 +7320,14 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       if transferArchive?.isSome || (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
         if !transfer || revision?.isNone || generation?.isNone then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      let targetBackend? := (jv.fieldStr? "expected_successor_backend").map (fun b => b.trimAscii.toString.toLower)
+      let targetModel? := (jv.fieldStr? "expected_successor_model").map (fun m => m.trimAscii.toString)
+      let hasModel := (jv.field? "expected_successor_model").isSome
+      if hasModel || (jv.field? "expected_successor_backend").isSome then
+        if transferArchive?.isNone || (targetBackend?.getD "").isEmpty ||
+            (hasModel && (targetModel?.getD "").isEmpty) then
+          return .ok (mkJson 400 "{\"error\":\"invalid_transfer_target\"}")
+      let target? := targetBackend?.map (fun b => OrbCore.Store.TransferTarget.mk b targetModel?)
       if transfer then
         if nextStatus != "acknowledged" then
           return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
@@ -7342,7 +7350,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           mgr.launchGenerations.modify (·.erase targetId)
           return true
         return if admitted then #[] else #[targetId]
-      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) revision? generation? with
+      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) revision? generation? target? with
       | .ok changedIds =>
         if !changedIds.isEmpty then
           for changedId in changedIds do
@@ -7372,6 +7380,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error "successor_not_found" => return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       | .error "successor_owner_mismatch" => return .ok (mkJson 403 "{\"error\":\"successor_owner_mismatch\"}")
       | .error "successor_not_fork" => return .ok (mkJson 400 "{\"error\":\"successor_not_fork\"}")
+      | .error "successor_changed" => return .ok (mkJson 409 "{\"error\":\"successor_changed\"}")
       | .error "successor_archived" => return .ok (mkJson 409 "{\"error\":\"successor_archived\"}")
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
 
