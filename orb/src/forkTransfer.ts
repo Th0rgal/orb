@@ -255,7 +255,8 @@ export async function dismissChangedTransfer(expected: HarnessTransfer, current:
 }
 
 /** Never stop a different execution in response to a delayed refusal. */
-async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => void, persistStop: (next: TransferFence) => void) {
+async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => void,
+    beforeDispatch: () => void, persistStop: (next: TransferFence) => void) {
   const { sourceId } = t;
   if (!t.fence) throw new Error("Missing transfer receipt.");
   let fence = t.fence;
@@ -276,14 +277,14 @@ async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => v
       }
       // Only a matching hosted stop receipt plus fresh detail can advance
       // the saved version. Never adopt the version from a conflict read.
-      const stopped = await stopSource(sourceId, source, requireCurrent);
+      const stopped = await stopSource(sourceId, source, beforeDispatch);
       requireCurrent();
       fence = transferFence(stopped);
       persistStop(fence);
     }
   };
   const submit = async () => {
-    requireCurrent();
+    beforeDispatch();
     const { backend, model_override, model_effort } = t.payload;
     await archiveMission(sourceId, destinationId, fence, { backend, model_override,
       ...(model_effort.trim() ? { model_effort } : {}) });
@@ -300,7 +301,7 @@ async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => v
   }
 }
 
-export async function retryTransferArchive(sourceId: string): Promise<boolean> {
+export async function retryTransferArchive(sourceId: string, canDispatch: () => boolean = () => true): Promise<boolean> {
   const current = transferForSource(sourceId);
   if (!current || current.stage !== "running" || current.archiveState === "archiving" || current.archiveState === "archived") {
     return current?.archiveState === "archived";
@@ -313,9 +314,16 @@ export async function retryTransferArchive(sourceId: string): Promise<boolean> {
     if (!active()) throw new Error("Connection changed.");
     checkPending(attempt);
   };
-  try {
+  // Only an explicit picker retry has a UI owner. A stop already sent may
+  // advance the durable fence after dismissal, but cannot trigger an archive.
+  const closed = new Error("Transfer menu closed.");
+  const beforeDispatch = () => {
     requireCurrent();
-    await archiveReplacedSource(attempt, requireCurrent, fence => {
+    if (!canDispatch()) throw closed;
+  };
+  try {
+    beforeDispatch();
+    await archiveReplacedSource(attempt, requireCurrent, beforeDispatch, fence => {
       const updated = { ...attempt, fence };
       savePending(updated);
       attempt = updated;
@@ -328,6 +336,10 @@ export async function retryTransferArchive(sourceId: string): Promise<boolean> {
     return true;
   } catch (e) {
     if (!active()) return false;
+    if (e === closed) {
+      putTransfer({ ...attempt, archiveState: "failed", error: current.error, conflict: current.conflict });
+      return false;
+    }
     const conflict = e instanceof SourceChanged || transferArchiveConflict(e);
     if (e instanceof ApiError && (conflict || e.status === 409)) {
       await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
