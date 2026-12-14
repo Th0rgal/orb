@@ -59,18 +59,23 @@ changes:
 
 **T1a. Bind the selected destination at commit.** On the dedicated
 `/transfer-archive` route, a client can send `expected_successor_backend`
-and, for an explicit selection, `expected_successor_model` alongside the
-source version. Core trims both strings and lowercases the backend. A model
-without a backend, a blank or non-string field, or either field on the
+and optional `expected_successor_model` and `expected_successor_effort` for
+explicit choices alongside the source version. Core trims these fields and
+lowercases backend and effort. A model or effort without a backend, a
+blank or non-string field, or any of these fields on the
 legacy status route returns `400 invalid_transfer_target`.
 
 Before moving any worker or wake-up, Core compares the selection with the
-fork in the same write transaction. A mismatch returns `409 successor_changed`
-and preserves both conversations. An omitted model allows the provider's
-default. A valid receipt replay performs no new adoption, so a later settings
-edit cannot invalidate the completed transfer. Clients that omit both fields
-retain the previous behavior. Deploy Core first because earlier servers
-ignore these two fields.
+fork in the same write transaction. A mismatch or a destination that has
+failed, been interrupted or been cancelled returns `409 successor_changed`
+and preserves both conversations. This includes a failed current remote job
+while the mission still reports active. Older generations do not block
+adoption. An omitted model or effort leaves that
+setting unconstrained because Core may resolve a provider default. A valid
+receipt replay performs no new adoption, so a later settings edit cannot
+invalidate the completed transfer. The destination status check also applies
+when no settings are supplied. Deploy Core first because earlier servers
+ignore unsupported selection fields.
 
 **T2. A fork is a continuation, not a sub-task.** In a transfer-archive,
 children tagged `fork-of:<their parent>` and everything below them are neither
