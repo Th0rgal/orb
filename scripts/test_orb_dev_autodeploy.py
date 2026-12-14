@@ -223,6 +223,79 @@ class DeployGateTests(unittest.TestCase):
             result = self._run_staged_deploy(root, dev_only=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(guest.read_text(), "old-guest\n")
+            self.assertEqual((root / "usr/local/lib/orb/orb-node-provision.sh").read_text(), "old-provision\n")
+
+    def test_bootstrap_readers_keep_compatible_pair_through_promotion(self):
+        import tempfile
+        for rollout in (False, True):
+            with self.subTest(rollout=rollout), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._seed_existing_targets(root)
+                lib = root / "usr/local/lib/orb"
+                guest = lib / "guest/sandboxed-node"
+                guest.parent.mkdir(exist_ok=True)
+                guest.write_text("old-guest\n")
+                result = self._run_staged_deploy(root, rollout_nodes=rollout)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # Guests can request a script at any time and fetch the binary later.
+                # Old scripts also work with the new node. The reverse fails at --codex-probe.
+                self.assertEqual((root / "bootstrap-reads").read_text().splitlines(), [
+                    "orb-core-dev old-provision old-guest",
+                    "orb-core old-provision new-sandboxed-node",
+                ])
+                self.assertEqual((lib / "orb-node-provision.sh").read_text(), "new-provision\n")
+                self.assertEqual(guest.read_text(), "new-sandboxed-node\n")
+
+    def test_failed_fleet_upgrade_never_exposes_new_provisioner(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._seed_existing_targets(root)
+            (root / "usr/local/bin/orb-core-dev").write_text("old-dev\n")
+            lib = root / "usr/local/lib/orb"
+            guest = lib / "guest/sandboxed-node"
+            guest.parent.mkdir(exist_ok=True)
+            guest.write_text("old-guest\n")
+            program = f"""from pathlib import Path
+lib = Path({str(lib)!r})
+(lib / 'during-rollout').write_bytes((lib / 'orb-node-provision.sh').read_bytes())
+raise SystemExit(45)
+"""
+            result = self._run_staged_deploy(root, rollout_nodes=True, rollout_program=program)
+            self.assertEqual(result.returncode, 45, result.stdout + result.stderr)
+            self.assertFalse((lib / "orb-node-provision.sh.new").exists())
+            self.assertEqual((lib / "during-rollout").read_text(), "old-provision\n")
+            self.assertEqual((lib / "orb-node-provision.sh").read_text(), "old-provision\n")
+            self.assertEqual(guest.read_text(), "old-guest\n")
+
+    def test_failed_provisioner_publish_rolls_back_first_install_and_upgrade(self):
+        import tempfile
+        for rollout in (False, True):
+            for existing in (False, True):
+                with self.subTest(rollout=rollout, existing=existing), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp)
+                    self._seed_existing_targets(root)
+                    (root / "usr/local/bin/orb-core-dev").write_text("old-dev\n")
+                    lib = root / "usr/local/lib/orb"
+                    script = lib / "orb-node-provision.sh"
+                    guest = lib / "guest/sandboxed-node"
+                    if existing:
+                        guest.parent.mkdir(exist_ok=True)
+                        guest.write_text("old-guest\n")
+                    else:
+                        script.unlink()
+                    result = self._run_staged_deploy(root, rollout_nodes=rollout, fail_publish=True)
+                    self.assertEqual(result.returncode, 46, result.stdout + result.stderr)
+                    self.assertEqual((root / "orb-core.running").read_text(), "old-orb-core\n")
+                    self.assertFalse((lib / "orb-node-provision.sh.new").exists())
+                    if rollout:
+                        self.assertIn("verify remote node versions", result.stdout + result.stderr)
+                    if existing:
+                        self.assertEqual(script.read_text(), "old-provision\n")
+                        self.assertEqual(guest.read_text(), "old-guest\n")
+                    else:
+                        self.assertFalse(script.exists())
+                        self.assertFalse(guest.exists())
 
     def test_prod_unhealthy_restores_previous_guest_node_binary(self):
         import tempfile
@@ -273,6 +346,7 @@ class DeployGateTests(unittest.TestCase):
         rollout_nodes: bool = False,
         fail_command: str = "",
         fail_restore: bool = False,
+        fail_publish: bool = False,
         script_text=None,
         rollout_program=None,
         node_binary_content="new-sandboxed-node\n",
@@ -369,6 +443,14 @@ class DeployGateTests(unittest.TestCase):
                 "esac\n"
             ),
         }
+        if fail_publish:
+            # Inject a failure immediately after the final rename. Rollback
+            # commands must still run normally and remove first-install files.
+            stubs["mv"] = (
+                "#!/bin/sh\n"
+                f'{shutil.which("mv")} "$@" || exit $?\n'
+                'case "$1" in */orb-node-provision.sh.new) exit 46 ;; esac\n'
+            )
         if fail_restore:
             real_cp = shutil.which("cp") or "/bin/cp"
             stubs["cp"] = (
@@ -391,6 +473,10 @@ class DeployGateTests(unittest.TestCase):
             f'root={str(root)!r}\n'
             'if [[ "$*" == "restart sandboxed-sh-dev" ]]; then bin=orb-core-dev; '
             'elif [[ "$*" == "restart sandboxed-sh-prod" ]]; then bin=orb-core; else exit 0; fi\n'
+            'lib="$root/usr/local/lib/orb"\n'
+            'if [[ -f "$lib/guest/sandboxed-node" && -f "$lib/orb-node-provision.sh" ]]; then\n'
+            '  echo "$bin $(<"$lib/orb-node-provision.sh") $(<"$lib/guest/sandboxed-node")" >> "$root/bootstrap-reads"\n'
+            'fi\n'
             'if [[ "$*" == "$FAIL_COMMAND" && ! -f "$root/failed" ]]; then '
             'touch "$root/failed"; echo stopped > "$root/$bin.running"; exit 42; fi\n'
             'cp "$root/usr/local/bin/$bin" "$root/$bin.running"\n'
@@ -481,7 +567,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
         import re
         baseline = subprocess.run(["git", "show", "HEAD^:scripts/ops/orb-deploy"], capture_output=True, text=True)
         if baseline.returncode:
-            self.skipTest("parity requires origin/master; run in a full checkout")
+            self.skipTest("parity requires HEAD^; run in a full checkout")
         master = baseline.stdout
         traces = []
         for version in (master, None):
@@ -493,16 +579,49 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 # Only actual external commands; shell flag parsing and tests
                 # differ because the PR adds opt-in modes.
                 commands = []
-                for line in result.stderr.splitlines():
+                # orb-deploy redirects stderr to stdout through tee after locking.
+                for line in result.stderr.splitlines() + result.stdout.splitlines():
+                    if not line.startswith("+"):
+                        continue
                     line = re.sub(r'^\++ ', '', line).replace(temp, '<ROOT>')
                     if re.match(r'^(git |lake |install |cp |mv |rm |systemctl |curl |python3 |flock |mkdir |ls |tail |xargs |sha256sum )', line):
                         # Added by build-once: the CI release probe and a private self-test HOME.
-                        if re.search(r"orb_release\.py|orb-selftest-home|<ROOT>/releases|git rev-parse \S+\^\{tree\}", line):
+                        if re.search(r"orb_release\.py|orb-selftest-home|git rev-parse \S+\^\{tree\}", line):
                             continue
                         # Added by the deploy canaries: dev's fault-upstream key file.
                         if "fault-upstream" in line:
                             continue
                         commands.append(line)
+                # Bash traces the members of each cleanup pipeline in
+                # arbitrary order. Normalize only within the same three
+                # commands, keeping the order of the cleanup targets.
+                i = 0
+                while i < len(commands):
+                    pair = sorted(commands[i:i + 2])
+                    triple = sorted(commands[i:i + 3])
+                    if (len(pair) == 2 and pair[0].startswith("curl -fsS -m 3 ")
+                            and pair[1].startswith("python3 -c ")):
+                        commands[i:i + 2] = pair
+                        i += 2
+                    elif (len(triple) == 3 and triple[0].startswith("ls -1")
+                          and triple[1] == "tail -n +6" and triple[2].startswith("xargs -r rm ")):
+                        commands[i:i + 3] = triple
+                        i += 3
+                    else:
+                        i += 1
+                self.assertIn("systemctl restart sandboxed-sh-dev", commands)
+                health = "curl -fsS -m 3 http://127.0.0.1:3000/api/health"
+                self.assertIn(health, commands)
+                # The only intended reordering moves this exact pair past
+                # production health. Bind both arguments and their adjacency.
+                dst = "<ROOT>/usr/local/lib/orb/orb-node-provision.sh"
+                publish = [f"install -m 644 <ROOT>/tree/scripts/orb-node-provision.sh {dst}.new",
+                           f"mv {dst}.new {dst}"]
+                pos = commands.index(publish[0])
+                self.assertEqual(commands[pos:pos + 2], publish)
+                if version is None:
+                    self.assertGreater(pos, max(j for j, c in enumerate(commands) if c == health))
+                del commands[pos:pos + 2]
                 traces.append(commands)
         baseline_trace, current_trace = traces
         self.assertEqual(
@@ -577,6 +696,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
 
             expected = {
                 "usr/local/lib/orb/guest/sandboxed-node": ("new-sandboxed-node\n", None, 0o755),
+                "usr/local/lib/orb/orb-node-provision.sh": ("new-provision\n", "old-provision\n", 0o644),
                 "usr/local/sbin/orb-monitor": ("new-orb-monitor\n", "old-orb-monitor\n", 0o755),
                 "usr/local/sbin/orb-sidecar-guard": ("new-orb-sidecar-guard\n", "old-orb-sidecar-guard\n", 0o755),
                 "usr/local/sbin/orb-dev-autodeploy": ("new-orb-dev-autodeploy\n", "old-orb-dev-autodeploy\n", 0o755),
@@ -720,7 +840,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/orb-node-provision.sh": "new-provision\n",
                 "scripts/ops/orb-monitor": "new-orb-monitor\n",
                 # Omit orb-sidecar-guard source so `install` fails mid-way after
-                # orb-node-provision.sh, sandboxed-node, sandboxed-mcp, orb-privd, and orb-monitor
+                # sandboxed-node, sandboxed-mcp, orb-privd, and orb-monitor
                 # have already been replaced.
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
                 "scripts/ops/orb-deploy-canary": "new-orb-deploy-canary\n",
