@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import * as transfer from "../src/forkTransfer";
 import * as forkApi from "../src/forkApi";
 import * as localAgents from "../src/localAgents";
@@ -735,4 +736,73 @@ it("a disposed menu cannot start a transfer when its pending lock arrives", asyn
   expect(read).not.toHaveBeenCalled();
   expect(fork).not.toHaveBeenCalled();
   expect(transferForSource(mission.id)).toBeUndefined();
+});
+
+it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing during %s keeps only acknowledged effects for the original source", async phase => {
+  const key = transfer.transferScope(mission.id);
+  const stopped = { ...mission, status: "interrupted", state_revision: 22, run_generation: 5 };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let child = restoredChild;
+  const read = vi.spyOn(api, "getMission").mockImplementation(async id => {
+    if (id === child.id) return child;
+    if (phase === "read" || phase === "replay") await gate;
+    return cancel.mock.calls.length || phase === "replay" ? stopped : mission;
+  });
+  const cancel = vi.spyOn(forkApi, "cancelTransferSource").mockImplementation(async () => {
+    if (phase === "stop") await gate;
+    return api.transferFence(stopped);
+  });
+  const fork = vi.spyOn(forkApi, "forkMission").mockImplementation(async (_, body) => {
+    child = { ...restoredChild, id: body.id! };
+    await gate;
+    return child;
+  });
+  const archive = vi.spyOn(api, "archiveMission").mockResolvedValue(undefined);
+  const opened = vi.fn();
+  const [selected, setSelected] = createSignal(mission);
+  const menu = () => render(() => <ForkMission mission={selected()} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
+  if (phase === "replay") transfer.putTransfer({ sourceId: mission.id, targetSignature: "sig", fence: api.transferFence(stopped),
+    payload: { id: "child", idempotency_key: "child", backend: "grok", model_override: "grok-4.6", model_effort: "" },
+    stage: "source_stopped", archiveState: "idle" });
+  const ui = menu();
+  if (phase === "replay") fireEvent.click(await screen.findByText("Retry transfer"));
+  else {
+    fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  }
+  const created = phase === "fork" || phase === "reconnect" || phase === "switch";
+  await waitFor(() => expect(created ? fork : phase === "stop" ? cancel : read).toHaveBeenCalledOnce());
+  const previous = localStorage.getItem(key);
+  if (phase === "switch") setSelected({ ...mission, id: "other" });
+  else ui.unmount();
+  if (phase === "reconnect") vi.spyOn(api, "connectionVersion").mockReturnValue(api.connectionVersion() + 1);
+  release();
+  await vi.mocked(transfer.withTransferLock).mock.results[0].value;
+  expect(opened).not.toHaveBeenCalled();
+  expect(archive).not.toHaveBeenCalled();
+  expect(fork).toHaveBeenCalledTimes(created ? 1 : 0);
+  expect(cancel).toHaveBeenCalledTimes(phase === "stop" || created ? 1 : 0);
+  if (phase === "reconnect" || phase === "replay") expect(localStorage.getItem(key)).toBe(previous);
+  if (phase === "read") {
+    expect(transferForSource(mission.id)).toBeUndefined();
+    expect(localStorage.getItem(key)).toBeNull();
+    return;
+  }
+  const receipt = JSON.parse(localStorage.getItem(key)!);
+  expect(receipt).toMatchObject({ started: false, fence: api.transferFence(stopped) });
+  expect(receipt.destinationId).toBe(phase === "fork" || phase === "switch" ? child.id : undefined);
+  if (phase === "switch") {
+    expect(localStorage.getItem(transfer.transferScope("other"))).toBeNull();
+    ui.unmount();
+    setSelected(mission);
+  }
+  if (phase === "reconnect") return;
+  resetTransfersForTest();
+  menu();
+  fireEvent.click(await screen.findByText("Retry transfer"));
+  await waitFor(() => expect(opened).toHaveBeenCalledWith(child));
+  expect(fork).toHaveBeenCalledOnce();
+  expect(fork.mock.calls[0][1]).toEqual(receipt.payload);
+  expect(cancel).toHaveBeenCalledTimes(phase === "replay" ? 0 : 1);
 });
