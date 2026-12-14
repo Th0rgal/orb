@@ -383,6 +383,22 @@ private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSuperv
       withMockNodeRequest fd fun conn _ => stall conn
     else
       withMockNodeRequest fd fun conn _ => mockNodeReply conn "503 Service Unavailable" "{}"
+    -- After the first failed terminal read the poller permits three more
+    -- ticks, each with a log read, an ownership/status check and an EOF probe.
+    let off := chunk.utf8ByteSize + (if capped then 8 else 0)
+    let unavailable := fun conn => if capped then
+        mockNodeReply conn "200 OK" (slice off off (off + 1) "")
+      else mockNodeReply conn "503 Service Unavailable" "{}"
+    for _ in [:3] do
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "retry preserves unpublished offset"
+        unavailable conn
+      withMockNodeRequest fd fun conn req => do
+        check (req.path == s!"/jobs/{jid}") "retry verifies terminal state again"
+        mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "retry checks final EOF at same offset"
+        unavailable conn
   spawnRemoteJobPoller store none none none sup root mid "opencode" "mockgoalchecks" jid ""
   IO.ofExcept responder.get
   for _ in [:100] do
