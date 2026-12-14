@@ -15,6 +15,10 @@ namespace OrbNode.AutoUpdate
 initialize cliVersionCache : Std.Mutex (UInt64 × Array (String × String)) ←
   Std.Mutex.new (0, #[])
 
+/-- One verified archive SHA and its probed pair, used only to defer a
+    repeat download while waiting for matching public staging. -/
+initialize pendingCodexStage : IO.Ref (Option (String × String)) ← IO.mkRef none
+
 /-- The last heartbeat problem logged, so a node that cannot reach Core says so once per
     distinct reason (and once when it recovers) instead of every poll, or never. -/
 initialize lastHeartbeatProblem : IO.Ref String ← IO.mkRef ""

@@ -43,7 +43,9 @@ mission being archived instead of the one holding the job.
 
 **T1. A transfer-archive names its successor.** The client sends
 `POST /api/control/missions/:source/status` with
-`{"status":"acknowledged","successor_mission_id":"<destination>"}`. Core
+`{"status":"acknowledged","successor_mission_id":"<destination>"}`.
+Desktop also includes both numeric preconditions from the fresh stopped
+source as specified in [confirmed lineage](confirmed-lineage.md). Core
 accepts the successor only if the caller may owner-mutate both missions, the
 successor carries `fork-of:<source>` (a conversation fork; a side question is
 not one), it is not archived, and both have the same owner. Otherwise nothing
@@ -122,13 +124,39 @@ or `uncertain`) or claimed queued turn refuses the fence, and
 local harness still running blames the mission it runs for. Only a failed read
 falls back to naming the mission being archived.
 
-**T6. The client stops**T6. The client stops a re-woken source and retries once.** Before the
+**T6. The client stops a re-woken source and retries once.** Before the
 archive the client stops the source if it is running again. If Core still
 answers `409 mission_running`, it stops the source again and repeats the
 archive once. A second refusal is shown as text built from T5
 (`transferArchiveRefusal`, cases in
 `shared/orb-spec/fixtures/transfer-archive-refusal.json`), never as raw JSON.
 "Retry archiving" runs the same sequence and never forks again.
+
+Desktop restricts re-stopping to the very same source revision and generation
+with no successor. A new execution, including a wake-up that changed either
+value, needs operator review. A conflict refetches the source without
+retargeting the request. A lost response replays the original version pair,
+even for an acknowledged source. A valid status response and fresh Core
+detail must confirm the requested link before the desktop hides the source.
+Desktop only uses the versioned `/transfer-stop` and `/transfer-archive`
+routes. A rolled-back server refuses the route before making a change.
+A hosted stop must match both the source ID and the committed version in
+fresh detail. Only this positively confirmed re-stop can advance the saved
+version before an archive retry. Automatic retries never stop a local process
+by ID or re-stop a cloud turn whose cancellation only acknowledges a request.
+
+Desktop and Android send the saved `expected_successor_backend` and any
+nonblank `expected_successor_model` on the versioned archive route. A
+`409 successor_changed` refusal requires review. Neither client takes
+replacement settings from a conflict read or retries with weaker checks.
+
+After a stale source, refused successor or lineage conflict, the desktop permits an explicit
+**Dismiss this transfer**. It reads the source again and clears only the
+reviewed local receipt if both the live attempt and durable receipt still
+match. This does not stop, archive or delete either conversation. An offline
+read or a newer receipt keeps the transfer locked. A new selection creates
+a fresh fork ID. Reload alone never discards a pending archive or treats
+a lost reply as a conflict. Retry the original archive to check its status.
 
 **T7. Reopening the original ends the replacement.** Changing an archived
 source back to a non-archived status clears a `superseded_by_mission_id` that
@@ -179,11 +207,41 @@ there is no node left to hold that ledger.
 - Tests replaying the orders above: `testTransferArchiveSuccessor` and
   `testTransferArchiveLostReceipt` (`lean/OrbCore/OrbCore/R18LivenessTests.lean`).
 - Desktop: `archiveReplacedSource`, `transferArchiveRefusal`
-  (`orb/src/forkTransfer.ts`), `archiveMission(id, successorId)`
+  (`orb/src/forkTransfer.ts`), `archiveMission(id, successorId, fence)`
   (`orb/src/api.ts`); tests `orb/tests/transfer-archive.test.ts`.
 - iOS: `OrbForkSheet.archiveReplacedSource` / `transferArchiveRefusal`.
-  Android: `OrbHarnessTransfer.archiveReplacedSource` /
-  `transferArchiveRefusal`. Both replay the shared fixture.
+  Android: `OrbTransferJournal.transfer` /
+  `OrbHarnessTransfer.transferArchiveRefusal`. Both replay the shared fixture.
+
+## Android transfer checks
+
+Android uses the [fenced transfer protocol](confirmed-lineage.md). It journals
+the source version before asking Core to stop that run. It passes both
+fences to `/transfer-stop` and verifies the returned version pair against the
+stopped mission. A pending cancellation does not prove process exit. The
+client saves the stop receipt before polling so a restart resumes the poll.
+It uses `/transfer-archive` to commit and checks the new revision and run
+generation against the stopped pair. Neither route falls back to an
+ordinary operator endpoint if an older server refuses it. A missing stop receipt requires explicit review before
+another attempt. From one stopped snapshot it stores both
+version numbers, a generated destination ID and the target selection in the
+account and source journal. A lost fork response prompts a lookup of that
+same ID. If absent, only the original source version may retry the same fork
+payload. A stale archive or busy source cannot trigger an automatic stop.
+
+The Android transfer sheet previews the destination without switching the
+active conversation. Android sends a plain fork without a new prompt. Core
+normally settles it at `awaiting_user`. The client checks fresh destination
+identity and readiness before archiving. A pending transfer requires the
+requested backend and any explicit model on that fresh destination. An
+uncommitted archive retry repeats these checks, since another client may
+have changed the destination settings. Once the source already confirms the
+link, later edits to the destination do not invalidate the original transfer.
+Copied transcript text cannot prove startup. When the archive reply is lost,
+retry replays the original version
+pair. Switching requires both the scoped archive response and a fresh source
+row naming that acknowledged successor. A cloud continuation creates an
+independent fork and leaves the original open.
 
 ## Known gaps
 
@@ -194,7 +252,7 @@ there is no node left to hold that ledger.
 - This replaces, for a transfer-archive, the older rule W2 of
   `orb/docs/specs/sidebar-hierarchy.md` that a fork retires the source's
   reminders: they now move to the successor.
-- iOS and Android still archive right after the fork instead of waiting for
+- iOS still archives right after the fork instead of waiting for
   the destination to start (gap already tracked in mission-transfer-ux.md).
 - A participant who forks a conversation they do not own cannot transfer-archive
   it (T1); the source stays for its owner to archive.

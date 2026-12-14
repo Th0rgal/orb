@@ -1,7 +1,11 @@
 package sh.sandboxed.dashboard.orb
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import kotlinx.coroutines.delay
+
+/** Abandon this owner's request, even if it is inside a restart retry loop. */
+internal class OrbRequestSuperseded : InterruptedIOException("Conversation changed.")
 
 /**
  * A follow-up must survive a Core restart (a deploy answers 502/503/504 for a
@@ -30,6 +34,7 @@ object OrbSendRetry {
             if (status == 409) body.contains("message_outcome_uncertain") || error.message.contains("message_outcome_uncertain")
             else status != null && OrbConnection.isFastRetryableStatus(status) && (body.isBlank() || isProxyPage(body))
         }
+        is OrbRequestSuperseded -> false
         is IOException -> true
         else -> false
     }
