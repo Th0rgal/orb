@@ -109,7 +109,7 @@ def runCli (args : List String) : IO UInt32 := do
   | ["--version", "--codex-probe", root] =>
     match ← OrbNode.AutoUpdate.probeCodexVendor root with
     | .error e => IO.eprintln e; return 1
-    | .ok (_, digest) => IO.println s!"orb-codex-probe-v1 {digest}"; return 0
+    | .ok (_, digest) => IO.println s!"orb-codex-probe-v2 {digest}"; return 0
   | "--version" :: _ | "-V" :: _ =>
     let sha ← resolveNodeBuildSha
     if sha.isEmpty then

@@ -33,13 +33,20 @@ class CodexProvision(unittest.TestCase):
         self.launcher.write_text('old launcher')
         self.archive = self.opt / 'pinned.tgz'
         binary = b'#!/bin/sh\necho candidate\n'
-        self.digest = hashlib.sha256(binary).hexdigest()
+        host = b'#!/bin/sh\nexit 0\n'
+        self.exe_hash = hashlib.sha256(binary).hexdigest()
+        self.host_hash = hashlib.sha256(host).hexdigest()
+        self.digest = self.exe_hash + '-' + self.host_hash
         self.generation = self.opt / 'orb/codex' / self.digest
         with tarfile.open(self.archive, 'w:gz') as tar:
             info = tarfile.TarInfo('package/vendor/x86_64-unknown-linux-musl/bin/codex')
             info.mode = 0o755
             info.size = len(binary)
             tar.addfile(info, io.BytesIO(binary))
+            helper = tarfile.TarInfo(info.name + '-code-mode-host')
+            helper.mode = 0o755
+            helper.size = len(host)
+            tar.addfile(helper, io.BytesIO(host))
         self.pin = hashlib.sha256(self.archive.read_bytes()).hexdigest()
 
     def stage(self, mode, response, success=True):
@@ -53,13 +60,14 @@ class CodexProvision(unittest.TestCase):
                               'as_node() { "$@"; }\ncurl() { cp "$OPT/pinned.tgz" "${!#}"; }\n'
                               + helper + 'stage_public_codex "$1"', 'fixture', mode],
                              env={'PATH': os.environ['PATH'], 'CODEX_URL': 'fixture',
-                                  'OPT': str(self.opt), 'CODEX_EXE_SHA256': self.digest,
+                                  'OPT': str(self.opt), 'CODEX_EXE_SHA256': self.exe_hash,
+                                  'CODEX_HOST_SHA256': self.host_hash,
                                   'CODEX_SHA256': self.pin}, capture_output=True, timeout=10)
         self.assertEqual(run.returncode == 0, success, run.stderr)
 
     def test_probe_and_activation(self):
-        good = 'orb-codex-probe-v1 ' + self.digest
-        for rejected in ('sandboxed-node 1.3.0', 'orb-codex-probe-v1 wrong'):
+        good = 'orb-codex-probe-v2 ' + self.digest
+        for rejected in ('sandboxed-node 1.3.0', 'orb-codex-probe-v1 ' + self.exe_hash, 'orb-codex-probe-v2 wrong'):
             self.stage('activate', rejected, False)
             self.assertEqual(self.launcher.read_text(), 'old launcher')
             self.assertFalse((self.generation / '.orb-probe').exists())
@@ -77,9 +85,24 @@ class CodexProvision(unittest.TestCase):
         self.assertEqual(self.launcher.read_bytes(), before)
         self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
 
+    def test_same_version_helper_repair(self):
+        good = 'orb-codex-probe-v2 ' + self.digest
+        self.stage('activate', good)
+        host = self.generation / 'bin/codex-code-mode-host'
+        for damage in (None, b'broken'):
+            if damage is None:
+                host.unlink()
+            else:
+                host.write_bytes(damage)
+            self.stage('stage', 'failed', False)
+            self.assertEqual(host.read_bytes() if host.exists() else None, damage)
+            self.stage('stage', good)
+            self.assertEqual(hashlib.sha256(host.read_bytes()).hexdigest(), self.host_hash)
+            self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
+
     def test_bad_archive_never_promoted(self):
         self.archive.write_bytes(b'changed')
-        self.stage('activate', 'orb-codex-probe-v1 ' + self.digest, False)
+        self.stage('activate', 'orb-codex-probe-v2 ' + self.digest, False)
         self.assertFalse(self.generation.exists())
         self.assertEqual(self.launcher.read_text(), 'old launcher')
 

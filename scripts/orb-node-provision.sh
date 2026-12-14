@@ -17,6 +17,7 @@ CODEX_VERSION=0.177.3
 CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
 CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
 CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
+CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
 verify_sha256() {
   local got
   got=$(sha256sum "$1" | cut -d' ' -f1)
@@ -35,34 +36,49 @@ stage_public_codex() (
   set -euo pipefail
   umask 022
   local base=/opt/orb/codex bin=/opt/orb/bin target=/opt/orb/bin/codex
-  local generation=$base/$CODEX_EXE_SHA256
+  local pair=$CODEX_EXE_SHA256-$CODEX_HOST_SHA256
+  local generation=$base/$pair
   install -d -m 0755 "$base"
   exec 9>"$base/.install.lock"
   flock -x 9
   local tmp
   tmp=$(mktemp -d "$base/.stage.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
-  local candidate=$generation
-  if [[ ! -e $candidate ]]; then
+  local candidate=$generation host=bin/codex-code-mode-host
+  if [[ -e $generation || -L $generation ]]; then
+    [[ -d $generation && ! -L $generation && ! -L $generation/bin &&
+       -f $generation/bin/codex && ! -L $generation/bin/codex && -x $generation/bin/codex ]] || exit 1
+    verify_sha256 "$generation/bin/codex" "$CODEX_EXE_SHA256"
+  fi
+  if [[ ! -f $generation/$host || -L $generation/$host || ! -x $generation/$host ||
+        $(sha256sum "$generation/$host" | cut -d' ' -f1) != "$CODEX_HOST_SHA256" ]]; then
     fetch_pinned "$CODEX_URL" "$CODEX_SHA256" "$tmp/archive.tgz"
     tar -xzf "$tmp/archive.tgz" -C "$tmp" --strip-components=1 --no-same-owner
     candidate=$tmp/vendor/x86_64-unknown-linux-musl
     chmod -R a+rX,go-w "$candidate"
-    verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
-    mv -T "$candidate" "$generation"
-    candidate=$generation
+    chmod 0711 "$tmp" "$tmp/vendor"
   fi
-  local exe=$candidate/bin/codex
-  [[ ! -L $candidate && ! -L $exe && -f $exe && -x $exe ]] || exit 1
-  verify_sha256 "$exe" "$CODEX_EXE_SHA256"
-  # Old --version handlers return a version, never a successful probe receipt.
+  [[ ! -L $candidate && ! -L $candidate/bin ]] || exit 1
+  for file in "$candidate/bin/codex" "$candidate/$host"; do
+    [[ -f $file && -x $file && ! -L $file ]] || exit 1
+  done
+  verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
+  verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
   local receipt
   receipt=$(as_node env -i PATH=/usr/bin:/bin timeout 30 "$bin/sandboxed-node" --version --codex-probe "$candidate")
-  [[ $receipt == "orb-codex-probe-v1 $CODEX_EXE_SHA256" ]] || {
+  [[ $receipt == "orb-codex-probe-v2 $pair" ]] || {
     echo 'Codex runtime probe failed or node too old, retaining public launcher' >&2
     exit 1
   }
-  verify_sha256 "$exe" "$CODEX_EXE_SHA256"
+  verify_sha256 "$candidate/bin/codex" "$CODEX_EXE_SHA256"
+  verify_sha256 "$candidate/$host" "$CODEX_HOST_SHA256"
+  if [[ ! -e $generation ]]; then
+    mv -T "$candidate" "$generation"
+  elif [[ $candidate != "$generation" ]]; then
+    # Repair just the lost helper with the freshly probed identical bytes.
+    verify_sha256 "$generation/bin/codex" "$CODEX_EXE_SHA256"
+    mv -Tf "$candidate/$host" "$generation/$host"
+  fi
   printf '%s\n' "$receipt" >"$tmp/approved"
   mv -Tf "$tmp/approved" "$generation/.orb-probe"
   if [[ $1 == stage ]]; then exit 0; fi

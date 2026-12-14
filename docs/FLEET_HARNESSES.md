@@ -28,22 +28,30 @@ To check a node: it appears in Core's `node_update_status.json` with
 The private node installer and the public guest installer both run a local
 Responses turn without account credentials. The process must return the
 challenge as a completed assistant message, finish the turn and exit cleanly.
-The private launcher records the executable digest. Confined users run the
+The private launcher records SHA-256 digests of both `bin/codex` and its
+required sibling `bin/codex-code-mode-host`. Confined users run the
 same verified bytes from a public directory because the node's state is private.
 Core-generated turns opt in to absolute launcher selection. Ordinary shell jobs
 keep their existing PATH behavior.
 
-For an existing guest, install the probe-capable node first. Use the reviewed
+For an existing guest, drain work and install the probe-capable node first.
+Ordinary released launchers without probe metadata remain supported. An
+experimental single-digest v1 launcher or receipt does not establish helper
+integrity. Restage it with v2 before resuming work. A private v1 launcher
+reports drift and cannot displace a known rollback during repair. Use the reviewed
 copy of the provisioning script as root on that guest. The two modes below
 do not stop the daemon or read enrollment credentials.
 
 1. Run `bash orb-node-provision.sh --stage-codex`. This verifies the archive
    and executable pins, stages a root-owned generation at
-   `/opt/orb/codex/<executable-sha256>` and runs the probe as `orbnode`.
-   Confirm the matching `.orb-probe` receipt. Older nodes cannot issue one.
+   `/opt/orb/codex/<codex-sha256>-<host-sha256>` and runs the probe as `orbnode`.
+   Confirm the `.orb-probe` receipt reads `orb-codex-probe-v2 <codex-sha256>-<host-sha256>`.
+   Repeat staging to repair a missing or changed helper with a verified copy.
    A failed probe leaves the active launcher untouched.
 2. Roll the matching private release to a drained canary. Check an actual
-   shared and confined turn, including the resolved executable digest.
+   shared and confined turn, including both resolved executable digests.
+   Missing or changed managed files block launch immediately and trigger
+   drift on a fresh version poll (up to 60 seconds of version caching).
    Existing private generations can still select their matching public copy.
 3. Run `bash orb-node-provision.sh --activate-codex` to recheck the candidate
    and switch `/opt/orb/bin/codex`. Verify public-only launches before expanding
