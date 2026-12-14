@@ -712,6 +712,7 @@ structure DesktopState where
   toasts : List ToastSpec := []
   modal : ActiveModal := .none
   composer : ComposerBuffer := {}
+  composerDragging : Bool := false
   /-- Mission actions exposed by the native interaction layer. -/
   missionCreated : Bool := false
   messageSent : Bool := false
@@ -1510,10 +1511,10 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
       return (next, some viewport)
   let composer :=
     match ev with
-    | .text utf8 => st.composer.insertText utf8
+    | .text utf8 => st.composer.insertTextReplacingSelection utf8
     | .preedit utf8 _ _ => st.composer.setPreedit utf8
     | .imeBatch db da commit preedit _ _ => st.composer.applyImeBatch db da commit preedit
-    | .composerReturn true => st.composer.insertText "\n"
+    | .composerReturn true => st.composer.insertTextReplacingSelection "\n"
     | _ => st.composer
   let actionState :=
     match ev with
@@ -2223,10 +2224,10 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
           return ({ st with selectedMachineId := m.machineId }, some viewport)
     if st.cloudCanCreate || st.cloudAllows "send" then
       let draft := match ev with
-        | .text text => st.cloudDraft.insertText text
+        | .text text => st.cloudDraft.insertTextReplacingSelection text
         | .imeBatch db da text preedit _ _ => st.cloudDraft.applyImeBatch db da text preedit
         | .preedit text _ _ => st.cloudDraft.setPreedit text
-        | .composerReturn true => st.cloudDraft.insertText "\n"
+        | .composerReturn true => st.cloudDraft.insertTextReplacingSelection "\n"
         | _ => st.cloudDraft
       if draft != st.cloudDraft then
         return ({ st with

@@ -28,7 +28,7 @@
     owner = "Th0rgal";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-wWKFFODHkRBzmjXyDV5tmK8XfuX732GyyIxbGXV8AoA=";
+    hash = "sha256-yZjBqppfPAvV0GSQta4Og2kvqDr9D3mWWpkXZIp3QVg=";
   };
   host = stdenv.mkDerivation {
     pname = "orb-webview-host";

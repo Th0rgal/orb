@@ -1,5 +1,6 @@
 import LeanUI.Defs
 import LeanUI.WebView
+import LeanUI.WebView.Session
 import LeanUI.Runtime
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
@@ -368,7 +369,8 @@ def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
   else if st == .released then held else mods
 
 /-- Logical SubPx (1/64 px) to device pixels at `scale120`. -/
-@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int := v * scale120 / (64 * 120)
+@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int :=
+  WebView.HybridInputSession.roundSubToDev scale120 v
 
 /-- Device width of the sidebar (0 when hidden). -/
 def sidebarDevW (scale120 : Nat) (visible : Bool) (logicalW : Nat := sidebarDefaultW) : Nat :=
@@ -421,6 +423,13 @@ def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : Stri
     ⟨6 + leadPad, 35 + (rowIdx : Int) * 31 + 3, max 64 ((sidebarW : Int) - 12 - leadPad), 24⟩
 
 /-- Insert printable text into an `InlineRenameState` at `ir.cursor` (or replacing all if `selectAll`). -/
+private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List InlineRun)
+    (relXSub : Int) : InlineRenameState :=
+  let lines := (wrapInlineRuns (pxToSub 100000) (pxToSub 18) runs).1
+  let rows := editorRows lines ir.text.length
+  let inset := pxToSub (if ir.selectAll && ir.preedit.isEmpty then 8 else 6)
+  { ir with selectAll := false, cursor := min ir.text.length (hitTestEditorRows rows (relXSub - inset) 0) }
+
 def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
   let cleanChars := raw.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f && c != '\t' && c != '\n' && c != '\r'
   if cleanChars.isEmpty then { ir with preedit := "" }
@@ -756,7 +765,7 @@ private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
 
 /-- Routes queued input, follows the window size, handles page messages, and takes the newest
     web frame. -/
-def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
+def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := do
   let mut app := rt.app
   let sc := rt.wayland.scale120
   let m0 ← app.sidebar.get
@@ -868,11 +877,19 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       match ev with
       | .pointerMove x y =>
         app := { app with pointer := (subToDevice sc x, subToDevice sc y) }
-      | .pointerButton _ _ btn true =>
-        let (dx, dy) := app.pointer
-        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+      | .pointerButton x y btn true =>
+        app := { app with pointer := (subToDevice sc x, subToDevice sc y) }
+        let (lx, ly) := (x / (subPerPx : Int), y / (subPerPx : Int))
         if btn == 0x110 && ir.boxRect.contains lx ly then
-          app := { app with inlineRename := some { ir with selectAll := false, cursor := ir.text.toList.length } }
+          let theme := if (← app.sidebar.get).light then orbLightTheme else orbDarkTheme
+          let style := chromeText theme theme.palette.textPrimary
+          let run := { LeanUI.Widgets.overlaySynthRun style ir.text with editorStart := some 0 }
+          let (_, field) ← shape rt.atlas sc (chromeLabel (pxToSub 18) [run])
+          let runs := match field with
+            | .mk _ _ _ _ (.text _ shaped _) _ => shaped
+            | _ => []
+          let next := ir.clickAtPx runs (x - ir.boxRect.x * subPerPx)
+          app := { app with inlineRename := some next }
           damage := full rt
         else
           app ← commitInlineRename app ir
@@ -1589,7 +1606,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
     let fd ← WebView.fd wv
     let rt ← try
-        runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
+        runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) ||
             PageWatchdog.needsTimer rt.app.watchdog)
@@ -1710,6 +1727,13 @@ def selfTest : IO Unit := do
   sidebar.set (WpeSidebar.applyRows {} rowsJson)
   let ir0 : InlineRenameState :=
     { rowIdx := 0, mode := "mission", id := "m:1", original := "Old", text := "Old", cursor := 3, selectAll := true, boxRect := ⟨30, 38, 160, 24⟩ }
+  let style := chromeText orbDarkTheme orbDarkTheme.palette.textPrimary
+  let run := LeanUI.Widgets.overlaySynthRun style ir0.text
+  let advances := [pxToSub 11, pxToSub 3, pxToSub 8]
+  let measured := { run with glyphs := (run.glyphs.zip advances).map fun (g, adv) => { g with xAdvance := adv } }
+  let clicked := ir0.clickAtPx [measured] (pxToSub 19)
+  unless clicked.cursor == 1 && !clicked.selectAll && subToDevice 192 (221 * 64) == 354 do
+    throw (IO.userError "WpeShell: inline rename measured caret or fractional rounding")
   let ir1 := inlineInsert ir0 "New!"
   let .edit ir2 := inlineOnKey ir1 0xff08 0 | throw (IO.userError "WpeShell: inline BackSpace")
   unless ir2.text == "New" && !ir2.selectAll do

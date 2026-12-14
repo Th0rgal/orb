@@ -853,6 +853,27 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
   let scale := rt.wayland.scale120
   let viewport := rt.viewportDeviceRect
   fun st ev => Id.run do
+    if let .windowFocus false := ev then
+      return stepDesktopEvent scale viewport { st with composerDragging := false } ev
+    if let .pointerButton _ _ 0x110 false := ev then
+      if st.composerDragging then return ({ st with composerDragging := false }, none)
+    if st.modal == .none && st.missionMenu.isNone && st.writeRequest.isNone then
+      let cloud := st.cloudCanCreate || st.cloudAllows "send"
+      let composer := if cloud then st.cloudDraft else st.composer
+      let applyCaret (next : Widgets.ComposerBuffer) (dragging : Bool) :=
+        let nextSt := if cloud then { st with cloudDraft := next } else { st with composer := next }
+        ({ nextSt with composerDragging := dragging }, if next == composer then none else some viewport)
+      if let some region := regions.find? (·.id == Widgets.composerViewportId) then
+        let localPoint (x y : Int) := (x - region.bounds.x - pxToSub 2, y - region.bounds.y + region.offsetY)
+        let rows := editorRows region.textLines composer.displayText.length
+        if let .pointerButton x y 0x110 true := ev then
+          if hitTest rt.hitRegions x y == some composer.composerWidgetId && region.bounds.contains x y then
+            let (rx, ry) := localPoint x y
+            return applyCaret (composer.clickAt rows rx ry) true
+        if let .pointerMove x y := ev then
+          if st.composerDragging then
+            let (rx, ry) := localPoint x y
+            return applyCaret (composer.dragTo rows rx ry) true
     if let .key key mods state := ev then
       if state != .released then
         if let .searchPalette spec := st.modal then
@@ -2107,6 +2128,24 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
   let rt0 := { rt0Raw with focus := initSt.initialFocusState }
   let mut rt ← Runtime.stepFrame rt0 (desktopReducer rt0) renderDesktopFrame
   rt ← Runtime.stepFrame rt (desktopReducer rt) renderDesktopFrame
+  let transcript := DesktopState.forScreen .missionTranscript cfg.darkTheme cfg.scale120
+  let editing := { transcript with composer := transcript.composer.insertText "alpha beta gamma" }
+  let ((_, _, _, hits, focusOrder), scrollRegions) ← renderDesktopView { rt with app := editing }
+  let editorOk := Id.run do
+    let some r := scrollRegions.find? (·.id == Widgets.composerViewportId) | return false
+    let rows := editorRows r.textLines editing.composer.text.length
+    let some first := rows[0]?.bind (fun row => row.stops.find? (·.1 == 6)) | return false
+    let some last := rows[0]?.bind (fun row => row.stops.find? (·.1 == 10)) | return false
+    let reduce := desktopReducer { rt with app := editing, hitRegions := hits, focusableOrder := focusOrder, scrollRegions }
+    let left := r.bounds.x + pxToSub 2 + first.2
+    let right := r.bounds.x + pxToSub 2 + last.2
+    let rowY := r.bounds.y + pxToSub 8
+    let (clicked, _) := reduce editing (.pointerButton left rowY 0x110 true)
+    let (selected, _) := reduce clicked (.pointerMove right rowY)
+    let (released, _) := reduce selected (.pointerButton right rowY 0x110 false)
+    let (typed, _) := reduce released (.text "B")
+    return clicked.composer.cursorOffset == 6 && selected.composer.selectedText == "beta" &&
+      !released.composerDragging && typed.composer.text == "alpha B gamma"
   -- An overlay owns the pointer, yet a running row beneath it keeps its spinner region.
   let running : DesktopState := { DesktopState.liveUnavailable cfg.darkTheme cfg.scale120 with
     expandedProjects := ["orb"], screen := .controlEmpty
@@ -2124,6 +2163,9 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
       if hitTest regions row.x row.y != some backdrop then
         overlayFault := some s!"{name} lets the pointer reach the row beneath it"
   Runtime.shutdownRuntime rt
+  unless editorOk do
+    IO.eprintln "orb-desktop self-test: shaped composer click, drag, or replacement"
+    return 1
   if let some fault := overlayFault then
     IO.eprintln s!"orb-desktop self-test: {fault}"
     return 1
