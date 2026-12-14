@@ -100,14 +100,21 @@ def colabSpawnError (status : Nat) (body : JVal) : ProviderError :=
 
 private def notebookPath (id : String) : String := "/notebooks/" ++ urlEncodeComponent id
 
-/-- A runtime accepts guest commands once its worker tunnel is published. The
-    list has no tunnel URL and reports `connected` instead; a notebook record can
-    be connected before its tunnel exists, so there only the URL counts. -/
+/-- Readiness and execution must agree, even when the tunnel URL appears
+    before its per-runtime token. -/
+private def workerDetails? (body : JVal) : Option (String × String) := do
+  let url ← body.fieldStr? "worker_url"
+  let token ← body.fieldStr? "worker_token"
+  let parsed ← (parseUrl url).toOption
+  guard (parsed.isHttps && !parsed.host.isEmpty && !url.any (fun c => c.isWhitespace) && !token.isEmpty)
+  return (String.ofList (url.toList.reverse.dropWhile (· == '/')).reverse, token)
+
+/-- List summaries only report connectivity. Bootstrap uses the detail record. -/
 private def colabMachine (item : JVal) (fromList : Bool := false) : Result Machine := do
   let id := (item.fieldStr? "id").getD ""
   if id.trimAscii.toString.isEmpty then throw { code := "provider_missing_machine_id" }
   let reachable := if fromList then item.fieldBool? "connected" == some true
-    else ((item.fieldStr? "worker_url").filter (!·.isEmpty)).isSome
+    else (workerDetails? item).isSome
   return { providerId := id, name := (item.fieldStr? "name").getD "", state := if reachable then "running" else "provisioning" }
 
 /-- The worker's address and per-runtime token come only from the notebook
@@ -116,11 +123,9 @@ private def colabWorker (api : Transport) (id : String) : IO (Result (String × 
   match ← call api { method := "GET", path := notebookPath id } with
   | .error e => return .error e
   | .ok body =>
-    let url := (body.fieldStr? "worker_url").getD ""
-    let token := (body.fieldStr? "worker_token").getD ""
-    if !url.startsWith "https://" || url.any (fun c => c.isWhitespace) || token.isEmpty then
-      return .error { status := 502, code := "provider_worker_unavailable" }
-    return .ok (String.ofList (url.toList.reverse.dropWhile (· == '/')).reverse, token)
+    let some details := workerDetails? body
+      | return .error { status := 502, code := "provider_worker_unavailable" }
+    return .ok details
 
 private def shellQuote (s : String) : String := "'" ++ String.intercalate "'\\''" (s.splitOn "'") ++ "'"
 
