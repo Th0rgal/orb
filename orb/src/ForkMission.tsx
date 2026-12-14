@@ -277,7 +277,7 @@ export function ForkMission(p: {
     setBackend(id); setEffortAnchor(undefined); setModelAnchor(anchor);
   };
   const showArchiveRetry = () => existing()?.stage === "running" && existing()?.archiveState === "failed";
-  const displayError = () => error() || (showArchiveRetry() ? existing()?.error ?? "" : "");
+  const displayError = () => error() || existing()?.error || "";
   const effectiveDestination = () => selectedTarget()?.label ?? p.destination;
 
   return <Menu label={menuTitle()} class="fork-harnesses" anchor={p.anchor} placement={p.anchor ? "right-start" : "top-start"} busy={busy()} onClose={() => { if (!busy()) p.onClose(); }}>
@@ -314,6 +314,9 @@ export function ForkMission(p: {
       </Menu>}</Show>
       <Show when={displayError() && !effortAnchor()}><ErrorNotice error={displayError()} /></Show>
     </Menu>}</Show>
+    <Show keyed when={existing()?.stage === "destination_starting" && !!existing()?.error && existing()?.destination}>
+      {child => <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => watchTransferDestination(p.mission.id, child.id)}>Check destination</button>}
+    </Show>
     <Show when={existing()?.stage === "source_stopped" && !busy()}><button type="button" class="menu-item" role="menuitem" onClick={() => void fork()}>Retry transfer</button></Show>
     <Show when={showArchiveRetry() || (existing()?.stage === "source_stopped" && existing()?.conflict)}>
       <Show keyed when={existing()?.conflict && existing()} fallback={<div class="menu-group" role="status">The new agent is ready. Finish archiving the original.</div>}>

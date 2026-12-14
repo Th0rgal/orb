@@ -69,6 +69,10 @@ read is not evidence that the destination disappeared.
 The first fork and retries apply a result only to their own transfer attempt.
 A delayed reply must never replace a newer saved destination or start an
 archive after the operator has moved on.
+A live startup watcher treats a missing destination as a conflict. After
+ten inconclusive reads, Check destination retries only the same child.
+Late startup remains observable. Before archive, re-stop or receipt cleanup,
+a different persisted handoff invalidates the old attempt.
 A pending archive replays its original fence and navigates to the saved child
 on success. Preview remains available on conflict.
 
