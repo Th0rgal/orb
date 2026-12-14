@@ -8,6 +8,27 @@ import org.junit.Test
 
 class OrbKernelTest {
     @Test
+    fun measurementsMatchSharedLeanFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/answer-measurement.json")["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val t = (c["tags"] as List<*>).map { (it as Number).toInt() }
+            val w = (c["words"] as List<*>).map { (it as String).toULong().toLong() }
+            val result = OrbKernel.orbMeasureAnswerStep(
+                t[0], t[1], t[2], t[3], w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]
+            )
+            assertEquals(c["name"] as String, (c["code"] as Number).toLong(), result)
+        }
+        for (index in 0..3) {
+            val t = intArrayOf(1, 0, 0, 15)
+            t[index] += 256
+            assertEquals(255L, OrbKernel.orbMeasureAnswerStep(
+                t[0], t[1], t[2], t[3], 1, 0, 1, 1, 1, 1, 0, 1, 1
+            ))
+        }
+    }
+
+    @Test
     fun sendsMatchSharedLeanFixtures() {
         val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/send-reconciliation.json")["cases"])
         assertTrue(cases.isNotEmpty())
