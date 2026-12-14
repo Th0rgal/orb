@@ -3750,8 +3750,8 @@ def resolveLocalCoreHarnessSetup
     (st : CoreAppState) (missionId ownerUserId rawHarness rawModel : String)
     (boundPort : UInt16) (nowSec : UInt64)
     (mintedProxyTokRef : IO.Ref (Option String))
-    (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none)
-    (generation : UInt64 := 0) :
+    (generation : UInt64)
+    (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let hLow := rawHarness.trimAscii.toString.toLower
   let normHarness := if hLow == "claude" then "claudecode" else hLow
@@ -3876,6 +3876,19 @@ def resolveLocalCoreHarnessSetup
         return .ok { setup with env := setup.env.push ("HOME", home) }
   else
     return .ok { model := model? }
+
+/-- A setup or spawn error is not a provider outcome. After process creation
+    only the completion callback owns the plan lease, even on a later exception. -/
+def startWithPlanLease {α : Type} (abandon : IO Unit)
+    (start : IO.Ref Bool → IO (Except String α)) : IO (Except String α) := do
+  let spawned ← IO.mkRef false
+  let result ← try start spawned catch e =>
+    if ← spawned.get then throw e
+    pure (.error "local_plan_launch_failed")
+  if !result.isOk && !(← spawned.get) then
+    -- Still settle the reserved run if storage cleanup itself fails.
+    if let .error _ ← abandon.toBaseIO then return .error "local_plan_cleanup_failed"
+  return result
 
 /-- Launch a local harness turn under `st.warmMgr?` (for `/btw/agent`, wakeup continuations, and `spawn_harness` turns). -/
 private def launchLocalCoreMissionTurn
@@ -4003,17 +4016,24 @@ private def launchLocalCoreMissionTurn
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride
-  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model) then none else sessionId?
+  let plan := OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model)
+  let sessionId? := if normHarness == "opencode" && plan then none else sessionId?
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
-  let deliveredPrompt ←
-    if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
-      buildFreshSessionTranscriptHandoff st.store missionId prompt
-    else pure prompt
-  match ← OrbBin.ClaudeControl.startHarnessTurn
-      mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
-      setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
-        (← mgr.launchGenerations.get).get? missionId == some nextGen) with
+  let start := fun (spawned? : Option (IO.Ref Bool)) => do
+    let deliveredPrompt ←
+      if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
+        buildFreshSessionTranscriptHandoff st.store missionId prompt
+      else pure prompt
+    OrbBin.ClaudeControl.startHarnessTurn
+        mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] { cbs with oneShotSpawned? := spawned? } (some safeRoot)
+        setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
+          (← mgr.launchGenerations.get).get? missionId == some nextGen)
+  let result ← if plan then
+      startWithPlanLease (OrbCore.GoogleAiPlanAccounts.abandonHostTurn st.store.rootDir missionId nextGen)
+        (fun spawned => start (some spawned))
+    else start none
+  match result with
   | .ok runSt =>
     if runSt.cwd != safeCwd && !runSt.cwd.isEmpty then
       if let .ok safeWt ← confineWorkingDirectory st.cfg.workingDir runSt.cwd then
@@ -4021,9 +4041,7 @@ private def launchLocalCoreMissionTurn
           "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[missionId, safeWt]
         return .ok safeWt
     return .ok safeCwd
-  | .error err =>
-    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) (← coreEpochSec).toNat nextGen
-    failLaunch err
+  | .error err => failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
     (sid? : Option String) (claim : WakeupClaim) : IO Bool := do
