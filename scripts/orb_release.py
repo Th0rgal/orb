@@ -124,12 +124,22 @@ def write_json(path: Path, doc: dict) -> None:
 
 # --------------------------------------------------------------------------- package
 
+# In 64-bit mode, opcodes 0x62 (EVEX: AVX-512 / APX), 0xd5 (APX REX2), and
+# 0xc4/0xc5 (3-byte/2-byte VEX: AVX/AVX2/BMI/FMA/AMX) are never baseline x86-64
+# instructions, regardless of how objdump formats or omits textual prefixes.
+_ENCODED_NON_BASELINE = re.compile(
+    rb"(?:(?:26|2e|36|3e|64|65|66|67|f0|f2|f3)\s+)*(?:62|d5|c4|c5)\b"
+)
 # Match instruction fields only, never branch destinations or symbol names.
-# Reject all VEX/EVEX vector, APX REX2, and AVX-512 mask operations on the baseline path.
+# Reject all VEX/EVEX vector, APX REX2/EGPR, and AVX-512 mask operations on the baseline path.
 _FORBIDDEN = re.compile(
-    rb"(?:(?:\{[^}\s]+\}|data16|addr32|lock|notrack|bnd|[cdefgs]s|rep\w*|rex\S*)\s+)*"
-    rb"(?:v\w+|k\w+|(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|"
+    rb"(?:(?:\{[^}]+\}|data16|addr32|lock|notrack|bnd|[cdefgs]s|rep\w*|rex\S*)\s+)*"
+    rb"(?:v\w+|k\w+|tile\w+|ldtilecfg|sttilecfg|"
+    rb"(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|"
     rb"sarx|shlx|shrx|tzcnt|lzcnt|movbe|adcx|adox)[bwlq]?)\b"
+)
+_NON_BASELINE_OPERAND_OR_PREFIX = re.compile(
+    rb"%zmm\d*\b|%r(?:1[6-9]|2\d|3[01])[dwb]?\b|\{(?:evex|rex2|vex\w*|nf|zu)\b"
 )
 # Only exempt named variants of libraries that select implementations at
 # runtime. A suffix such as _avx2 on an ordinary application function is not
@@ -151,8 +161,8 @@ _REP_BSF = re.compile(
 
 
 def check_release_instructions(name: str, path: Path) -> None:
-    """Stream disassembly because orb-core-test alone is over 100 MiB."""
-    cmd = ["objdump", "-d", "-w", "--no-show-raw-insn", str(path)]
+    """Stream disassembly with raw instruction bytes because orb-core-test alone is over 100 MiB."""
+    cmd = ["objdump", "-d", "-w", str(path)]
     symbol = b""
     seen = False
     try:
@@ -163,16 +173,26 @@ def check_release_instructions(name: str, path: Path) -> None:
                 if line.endswith(b">:\n"):
                     symbol = line.partition(b"<")[2][:-3]
                     continue
-                address, _, instruction = line.partition(b"\t")
-                if not instruction or not address.endswith(b":"):
+                parts = line.split(b"\t", 2)
+                if len(parts) < 2 or not parts[0].endswith(b":"):
                     continue
+                raw_bytes = parts[1].strip()
+                if not raw_bytes:
+                    continue
+                instruction = parts[2].strip() if len(parts) > 2 else b""
                 seen = True
+                enc_hit = _ENCODED_NON_BASELINE.match(raw_bytes)
                 hit = _FORBIDDEN.match(instruction)
-                if not hit and b"%zmm" not in instruction and b"{evex}" not in instruction and b"{rex2}" not in instruction:
+                if not enc_hit and not hit and not _NON_BASELINE_OPERAND_OR_PREFIX.search(instruction):
                     continue
                 if _DISPATCH.fullmatch(symbol):
                     continue
-                if instruction.startswith(b"tzcnt") and _REP_BSF.match(symbol):
+                if (
+                    not enc_hit
+                    and instruction.startswith(b"tzcnt")
+                    and not _NON_BASELINE_OPERAND_OR_PREFIX.search(instruction)
+                    and _REP_BSF.match(symbol)
+                ):
                     continue
                 detail = (symbol + b" " + line.strip()).decode(errors="replace")
                 raise ReleaseError(f"{name} has a non-baseline x86 instruction: {detail}")

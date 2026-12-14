@@ -90,12 +90,26 @@ class InstructionChecks(unittest.TestCase):
         with self.assertRaisesRegex(r.ReleaseError, "node.*main.*blsr"):
             r.check_release_isa("node", self.binary)
 
-    def test_evex_encoded_ymm_instruction_with_baseline_note_is_rejected(self):
-        self.compile('int main(void) { __asm__ volatile ("{evex} vpaddd %ymm0, %ymm1, %ymm2"); return 0; }')
-        notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
-        self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
-        with self.assertRaisesRegex(r.ReleaseError, r"node.*main.*(\{evex\}.*)?vpaddd"):
-            r.check_release_isa("node", self.binary)
+    def test_evex_and_apx_encodings_with_baseline_note_are_rejected(self):
+        # Raw machine-code encodings stay portable across older/newer GNU assemblers while
+        # testing exact decoded instruction boundaries (EVEX 0x62 and APX REX2 0xd5, including
+        # legacy FS segment override 0x64 before REX2 and cases where objdump omits {evex}/{rex2}).
+        fixtures = {
+            "evex_vpaddd_ymm": ".byte 0x62, 0xf1, 0x75, 0x28, 0xfe, 0xd0",  # {evex} vpaddd %ymm0,%ymm1,%ymm2
+            "apx_rex2_add": ".byte 0xd5, 0x00, 0x01, 0xc1",                 # {rex2 0x0} add %eax,%ecx
+            "apx_r16d_add": ".byte 0xd5, 0x40, 0x01, 0xc1",                 # add %r16d,%ecx
+            "apx_r17_mov": ".byte 0xd5, 0x48, 0x89, 0xc8",                  # mov %r17,%rax
+            "apx_fs_r16_add": ".byte 0x64, 0xd5, 0x48, 0x03, 0x00",         # add %fs:(%rax),%r16
+            "apx_evex_ndd_add": ".byte 0x62, 0xf4, 0x6c, 0x18, 0x01, 0xc1", # add %eax,%ecx,%edx
+            "apx_evex_nf_add": ".byte 0x62, 0xf4, 0x7c, 0x0c, 0x01, 0xc1",  # {nf} add %eax,%ecx
+        }
+        for label, insn_bytes in fixtures.items():
+            with self.subTest(label=label):
+                self.compile(f'int main(void) {{ __asm__ volatile ("{insn_bytes}"); return 0; }}')
+                notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
+                self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
+                with self.assertRaisesRegex(r.ReleaseError, r"node has a non-baseline x86 instruction: main\b"):
+                    r.check_release_isa("node", self.binary)
 
     def test_dispatch_exception_is_scoped_to_library_variant(self):
         for symbol in ("__memcpy_avx_unaligned_erms", "__gmpn_mul_1_zen", "orb_unsafe_avx2"):
