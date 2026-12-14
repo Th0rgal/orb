@@ -26,11 +26,6 @@ def directRuleSuccessor? (provider bare : String) : Option String :=
 private def providerRecommendedList (provider : String) : Array String :=
   (((catalogRules.fieldOrNull "recommendedModels").fieldArr? provider).getD #[]).filterMap JVal.asStr?
 
-private def providerSuccessorTargets (provider : String) : Array String :=
-  match ((catalogRules.fieldOrNull "modelSuccessors").fieldOrNull provider).asObj? with
-  | some kvs => kvs.filterMap (fun (_, v) => v.asStr?)
-  | none => #[]
-
 /-- Resolve `(provider, namespacePrefix, bareModelId)` for a `(backend, modelId)` pair using
     the same namespace rules as `orb/src/api.ts` (`availableModelSuccessor`).
     Routing chains (`builtin/*`) and unmapped harnesses return `none`. -/
@@ -62,26 +57,23 @@ def hasCandidateSuccessor (backend modelId : String) : Bool :=
   | some (provider, _, bare) => (directRuleSuccessor? provider bare).isSome
   | none => false
 
-/-- True when `modelId` is itself a successor target in `modelSuccessors`, used by
-    `mcpModelsCatalog` to retain lifecycle entries for successor targets beyond `perHarness`. -/
-def isKnownSuccessorTarget (backend modelId : String) : Bool :=
-  match resolveModelProvider? backend modelId with
-  | some (provider, _, bare) => (providerSuccessorTargets provider).contains bare
-  | none => false
-
+/-- Honor explicit `usable_now = false` and `"degraded"` alongside defensive terminal/cooldown/quota gates. -/
 private def isAccountRowBlocked (acc : JVal) : Bool :=
+  let unusable := acc.fieldBool? "usable_now" == some false
   let needsSignIn := (acc.fieldBool? "needs_sign_in").getD false
   let st := ((acc.fieldStr? "state").getD "").trimAscii.toString.toLower
   let cooldown := (acc.fieldNat? "cooldown_secs_remaining").getD 0
   let quotaZero := acc.fieldNat? "remaining_quota_pct" == some 0
-  needsSignIn ||
-  st == "disabled" || st == "disabled_by_provider" || st == "auth_failed" || st == "quota_exhausted" ||
+  unusable || needsSignIn ||
+  st == "disabled" || st == "disabled_by_provider" || st == "auth_failed" ||
+  st == "quota_exhausted" || st == "degraded" ||
   cooldown > 0 || quotaZero
 
-/-- True when `accounts` does not prove `targetBare` under `provider` blocked.
+/-- True when `accounts` does not prove `targetBare` under `provider` unusable.
     Checks model-scoped pool accounts (`cliproxyapi:<provider>:<model>`) first when present,
-    then provider-level accounts. When no health rows exist for `provider` (e.g. native CLI
-    login or unit-test catalog), catalog presence governs (`true`). -/
+    then provider-level accounts across the complete caller-visible health snapshot.
+    When no health rows exist for `provider` (e.g. local CLI subscription or unit-test catalog),
+    catalog presence governs (`true`). -/
 def isTargetAccountUsable (accounts : Array JVal) (provider targetBare : String) : Bool :=
   let poolId := s!"cliproxyapi:{provider.toLower}:{targetBare.toLower}"
   let modelScoped := accounts.filter fun a =>
@@ -95,8 +87,8 @@ def isTargetAccountUsable (accounts : Array JVal) (provider targetBare : String)
     else provScoped.any (!isAccountRowBlocked ·)
 
 /-- Follow `modelSuccessors` transitively (bounded by `maxHops`) and return the newest
-    successor offered in the caller's catalog for `backend` whose provider/account pool
-    is usable, formatted in `modelId`'s namespace. -/
+    successor offered for `backend` whose provider/account pool is usable, formatted in
+    `modelId`'s namespace. -/
 def resolveSuccessor?
     (backend modelId : String)
     (isOffered : String → Bool)
@@ -119,6 +111,56 @@ def resolveSuccessor?
     cur := nextBare
   return best?
 
+/-- Resolve a concrete catalog option `srcOpt` (`{ value, provider_id? }`) against the complete
+    pre-truncation `backendOptions` for `backend` and full `allAccounts`, enforcing exact
+    `provider_id` equality (`m.provider_id === providerId`, matching `orb/src/api.ts`). -/
+def resolveOptionSuccessor?
+    (backend : String)
+    (srcOpt : JVal)
+    (backendOptions : Array JVal)
+    (allAccounts : Array JVal := #[]) : Option String :=
+  let modelId := (srcOpt.fieldStr? "value").getD ""
+  if modelId.isEmpty then none
+  else
+    let srcPid? := srcOpt.fieldStr? "provider_id"
+    let isOffered : String → Bool := fun candId =>
+      backendOptions.any fun o =>
+        o.fieldStr? "value" == some candId && o.fieldStr? "provider_id" == srcPid?
+    resolveSuccessor? backend modelId isOffered allAccounts
+
+/-- Resolve a caller-supplied `routedModel` against full `backendOptions` and `allAccounts`.
+    - When `routedModel` appears in `backendOptions` (one or more provider instances), requires an
+      available successor with matching `provider_id` (`cand.provider_id == src.provider_id`).
+    - When `routedModel` is an unlisted legacy ID (e.g. `consult_model(model="gpt-6.2-astra")` where
+      only `openai/gpt-6.3-astra` remains in `opencodeModels`), accepts an un-scoped (`provider_id = none`)
+      successor offered in `backendOptions`. -/
+def resolveBackendModelSuccessor?
+    (backend routedModel : String)
+    (backendOptions : Array JVal)
+    (allAccounts : Array JVal := #[]) : Option String :=
+  let routedHarness := backend == "opencode" || backend == "pi"
+  let lookupKey :=
+    if routedHarness then routedModel
+    else
+      match resolveModelProvider? backend routedModel with
+      | some (_, _, bare) => bare
+      | none => routedModel
+  let matchingSrcs := backendOptions.filter fun o =>
+    let v := (o.fieldStr? "value").getD ""
+    v == routedModel || (!routedHarness && v == lookupKey)
+  if !matchingSrcs.isEmpty then
+    let isOffered : String → Bool := fun candId =>
+      matchingSrcs.any fun srcOpt =>
+        let srcPid? := srcOpt.fieldStr? "provider_id"
+        backendOptions.any fun o =>
+          o.fieldStr? "value" == some candId && o.fieldStr? "provider_id" == srcPid?
+    resolveSuccessor? backend routedModel isOffered allAccounts
+  else
+    let isOffered : String → Bool := fun candId =>
+      backendOptions.any fun o =>
+        o.fieldStr? "value" == some candId && (o.fieldStr? "provider_id").isNone
+    resolveSuccessor? backend routedModel isOffered allAccounts
+
 def isRecommended
     (backend modelId : String)
     (supersededBy? : Option String)
@@ -138,37 +180,71 @@ def lifecycleEntryJson (recommended : Bool) (supersededBy? : Option String) : JV
     ("generation_status", .str (if supersededBy?.isSome then "superseded" else "current"))
   ]
 
-/-- Build the non-blocking `SUPERSEDED_MODEL` warning object for `start_mission` or
-    `consult_model` when `routedModel` has an available, usable successor in `capModels`. -/
+/-- Format `recommended` in the caller's shorthand style for `consult_model`, preserving short
+    Claude family aliases (`opus-5` -> `opus-5.5`, `fable-5.1` -> `fable-5.2`, `sonnet-4.6` -> `sonnet-5.5`)
+    and bare family IDs (`gpt-6.2-astra` -> `gpt-6.3-astra`) whenever `consultModel?` round-trips. -/
+def formatRecommendedForCaller (isConsult : Bool) (backend selected succId : String) : String :=
+  if isConsult && !(selected.contains '/') then
+    match resolveModelProvider? backend succId with
+    | some (_, _, bareSucc) =>
+      let shortClaude? : Option String :=
+        if (selected.startsWith "opus-" || selected.startsWith "fable-" ||
+            selected.startsWith "sonnet-" || selected.startsWith "haiku-") &&
+            bareSucc.startsWith "claude-" then
+          match (bareSucc.drop 7).toString.splitOn "-" with
+          | [fam, maj, minVer] => some s!"{fam}-{maj}.{minVer}"
+          | [fam, maj] => some s!"{fam}-{maj}"
+          | _ => some (bareSucc.drop 7).toString
+        else none
+      match shortClaude? with
+      | some aliasCand =>
+        if OrbCore.ProxyModelRouting.consultModel? aliasCand == some succId then aliasCand
+        else if OrbCore.ProxyModelRouting.consultModel? bareSucc == some succId then bareSucc
+        else succId
+      | none =>
+        if OrbCore.ProxyModelRouting.consultModel? bareSucc == some succId then bareSucc
+        else succId
+    | none => succId
+  else succId
+
+def mkSupersededWarningObj (selected recommendedOut : String) : JVal :=
+  .obj #[
+    ("warning", .str "SUPERSEDED_MODEL"),
+    ("selected", .str selected),
+    ("recommended", .str recommendedOut),
+    ("reason", .str "Newer stable generation available")
+  ]
+
+/-- Authoritative warning evaluation over full pre-truncation `backendOptions` and `allAccounts`. -/
+def supersededWarningForOptions?
+    (isConsult : Bool)
+    (backend rawSelected routedModel : String)
+    (backendOptions : Array JVal)
+    (allAccounts : Array JVal) : Option JVal := do
+  let selected := rawSelected.trimAscii.toString
+  if selected.isEmpty then none
+  let succId ← resolveBackendModelSuccessor? backend routedModel backendOptions allAccounts
+  let recommendedOut := formatRecommendedForCaller isConsult backend selected succId
+  return mkSupersededWarningObj selected recommendedOut
+
+/-- Capability-document fallback used by unit tests supplying a `capabilityModels?` stub.
+    Uses `harness_options[backend]` when provided, otherwise `harnesses[backend]` (strictly scoped
+    to `backend` — never inferring harness membership from another harness's `lifecycle` entry),
+    and `all_accounts` when provided, otherwise `accounts`. -/
 def supersededWarningJson?
     (isConsult : Bool)
     (backend rawSelected routedModel : String)
     (capModels : JVal) : Option JVal := do
   let selected := rawSelected.trimAscii.toString
   if selected.isEmpty then none
-  let harnessesObj := capModels.fieldOrNull "harnesses"
-  let some harnessArr := harnessesObj.fieldArr? backend
-    | none
-  let listedIds := harnessArr.filterMap JVal.asStr?
-  let isTruncated := ((capModels.fieldOrNull "truncated").fieldNat? backend).getD 0 > 0
-  let lifecycleObj := capModels.fieldOrNull "lifecycle"
-  let accounts := (capModels.fieldArr? "accounts").getD #[]
-  let isOffered : String → Bool := fun candId =>
-    listedIds.contains candId || (isTruncated && (lifecycleObj.field? candId).isSome)
-  let succId ← resolveSuccessor? backend routedModel isOffered accounts
-  let recommendedOut :=
-    if isConsult && !(selected.contains '/') then
-      match resolveModelProvider? backend succId with
-      | some (_, _, bareSucc) =>
-        if OrbCore.ProxyModelRouting.consultModel? bareSucc == some succId then bareSucc
-        else succId
-      | none => succId
-    else succId
-  return .obj #[
-    ("warning", .str "SUPERSEDED_MODEL"),
-    ("selected", .str selected),
-    ("recommended", .str recommendedOut),
-    ("reason", .str "Newer stable generation available")
-  ]
+  let accounts :=
+    ((capModels.fieldArr? "all_accounts").orElse (fun _ => capModels.fieldArr? "accounts")).getD #[]
+  if let some fullOpts := (capModels.fieldOrNull "harness_options").fieldArr? backend then
+    supersededWarningForOptions? isConsult backend selected routedModel fullOpts accounts
+  else
+    let some harnessArr := (capModels.fieldOrNull "harnesses").fieldArr? backend
+      | none
+    let synthOpts := (harnessArr.filterMap JVal.asStr?).map fun id => .obj #[("value", .str id)]
+    supersededWarningForOptions? isConsult backend selected routedModel synthOpts accounts
 
 end OrbCore.ModelLifecycle

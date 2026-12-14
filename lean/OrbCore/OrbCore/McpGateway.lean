@@ -494,6 +494,27 @@ def capabilityComputeJson (catalog : JVal) : JVal :=
       ("override_env", .str "SANDBOXED_NODE_JOB_MEMORY_BYTES"),
       ("note", .str "Each turn (and the builds it starts) runs in one systemd scope; on a managed VM one turn may use 80% of the RAM (about 13.7 GB of 16 GB) and one slice caps all turns together at that budget. Fleet nodes split 80% over their slots.")])]
 
+/-- Run a non-blocking advisory lookup within a strict millisecond budget (`budgetMs`), failing open
+    to `none` on timeout or exception so advisory metadata never delays action receipt settlement. -/
+private def withBoundedAdvisoryMs (budgetMs : Nat) (act : IO (Option JVal)) : IO (Option JVal) := do
+  let start ← IO.monoMsNow
+  let t ← IO.asTask (prio := .dedicated) do
+    try act catch _ => pure none
+  let mut out : Option JVal := none
+  while true do
+    let st ← IO.getTaskState t
+    if st == .finished then
+      match ← IO.wait t with
+      | .ok v => out := v
+      | .error _ => out := none
+      break
+    let now ← IO.monoMsNow
+    if now - start ≥ budgetMs then
+      IO.cancel t
+      break
+    IO.sleep 10
+  return out
+
 /-- Execute a non-memory MCP tool call from `POST /api/mcp/call` and return the serialized JSON response body.
     `authenticatedUserId` must come from Control's verified Core principal, never tool
     arguments, and is accepted only for its synthetic unscoped operator fallback. -/
@@ -517,7 +538,9 @@ def dispatchMcpToolCall
     (cloudHub? : Option OrbCore.CloudHttpAndWorker.CloudRuntimeHub := none)
     -- `get_capabilities`' model catalog for (caller user id, is admin): Control's
     -- `mcpModelsCatalog`, the pickers' `/api/providers/backend-models` catalog.
-    (capabilityModels? : Option (String → Bool → IO JVal) := none) : IO String := do
+    (capabilityModels? : Option (String → Bool → IO JVal) := none)
+    -- Authoritative pre-truncation warning resolver `(isConsult, backend, rawSelected, routedModel, userId, isAdmin)`.
+    (resolveModelWarning? : Option (Bool → String → String → String → String → Bool → IO (Option JVal)) := none) : IO String := do
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let callerMid := claims.missionId
   -- `authenticatedAdmin` is Core's own verdict on the caller of a direct (not
@@ -1792,6 +1815,23 @@ def dispatchMcpToolCall
         return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed"
           s!"attachment_failed: {e}" nowIso "attachment_failed"
     let prompt := if attachResult?.isSome && !prompt.isEmpty then prompt ++ OrbCore.MissionAttachments.promptNote attachments else prompt
+    -- Evaluate any non-blocking `SUPERSEDED_MODEL` advisory before mutating `missions` or dispatching
+    -- a remote turn, bounded to 150 ms so advisory lookups never delay receipt settlement.
+    let rawSelectedModel := rawModelOv.trimAscii.toString
+    let supersededWarn? : Option JVal ←
+      if !rawSelectedModel.isEmpty && OrbCore.ModelLifecycle.hasCandidateSuccessor backend modelOv then
+        let isAdmCaller := userIsAdmin || operatorIsAdmin
+        match resolveModelWarning? with
+        | some resolver =>
+          withBoundedAdvisoryMs 150 (resolver isConsult backend rawSelectedModel modelOv callerUserId isAdmCaller)
+        | none =>
+          match capabilityModels? with
+          | some fetchCatalog =>
+            withBoundedAdvisoryMs 150 do
+              let capModels ← fetchCatalog callerUserId isAdmCaller
+              return OrbCore.ModelLifecycle.supersededWarningJson? isConsult backend rawSelectedModel modelOv capModels
+          | none => pure none
+      else pure none
     -- The model name the turn is launched with. Empty means the harness's own default.
     let sentModel := if (backend == "opencode" || backend == "pi") && modelOv.isEmpty then "builtin/smart" else modelOv
     let initRev : UInt64 := if effProj.isEmpty && folder.isEmpty then 0 else 1
@@ -1907,12 +1947,8 @@ def dispatchMcpToolCall
         "delivery_note",
         .str "No automatic completion callback is armed. Poll with get_mission / get_consult_result, or pass notify_parent=true / arm schedule_wakeup."
       )
-    let rawSelectedModel := rawModelOv.trimAscii.toString
-    if !rawSelectedModel.isEmpty && OrbCore.ModelLifecycle.hasCandidateSuccessor backend modelOv then
-      if let some fetchCatalog := capabilityModels? then
-        let capModels ← try fetchCatalog callerUserId (userIsAdmin || operatorIsAdmin) catch _ => pure .null
-        if let some warnObj := OrbCore.ModelLifecycle.supersededWarningJson? isConsult backend rawSelectedModel modelOv capModels then
-          resFields := resFields.push ("warnings", .arr #[warnObj])
+    if let some warnObj := supersededWarn? then
+      resFields := resFields.push ("warnings", .arr #[warnObj])
     let resObj := JVal.obj resFields
     let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args resObj nowIso mid
       | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
