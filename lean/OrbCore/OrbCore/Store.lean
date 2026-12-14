@@ -5327,6 +5327,28 @@ def registerMissionEventListener
     return do
       ref.modify fun xs => xs.filter (fun (k, _) => k != uid)
 
+/-- A trigger may ignore an insert without raising a SQLite error. Require
+    the exact sequence before committing any prepared changes or notices. -/
+private def insertPreparedEventUnlocked (db : SqliteDb) (missionId : String) (seq : UInt64)
+    (kind payload createdAt : String) (clientFields? : Option (String × String) := none) :
+    IO (Except String Unit) := do
+  let fields := #[missionId, toString seq, kind, payload, createdAt]
+  let ins ← match clientFields? with
+    | none =>
+      execParamQueryUnlocked db
+        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5) RETURNING seq;"
+        fields
+    | some (eventId, content) =>
+      execParamQueryUnlocked db
+        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp,event_id,content) VALUES(?1,?2,?2,?3,?4,?5,?5,?6,?7) RETURNING seq;"
+        (fields ++ #[eventId, content])
+  match ins with
+  | .error e => return .error e
+  | .ok inserted =>
+    if inserted.size != 2 || (inserted[1]?.bind (·[0]?)) != some (toString seq) then
+      return .error "mission_event_insert_missing"
+    return .ok ()
+
 /-- Prepare domain changes and their event under a single SQLite write lock.
     Only use unlocked database operations in `prepare`. Returning no payload
     rolls back the transaction and returns a previous result without notifying
@@ -5372,22 +5394,11 @@ def appendPreparedMissionEvent {α : Type}
           return .error "mission_events_seq_failed"
       let mut nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
       for (kind, body) in preceding do
-        if let .error e ← execParamQueryUnlocked st.missionsDb
-            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
-            #[missionId, toString nextSeq, kind, body, createdAt] then
+        if let .error e ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq kind body createdAt then
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error e
         nextSeq := nextSeq + 1
-      let fields := #[missionId, s!"{nextSeq}", eventType, payloadJson, createdAt]
-      let ins ← match clientFields? with
-        | none =>
-          execParamQueryUnlocked st.missionsDb
-            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
-            fields
-        | some (eventId, content) =>
-          execParamQueryUnlocked st.missionsDb
-            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp,event_id,content) VALUES(?1,?2,?2,?3,?4,?5,?5,?6,?7);"
-            (fields ++ #[eventId, content])
+      let ins ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType payloadJson createdAt clientFields?
       match ins with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"

@@ -148,6 +148,15 @@ private def checkClientAnswers (db : SqliteDb) (mid client : String)
   let one ← start first
   let history := query "SELECT seq,event_type,payload FROM mission_events WHERE mission_id=?1 ORDER BY seq;"
   let before ← history
+  -- RAISE(IGNORE) returns success from sqlite3_step without inserting a row.
+  -- Every missing member must abort the whole batch, even in the middle.
+  for kind in #["tool_call", "tool_result", "assistant_message"] do
+    let .ok _ ← execParamQuery db
+      ("CREATE TRIGGER ignore_client_row BEFORE INSERT ON mission_events WHEN NEW.event_type='" ++
+       kind ++ "' BEGIN SELECT RAISE(IGNORE); END;") #[] | throw (IO.userError "ignore client row")
+    assertTrue ("ignored " ++ kind ++ " rolls back all client events")
+      ((← submit first one "same answer").status == 500 && (← history) == before)
+    let .ok _ ← execParamQuery db "DROP TRIGGER ignore_client_row;" #[] | throw (IO.userError "drop ignore")
   let .ok _ ← execParamQuery db
     ("CREATE TRIGGER reject_client_body BEFORE INSERT ON mission_events WHEN NEW.event_type='assistant_message' " ++
      "BEGIN SELECT RAISE(ABORT,'no body'); END;") #[] | throw (IO.userError "body trigger")
@@ -155,6 +164,21 @@ private def checkClientAnswers (db : SqliteDb) (mid client : String)
     (← history) == before)
   let .ok _ ← execParamQuery db "DROP TRIGGER reject_client_body;" #[] | throw (IO.userError "drop trigger")
   assertTrue "body alone cannot finish" ((← submit first one "same answer").status == 200 && (← evidence).isNull)
+  let accepted ← query
+    "SELECT event_type,event_id,content FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 3;"
+  assertTrue "retry preserves ordered activities and the client answer fields"
+    (accepted.size == 4 && accepted[1]! == #["assistant_message", first, "same answer"] &&
+      accepted[2]![0]! == "tool_result" && accepted[3]![0]! == "tool_call")
+  let priorStatus ← history
+  let activeRun ← clientRunSnapshot db mid
+  let .ok _ ← execParamQuery db
+    ("CREATE TRIGGER ignore_client_terminal BEFORE INSERT ON mission_events " ++
+     "WHEN NEW.event_type='mission_status_changed' BEGIN SELECT RAISE(IGNORE); END;") #[]
+    | throw (IO.userError "ignore terminal")
+  assertTrue "ignored terminal rolls back client settlement"
+    ((← settle first one "awaiting_user" false).status == 500 && (← history) == priorStatus &&
+      (← evidence).isNull && (← clientRunSnapshot db mid) == activeRun)
+  let .ok _ ← execParamQuery db "DROP TRIGGER ignore_client_terminal;" #[] | throw (IO.userError "drop ignore")
   assertTrue "different data cannot replace a receipt" ((← submit first one "changed").status == 409)
   let .ok _ ← execParamQuery db
     ("CREATE TRIGGER reject_client_terminal BEFORE INSERT ON mission_events WHEN NEW.event_type='mission_status_changed' " ++
