@@ -502,17 +502,21 @@ private def withBoundedAdvisoryMs (budgetMs : Nat) (act : IO (Option JVal)) : IO
     try act catch _ => pure none
   let mut out : Option JVal := none
   while true do
+    let elapsed := (← IO.monoMsNow) - start
+    if elapsed ≥ budgetMs then
+      IO.cancel t
+      break
     let st ← IO.getTaskState t
     if st == .finished then
       match ← IO.wait t with
-      | .ok v => out := v
+      | .ok v =>
+        if (← IO.monoMsNow) - start < budgetMs then
+          out := v
       | .error _ => out := none
       break
-    let now ← IO.monoMsNow
-    if now - start ≥ budgetMs then
-      IO.cancel t
-      break
-    IO.sleep 10
+    let rem := budgetMs - elapsed
+    let stepMs : UInt32 := if rem < 10 then rem.toUInt32 else 10
+    IO.sleep stepMs
   return out
 
 /-- Execute a non-memory MCP tool call from `POST /api/mcp/call` and return the serialized JSON response body.

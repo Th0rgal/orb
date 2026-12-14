@@ -1017,6 +1017,14 @@ private def runCarbonRegressionChecks
       fun _ _ _ _ _ _ => do
         IO.sleep 600
         return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
+    let boundaryWarnResolver : Bool → String → String → String → String → Bool → IO (Option JVal) :=
+      fun _ _ _ _ _ _ => do
+        IO.sleep 155
+        return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
+    let fastWarnResolver : Bool → String → String → String → String → Bool → IO (Option JVal) :=
+      fun _ _ _ _ _ _ => do
+        IO.sleep 15
+        return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
     let rawMissing ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
       (.obj #[("title", .str "Missing Succ"), ("prompt", .str ""), ("backend", .str "codex"),
         ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-miss-1")])
@@ -1031,17 +1039,34 @@ private def runCarbonRegressionChecks
         ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-slow-1")])
       now (remoteSup? := some supWarn) (resolveModelWarning? := some slowWarnResolver)
     let slowElapsed := (← IO.monoMsNow) - slowT0
+    let boundaryT0 ← IO.monoMsNow
+    let rawBoundary ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Boundary Advisory"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-boundary-1")])
+      now (remoteSup? := some supWarn) (resolveModelWarning? := some boundaryWarnResolver)
+    let boundaryElapsed := (← IO.monoMsNow) - boundaryT0
+    let rawFast ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Fast Advisory"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-fast-1")])
+      now (remoteSup? := some supWarn) (resolveModelWarning? := some fastWarnResolver)
     let .ok jvMissing := OrbBin.Json.parse rawMissing | throw (IO.userError "R17 missingSucc JSON")
     let .ok jvBlocked := OrbBin.Json.parse rawBlocked | throw (IO.userError "R17 blockedAcct JSON")
     let .ok jvSlow := OrbBin.Json.parse rawSlow | throw (IO.userError "R17 slowWarn JSON")
+    let .ok jvBoundary := OrbBin.Json.parse rawBoundary | throw (IO.userError "R17 boundaryWarn JSON")
+    let .ok jvFast := OrbBin.Json.parse rawFast | throw (IO.userError "R17 fastWarn JSON")
     check (jvMissing.fieldBool? "ok" == some true &&
       ((jvMissing.fieldOrNull "result").field? "warnings").isNone &&
       jvBlocked.fieldBool? "ok" == some true &&
       ((jvBlocked.fieldOrNull "result").field? "warnings").isNone &&
       jvSlow.fieldBool? "ok" == some true &&
       slowElapsed < 500 &&
-      ((jvSlow.fieldOrNull "result").field? "warnings").isNone)
-      s!"ModelLifecycle suppresses SUPERSEDED_MODEL on unoffered/exhausted/slow advisory (elapsed={slowElapsed}ms, miss={rawMissing}, blk={rawBlocked}, slow={rawSlow})"
+      ((jvSlow.fieldOrNull "result").field? "warnings").isNone &&
+      jvBoundary.fieldBool? "ok" == some true &&
+      boundaryElapsed < 500 &&
+      ((jvBoundary.fieldOrNull "result").field? "warnings").isNone &&
+      jvFast.fieldBool? "ok" == some true &&
+      (((jvFast.fieldOrNull "result").fieldArr? "warnings").getD #[]).size == 1)
+      s!"ModelLifecycle suppresses SUPERSEDED_MODEL on unoffered/exhausted/slow/boundary advisory and keeps fast advisory (elapsed={slowElapsed}ms/{boundaryElapsed}ms, miss={rawMissing}, blk={rawBlocked}, slow={rawSlow}, bnd={rawBoundary}, fast={rawFast})"
   finally
     match prevPubWarn with | some v => setenvVar "SANDBOXED_PUBLIC_URL" v | none => unsetenvVar "SANDBOXED_PUBLIC_URL"
     match prevTokWarn with | some v => setenvVar "R17_WARN_NODE_TOK" v | none => unsetenvVar "R17_WARN_NODE_TOK"
