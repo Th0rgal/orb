@@ -230,6 +230,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS user_daily_spend (user_id TEXT NOT NULL, utc_day TEXT NOT NULL, inference_cents INTEGER NOT NULL DEFAULT 0, compute_cents INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id, utc_day));" ++
   "CREATE TABLE IF NOT EXISTS mission_proxy_tokens (token_sha256 TEXT PRIMARY KEY, mission_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, expires_at_epoch INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_mission_proxy_tokens_mission ON mission_proxy_tokens(mission_id);" ++
+  "CREATE TABLE IF NOT EXISTS remote_proxy_leases (token_sha256 TEXT PRIMARY KEY REFERENCES mission_proxy_tokens(token_sha256) ON DELETE CASCADE, job_id TEXT NOT NULL, generation INTEGER NOT NULL, observed_epoch INTEGER NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS native_owner_enrollments (node_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0));" ++
   "CREATE TABLE IF NOT EXISTS native_antigravity_grants (token_sha256 TEXT PRIMARY KEY REFERENCES mission_proxy_tokens(token_sha256) ON DELETE CASCADE, job_id TEXT NOT NULL, account_id TEXT NOT NULL, model TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS native_shared_workspace_bindings (token_sha256 TEXT PRIMARY KEY REFERENCES native_antigravity_grants(token_sha256) ON DELETE CASCADE, node_id TEXT NOT NULL, route_generation INTEGER NOT NULL, route_kind TEXT NOT NULL DEFAULT 'vpn');" ++
@@ -5305,24 +5306,39 @@ private def issueProxyToken (st : CoreStore) (tokenPrefix mission owner : String
         if let .error err := bound then return .error err
     return .ok token
 
+private def liveProxyRunSql : String :=
+  "m.status='active' AND m.superseded_by_mission_id='' AND m.owner_user_id=t.owner_user_id " ++
+  "AND m.placement_job_id=j.job_id AND j.mission_id=m.id AND j.state='running' " ++
+  "AND json_extract(j.payload_json,'$.proxy_token_sha256')=t.token_sha256 " ++
+  "AND (SELECT COUNT(*)=1 AND MAX(r.remote_job_id)=j.job_id FROM mission_runs r " ++
+  "WHERE r.mission_id=m.id AND r.generation=m.run_generation AND r.execution_state='running')"
+
+def observeRemoteProxySql : String :=
+  "INSERT INTO remote_proxy_leases(token_sha256,job_id,generation,observed_epoch) " ++
+  "SELECT t.token_sha256,j.job_id,m.run_generation,CAST(?4 AS INTEGER) FROM remote_node_jobs j " ++
+  "JOIN missions m ON m.id=?1 JOIN mission_proxy_tokens t ON t.mission_id=m.id " ++
+  "WHERE j.job_id=?2 AND m.run_generation=CAST(?3 AS INTEGER) AND t.revoked=0 AND " ++ liveProxyRunSql ++
+  " ON CONFLICT(token_sha256) DO UPDATE SET observed_epoch=excluded.observed_epoch " ++
+  "WHERE job_id=excluded.job_id AND generation=excluded.generation AND observed_epoch<excluded.observed_epoch;"
+
 private def resolveScopedProxyToken?
     (st : CoreStore) (tokenPrefix rawTok : String) (nowEpoch : UInt64) : IO (Option (String × String)) := do
   let clean := rawTok.trimAscii.toString
   if !clean.startsWith tokenPrefix then return none
   let tokSha := bytesToHexLower (sha256Bytes clean.toUTF8)
-  match ← execParamQuery st.missionsDb
-    "SELECT mission_id, owner_user_id, expires_at_epoch, revoked FROM mission_proxy_tokens WHERE token_sha256=?1;"
-    #[tokSha] with
-  | .error _ => return none
-  | .ok rows =>
-    if rows.size ≤ 1 then return none
-    let r := rows[1]!
-    let mid := (r[0]?).getD ""
-    let uid := (r[1]?).getD ""
-    let exp := (((r[2]?).bind String.toNat?).getD 0).toUInt64
-    let rev := ((r[3]?).getD "0") != "0"
-    if rev || nowEpoch >= exp || mid.isEmpty then return none
-    return some (mid, uid)
+  let .ok rows ← execParamQuery st.missionsDb
+    ("SELECT t.mission_id,t.owner_user_id FROM mission_proxy_tokens t " ++
+     "LEFT JOIN remote_proxy_leases l USING(token_sha256) " ++
+     "WHERE t.token_sha256=?1 AND t.mission_id<>'' AND t.revoked=0 AND CASE WHEN l.job_id IS NULL " ++
+     "THEN CAST(?2 AS INTEGER)<t.expires_at_epoch ELSE " ++
+     "CAST(?2 AS INTEGER)>=l.observed_epoch AND CAST(?2 AS INTEGER)<l.observed_epoch+300 " ++
+     "AND CAST(?2 AS INTEGER)<t.expires_at_epoch+29*86400 AND EXISTS (" ++
+     "SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.job_id=l.job_id " ++
+     "WHERE m.id=t.mission_id AND m.run_generation=l.generation AND " ++ liveProxyRunSql ++ ") END;")
+    #[tokSha, toString nowEpoch] | return none
+  return do
+    let row ← rows[1]?
+    return (← row[0]?, ← row[1]?)
 
 
 def mintMissionProxyToken (st : CoreStore) (missionId ownerUserId : String) (expiresAtEpoch : UInt64) :=

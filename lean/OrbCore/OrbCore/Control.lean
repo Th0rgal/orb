@@ -2652,6 +2652,8 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         if !mptOwnerUid.isEmpty then proxyOwnerUserId? := some mptOwnerUid
         provenMptMid? := some mptMid
         if boundMid?.isNone then boundMid? := some mptMid
+      else
+        return mkJson 401 "{\"error\":\"unauthorized_proxy\"}"
     else if !st.cfg.proxySecret.isEmpty &&
             ctEqSlice (ByteSlice.ofString pTok) (ByteSlice.ofString st.cfg.proxySecret) then
       pure ()
