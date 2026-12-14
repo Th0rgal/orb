@@ -163,7 +163,6 @@ type WarmMissionSub = {
   healthy: boolean;
   caughtUp: boolean;
   unfocusedDirty?: boolean;
-  detailGap?: symbol;
   cursor?: number;
   lastStatus?: string;
   lastStatusReason?: string | null;
@@ -179,6 +178,8 @@ const liveMissionIds = new Map<string, string>();
 const cachedScopes = new Set<string>();
 const active = new Map<string, { refs: number; snapshot?: TranscriptSnap }>();
 const warmSubs = new Map<string, WarmMissionSub>();
+const detailGaps = new Map<string, number>();
+let detailGapGeneration = 0;
 const dirtyMissions = new Set<string>();
 let warmBtwProvider: (() => WarmBtwTargets) | undefined;
 let warmReconcileListeners = new Set<() => void>();
@@ -471,6 +472,7 @@ function cleanupStaleConnectionState(nextVer: number) {
     pendingPersistSnapshots,
     hydratingFromDisk,
     lastNetworkFetchAt,
+    detailGaps,
     dirtyMissions,
     recentlyOpened,
     liveMissionIds,
@@ -737,10 +739,10 @@ export function applyLiveEventsToTranscriptCache(
 }
 
 export function pendingMissionDetailRefresh(id: string): (() => void) | undefined {
-  const sub = warmSubs.get(key(id));
-  const gap = sub?.detailGap;
-  if (!sub || !gap) return;
-  return () => { if (sub.detailGap === gap) sub.detailGap = undefined; };
+  const scope = key(id);
+  const gap = detailGaps.get(scope);
+  if (gap === undefined) return;
+  return () => { if (detailGaps.get(scope) === gap) detailGaps.delete(scope); };
 }
 
 export function isMissionWarmLive(id: string): boolean {
@@ -942,7 +944,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
   };
 
   const clearStatus = () => {
-    sub.detailGap = Symbol();
+    detailGaps.set(scope, ++detailGapGeneration);
     sub.lastStatus = undefined;
     sub.lastStatusReason = undefined;
     sub.lastStatusSummary = undefined;
@@ -1876,6 +1878,7 @@ export function forgetPrefetchPauses(){
   lastNetworkFetchAt.clear();
   for (const [, sub] of warmSubs) sub.stop();
   warmSubs.clear();
+  detailGaps.clear();
   dirtyMissions.clear();
   recentlyOpened.clear();
   liveMissionIds.clear();
