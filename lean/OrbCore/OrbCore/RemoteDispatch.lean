@@ -2913,27 +2913,28 @@ def applyLateRemoteCancelFence
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId cancelJobId nextStatus reason finalText nowIso : String)
-    (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ())) : IO (Except String Bool) := do
-  let prepare : IO (Except String (Option String × Bool)) := do
+    (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ()))
+    (planFailure? : Option (String × Nat) := none) : IO (Except String Bool) := do
+  let prepare : IO (Except String (Option String × Option String)) := do
     let row? ← match ← readMissionCancelFenceRowUnlocked store.missionsDb missionId with
       | .ok r => pure r
       | .error e => return .error e
-    let some (curStatus, curGen, curJobId) := row? | return .ok (none, false)
+    let some (curStatus, curGen, curJobId) := row? | return .ok (none, none)
     unless Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId do
-      return .ok (none, false)
+      return .ok (none, none)
     let .ok cause ← execParamQueryUnlocked store.missionsDb
         ("SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.core_stop_source') END " ++
          "FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2;")
         #[missionId, cancelJobId] | return .error "remote_stop_cause_failed"
     let source := if cause.size > 1 then cell cause[1]! 0 else ""
-    let nextStatus := if source == "watchdog" then "failed" else nextStatus
-    let reason := if source == "watchdog" then "harness_no_output" else reason
+    let nextStatus := if source == "watchdog" then "failed" else if source == "mcp" then "cancelled" else nextStatus
+    let reason := if source == "watchdog" then "harness_no_output" else if source == "mcp" then "cancelled" else reason
     let .ok updated ← execParamQueryUnlocked store.missionsDb
       ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4, placement_job_id=?6 " ++
        "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
       #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}", cancelJobId]
       | return .error "late_cancel_mission_write_failed"
-    if updated.size ≤ 1 then return .ok (none, false)
+    if updated.size ≤ 1 then return .ok (none, none)
     if source == "mcp" then
       if let .error e ← revokeContinuationsUnlocked store missionId nowIso true then return .error e
     if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso true then
@@ -2947,18 +2948,27 @@ def applyLateRemoteCancelFence
       ("answer_job", .str cancelJobId), ("answer_outcome", .str outcome)]
     let fields : Array (String × JVal) := #[("status", .str nextStatus), ("reason", .str reason), ("metadata", metadata)]
     let fields := if finalText.isEmpty then fields else fields.push ("content", .str finalText)
-    return .ok (some (renderCompact (.obj fields)), true)
+    return .ok (some (renderCompact (.obj fields)), some reason)
   match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
   | .error e => return .error e
-  | .ok (seq, payload, applied) =>
-    if !applied && !cancelJobId.isEmpty then
+  | .ok (_, _, none) =>
+    if !cancelJobId.isEmpty then
       -- A skipped notice rolls its transaction back. Close the observed
       -- cancelled run separately, without touching the current mission.
       if let .error e ← retireSupersededRemoteTurn store missionId cancelJobId cancelGen.toUInt64 reason nowIso then
         return .error e
-    if applied && !(← isBroadcastHubBridged broadcastHub?) then
+    return .ok false
+  | .ok (seq, payload, some committedReason) =>
+    -- The committed cause wins over a stale error in the poller's log tail.
+    -- Only a provider interruption may change a sign-in's eligibility.
+    if !cancelJobId.isEmpty then
+      match committedReason, planFailure? with
+      | "provider_error", some (err, now) =>
+        discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId (some err) now (jobId := cancelJobId)
+      | _, _ => OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir missionId cancelJobId
+    if !(← isBroadcastHubBridged broadcastHub?) then
       publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
-    return .ok applied
+    return .ok true
 
 /-- Proved-gate-backed archive fence for remote missions (caller already holds `store.missionsDb`
     write lock, e.g. as the `fenceArchiveFor` callback of `setMissionStatusFromClientCascade`).
@@ -3840,6 +3850,8 @@ partial def spawnRemoteJobPoller
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
+              let planErr? := if turnState == "succeeded" then none
+                else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
               -- Gate cancellation before mission-scoped lease and usage effects.
               -- A stale cancellation still retires its own row inside the fence.
               if turnState == "cancelled" then
@@ -3850,7 +3862,8 @@ partial def spawnRemoteJobPoller
                   nodeErr? == some "provider_error"
                 match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     (if provider then "interrupted" else "cancelled")
-                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)) with
+                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)
+                    (planFailure? := planErr?.map fun err => (err, nowSec.toNat))) with
                 | .ok true => pure ()
                 | .ok false =>
                   -- MCP or startup can have already settled this exact job.
@@ -3864,11 +3877,8 @@ partial def spawnRemoteJobPoller
                 | .error _ =>
                   IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
                   break
-              -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
-              let planErr? := if turnState == "succeeded" then none
-                else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
-              let endedPlanLease? ← OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
-                (jobId := jobId)
+              let endedPlanLease? ← if turnState == "cancelled" then pure none else
+                OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat (jobId := jobId)
               -- Refused on its sign-in before any output: rerun at once on the next account (or
               -- fall through to the next routed model for a promoted chain like `builtin/smart`).
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
@@ -4719,8 +4729,7 @@ def reattachActiveRemoteJobsOnStartup
         let reason := if ojstate == "cancelled" then "cancelled" else "managed_worker_lost"
         if ojstate == "cancelled" then
           match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen) with
-          | .ok true => OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir omid ojid
-          | .ok false => pure ()
+          | .ok _ => pure ()
           | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
           discard <| execParamQuery store.missionsDb

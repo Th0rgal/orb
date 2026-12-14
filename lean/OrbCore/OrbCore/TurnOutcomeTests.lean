@@ -900,6 +900,41 @@ private def hasPlanLoan (store : CoreStore) (mid jid : String) : IO Bool := do
   return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any
     (fun l => l.mission == mid && l.jobId == jid)
 
+/-- The node's log can contain an old authentication failure even when MCP
+    cancelled the turn. Only a committed provider interruption can park a login. -/
+private def verifyPlanCancelOrder (root : String) : IO Unit := do
+  for mode in #["mcp-first","poll-first","watchdog","provider"] do
+    let .ok store ← openCoreStore s!"{root}/plan-cancel-{mode}" | throw (IO.userError "cancel store")
+    try
+      let sql := usageFixtureSql store
+      sql "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('m','active',1,'job');"
+      sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) VALUES('job','m','node','cancelled','{}');"
+      if mode == "watchdog" then
+        sql "UPDATE remote_node_jobs SET payload_json=json_object('core_stop_source','watchdog');"
+      else if mode != "provider" then
+        sql "UPDATE remote_node_jobs SET payload_json=json_object('core_stop_source','mcp');"
+      seedPollerRun store "m" "job"
+      seedPlanLoan store "m" "job"
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with logins := #[{ account := "fixture", harness := "pi" }] }, ())
+      let poll := applyLateRemoteCancelFence store none "m" "job" "interrupted" "provider_error" "" "t1" 1
+        (planFailure? := some ("provider authentication required", 100))
+      let stop := applyLateRemoteCancelFence store none "m" "job" "cancelled" "cancelled" "" "t1" 1
+      let first := if mode == "mcp-first" then stop else poll
+      let late := if mode == "mcp-first" then poll else stop
+      let .ok true ← first | throw (IO.userError s!"{mode} cancellation commit")
+      check (!(← hasPlanLoan store "m" "job")) s!"{mode} winner released the grant"
+      seedPlanLoan store "m" "replacement"
+      let .ok false ← late | throw (IO.userError s!"{mode} cancellation replay")
+      check (← hasPlanLoan store "m" "replacement") s!"{mode} replay preserves replacement"
+      let state ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+      let expected := if mode == "provider" then "reconnect" else "ok"
+      check ((state.logins[0]?.map (·.status)) == some expected) s!"{mode} committed cause controls provider outcome"
+      let reason := if mode == "provider" then "provider_error" else if mode == "watchdog" then "harness_no_output" else "cancelled"
+      check ((← cellOf store.missionsDb "SELECT terminal_reason FROM mission_runs WHERE remote_job_id='job';") == reason)
+        s!"{mode} committed run cause"
+    finally closeCoreStore store
+
 /-- A 404 that lost the race to attachment must not interrupt the winner
     or release its grant. A negative probe at the lease boundary is premature. -/
 private def verifyMissingPlanReceipt (store : CoreStore) (sup : RemoteJobSupervisor)
@@ -2028,6 +2063,7 @@ def run : IO Unit := do
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
     verifyRemoteUsageReceipts root
+    verifyPlanCancelOrder root
     verifyRemoteUsageProgress root
     startupRecovery root
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh" | throw (IO.userError "turn outcome store open failed")
