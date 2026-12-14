@@ -32,6 +32,7 @@ structure PaletteRequest where
   items       : List PaletteRow
   selectedAll : Bool := false
   preedit     : String := ""
+  imeCaret    : ImeCaret := {}
   deriving Repr, Inhabited, BEq
 
 private def paletteIconName (row : PaletteRow) : String :=
@@ -59,6 +60,10 @@ def paletteIconColor (pal : Palette) (row : PaletteRow) (light : Bool := false) 
     | some rgb => (rgb * 256 + 255).toUInt32
     | none => pal.textSecondary
   else pal.textMuted
+
+def PaletteRequest.preeditParts (req : PaletteRequest) : String × String :=
+  let offset := req.imeCaret.offset req.preedit
+  (String.ofList (req.preedit.toList.take offset), String.ofList (req.preedit.toList.drop offset))
 
 /-- Build the native LeanUI Search / Quick-Jump Palette overlay widget tree for `req`. -/
 def buildPaletteChrome (req : PaletteRequest) : Theme × WidgetNode :=
@@ -99,8 +104,10 @@ def buildPaletteChrome (req : PaletteRequest) : Theme × WidgetNode :=
         [chromeLabel (pxToSub 20) [overlaySynthRun queryStyle req.query]]]
     else
       let baseRuns := if req.query.isEmpty || req.selectedAll then [] else [overlaySynthRun queryStyle req.query]
-      let preRuns := if req.preedit.isEmpty then [] else [overlaySynthRun preeditStyle req.preedit]
-      [chromeLabel (pxToSub 20) (baseRuns ++ preRuns), caret]
+      let (before, after) := req.preeditParts
+      let preRuns := fun (text : String) => if text.isEmpty then [] else [overlaySynthRun preeditStyle text]
+      let label := fun runs => if List.isEmpty runs then [] else [chromeLabel (pxToSub 20) runs]
+      label (baseRuns ++ preRuns before) ++ (if req.imeCaret.hidden then [] else [caret]) ++ label (preRuns after)
   let queryBox : WidgetNode :=
     WidgetNode.box
       { (BoxStyle.row (pxToSub 2) |>.withAlign .center |>.withFixedSize queryW (pxToSub 24)) with clip := true }
