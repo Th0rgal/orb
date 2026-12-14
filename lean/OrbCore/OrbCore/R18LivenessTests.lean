@@ -370,6 +370,101 @@ def lineageMissionBudget (root : String) : IO Unit := do
     finally closeManagedComputeStore mc
   finally closeCoreStore core
 
+private def checkRemoteForks (store : CoreStore) (app : CoreAppState) (adminId jwt nowIso : String)
+    (nowSec : UInt64) (postModeRef pollModeRef : IO.Ref String) : IO Unit := do
+  -- === Fork Edit & Resend (`POST /api/control/missions/:id/fork` with `replace_message_id` + `replacement`) ===
+  missionSql store.missionsDb "m-fork-src" "awaiting_user" "remote" 1
+  discard <| require (← execParamQuery store.missionsDb
+    "UPDATE missions SET owner_user_id=?1, backend='codex', tags='[\"remote-node:mockr18\"]' WHERE id='m-fork-src';" #[adminId])
+  discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"msg-u1\",\"role\":\"user\",\"content\":\"first question\"}" nowIso)
+  discard <| require (← appendMissionEvent store "m-fork-src" "assistant_message"
+    "{\"type\":\"assistant_message\",\"id\":\"msg-a1\",\"role\":\"assistant\",\"content\":\"first answer\"}" nowIso)
+  discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"msg-u2\",\"role\":\"user\",\"content\":\"original second\"}" nowIso)
+
+  -- 1. Edit & Resend with healthy remote node dispatches turn immediately (`status=active`, 1 remote job, no duplicate user_message)
+  postModeRef.set "200"
+  pollModeRef.set "running"
+  let (fkSt, fkBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-edit-ok\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited second\"}"
+    (some (nowSec + 5))
+  let fkJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-edit-ok';"
+  let fkUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-fork-edit-ok' AND event_type='user_message';"
+  check (fkSt == 201 && fkBody.contains "\"status\":\"active\"" && fkJobs == 1 && fkUserEvs == 2)
+    s!"Fork Edit & Resend must dispatch remote turn without duplicate user_message (st={fkSt} jobs={fkJobs} userEvs={fkUserEvs} body={fkBody})"
+
+  -- 2. Definite dispatch failure on Edit & Resend cleans up unborn fork row and returns error
+  postModeRef.set "400"
+  let (fkErrSt, _) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-edit-fail\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited fail\"}"
+    (some (nowSec + 6))
+  let fkFailRows ← count store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-fork-edit-fail';"
+  check (fkErrSt != 201 && fkFailRows == 0)
+    s!"Fork Edit & Resend definite dispatch failure must clean up unborn fork (st={fkErrSt} rows={fkFailRows})"
+
+  -- 3. Plain fork without replacement/prompt stays `awaiting_user` with 0 remote jobs
+  postModeRef.set "200"
+  let (fkPlainSt, fkPlainBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-plain\",\"backend\":\"codex\"}" (some (nowSec + 7))
+  let fkPlainJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-plain';"
+  check (fkPlainSt == 201 && fkPlainBody.contains "\"status\":\"awaiting_user\"" && fkPlainJobs == 0)
+    s!"Plain fork without prompt must stay awaiting_user with 0 remote jobs (st={fkPlainSt} jobs={fkPlainJobs} body={fkPlainBody})"
+  IO.sleep 150
+
+private def checkRestartReceipts (store : CoreStore) (app : CoreAppState) (adminId jwt workDir : String)
+    (nowSec : UInt64) (postModeRef pollModeRef : IO.Ref String) (postCountRef : IO.Ref Nat)
+    (rHub : RelayHub) (bHub : BroadcastHub) (remSup : RemoteJobSupervisor) : IO Unit := do
+  -- === RST-01: a deploy restarts Core after the follow-up is recorded, before its turn (2 Dec 2026) ===
+  missionSql store.missionsDb "m-rst" "awaiting_user" "remote" 1
+  discard <| require (← execParamQuery store.missionsDb
+    "UPDATE missions SET owner_user_id=?1, backend='claudecode', tags='[\"remote-node:mockr18\"]' WHERE id='m-rst';" #[adminId])
+  let rstScope := controlMessageReceiptScope adminId "m-rst"
+  let rstIso := formatEpochIso8601Utc (nowSec + 20)
+  -- What the dead process left: the reserved key, the transcript entry, no remote job.
+  match ← claimIdempotencySlot store rstScope "cm-rst-1" rstIso with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 claim")
+  discard <| require (← appendMissionEvent store "m-rst" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"cm-rst-1\",\"content\":\"continue after deploy\",\"mission_id\":\"m-rst\"}" rstIso)
+  -- A send that died before anything was recorded.
+  match ← claimIdempotencySlot store rstScope "cm-rst-2" rstIso with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 second claim")
+  let (preSt, preBody) ← sendRest app jwt "POST" "/api/control/message"
+    "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 20))
+  check (preSt == 409 && preBody.contains "message_outcome_uncertain")
+    s!"RST-01 before recovery a retry is told the outcome is uncertain (st={preSt} body={preBody})"
+  -- The new process starts.
+  -- A key left open long before this start belongs to a send that already failed visibly.
+  match ← claimIdempotencySlot store rstScope "cm-rst-old" (formatEpochIso8601Utc (nowSec + 21 - recoverMessagesWindowSecs - 60)) with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 old claim")
+  let settled ← recoverMessagesLostToRestart store none workDir adminId (nowSec + 21)
+  check (settled == 2) s!"RST-01 both orphaned keys settled (got {settled})"
+  check ((← queryCell store.missionsDb "SELECT state FROM remote_message_queue WHERE message_id='cm-rst-1';") == "waiting")
+    "RST-01 the recorded follow-up is queued for its turn"
+  check ((← count store.idempotencyDb "SELECT COUNT(*) FROM idempotency_keys WHERE request_key='cm-rst-2';") == 0)
+    "RST-01 a send with nothing recorded releases its key for the retry"
+  check ((← queryCell store.idempotencyDb "SELECT phase FROM idempotency_keys WHERE request_key='cm-rst-old';") == "in_progress")
+    "RST-01 a key older than the restart window is left alone"
+  postModeRef.set "200"
+  pollModeRef.set "running"
+  let rstPostsBefore ← postCountRef.get
+  let r1 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 22)
+  let r2 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 24)
+  check (r1 == 1 && r2 == 0) s!"RST-01 the turn is dispatched once after the restart (ticks {r1}, {r2})"
+  -- The client retries with the same key: it gets the receipt, not a second turn.
+  let (retrySt, retryBody) ← sendRest app jwt "POST" "/api/control/message"
+    "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 25))
+  check (retrySt == 200 && retryBody.contains "\"message_accepted\":true")
+    s!"RST-01 the client retry replays the receipt (st={retrySt} body={retryBody})"
+  let rstJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-rst';"
+  let rstUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-rst' AND event_type='user_message';"
+  check ((← postCountRef.get) == rstPostsBefore + 1 && rstJobs == 1 && rstUserEvs == 1)
+    s!"RST-01 exactly one turn and one transcript entry (posts={(← postCountRef.get) - rstPostsBefore} jobs={rstJobs} userEvs={rstUserEvs})"
+  IO.sleep 150
+
 /-- `FLT-05` + `FLT-06` + `FLT-07` + `RUN-10`:
     Uncertain remote submission preservation & reconciliation, partitioned durable cancel
     and poller recovery, stale-poller generation fencing, and idle-owner follow-up pump
@@ -720,95 +815,9 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       s!"RUN-10 /goal activated goal_mode=1 and transitioned queue item to phase=2 with delivered_seq>0 (goal={gModeAfter200} phase={gQPhaseAfter200} seq={gQDelivSeq})"
     IO.sleep 150
 
-    -- === Fork Edit & Resend (`POST /api/control/missions/:id/fork` with `replace_message_id` + `replacement`) ===
-    missionSql store.missionsDb "m-fork-src" "awaiting_user" "remote" 1
-    discard <| require (← execParamQuery store.missionsDb
-      "UPDATE missions SET owner_user_id=?1, backend='codex', tags='[\"remote-node:mockr18\"]' WHERE id='m-fork-src';" #[adminId])
-    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"msg-u1\",\"role\":\"user\",\"content\":\"first question\"}" nowIso)
-    discard <| require (← appendMissionEvent store "m-fork-src" "assistant_message"
-      "{\"type\":\"assistant_message\",\"id\":\"msg-a1\",\"role\":\"assistant\",\"content\":\"first answer\"}" nowIso)
-    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"msg-u2\",\"role\":\"user\",\"content\":\"original second\"}" nowIso)
-
-    -- 1. Edit & Resend with healthy remote node dispatches turn immediately (`status=active`, 1 remote job, no duplicate user_message)
-    postModeRef.set "200"
-    pollModeRef.set "running"
-    let (fkSt, fkBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-edit-ok\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited second\"}"
-      (some (nowSec + 5))
-    let fkJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-edit-ok';"
-    let fkUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-fork-edit-ok' AND event_type='user_message';"
-    check (fkSt == 201 && fkBody.contains "\"status\":\"active\"" && fkJobs == 1 && fkUserEvs == 2)
-      s!"Fork Edit & Resend must dispatch remote turn without duplicate user_message (st={fkSt} jobs={fkJobs} userEvs={fkUserEvs} body={fkBody})"
-
-    -- 2. Definite dispatch failure on Edit & Resend cleans up unborn fork row and returns error
-    postModeRef.set "400"
-    let (fkErrSt, _) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-edit-fail\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited fail\"}"
-      (some (nowSec + 6))
-    let fkFailRows ← count store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-fork-edit-fail';"
-    check (fkErrSt != 201 && fkFailRows == 0)
-      s!"Fork Edit & Resend definite dispatch failure must clean up unborn fork (st={fkErrSt} rows={fkFailRows})"
-
-    -- 3. Plain fork without replacement/prompt stays `awaiting_user` with 0 remote jobs
-    postModeRef.set "200"
-    let (fkPlainSt, fkPlainBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-plain\",\"backend\":\"codex\"}" (some (nowSec + 7))
-    let fkPlainJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-plain';"
-    check (fkPlainSt == 201 && fkPlainBody.contains "\"status\":\"awaiting_user\"" && fkPlainJobs == 0)
-      s!"Plain fork without prompt must stay awaiting_user with 0 remote jobs (st={fkPlainSt} jobs={fkPlainJobs} body={fkPlainBody})"
-    IO.sleep 150
-
-    -- === RST-01: a deploy restarts Core after the follow-up is recorded, before its turn (2 Dec 2026) ===
-    missionSql store.missionsDb "m-rst" "awaiting_user" "remote" 1
-    discard <| require (← execParamQuery store.missionsDb
-      "UPDATE missions SET owner_user_id=?1, backend='claudecode', tags='[\"remote-node:mockr18\"]' WHERE id='m-rst';" #[adminId])
-    let rstScope := controlMessageReceiptScope adminId "m-rst"
-    let rstIso := formatEpochIso8601Utc (nowSec + 20)
-    -- What the dead process left: the reserved key, the transcript entry, no remote job.
-    match ← claimIdempotencySlot store rstScope "cm-rst-1" rstIso with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 claim")
-    discard <| require (← appendMissionEvent store "m-rst" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"cm-rst-1\",\"content\":\"continue after deploy\",\"mission_id\":\"m-rst\"}" rstIso)
-    -- A send that died before anything was recorded.
-    match ← claimIdempotencySlot store rstScope "cm-rst-2" rstIso with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 second claim")
-    let (preSt, preBody) ← sendRest app jwt "POST" "/api/control/message"
-      "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 20))
-    check (preSt == 409 && preBody.contains "message_outcome_uncertain")
-      s!"RST-01 before recovery a retry is told the outcome is uncertain (st={preSt} body={preBody})"
-    -- The new process starts.
-    -- A key left open long before this start belongs to a send that already failed visibly.
-    match ← claimIdempotencySlot store rstScope "cm-rst-old" (formatEpochIso8601Utc (nowSec + 21 - recoverMessagesWindowSecs - 60)) with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 old claim")
-    let settled ← recoverMessagesLostToRestart store none workDir adminId (nowSec + 21)
-    check (settled == 2) s!"RST-01 both orphaned keys settled (got {settled})"
-    check ((← queryCell store.missionsDb "SELECT state FROM remote_message_queue WHERE message_id='cm-rst-1';") == "waiting")
-      "RST-01 the recorded follow-up is queued for its turn"
-    check ((← count store.idempotencyDb "SELECT COUNT(*) FROM idempotency_keys WHERE request_key='cm-rst-2';") == 0)
-      "RST-01 a send with nothing recorded releases its key for the retry"
-    check ((← queryCell store.idempotencyDb "SELECT phase FROM idempotency_keys WHERE request_key='cm-rst-old';") == "in_progress")
-      "RST-01 a key older than the restart window is left alone"
-    postModeRef.set "200"
-    pollModeRef.set "running"
-    let rstPostsBefore ← postCountRef.get
-    let r1 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 22)
-    let r2 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 24)
-    check (r1 == 1 && r2 == 0) s!"RST-01 the turn is dispatched once after the restart (ticks {r1}, {r2})"
-    -- The client retries with the same key: it gets the receipt, not a second turn.
-    let (retrySt, retryBody) ← sendRest app jwt "POST" "/api/control/message"
-      "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 25))
-    check (retrySt == 200 && retryBody.contains "\"message_accepted\":true")
-      s!"RST-01 the client retry replays the receipt (st={retrySt} body={retryBody})"
-    let rstJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-rst';"
-    let rstUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-rst' AND event_type='user_message';"
-    check ((← postCountRef.get) == rstPostsBefore + 1 && rstJobs == 1 && rstUserEvs == 1)
-      s!"RST-01 exactly one turn and one transcript entry (posts={(← postCountRef.get) - rstPostsBefore} jobs={rstJobs} userEvs={rstUserEvs})"
-    IO.sleep 150
+    checkRemoteForks store app adminId jwt nowIso nowSec postModeRef pollModeRef
+    checkRestartReceipts store app adminId jwt workDir nowSec postModeRef pollModeRef postCountRef
+      rHub bHub remSup
   finally
     closeCoreStore store
     stopRef.set true
