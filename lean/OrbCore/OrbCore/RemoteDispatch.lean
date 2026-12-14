@@ -3589,6 +3589,7 @@ private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Uni
 /-- After a crash the mission may already be interrupted or have advanced.
     Scan the small set of outstanding grants, not the historical job ledger. -/
 def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
+  ensureDurableJobsTableLocal store
   for lease in (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases do
     if lease.dir.isEmpty && !lease.jobId.isEmpty then
       releaseLostPlanGrant store lease.mission lease.jobId
