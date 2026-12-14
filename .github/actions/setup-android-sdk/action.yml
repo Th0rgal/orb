@@ -1,0 +1,64 @@
+name: "Setup Android SDK 36 (cached on lean.ci)"
+description: "Reuses preinstalled ANDROID_HOME on GitHub-hosted runners or bootstraps and caches Android SDK 36 on lean.ci VMs."
+
+runs:
+  using: "composite"
+  steps:
+    - id: detect
+      shell: bash
+      run: |
+        set -euo pipefail
+        sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        if [[ -d "${sdk}/platforms" ]]; then
+          echo "ANDROID_HOME=${sdk}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${sdk}" >> "$GITHUB_ENV"
+          echo "needs_bootstrap=false" >> "$GITHUB_OUTPUT"
+        else
+          sdk="${HOME}/android-sdk"
+          echo "ANDROID_HOME=${sdk}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${sdk}" >> "$GITHUB_ENV"
+          echo "needs_bootstrap=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore cached Android SDK on lean.ci
+      if: steps.detect.outputs.needs_bootstrap == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ~/android-sdk
+        key: android-sdk-36-v1
+
+    - name: Ensure Android SDK 36 and accepted licenses
+      if: steps.detect.outputs.needs_bootstrap == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "${ANDROID_HOME}/licenses"
+        printf '\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n84831b9409646a918e30573bab4c9c91346d8abd' \
+          > "${ANDROID_HOME}/licenses/android-sdk-license"
+        printf '\n84831b9409646a918e30573bab4c9c91346d8abd' \
+          > "${ANDROID_HOME}/licenses/android-sdk-preview-license"
+
+        if [[ ! -d "${ANDROID_HOME}/platforms/android-36" ]]; then
+          python3 - "${ANDROID_HOME}" <<'PY'
+        import os, shutil, sys, tempfile, urllib.request, zipfile
+
+        sdk_root = sys.argv[1]
+        url = "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "cmdline-tools.zip")
+            urllib.request.urlretrieve(url, archive)
+            extract_dir = os.path.join(tmp, "extracted")
+            with zipfile.ZipFile(archive) as zf:
+                for info in zf.infolist():
+                    target = zf.extract(info, extract_dir)
+                    mode = (info.external_attr >> 16) & 0o777
+                    if mode:
+                        os.chmod(target, mode)
+            dest = os.path.join(sdk_root, "cmdline-tools", "latest")
+            shutil.rmtree(dest, ignore_errors=True)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.move(os.path.join(extract_dir, "cmdline-tools"), dest)
+        PY
+          (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_HOME}" \
+            "platform-tools" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+        fi

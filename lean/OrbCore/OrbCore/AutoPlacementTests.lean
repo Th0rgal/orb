@@ -102,6 +102,23 @@ private def gatewayTests (root : String) : IO Unit := do
       "agent-launched child missions never record a folder"
     check (free.contains "remote-node:ashur") s!"least busy node is chosen: {free}"
     check (!free.any (·.startsWith "exclude-node:")) "no exclusion is invented"
+    -- Missionless coordinator MCP calls (e.g. local Codex/Antigravity using `~/.orb/mcp/credential`)
+    -- supplying `parent_mission_id` link the child under that parent, inherit its project, and strip folders;
+    -- mission-scoped sessions cannot spoof a different `parent_mission_id`.
+    let extParented ← start "" #[("parent_mission_id", .str "free"), ("folder", .str "layer-3")]
+    let some extChildId := ((extParented.field? "result").getD .null).fieldStr? "mission_id"
+      | throw (IO.userError "auto placement: missionless parent_mission_id child missing")
+    let extRows ← sql "SELECT COALESCE(parent_mission_id,''), COALESCE(project,''), COALESCE(folder,'') FROM missions WHERE id=?1;" #[extChildId]
+    check (((extRows[1]?.bind (·[0]?)).getD "") == "free" &&
+           ((extRows[1]?.bind (·[1]?)).getD "") == "p" &&
+           ((extRows[1]?.bind (·[2]?)).getD "x") == "")
+      "missionless start_mission with parent_mission_id links child, inherits project, and clears folder"
+    let spoofed ← start "worker" #[("parent_mission_id", .str "free")]
+    check ((errorOf spoofed).1 == some "forbidden")
+      "mission-scoped start_mission rejects overriding parent_mission_id"
+    let missingParent ← start "" #[("parent_mission_id", .str "nonexistent-parent")]
+    check ((errorOf missingParent).1 == some "not_found")
+      "missionless start_mission rejects nonexistent parent_mission_id"
     -- The Pareto case: a worker of a lineage that excludes ashur goes elsewhere,
     -- to a concrete node, and carries the exclusion on.
     let worker ← tagsOf (← start "worker")

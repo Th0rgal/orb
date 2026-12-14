@@ -12,7 +12,37 @@ import { loadPersistedSidebar } from "./persistentCache";
 import { historyScope } from "./resourceCache";
 
 let viewportZoomGuarded = false;
+/**
+ * WPE WebKit 2.54 under fractional `pageZoomFactor` (e.g. 1.6x Wayland HiDPI) scales
+ * `Element.prototype.scrollBy` deltas differently between the composited paint layer and
+ * `RenderBox.scrollTop`, desyncing `:hover` hit-testing on Copy buttons and scrolling the
+ * painted layer past `y = 0` to blank black when scrolling up long `/btw` or transcript threads.
+ * Routing instant `scrollBy` through `scrollLeft`/`scrollTop` keeps paint and layout aligned.
+ */
+export function installWebKitZoomScrollByFix(proto?: { scrollBy?: typeof Element.prototype.scrollBy }, isWebKit?: boolean) {
+  const target = proto ?? (typeof Element !== "undefined" ? Element.prototype : undefined);
+  const orig = target?.scrollBy;
+  const active = isWebKit ?? (typeof window !== "undefined" && ("webkit" in window || /AppleWebKit/i.test(navigator.userAgent)));
+  if (!target || !orig || !active || (orig as { __orbZoomSafe?: boolean }).__orbZoomSafe) return;
+  const patched = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+    if (typeof a === "number") {
+      if (a) this.scrollLeft += a;
+      if (b) this.scrollTop += b;
+      return;
+    }
+    if (a && typeof a === "object" && a.behavior !== "smooth") {
+      if (a.left) this.scrollLeft += a.left;
+      if (a.top) this.scrollTop += a.top;
+      return;
+    }
+    if (a !== undefined) (orig as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+  } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+  patched.__orbZoomSafe = true;
+  target.scrollBy = patched;
+}
+
 function guardViewportPinchZoom() {
+  installWebKitZoomScrollByFix();
   if (viewportZoomGuarded || typeof window === "undefined") return;
   viewportZoomGuarded = true;
   // Keep unhandled trackpad pinch gestures from magnifying the app's visual viewport;

@@ -334,13 +334,17 @@ def jsListen : String :=
     keys, script), resized, or changed layout (elements added or removed, a click), so it replays
     the pointer and `:hover` follows the content. -/
 def jsHoverReplay : String :=
-  "(()=>{if(window.__orbHoverReplay)return;window.__orbHoverReplay=1;let q=0;" ++
-  "const f=()=>{if(q)return;q=1;requestAnimationFrame(()=>{q=0;" ++
+  "(()=>{if(window.__orbHoverReplay)return;window.__orbHoverReplay=1;" ++
+  "const sb=Element.prototype.scrollBy;if(sb&&!sb.__orbZoomSafe){" ++
+  "const p=function(a,b){if(typeof a==='number'){if(a)this.scrollLeft+=a;if(b)this.scrollTop+=b;return}" ++
+  "if(a&&typeof a==='object'&&a.behavior!=='smooth'){if(a.left)this.scrollLeft+=a.left;if(a.top)this.scrollTop+=a.top;return}" ++
+  "if(a!==undefined)sb.call(this,a)};p.__orbZoomSafe=true;Element.prototype.scrollBy=p}" ++
+  "let q=0;const f=()=>{if(q)return;q=1;requestAnimationFrame(()=>{q=0;" ++
   "window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_scrolled'})})};" ++
   "addEventListener('scroll',f,{capture:true,passive:true});addEventListener('resize',f,{passive:true});" ++
-  -- Content that moves without a scroll: rows expanding or arriving (at most every 100 ms), and
-  -- the layout a click starts (an expanding row, a panel opening).
+  -- Content that moves without a scroll: rows expanding, diagram images finishing decode, or a click.
   "let t=0;const g=()=>{if(t)return;t=setTimeout(()=>{t=0;f()},100)};" ++
+  "addEventListener('load',g,true);" ++
   "new MutationObserver(g).observe(document.documentElement,{childList:true,subtree:true});" ++
   "addEventListener('pointerup',()=>{g();setTimeout(f,350)},{capture:true,passive:true})})();'ok'"
 

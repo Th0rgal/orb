@@ -7,17 +7,17 @@ dir="$RUNNER_TEMP/orb-cc"
 mkdir -p "$dir"
 flags=
 if [[ "$(uname -m)" == x86_64 ]]; then
-  flags='-march=x86-64 -mtune=generic'
+  flags='-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-avx512f -mno-bmi -mno-bmi2 -mno-fma -mno-f16c -mno-lzcnt -mno-movbe'
   # lean-sys calls cc directly. Expose just cc to other jobs' build steps,
   # leaving the bundled clang on PATH for non-native targets (e.g. wasm).
   mkdir -p "$dir/path"
-  printf '%s\n' '#!/bin/sh' "exec /usr/bin/ccache /usr/bin/cc $flags \"\$@\"" > "$dir/path/cc"
+  printf '%s\n' '#!/bin/sh' "exec /usr/bin/ccache /usr/bin/cc \"\$@\" $flags" > "$dir/path/cc"
   chmod 755 "$dir/path/cc"
   echo "$dir/path" >> "$GITHUB_PATH"
 fi
 
 # Lean emits deeply nested C for long do blocks (SelfTest/Proxy.c).
-printf '%s\n' '#!/bin/sh' "exec /usr/bin/ccache /usr/bin/clang -fbracket-depth=4096 $flags \"\$@\"" > "$dir/clang"
+printf '%s\n' '#!/bin/sh' "exec /usr/bin/ccache /usr/bin/clang -fbracket-depth=4096 \"\$@\" $flags" > "$dir/clang"
 chmod 755 "$dir/clang"
 echo "LEAN_CC=$dir/clang" >> "$GITHUB_ENV"
 
