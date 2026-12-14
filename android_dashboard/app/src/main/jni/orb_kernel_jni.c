@@ -535,3 +535,8 @@ JNIEXPORT jlong JNICALL
 Java_sh_sandboxed_dashboard_orb_OrbKernel_orbMeasureAnswerStep(JNIEnv *env, jclass clazz, jint version, jint pending, jint signal, jint flags, jlong deadlineMs, jlong first, jlong scope, jlong navigation, jlong eventScope, jlong eventNavigation, jlong elapsedUs, jlong checked, jlong rendered) {
     return (jlong)orb_measure_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)pending > 255 ? 255 : (uint8_t)pending), ((uint32_t)signal > 255 ? 255 : (uint8_t)signal), ((uint32_t)flags > 255 ? 255 : (uint8_t)flags), (uint64_t)deadlineMs, (uint64_t)first, (uint64_t)scope, (uint64_t)navigation, (uint64_t)eventScope, (uint64_t)eventNavigation, (uint64_t)elapsedUs, (uint64_t)checked, (uint64_t)rendered);
 }
+
+JNIEXPORT jlong JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSnapshotAdmitted(JNIEnv *env, jclass clazz, jint generation, jint revision, jint updated) {
+    return (jlong)orb_snapshot_admitted(((uint32_t)generation > 255 ? 255 : (uint8_t)generation), ((uint32_t)revision > 255 ? 255 : (uint8_t)revision), ((uint32_t)updated > 255 ? 255 : (uint8_t)updated));
+}

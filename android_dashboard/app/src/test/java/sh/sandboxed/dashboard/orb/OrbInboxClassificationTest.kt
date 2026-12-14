@@ -6,6 +6,17 @@ import org.junit.Test
 
 /** Mirrors orb/tests/inboxClassification.test.ts against the same shared fixture. */
 class OrbInboxClassificationTest {
+    @Test fun focusUsesVisibleSectionsAndOptionalWorkingBlock() {
+        val needs = listOf("n1", "n2")
+        val finished = listOf("f1", "f2")
+        assertEquals(2, inboxFocusIndex("n1", needs, finished, false))
+        assertEquals(4, inboxFocusIndex("n2", needs, finished, true))
+        assertEquals(3, inboxFocusIndex("f2", emptyList(), finished, false))
+        assertEquals(5, inboxFocusIndex("f1", needs, finished, false))
+        assertEquals(7, inboxFocusIndex("f2", needs, finished, true))
+        assertEquals(null, inboxFocusIndex("filtered", needs, finished, true))
+    }
+
     @Test fun classificationMatchesSharedFixture() {
         val spec = OrbSpec.dict("fixtures/inbox-classification.json")
         val cases = OrbJSON.dictList(spec["classification"])
