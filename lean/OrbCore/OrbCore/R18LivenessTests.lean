@@ -2076,17 +2076,38 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
        revision ++ ",\"expected_run_generation\":" ++ generation ++ "," ++ fields ++ "}")
     let withTarget := fun fields => sendRest app jwt "POST" transferPath (targetBody fields)
-    let selected := "\"expected_successor_backend\":\"Codex\",\"expected_successor_model\":\"astra\""
-    exec "UPDATE missions SET backend='codex',model_override='astra' WHERE id='t-dst';" #[]
+    let selected := "\"expected_successor_backend\":\"Codex\",\"expected_successor_model\":\"astra\",\"expected_successor_effort\":\" High \""
+    exec "UPDATE missions SET backend='codex',model_override='astra',model_effort='high' WHERE id='t-dst';" #[]
     let (legacyTarget, legacyBody) ← sendRest app jwt "POST" statusPath (targetBody selected)
     check (legacyTarget == 400 && legacyBody.contains "invalid_transfer_target")
       "the legacy endpoint cannot silently discard the expected destination"
-    for fields in #["\"expected_successor_model\":\"astra\"", "\"expected_successor_backend\":null",
+    for fields in #["\"expected_successor_effort\":\"high\"", "\"expected_successor_backend\":\"codex\",\"expected_successor_effort\":null",
+        "\"expected_successor_model\":\"astra\"", "\"expected_successor_backend\":null",
         "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"  \"",
         "\"expected_successor_backend\":\"  \"", "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":7"] do
       let (code, body) ← withTarget fields
       check (code == 400 && body.contains "invalid_transfer_target") "never drop a malformed target"
-    for fields in #["\"expected_successor_backend\":\"pi\"",
+    let initialStatus ← cellOf "SELECT status FROM missions WHERE id='t-dst';"
+    for status in #["failed", "interrupted", "cancelled", "canceled", "timed_out", " Error "] do
+      exec "UPDATE missions SET status=?1 WHERE id='t-dst';" #[status]
+      let (code, body) ← withTarget selected
+      check (code == 409 && body.contains "successor_changed") "a failed destination cannot replace the original"
+    let (unbound, _) ← sendRest app jwt "POST" transferPath
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       revision ++ ",\"expected_run_generation\":" ++ generation ++ "}")
+    check (unbound == 409) "omitting settings cannot adopt a failed destination"
+    exec "UPDATE missions SET status=?1 WHERE id='t-dst';" #[initialStatus]
+    -- The process has failed but the poller has not settled the mission yet.
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,state) VALUES('t-job','t-dst','failed');" #[]
+    exec "UPDATE mission_runs SET remote_job_id='t-job' WHERE id='t-dst-run';" #[]
+    let (jobCode, jobBody) ← withTarget selected
+    check (jobCode == 409 && jobBody.contains "successor_changed")
+      "the destination's failed remote job takes precedence over stale active status"
+    -- An old job on the same mission must not veto the actual transfer below.
+    exec "UPDATE mission_runs SET remote_job_id='' WHERE id='t-dst-run';" #[]
+    exec "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('t-old-run','t-dst',6,'terminal','t-job');" #[]
+    for fields in #["\"expected_successor_backend\":\"codex\",\"expected_successor_effort\":\"low\"",
+        "\"expected_successor_backend\":\"pi\"",
         "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"other\""] do
       let (code, body) ← withTarget fields
       check (code == 409 && body.contains "successor_changed") "an edited fork cannot replace the original"
