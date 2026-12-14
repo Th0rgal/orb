@@ -2998,11 +2998,15 @@ fun OrbConversationPage(
                 }
             }
 
-            if (OrbConversationLoadState.showLoading(turns.isEmpty(), historySettled, errorMessage != null)) {
+            val loadRow = OrbConversationLoadState.row(
+                turnsEmpty = turns.isEmpty(), historySettled = historySettled, hasError = errorMessage != null,
+                live = isLive, retry = answerIncomplete && missionId != null,
+            )
+            if (loadRow == OrbConversationLoadState.LOADING) {
                 item(key = "loading_conv") {
                     OrbConversationSkeleton()
                 }
-            } else if (turns.isEmpty() && !isLive && historySettled) {
+            } else if (loadRow == OrbConversationLoadState.EMPTY) {
                 item(key = "empty_conv") {
                     Column(
                         modifier = Modifier
@@ -3112,7 +3116,7 @@ fun OrbConversationPage(
                 }
             }
 
-            if (answerIncomplete && missionId != null) {
+            if (loadRow == OrbConversationLoadState.RETRY && missionId != null) {
                 item(key = "answer_incomplete") {
                     OrbRemoteLog(
                         title = "The final answer is still missing. Retry to reload the saved conversation.",
@@ -6983,10 +6987,20 @@ fun OrbAgentPickerSheet(
     }
 }
 
-/** Pure rule for the conversation's first-load row; unit-tested. */
-object OrbConversationLoadState {
-    fun showLoading(turnsEmpty: Boolean, historySettled: Boolean, hasError: Boolean): Boolean =
-        turnsEmpty && !historySettled && !hasError
+/** Loading, an empty-state prompt and answer Retry are mutually exclusive. */
+enum class OrbConversationLoadState {
+    LOADING, EMPTY, RETRY;
+
+    companion object {
+        fun row(
+            turnsEmpty: Boolean, historySettled: Boolean, hasError: Boolean, live: Boolean, retry: Boolean,
+        ): OrbConversationLoadState? = when {
+            retry -> RETRY
+            turnsEmpty && !historySettled && !hasError -> LOADING
+            turnsEmpty && !live && historySettled -> EMPTY
+            else -> null
+        }
+    }
 }
 
 /** End-of-turn recap rules (tasks progress, Changes), matching desktop Orb; unit-tested. */

@@ -52,10 +52,26 @@ class OrbTurnRecapTest {
 
     @Test
     fun loadingRowOnlyBeforeFirstFetchSettles() {
-        assertTrue(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = false, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = true, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = false, historySettled = false, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = false, hasError = true))
+        fun row(turnsEmpty: Boolean, historySettled: Boolean, hasError: Boolean, live: Boolean = false) =
+            OrbConversationLoadState.row(turnsEmpty, historySettled, hasError, live, retry = false)
+        assertEquals(OrbConversationLoadState.LOADING, row(turnsEmpty = true, historySettled = false, hasError = false))
+        assertEquals(OrbConversationLoadState.EMPTY, row(turnsEmpty = true, historySettled = true, hasError = false))
+        assertNull(row(turnsEmpty = false, historySettled = false, hasError = false))
+        assertNull(row(turnsEmpty = true, historySettled = false, hasError = true))
+        assertNull(row(turnsEmpty = true, historySettled = true, hasError = false, live = true))
+    }
+
+    @Test
+    fun coldRefusalOffersRetryInsteadOfLoadingOrStartingANewConversation() {
+        var incomplete = false
+        assertNull(OrbAnswerRecovery.forPublication(OrbAnswerRecovery.rejected()) { incomplete = true })
+        for (settled in listOf(false, true)) {
+            for (empty in listOf(true, false)) {
+                assertEquals(OrbConversationLoadState.RETRY, OrbConversationLoadState.row(
+                    turnsEmpty = empty, historySettled = settled, hasError = false, live = false, retry = incomplete
+                ))
+            }
+        }
     }
 
     @Test
