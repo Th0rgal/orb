@@ -116,6 +116,110 @@ private def checkIdleMonitor (db : SqliteDb) (forkId : String)
     (reopened.back?.map (·[0]!) == some "awaiting_user" &&
      (reopened.map fun row => row.extract 2 row.size) == (settled.map fun row => row.extract 2 row.size))
 
+/-- Exercise the two independently delivered HTTP requests in both orders. -/
+private def checkClientAnswers (db : SqliteDb) (mid client : String)
+    (post : String → String → IO CoreHttpResponse) : IO Unit := do
+  let query := fun (sql : String) => do
+    let .ok rows ← execParamQuery db sql #[mid] | throw (IO.userError "client answer query")
+    return rows
+  let evidence : IO JVal := do
+    let rows ← query "SELECT run_generation,state_revision FROM missions WHERE id=?1;"
+    let .ok data ← execParamQuery db (include_str "answer_recovery.sql")
+        #[mid, rows[1]![0]!, rows[1]![1]!, "1", "0"] | throw (IO.userError "client recovery query")
+    let some payload := data[1]?.bind (·[0]?) | return .null
+    let .ok doc := OrbBin.Json.parse payload | throw (IO.userError "client recovery json")
+    return doc
+  let start := fun (id : String) => do
+    let res ← post "client-run" (renderCompact (.obj #[("op", .str "begin"),
+      ("client_id", .str client), ("run_id", .str id)]))
+    let .ok permit := OrbBin.Json.parseBytes res.body | throw (IO.userError "client permit")
+    let some gen := permit.fieldNat? "generation" | throw (IO.userError "missing generation")
+    return gen
+  let submit := fun (id : String) (gen : Nat) (text : String) =>
+    post "client-transcript" (renderCompact (.obj #[("id", .str id), ("run_id", .str id),
+      ("role", .str "assistant"), ("generation", JVal.nat gen), ("content", .str text),
+      ("activities", .arr #[.obj #[("kind", .str "command"), ("id", .str "tool-1"), ("result", .str "ok")]])]))
+  let settle := fun (id : String) (gen : Nat) (status : String) (stop : Bool) =>
+    post "client-status" (renderCompact (.obj #[("status", .str status), ("run_id", .str id),
+      ("generation", JVal.nat gen), ("cancelled", .bool stop)]))
+  let first := "31111111-2222-4333-8444-555555555555"
+  let second := "32222222-2222-4333-8444-555555555555"
+  let third := "33333333-2222-4333-8444-555555555555"
+  let one ← start first
+  let history := query "SELECT seq,event_type,payload FROM mission_events WHERE mission_id=?1 ORDER BY seq;"
+  let before ← history
+  -- RAISE(IGNORE) returns success from sqlite3_step without inserting a row.
+  -- Every missing member must abort the whole batch, even in the middle.
+  for kind in #["tool_call", "tool_result", "assistant_message"] do
+    let .ok _ ← execParamQuery db
+      ("CREATE TRIGGER ignore_client_row BEFORE INSERT ON mission_events WHEN NEW.event_type='" ++
+       kind ++ "' BEGIN SELECT RAISE(IGNORE); END;") #[] | throw (IO.userError "ignore client row")
+    assertTrue ("ignored " ++ kind ++ " rolls back all client events")
+      ((← submit first one "same answer").status == 500 && (← history) == before)
+    let .ok _ ← execParamQuery db "DROP TRIGGER ignore_client_row;" #[] | throw (IO.userError "drop ignore")
+  let .ok _ ← execParamQuery db
+    ("CREATE TRIGGER reject_client_body BEFORE INSERT ON mission_events WHEN NEW.event_type='assistant_message' " ++
+     "BEGIN SELECT RAISE(ABORT,'no body'); END;") #[] | throw (IO.userError "body trigger")
+  assertTrue "failed body also rolls back activities" ((← submit first one "same answer").status == 500 &&
+    (← history) == before)
+  let .ok _ ← execParamQuery db "DROP TRIGGER reject_client_body;" #[] | throw (IO.userError "drop trigger")
+  assertTrue "body alone cannot finish" ((← submit first one "same answer").status == 200 && (← evidence).isNull)
+  let accepted ← query
+    "SELECT event_type,event_id,content FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 3;"
+  assertTrue "retry preserves ordered activities and the client answer fields"
+    (accepted.size == 4 && accepted[1]! == #["assistant_message", first, "same answer"] &&
+      accepted[2]![0]! == "tool_result" && accepted[3]![0]! == "tool_call")
+  let priorStatus ← history
+  let activeRun ← clientRunSnapshot db mid
+  let .ok _ ← execParamQuery db
+    ("CREATE TRIGGER ignore_client_terminal BEFORE INSERT ON mission_events " ++
+     "WHEN NEW.event_type='mission_status_changed' BEGIN SELECT RAISE(IGNORE); END;") #[]
+    | throw (IO.userError "ignore terminal")
+  assertTrue "ignored terminal rolls back client settlement"
+    ((← settle first one "awaiting_user" false).status == 500 && (← history) == priorStatus &&
+      (← evidence).isNull && (← clientRunSnapshot db mid) == activeRun)
+  let .ok _ ← execParamQuery db "DROP TRIGGER ignore_client_terminal;" #[] | throw (IO.userError "drop ignore")
+  assertTrue "different data cannot replace a receipt" ((← submit first one "changed").status == 409)
+  let .ok _ ← execParamQuery db
+    ("CREATE TRIGGER reject_client_terminal BEFORE INSERT ON mission_events WHEN NEW.event_type='mission_status_changed' " ++
+     "BEGIN SELECT RAISE(ABORT,'no terminal'); END;") #[] | throw (IO.userError "terminal trigger")
+  assertTrue "terminal insert aborts status" ((← settle first one "awaiting_user" false).status == 500 &&
+    (← evidence).isNull && (← query "SELECT status FROM missions WHERE id=?1;")[1]![0]! == "active")
+  let .ok _ ← execParamQuery db "DROP TRIGGER reject_client_terminal;" #[] | throw (IO.userError "drop trigger")
+  assertTrue "retry from persisted body" ((← settle first one "awaiting_user" false).status == 200)
+  let doc ← evidence
+  assertTrue "local receipt names its own body" (doc.fieldStr? "job" == some first &&
+    doc.fieldStr? "outcome" == some "text" && (doc.fieldStr? "message").isSome)
+  let two ← start second
+  assertTrue "new permit supersedes old evidence" ((← evidence).isNull &&
+    (← submit first one "same answer").status == 409)
+  assertTrue "status ahead of body cannot establish no output" ((← settle second two "completed" false).status == 200 &&
+    (← evidence).fieldStr? "outcome" == some "incomplete")
+  assertTrue "late answer repairs only its own receipt" ((← submit second two "same answer").status == 200)
+  let repaired ← evidence
+  assertTrue "equal text is distinct across attempts" (repaired.fieldStr? "job" == some second &&
+    repaired.fieldStr? "outcome" == some "text" && repaired.fieldStr? "message" != doc.fieldStr? "message")
+  let saved ← history
+  assertTrue "run and body replay leave one terminal reference" ((← submit second two "same answer").status == 200 &&
+    (← settle second two "completed" false).status == 200 && (← history) == saved)
+  let tools := "34444444-2222-4333-8444-555555555555"
+  let four ← start tools
+  let preTools ← history
+  let skipped ← post "client-transcript" (renderCompact (.obj #[("id", .str tools),
+    ("run_id", .str tools), ("generation", JVal.nat four), ("role", .str "assistant"),
+    ("activities", .arr #[.obj #[("kind", .str "status")]])]))
+  assertTrue "status-only replay writes no empty events" (skipped.status == 200 && (← history) == preTools)
+  assertTrue "activities alone are not answer evidence" ((← submit tools four "").status == 200 &&
+    (← submit tools four "").status == 200 && (← history).size == preTools.size + 2 &&
+    (← settle tools four "awaiting_user" false).status == 200 && (← evidence).fieldStr? "outcome" == some "incomplete")
+  let three ← start third
+  assertTrue "interruption without stop evidence is ambiguous" (
+    (← submit third three "partial").status == 200 && (← settle third three "interrupted" false).status == 200 &&
+    (← evidence).fieldStr? "outcome" == some "incomplete")
+  assertTrue "partial output cannot override explicit cancellation" (
+    (← settle third three "interrupted" true).status == 200 &&
+    (← evidence).fieldStr? "outcome" == some "cancelled" && (← evidence).fieldStr? "message" == none)
+
 def run : IO Unit := do
   let nonce ← IO.monoNanosNow
   let root := s!"/tmp/orb-core-machine-transfer-test-{nonce}"
@@ -423,6 +527,8 @@ def run : IO Unit := do
     --    served to the owning computer's `orb-locald` via `/api/control/client-inbox` and `client-run`.
     let otherUuid := "eeeeeeee-1111-4222-8333-444444444444"
     checkClientSettlement store.missionsDb forkId clientUuid beginJv resumeJv fun route =>
+      dispatch "POST" s!"/api/control/missions/{forkId}/{route}" adminHdrs
+    checkClientAnswers store.missionsDb forkId clientUuid fun route =>
       dispatch "POST" s!"/api/control/missions/{forkId}/{route}" adminHdrs
     discard <| execParamQuery store.missionsDb
       "UPDATE missions SET tags=?2 WHERE id=?1;"

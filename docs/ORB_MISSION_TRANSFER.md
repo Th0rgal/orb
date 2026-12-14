@@ -136,6 +136,15 @@ returns `409 stale_receipt`. Replaying an identical settlement while it is
 still current succeeds without incrementing the revision or broadcasting
 another update. A transcript-only notification cannot finish a run.
 
+For client placement, the answer reference uses the run UUID as its job
+identity. Core records text evidence only for a saved assistant row with
+that UUID and generation plus a matching completed or awaiting-user receipt.
+A status that arrives first remains incomplete until the matching body
+arrives. Replaying a receipt can repair an interrupted write. An empty
+transcript, tool results alone and older transcripts without receipts never
+prove a successful answer. An interruption only proves cancellation when
+the client explicitly reports a stop.
+
 Core records the launching machine as `orb-client:<machine UUID>` in
 `mission_runs.scope_unit`. Inspection requires this scope and the current
 device tags. A pre-upgrade unscoped run may still settle with its original
