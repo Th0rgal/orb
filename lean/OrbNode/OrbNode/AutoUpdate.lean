@@ -1096,7 +1096,10 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
       if entries.any (fun entry => entry.fileName.startsWith ".candidate-") then
         return .error "managed Codex launcher missing"
     if let some vendor ← provisionedCodexVendor? opt then return .ok (bindVendor vendor)
-    if ← publicRoot.pathExists then return .error "approved public Codex unavailable"
+    for path in #[publicRoot, opt / "orb" / "bin" / "codex"] do
+      match ← path.symlinkMetadata.toBaseIO with
+      | .error (.noFileOrDirectory ..) => pure ()
+      | _ => return .error "approved public Codex unavailable"
     return .ok command
   | .error e => return .error s!"cannot inspect managed Codex launcher: {e}"
   | .ok info =>
@@ -1219,13 +1222,42 @@ private def promoteCodex (candidate : System.FilePath) (target wrapper : String)
 
 private def codexStageRequired := "stage the matching public Codex generation before private promotion"
 
-/-- Do not even start a first private generation on an unprovisioned fleet
-    node. During probing the candidate marker would suppress its PATH fallback.
-    This is only a preflight. Check the actual digest again before promotion. -/
-private def codexPublicPresent (opt : System.FilePath) : IO Bool := do
-  for path in #[opt / "orb" / "codex", opt / "orb" / "bin" / "codex"] do
-    if ← path.pathExists then return true
-  return false
+/-- Check for a usable stage before attempting a download. Once a pair
+    is known, check its exact digest. The final gate always uses fresh
+    evidence from the private probe, never the download hint alone. -/
+private def codexStageProblem? (opt : System.FilePath) (sharedOnly : Bool)
+    (expected : Option String) : IO (Option String) := do
+  let root := opt / "orb" / "codex"
+  let damaged := some "cannot inspect public Codex installation"
+  match ← root.symlinkMetadata.toBaseIO with
+  | .ok info =>
+    if info.type != .dir then return damaged
+    if let some digest := expected then
+      if (← approvedCodexVendor? opt digest).isSome then return none
+    else
+      let .ok entries ← root.readDir.toBaseIO | return damaged
+      for entry in entries do
+        if validCodexPairDigest entry.fileName then
+          let .ok receipt ← (IO.FS.readFile (entry.path / ".orb-probe")).toBaseIO | continue
+          if receipt == s!"orb-codex-probe-v2 {entry.fileName}\n" then return none
+    return some codexStageRequired
+  | .error (.noFileOrDirectory ..) => pure ()
+  | .error _ => return damaged
+  match ← (opt / "orb" / "bin" / "codex").symlinkMetadata.toBaseIO with
+  | .error (.noFileOrDirectory ..) => return if sharedOnly then none else some codexStageRequired
+  | .error _ => return damaged
+  | .ok info =>
+    if info.type != .file then return damaged
+    -- Only a known digest can select a previous legacy launcher.
+    if let some digest := expected then
+      if (← provisionedCodexVendor? opt (some digest)).isNone then return some codexStageRequired
+    return none
+
+private def codexPreflight? (opt : System.FilePath) (sharedOnly : Bool) (sha : String) :
+    IO (Option String) := do
+  let expected := (← pendingCodexStage.get).bind fun (key, digest) =>
+    if key == sha.toLower then some digest else none
+  codexStageProblem? opt sharedOnly expected
 
 private def installHarnessAt
     (destDir : System.FilePath) (toolsBin : String) (spec : CliHarnessSpec)
@@ -1269,24 +1301,9 @@ private def installHarnessAt
       let (root, digest) ← match ← probeCodexVendor vRoot with
         | .ok chosen => pure chosen
         | .error e => return .error s!"Codex {spec.version} on {arch}: {e}; retaining previous launcher"
-      -- On a managed public installation, stage the shared generation before
-      -- switching the private one. No private directory permissions change.
-      if ← (opt / "orb" / "codex").pathExists then
-        if (← approvedCodexVendor? opt digest).isNone then
-          return .error codexStageRequired
-      else
-        -- Older images expose only the boot-time public wrapper. Never
-        -- replace their working private launcher with an unreachable version.
-        match ← (opt / "orb" / "bin" / "codex").symlinkMetadata.toBaseIO with
-          | .error (.noFileOrDirectory ..) =>
-            -- An unmarked fleet node can already run confined turns via PATH.
-            -- Only single-tenant dial-out guests never use a Unix user slot.
-            unless sharedOnly do
-              return .error codexStageRequired
-          | .error _ => return .error "cannot inspect public Codex installation"
-          | .ok _ =>
-            if (← provisionedCodexVendor? opt (some digest)).isNone then
-              return .error codexStageRequired
+      if let some problem ← codexStageProblem? opt sharedOnly (some digest) then
+        pendingCodexStage.set (some (spec.sha256.toLower, digest))
+        return .error problem
       let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
         s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\n{codexRootAssignment root}\n" ++
@@ -1313,7 +1330,7 @@ def installDownloadedHarnessFromFile
   let parent := System.FilePath.mk toolsRoot / spec.name
   if spec.format != "codex-npm-tgz" then
     return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath opt sharedOnly
-  if !sharedOnly && !(← codexPublicPresent opt) then return .error codexStageRequired
+  if let some problem ← codexPreflight? opt sharedOnly spec.sha256 then return .error problem
   let candidate := parent / s!".candidate-{← newUuidV4}"
   try
     IO.FS.createDirAll parent
@@ -1363,13 +1380,13 @@ def syncCliBundleIfDrifted
   let fallbackToolsRoot := (System.FilePath.mk stateDir / "tools").toString
   let toolsBin := managedToolsBinDir stateDir
   let mut updated : Nat := 0
-  let mut needsStage := false
+  let mut failure : Option String := none
   for spec in drifted do
     if !spec.url.isEmpty && isValidSha256Hex spec.sha256 then
-      -- Avoid repeated downloads and keep unrelated CLIs serviceable.
-      if spec.format == "codex-npm-tgz" && !sharedOnly && !(← codexPublicPresent "/opt") then
-        needsStage := true
-        continue
+      if spec.format == "codex-npm-tgz" then
+        if let some problem ← codexPreflight? "/opt" sharedOnly spec.sha256 then
+          if failure.isNone then failure := some problem
+          continue
       let specOptDir := optRoot / spec.name
       let specOptWritable ←
         if !optWritable then pure false
@@ -1378,10 +1395,10 @@ def syncCliBundleIfDrifted
       -- Keep managed Codex separate from the independent system updater and its pruning.
       let toolsRoot := if specOptWritable && spec.format != "codex-npm-tgz" then optRoot.toString else fallbackToolsRoot
       match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec sharedOnly with
-      | .error e => return .error e
+      | .error e => if failure.isNone then failure := some e
       | .ok () => updated := updated + 1
   if updated > 0 then invalidateCliVersionCache
-  if needsStage then return .error codexStageRequired
+  if let some problem := failure then return .error problem
   if updated > 0 then
     let st ← loadAutoUpdateState stateDir
     let nextVer := if manifest.version.isEmpty then manifest.profile else manifest.version
