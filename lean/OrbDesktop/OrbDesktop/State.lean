@@ -712,7 +712,8 @@ structure DesktopState where
   toasts : List ToastSpec := []
   modal : ActiveModal := .none
   composer : ComposerBuffer := {}
-  composerDragging : Bool := false
+  /-- A pointer grab cannot transfer to a different editor after navigation. -/
+  composerDragOwner : Option (ScreenId × Option String × String) := none
   /-- Mission actions exposed by the native interaction layer. -/
   missionCreated : Bool := false
   messageSent : Bool := false
@@ -788,7 +789,7 @@ def MissionSummaryCard.isRunning (card : MissionSummaryCard) : Bool :=
   card.status == "active" || card.status == "running"
 
 def DesktopState.openCloud (st : DesktopState) (mission : String) : DesktopState :=
-  { st with screen := .cloud, cloudMission := mission, cloudLines := none, cloudFailed := false,
+  { st with screen := .cloud, composerDragOwner := none, cloudMission := mission, cloudLines := none, cloudFailed := false,
             cloudPage := 0, cloudActions := [], cloudDraft := {}, cloudAttempt := "", cloudProject := "", writeError := "",
             imeResetGen := st.imeResetGen + 1 }
 
@@ -799,6 +800,7 @@ def DesktopState.voiceDraft (st : DesktopState) : Bool :=
 /-- Cancel any active IME preedit across all editable buffers while preserving committed draft text. -/
 def DesktopState.clearAllPreedit (st : DesktopState) : DesktopState :=
   { st with
+    composerDragOwner := none
     composer := st.composer.setPreedit ""
     cloudDraft := st.cloudDraft.setPreedit ""
     settingsApiUrl := st.settingsApiUrl.setPreedit ""

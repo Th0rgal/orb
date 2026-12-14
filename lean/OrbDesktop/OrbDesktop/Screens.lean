@@ -1532,10 +1532,14 @@ def buildDesktopScreen (st : DesktopState) (availW availH : SubPx)
         let innerW := w - pxToSub 32
         let inset := Edges.xy (pxToSub 2) 0
         let editorH := max (pxToSub (if create then 74 else 50)) (min (pxToSub 150) ((wrapInlineRuns (innerW - inset.horizontal) (pxToSub 20) runs).2.2 + pxToSub 20))
-        let caretPos := ComposerBuffer.clampCursor st.cloudDraft.text st.cloudDraft.cursorOffset + st.cloudDraft.imePreeditText.length
+        let preLen := st.cloudDraft.imePreeditText.length
+        let caretPos := ComposerBuffer.clampCursor st.cloudDraft.text st.cloudDraft.cursorOffset +
+          min preLen (st.cloudDraft.imeCursorScalar.getD preLen)
         let caretLen := st.cloudDraft.text.length + st.cloudDraft.imePreeditText.length
         let caretSpec : Option TextCaretSpec :=
-          some { owner := 1, pos := caretPos, length := caretLen, color := pal.textPrimary }
+          some { owner := 1, pos := caretPos, length := caretLen, color := pal.textPrimary
+                 anchor := if preLen == 0 then st.cloudDraft.selectionAnchor.map (ComposerBuffer.clampCursor st.cloudDraft.text) else none
+                 selectionColor := if theme.isDark then 0x3B82F64D else 0x2563EB38 }
         let reveal := if st.cloudDraft.wheelTop.isSome then none else some (caretPos, caretLen)
         let textStyle := { BoxStyle.row 0 with
           minWidth := innerW, maxWidth := innerW
