@@ -10,9 +10,14 @@ components must not decide that a turn-end receipt means the mission is done.
   missing reason (clear). Lag and reconnect refresh the fenced detail snapshot.
   For `awaiting_user`, switching between `awaiting_wakeup` and `remote_goal_blocked`
   must change the Goal label and Resume Goal together, in either direction.
+  A detached transcript catch-up does not certify detail freshness. Reattach
+  reads fresh detail, and a read started before another gap cannot clear it.
 - Project history determines page membership, not freshness. Admit history then
   live observations per ID before filtering extras. Only nonnegative safe integers
   order generations and revisions; unavailable fences defer to the next comparison.
+  Placement observations and acknowledgements accept the same integer range.
+  Recheck effective placement after admission so a move out of a project also
+  removes the row from that project's folder actions.
 
 - A local run or current remote job executing/queued is running/queued. A bounded
   send-now handoff bridges the stop/start gap, never an old successful job.

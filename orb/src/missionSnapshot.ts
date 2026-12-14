@@ -13,7 +13,7 @@ type Fenced = { updated_at?: string | null; run_generation?: number | null; stat
 export const SNAPSHOT_EXECUTION_FIELDS = ["remote_job", "queue_wait", "execution", "terminal_reason", "recovery"] as const;
 
 // Encode each comparison independently. Equal and unavailable both carry no order.
-function fence(value: number | null | undefined) {
+export function fence(value: number | null | undefined) {
   return value != null && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 

@@ -163,6 +163,7 @@ type WarmMissionSub = {
   healthy: boolean;
   caughtUp: boolean;
   unfocusedDirty?: boolean;
+  detailGap?: symbol;
   cursor?: number;
   lastStatus?: string;
   lastStatusReason?: string | null;
@@ -735,6 +736,13 @@ export function applyLiveEventsToTranscriptCache(
   });
 }
 
+export function pendingMissionDetailRefresh(id: string): (() => void) | undefined {
+  const sub = warmSubs.get(key(id));
+  const gap = sub?.detailGap;
+  if (!sub || !gap) return;
+  return () => { if (sub.detailGap === gap) sub.detailGap = undefined; };
+}
+
 export function isMissionWarmLive(id: string): boolean {
   const scope = key(id);
   const sub = warmSubs.get(scope);
@@ -934,6 +942,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
   };
 
   const clearStatus = () => {
+    sub.detailGap = Symbol();
     sub.lastStatus = undefined;
     sub.lastStatusReason = undefined;
     sub.lastStatusSummary = undefined;

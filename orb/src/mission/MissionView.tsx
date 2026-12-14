@@ -54,6 +54,7 @@ import {
   missingReplyCursor,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
+  pendingMissionDetailRefresh,
   loadOlderTranscript,
   loadTranscript,
   peekReadyTranscript,
@@ -935,6 +936,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const refresh = async (fresh = false) => {
     if(!p.id)return;
     const since = statusSeen;
+    const resolveGap = pendingMissionDetailRefresh(p.id);
     try {
       if (mission()?.local_sync_local_only) {
         const local = (await import("../localOrigins").then(m => m.localOrigins(p.id)).catch(() => [])).find(m => m.id === p.id);
@@ -945,9 +947,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           return;
         }
       }
-      const next=await getMission(p.id, { fresh, includeHistory: false });
+      const next=await getMission(p.id, { fresh: fresh || !!resolveGap, includeHistory: false });
       if(disposed||since!==statusSeen)return;
       setMission(prev => mergeIncomingMission(prev, next));
+      resolveGap?.();
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1169,7 +1172,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       isMultiplexSyncActive() &&
       !isMissionDirtyWhileUnfocused(id) &&
       !missionPhase(mission(), false).moving;
-    if (!mission() || (!warmLiveOnMount && !cleanStaleOnMount)) {
+    if (pendingMissionDetailRefresh(id) || !mission() || (!warmLiveOnMount && !cleanStaleOnMount)) {
       void refresh();
     }
     // History must load even when the live connection has not opened yet,

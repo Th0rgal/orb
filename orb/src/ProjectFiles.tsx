@@ -89,7 +89,7 @@ const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
 import { createProjectTree, missionFolder, missionIdFromTreeId, type Node, type RowData } from "./tree/TreeView";
 import { MachineBadge, missionMachine, missionCopyId, rowDetail, ROW_TIP_ID, launchedToggle as launchedToggleView, type RowTipContent } from "./tree/missionRow";
 import { FileSkeleton } from "./Skeleton";
-import { excludeBtwMissions, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, stickHierarchy, withHierarchy } from "./missionHierarchy";
+import { excludeBtwMissions, inProjectScope, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, stickHierarchy, withHierarchy } from "./missionHierarchy";
 import { forkLeaders, linkSupersedeChains, missionParent, missionSubtree, missionTreeRows, archiveOnlyRows, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "./missionTree";
 
 export { isMissionDeleting } from "./tree/selection";
@@ -215,7 +215,7 @@ export function LiveProjectsSection(p: {
     for (const m of [...withCurrent, ...extraArchived]) shown.add(m.id);
     const fetchedParents = withMovedMissions(resolvedParents<Mission>()).filter(m => (m.project ?? "") === slug && !shown.has(m.id) && !listedIds.has(m.id));
     return linkSupersedeChains(withArchiveStatuses(excludeBtwMissions([...withCurrent, ...extraArchived, ...fetchedParents]))
-      .filter(m => !deleting.has(m.id)));
+      .filter(m => !deleting.has(m.id) && inProjectScope(m, slug)));
   };
   const visibleMissionRows = (allRows: Mission[]) => {
     const byId = new Map(allRows.map(m => [m.id, m]));

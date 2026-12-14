@@ -18,12 +18,16 @@ class OrbInboxClassificationTest {
     @Test fun focusUsesVisibleSectionsAndOptionalWorkingBlock() {
         val needs = listOf("n1", "n2")
         val finished = listOf("f1", "f2")
-        assertEquals(2, inboxFocusIndex("n1", needs, finished, false))
-        assertEquals(4, inboxFocusIndex("n2", needs, finished, true))
-        assertEquals(3, inboxFocusIndex("f2", emptyList(), finished, false))
-        assertEquals(5, inboxFocusIndex("f1", needs, finished, false))
-        assertEquals(7, inboxFocusIndex("f2", needs, finished, true))
-        assertEquals(null, inboxFocusIndex("filtered", needs, finished, true))
+        val working = (1..15).map { "w$it" }
+        assertEquals(2, inboxFocusIndex("w1", needs, finished, working))
+        assertEquals(16, inboxFocusIndex("w15", needs, finished, working))
+        assertEquals(2, inboxFocusIndex("n1", needs, finished, emptyList()))
+        assertEquals(19, inboxFocusIndex("n2", needs, finished, working))
+        assertEquals(3, inboxFocusIndex("f2", emptyList(), finished, emptyList()))
+        assertEquals(5, inboxFocusIndex("f1", needs, finished, emptyList()))
+        assertEquals(22, inboxFocusIndex("f2", needs, finished, working))
+        assertEquals(18, inboxFocusIndex("f1", emptyList(), finished, working))
+        assertEquals(null, inboxFocusIndex("filtered", needs, finished, working))
     }
 
     @Test fun classificationMatchesSharedFixture() {

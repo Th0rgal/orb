@@ -1,5 +1,5 @@
 import projectHistoryRules from "./projectHistoryRules.json";
-import { snapshotAdmitted } from "./missionSnapshot";
+import { fence, snapshotAdmitted } from "./missionSnapshot";
 /**
  * Sticky mission hierarchy. Spec: orb/docs/specs/sidebar-hierarchy.md.
  *
@@ -144,10 +144,11 @@ function mergeIncomingPlacement(m: HierarchyFields, isPartial = false): Placemen
     return placements.get(m.id);
   }
   const cur = placements.get(m.id);
-  if (isPartial && m.placement_revision === undefined && cur) {
+  const revision = fence(m.placement_revision);
+  if (isPartial && revision === undefined && cur) {
     return cur;
   }
-  const incRev = typeof m.placement_revision === "number" && Number.isFinite(m.placement_revision) ? Math.max(0, Math.floor(m.placement_revision)) : 0;
+  const incRev = revision ?? 0;
   const hasParent = hasNestedParent(m.id, m);
   const incFolder = hasParent ? "" : normalizeMissionFolder(m.folder);
   const incProject = normalizeProject(m.project);
@@ -210,7 +211,7 @@ export function stageOptimisticPlacement(
   const cur = placements.get(id) ?? {
     project: normalizeProject(fallback?.project),
     folder: normalizeMissionFolder(fallback?.folder),
-    rev: typeof fallback?.placement_revision === "number" ? fallback.placement_revision : 0,
+    rev: fence(fallback?.placement_revision) ?? 0,
     pendingOpId: 0,
   };
   const hasParent = hasNestedParent(id);
@@ -266,9 +267,7 @@ export function commitAuthoritativePlacements(items: readonly PlacementCommitInp
     if (!item || typeof item.mission_id !== "string") continue;
     const id = item.mission_id;
     const cur = placements.get(id);
-    const incRev = typeof item.placement_revision === "number" && Number.isFinite(item.placement_revision)
-      ? Math.max(0, Math.floor(item.placement_revision))
-      : 0;
+    const incRev = fence(item.placement_revision) ?? 0;
     const hasParent = hasNestedParent(id);
     const folder = hasParent ? "" : normalizeMissionFolder(item.folder);
     const proj = normalizeProject(item.project);
@@ -471,7 +470,7 @@ export function withHierarchy<M extends HierarchyFields>(m: M): M {
     if (curProject !== place.project) set("project", place.project);
     const curFolder = normalizeMissionFolder(m.folder);
     if (m.folder === undefined ? place.folder.length > 0 : curFolder !== place.folder) set("folder", place.folder);
-    if ((m.placement_revision ?? 0) < place.rev) set("placement_revision", place.rev);
+    if ((m.placement_revision !== undefined && fence(m.placement_revision) === undefined) || (m.placement_revision ?? 0) < place.rev) set("placement_revision", place.rev);
     if (out && place.pendingOpId !== 0) {
       Object.defineProperty(out, Symbol.for("orb.projectedMove"), { value: true, enumerable: true });
     }
@@ -481,6 +480,12 @@ export function withHierarchy<M extends HierarchyFields>(m: M): M {
 
 /** Observe then restore: what every network/journal boundary applies to its rows. */
 export function stickHierarchy<M extends HierarchyFields>(m: M): M { observeMission(m); return withHierarchy(m); }
+
+export function inProjectScope(row: HierarchyFields, slug: string, listed = true): boolean {
+  if (row.project) return row.project === slug;
+  const placement = placements.get(row.id);
+  return listed && row.project === undefined && !placement?.rev && !placement?.pendingOpId;
+}
 
 /**
  * The one mission merge. `incoming` is either a full row (a list or read answer:

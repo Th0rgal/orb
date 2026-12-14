@@ -686,8 +686,9 @@ object OrbMissionTree {
         ackOpId: Int = 0
     ): List<OrbPlacementCommitItem> {
         val accepted = mutableListOf<OrbPlacementCommitItem>()
-        for (item in items) {
-            if (item.missionId.isEmpty()) continue
+        for (candidate in items) {
+            if (candidate.missionId.isEmpty()) continue
+            val item = if (versionNumber(candidate.placementRevision) != null) candidate else candidate.copy(placementRevision = 0L)
             val isChild = knownParents.containsKey(item.missionId)
             val incFolder = if (isChild) "" else normalizeFolder(item.folder)
             val incProj = item.project?.trim() ?: ""
@@ -795,7 +796,7 @@ object OrbMissionTree {
                 OrbJSON.str(m, "project")?.takeIf { it.isNotEmpty() }
             }
             val fld = normalizeFolder(m["folder"] as? String)
-            val rev = maxOf(0L, (m["placement_revision"] as? Number)?.toLong() ?: 0L)
+            val rev = versionNumber(m["placement_revision"]) ?: 0L
             OrbPlacementCommitItem(
                 missionId = mid,
                 project = proj,
@@ -890,7 +891,7 @@ object OrbMissionTree {
         val rawProject = if (hasProjectKey) ((mission.raw["project"] as? String)?.trim() ?: "") else null
         val hasFolderKey = mission.raw.containsKey("folder") && mission.raw["folder"] is String
         val rawFolder = if (isChild) "" else if (hasFolderKey) normalizeFolder(mission.raw["folder"] as String) else null
-        val incRev = maxOf(0L, (mission.raw["placement_revision"] as? Number)?.toLong() ?: 0L)
+        val incRev = versionNumber(mission.raw["placement_revision"]) ?: 0L
         val isProjectedPreview = mission.bool("orb_projected_move") == true
         val hasPlacementPayload = !isProjectedPreview && (hasProjectKey || hasFolderKey || mission.raw.containsKey("placement_revision"))
         var resolvedProject = if (isProjectedPreview) null else rawProject?.takeIf { it.isNotEmpty() }
@@ -1366,6 +1367,12 @@ object OrbMissionTree {
         return if (linked === admitted) byId else linked.associateBy { it.id }
     }
 
+    internal fun projectSnapshotIndex(rows: List<OrbRow>, projectSlug: String): Map<String, OrbRow>? {
+        val admitted = snapshotIndex(rows) ?: return null
+        val scoped = filterToProjectScope(admitted.values.toList(), projectSlug, admitted.keys)
+        return linkedSnapshotIndex(scoped)
+    }
+
     /**
      * F3 (`orb/docs/specs/sidebar-hierarchy.md`, desktop `linkSupersedeChains`): a harness transfer
      * stores its destination X as a child of the source P and sets `P.superseded_by_mission_id = X`.
@@ -1451,7 +1458,7 @@ object OrbMissionTree {
 
     private fun OrbRow.transferArchived() = str("status") == "acknowledged" || str("status") == "archived"
 
-    private fun versionNumber(value: Any?): Long? = when (value) {
+    internal fun versionNumber(value: Any?): Long? = when (value) {
         is Int -> value.toLong()
         is Long -> value
         is Double -> value.takeIf { it.isFinite() && it % 1.0 == 0.0 }?.toLong()
@@ -3818,7 +3825,7 @@ class OrbCore private constructor(context: Context) {
             val mid = OrbJSON.str(m, "mission_id", "id") ?: return@mapNotNull null
             val proj = OrbJSON.str(m, "project")?.takeIf { it.isNotEmpty() } ?: project?.trim()?.takeIf { it.isNotEmpty() }
             val fld = OrbMissionTree.normalizeFolder((m["folder"] as? String) ?: cleanFolder)
-            val rev = maxOf(0L, (m["placement_revision"] as? Number)?.toLong() ?: 1L)
+            val rev = OrbMissionTree.versionNumber(m["placement_revision"]) ?: 0L
             OrbPlacementCommitItem(missionId = mid, project = proj, folder = fld, placementRevision = rev)
         }
         val accepted = OrbMissionTree.commitAuthoritativePlacements(items, ackOpId = respOpId)
@@ -3835,7 +3842,7 @@ class OrbCore private constructor(context: Context) {
             val mid = OrbJSON.str(m, "mission_id", "id") ?: return@mapNotNull null
             val proj = OrbJSON.str(m, "project")?.takeIf { it.isNotEmpty() } ?: fallbackProject
             val fld = OrbMissionTree.normalizeFolder(m["folder"] as? String)
-            val rev = maxOf(0L, (m["placement_revision"] as? Number)?.toLong() ?: 1L)
+            val rev = OrbMissionTree.versionNumber(m["placement_revision"]) ?: 0L
             OrbPlacementCommitItem(missionId = mid, project = proj, folder = fld, placementRevision = rev)
         }
         val accepted = OrbMissionTree.commitAuthoritativePlacements(items, ackOpId = 0)

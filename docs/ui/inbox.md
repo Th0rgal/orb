@@ -1,7 +1,7 @@
 # Inbox presentation
 
 Android notification focus resolves against cards and working missions together.
-If the confirmed head is working, consume focus and reveal its section rather
+If the confirmed head is working, consume focus and reveal its individual row rather
 than opening a reply or peek on the superseded card.
 
 Run `pnpm exec playwright test --config=playwright.inbox.config.ts` from `orb/`

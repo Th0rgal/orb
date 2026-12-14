@@ -1639,9 +1639,13 @@ fun OrbProjectPage(
         }
     }
 
-    val linkedIndex = remember(projectObservations) { OrbMissionTree.linkedSnapshotIndex(projectObservations) }
-    val projectMissions = remember(linkedIndex, projectObservations) {
-        linkedIndex?.values?.toList() ?: projectObservations.distinctBy { it.id }
+    val linkedIndex = remember(projectObservations, projectSlug, placementVersion) {
+        OrbMissionTree.projectSnapshotIndex(projectObservations, projectSlug)
+    }
+    val projectMissions = remember(linkedIndex, projectObservations, projectSlug, placementVersion) {
+        linkedIndex?.values?.toList() ?: OrbMissionTree.filterToProjectScope(
+            projectObservations.groupBy { it.id }.values.mapNotNull { it.singleOrNull() }, projectSlug, emptySet()
+        )
     }
 
     val filteredMissions = remember(projectMissions, linkedIndex, filter, searchQuery) {
@@ -1844,7 +1848,8 @@ fun OrbProjectPage(
     }
 
     suspend fun migrateVirtualFolderMissions(oldPath: String, destination: String) {
-        val batches = OrbMissionTree.planVirtualFolderMigration(projectMissions, oldPath, destination)
+        val scoped = OrbMissionTree.filterToProjectScope(projectMissions, projectSlug, emptySet())
+        val batches = OrbMissionTree.planVirtualFolderMigration(scoped, oldPath, destination)
         val alreadyMoved = HashSet<String>()
         for ((targetFolder, ids) in batches) {
             val remaining = ids.filterNot { it in alreadyMoved }

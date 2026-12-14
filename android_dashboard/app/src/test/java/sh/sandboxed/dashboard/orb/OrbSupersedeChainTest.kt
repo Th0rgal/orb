@@ -72,6 +72,33 @@ class OrbSupersedeChainTest {
     }
 
     @Test
+    fun newerGlobalMoveLeavesBothProjectPageAndFolderActions() {
+        val old = OrbRow("m", mapOf("project" to "a", "folder" to "same", "run_generation" to 1, "placement_revision" to 1))
+        val moved = OrbRow("m", mapOf("project" to "b", "folder" to "same", "run_generation" to 2, "placement_revision" to 2))
+        OrbMissionTree.observe(old)
+        val page = checkNotNull(OrbMissionTree.projectSnapshotIndex(listOf(old, moved), "a"))
+        assertEquals(emptySet<String>(), page.keys)
+        assertEquals(0, OrbMissionTree.planVirtualFolderMigration(page.values.toList(), "same", "renamed").size)
+        assertEquals("b", OrbMissionTree.effectiveProject(old))
+    }
+
+    @Test
+    fun placementFencesMatchSnapshotIntegerRange() {
+        val cases = listOf(-1 to 0L, 1.5 to 0L, 9_007_199_254_740_992L to 0L,
+            9_007_199_254_740_991L to 9_007_199_254_740_991L, 4.0 to 4L)
+        for ((value, expected) in cases) {
+            val observed = "observed-$value"
+            val ack = "ack-$value"
+            OrbMissionTree.observe(OrbRow(observed, mapOf("project" to "a", "placement_revision" to value)))
+            OrbMissionTree.commitIncomingPlacementEvent(mapOf("moves" to listOf(
+                mapOf("mission_id" to ack, "project" to "b", "placement_revision" to value)
+            )))
+            assertEquals(expected, OrbMissionTree.placementOf(observed)?.revision)
+            assertEquals(expected, OrbMissionTree.placementOf(ack)?.revision ?: 0L)
+        }
+    }
+
+    @Test
     fun projectPagesAdmitBeforeFiltering() {
         val old = OrbRow("a", mapOf("status" to "completed", "run_generation" to 1, "state_revision" to 90))
         val current = OrbRow("a", mapOf("status" to "active", "run_generation" to 2, "state_revision" to 1))

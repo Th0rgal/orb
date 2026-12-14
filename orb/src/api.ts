@@ -36,6 +36,7 @@ import {
   commitAuthoritativePlacements,
   configureParentResolver,
   excludeBtwMissions,
+  inProjectScope,
   isBtwMission,
   normalizeMissionFolder,
   projectPageRows,
@@ -2244,7 +2245,7 @@ async function includeAncestors(rows: Mission[], project?: string): Promise<Miss
   const all = await withAncestors(rows, fetchAncestor);
   if (project === undefined) return all;
   const ownIds = new Set(rows.map(r => r.id));
-  return all.filter(r => ownIds.has(r.id) || r.project === project);
+  return all.map(stickHierarchy).filter(row => inProjectScope(row, project, ownIds.has(row.id)));
 }
 
 /** A project's recent history (archived included) plus the open missions
