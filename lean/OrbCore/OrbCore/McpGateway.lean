@@ -2184,7 +2184,9 @@ def dispatchMcpToolCall
       let preGen := if mPreRows.size > 1 then cellNat mPreRows[1]! 1 else 1
       let .ok _ ← revokeContinuations store mid nowIso true
         | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "continuation revocation failed" nowIso
-      let remoteCancelled ← cancelActiveRemoteJobForMission store mc? relayHub? mid "Cancelled via MCP"
+      let alreadyCancelled := mPreRows.size > 1 && cell mPreRows[1]! 0 == "cancelled"
+      let remoteCancelled ← if alreadyCancelled && !hadPendingRemoteJob then pure false
+        else cancelActiveRemoteJobForMission store mc? relayHub? mid "Cancelled via MCP"
       if !remoteCancelled && hadPendingRemoteJob then
         return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "remote cancellation failed" nowIso
       let finalStatus ←
@@ -2215,7 +2217,7 @@ def dispatchMcpToolCall
             let .ok updated ← execParamQueryUnlocked store.missionsDb
                 ("UPDATE missions SET status='cancelled', terminal_reason='cancelled', updated_at=?2, state_revision=state_revision+1 " ++
                  "WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER) " ++
-                 "AND status NOT IN ('completed','acknowledged','archived','failed','not_feasible') " ++
+                 "AND status NOT IN ('cancelled','completed','acknowledged','archived','failed','not_feasible') " ++
                  "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 " ++
                  "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost')) RETURNING id;")
                 #[mid, nowIso, toString preGen]

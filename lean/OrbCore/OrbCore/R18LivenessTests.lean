@@ -1700,10 +1700,15 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       missionSql store.missionsDb "m-c2-settled" "completed" "remote" 2
       discard <| require (← execParamQuery store.missionsDb
         "UPDATE missions SET placement_job_id='job-c2-done', terminal_reason='completed' WHERE id='m-c2-settled';" #[])
+      discard <| require (← execParamQuery store.missionsDb
+        "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('c2-orphan','m-c2-settled',2,'running','job-c2-done');" #[])
       let appliedSettled ← require (← applyLateRemoteCancelFence store none "m-c2-settled" "job-c2-done" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!appliedSettled) "C2: late cancel refused on completed mission (#2176)"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-settled';") == "completed")
         "C2: completed mission status untouched after late cancel"
+
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-orphan';") == "terminal")
+        "C2: fenced cancellation still closes its own orphan run"
 
       -- Stale generation & mismatched jobId refused on active mission
       let appliedStaleGen ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 1)
@@ -1791,6 +1796,17 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       let opClaims : McpSessionClaims := {
         sessionId := "c2-op", missionId := "", role := "operator", project := "", expiresAt := nowSec + 3600
       }
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET owner_user_id=?1 WHERE id='m-c2-busy';" #[adminId])
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='job-c2-live';" #[])
+      let repeatRaw ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} workDir opClaims
+        "cancel_mission" (.obj #[("mission_id", .str "m-c2-busy"), ("idempotency_key", .str "c2-cancel-repeat")])
+        nowSec (remoteSup? := some remSup) (authenticatedUserId := adminId) (authenticatedAdmin := true)
+      check (repeatRaw.contains "cancelled") "C2: repeated MCP cancellation returns existing status"
+      check ((← queryCell store.missionsDb
+        "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed';") == "1")
+        "C2: repeated MCP cancellation preserves latest scoped receipt"
       discard <| OrbCore.McpGateway.dispatchMcpToolCall store none none none {} workDir opClaims
         "cancel_mission" (.obj #[("mission_id", .str "m-c2-settled"), ("idempotency_key", .str "c2-cancel-completed")])
         nowSec (remoteSup? := some remSup) (authenticatedUserId := adminId) (authenticatedAdmin := true)

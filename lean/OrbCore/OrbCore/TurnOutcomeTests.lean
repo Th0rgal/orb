@@ -210,6 +210,10 @@ private def verifyPollResumeUsage (store : CoreStore) : IO Unit := do
   check ((← remotePollResume store "other" "j-proxy").2.isNone)
     "a different mission cannot recover this job's proxy reference"
 
+private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
+  let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
+    | throw (IO.userError "remote poller run fixture")
+
 private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let jid := "job-" ++ mid
@@ -217,6 +221,7 @@ private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
   let .ok _ ← execParamQuery db
     "UPDATE missions SET backend='codex',goal_mode=1,goal_objective='Count',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "Codex echo fixture")
+  seedPollerRun store mid jid
   let finalText := "23\n<!-- GOAL_COMPLETE -->"
   let raw := "23\n\n" ++ finalText
   let line := fun (id text : String) => renderCompact (.obj #[("type", .str "item.completed"),
@@ -253,6 +258,7 @@ private def verifyPiOutputLimit (store : CoreStore) (sup : RemoteJobSupervisor)
   let .ok _ ← execParamQuery db
     "UPDATE missions SET backend='pi',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;" #[mid, jid]
     | throw (IO.userError "Pi output limit fixture")
+  seedPollerRun store mid jid
   let .ok _ ← execParamQuery db
     "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES(?1,?2,'mockgoalchecks','running');" #[jid, mid]
     | throw (IO.userError "Pi job fixture")
@@ -323,6 +329,7 @@ private def verifyRemoteAnswerRestart (store : CoreStore) (sup : RemoteJobSuperv
   let .ok _ ← execParamQuery db
     "UPDATE missions SET backend='codex',status='pending',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "restart fixture setup")
+  seedPollerRun store mid jid
   let checkpoint := renderCompact (.obj #[("mission", .str mid), ("job", .str jid),
     ("generation", .str (if valid then "1" else "2")), ("offset", .str "91"),
     ("text", .str "recovered"), ("partial", .bool false), ("tool", .bool false), ("last_id", .str "id")])
@@ -359,6 +366,7 @@ private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSuperv
   let .ok _ ← execParamQuery store.missionsDb
     "UPDATE missions SET backend='opencode',goal_mode=1,goal_objective='Ship it',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "Goal drain fixture setup failed")
+  seedPollerRun store mid jid
   let line := if capped then "Still working" else "<!-- GOAL_COMPLETE -->"
   let chunk := s!"\{\"type\":\"text\",\"sessionID\":\"ses_goal_drain\",\"part\":\{\"type\":\"text\",\"text\":{jsonEscape line}}}\n"
   let slice := fun (offset next len : Nat) (data : String) =>
@@ -1734,6 +1742,17 @@ def run : IO Unit := do
       let .ok _ ← execParamQuery db
           "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('answer-run',?1,1,'running','job-a');" #[answerMid]
         | throw (IO.userError "remote run fixture")
+      let setupAnswer (sql : String) : IO Unit := do
+        let .ok _ ← execParamQuery db sql #[] | throw (IO.userError sql)
+      setupAnswer "UPDATE missions SET placement_job_id='' WHERE id='m-answer-reference';"
+      setupAnswer "UPDATE mission_runs SET execution_state='terminal' WHERE id='answer-run';"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t1" 1
+        | throw (IO.userError "terminal history supplied unplaced ownership")
+      setupAnswer "UPDATE mission_runs SET execution_state='running' WHERE id='answer-run';"
+      setupAnswer "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('ambiguous-run','m-answer-reference',1,'running','job-b');"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t1" 1
+        | throw (IO.userError "ambiguous unplaced ownership admitted")
+      setupAnswer "DELETE FROM mission_runs WHERE id='ambiguous-run';"
       let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "wrong-job" "late" "t1" 1
         | throw (IO.userError "different job in the same generation not fenced")
       let .ok seq ← saveRemoteAnswer store none answerMid "job-a" "saved" "t1" 1
@@ -1759,6 +1778,8 @@ def run : IO Unit := do
           "completed" "completed" "saved" (some (seq + 1)) true false
         | throw (IO.userError "accepted a nonexistent answer")
       let .ok _ ← finishAnswer | throw (IO.userError "answer settlement failed")
+      check ((← cellOf db "SELECT placement_job_id FROM missions WHERE id=?1;" #[answerMid]) == "job-a")
+        "legacy owner backfilled for recovery"
       let .error "event_generation_fenced" ← finishAnswer
         | throw (IO.userError "second terminal accepted")
       let reference ← cellOf db
@@ -1793,6 +1814,16 @@ def run : IO Unit := do
         | throw (IO.userError "stale answer not fenced")
       let .error "event_generation_fenced" ← finishAnswer
         | throw (IO.userError "stale terminal not fenced")
+      let .error "event_generation_fenced" ← settleRemoteAnswer store none answerMid "job-a" 2 21
+          "completed" "completed" "" none true true
+        | throw (IO.userError "placement alone cannot certify missing run")
+      setupAnswer "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('answer-run-2','m-answer-reference',2,'running','job-a');"
+      setupAnswer "CREATE TRIGGER skip_run_close BEFORE UPDATE ON mission_runs WHEN OLD.id='answer-run-2' BEGIN SELECT RAISE(IGNORE); END;"
+      let .error "remote_run_closure_failed" ← settleRemoteAnswer store none answerMid "job-a" 2 21
+          "completed" "completed" "" none true true
+        | throw (IO.userError "zero-row run closure was accepted")
+      setupAnswer "DROP TRIGGER skip_run_close;"
+      check ((← statusOf answerMid) == "active") "failed run closure rolls back status"
       let .error "answer_incomplete" ← settleRemoteAnswer store none answerMid "job-a" 2 21
           "completed" "completed" "partial" none false true
         | throw (IO.userError "unconfirmed EOF cannot complete a turn")

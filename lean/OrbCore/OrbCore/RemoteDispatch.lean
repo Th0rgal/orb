@@ -1805,15 +1805,18 @@ def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UI
     return fallback
   | .error _ => return fallback
 
-/-- Match both the generation and the job. A legacy row without placement
-    needs a matching run, never just the current generation. Caller holds the lock. -/
+/-- Resolve an owner only when exactly one live run exists for this generation.
+    Legacy missions can lack placement, but a nonempty placement must agree. -/
+private def liveRemoteJobSql : String :=
+  "(SELECT CASE WHEN COUNT(*)=1 AND COALESCE(m.placement_job_id,'') IN ('',MAX(r.remote_job_id)) " ++
+  "THEN MAX(r.remote_job_id) ELSE '' END FROM mission_runs r WHERE r.mission_id=m.id " ++
+  "AND r.generation=m.run_generation AND r.execution_state='running')"
+
 private def checkAnswerOwner (store : CoreStore) (mid job : String) (gen : UInt64) :
     IO (Except String Unit) := do
   match ← execParamQueryUnlocked store.missionsDb
       ("SELECT 1 FROM missions m WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) " ++
-       "AND status IN ('active','pending') AND ?3<>'' AND (m.placement_job_id=?3 OR " ++
-       "(COALESCE(m.placement_job_id,'')='' AND EXISTS (SELECT 1 FROM mission_runs r " ++
-       "WHERE r.mission_id=m.id AND r.generation=m.run_generation AND r.remote_job_id=?3)));")
+       "AND status IN ('active','pending') AND ?3<>'' AND " ++ liveRemoteJobSql ++ "=?3;")
       #[mid, toString gen, job] with
   | .error e => return .error e
   | .ok rows =>
@@ -1847,16 +1850,20 @@ def saveRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     return .ok seq
 
 private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
-    (gen : UInt64) (reason ts : String) : IO (Except String Unit) := do
+    (gen : UInt64) (reason ts : String) (requireOwner : Bool := false) : IO (Except String Unit) := do
   if let .error e ← execParamQueryUnlocked store.missionsDb
       ("UPDATE remote_log_offsets SET answer_checkpoint='' WHERE job_id=?1 AND CASE WHEN json_valid(answer_checkpoint) THEN " ++
        "json_extract(answer_checkpoint,'$.generation')=?2 AND json_extract(answer_checkpoint,'$.mission')=?3 END;")
       #[job, toString gen, mid] then return .error e
-  return (← execParamQueryUnlocked store.missionsDb
+  match ← execParamQueryUnlocked store.missionsDb
     ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 " ++
      "WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) " ++
-     "AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-    #[mid, reason, ts, job, toString gen]).map (fun _ => ())
+     "AND execution_state NOT IN ('terminal','completed','failed','aborted') RETURNING id;")
+    #[mid, reason, ts, job, toString gen] with
+  | .error e => return .error e
+  | .ok rows =>
+    if requireOwner && rows.size != 2 then return .error "remote_run_closure_failed"
+    return .ok ()
 
 def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
@@ -2109,6 +2116,11 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
          "AND json_extract(payload,'$.metadata.answer_job')=?4 AND json_extract(payload,'$.content')=?5;")
         #[mid,toString seq,toString gen,job,text] | return .error "answer_verify_failed"
       if rows.size ≤ 1 then return .error "answer_reference_missing"
+    -- Recovery and Goal settlement read placement. Persist the verified
+    -- legacy owner in this transaction, never just from an incoming job id.
+    if let .error e ← query
+        "UPDATE missions SET placement_job_id=?2 WHERE id=?1 AND COALESCE(placement_job_id,'')='';"
+        #[mid, job] then return .error e
     let (nextStatus, nextReason, iteration) ← match goal? with
       | some (objective, hasSession) =>
         match ← settleRemoteGoalUnlocked store mid job objective text gen nowSec hasSession drained with
@@ -2125,7 +2137,7 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
       else if drained && toolOnly && text.isEmpty then "no_output"
       else "incomplete"
     if nextStatus == "completed" && outcome == "incomplete" then return .error "answer_incomplete"
-    if let .error e ← closeRemoteRunUnlocked store mid job gen nextReason ts then return .error e
+    if let .error e ← closeRemoteRunUnlocked store mid job gen nextReason ts true then return .error e
     let metadata : Array (String × JVal) := #[("answer_generation", .str (toString gen)),
       ("answer_job", .str job), ("answer_outcome", .str outcome)]
     let metadata := match answerSeq? with
@@ -2706,10 +2718,7 @@ private def readMissionCancelFenceRowUnlocked
     (db : SqliteDb) (missionId : String) : IO (Except String (Option (String × Nat × String))) := do
   let res ← execParamQueryUnlocked db
     ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), " ++
-     "COALESCE(NULLIF(m.placement_job_id,''), " ++
-     "(SELECT r.remote_job_id FROM mission_runs r WHERE r.mission_id=m.id " ++
-     " AND r.generation=COALESCE(m.run_generation,1) AND COALESCE(r.remote_job_id,'')<>'' " ++
-     " ORDER BY r.rowid DESC LIMIT 1), '') " ++
+     liveRemoteJobSql ++ " " ++
      "FROM missions m WHERE m.id=?1 LIMIT 1;")
     #[missionId]
   match res with
@@ -2735,12 +2744,12 @@ def applyLateRemoteCancelFence
     unless Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId do
       return .ok (none, false)
     let .ok updated ← execParamQueryUnlocked store.missionsDb
-      ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 " ++
+      ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4, placement_job_id=?6 " ++
        "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
-      #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}"]
+      #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}", cancelJobId]
       | return .error "late_cancel_mission_write_failed"
     if updated.size ≤ 1 then return .ok (none, false)
-    if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso then
+    if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso true then
       return .error e
     -- Watchdog failures and provider interruptions also pass through this fence.
     -- Partial output on a cancelled turn is never an authoritative final answer.
@@ -2754,6 +2763,12 @@ def applyLateRemoteCancelFence
   match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
   | .error e => return .error e
   | .ok (seq, payload, applied) =>
+    if !applied && !cancelJobId.isEmpty then
+      -- A skipped notice rolls its transaction back. Close the observed
+      -- cancelled run separately, without touching the current mission.
+      if let .error e ← withImmediateTx store.missionsDb
+          (closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso) then
+        return .error e
     if applied && !(← isBroadcastHubBridged broadcastHub?) then
       publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
     return .ok applied
@@ -3193,8 +3208,8 @@ partial def spawnRemoteJobPoller
   discard <| IO.asTask (prio := .dedicated) do
     let pollerOwnsGeneration : IO Bool := do
       let .ok gRows ← execParamQuery store.missionsDb
-          ("SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 " ++
-           "AND COALESCE(placement_job_id,'') IN ('',?2) LIMIT 1;") #[missionId,jobId]
+          ("SELECT COALESCE(run_generation,1) FROM missions m WHERE id=?1 " ++
+           "AND ?2<>'' AND " ++ liveRemoteJobSql ++ "=?2 LIMIT 1;") #[missionId,jobId]
         | return false
       if gRows.size ≤ 1 then return false
       return (cellNat gRows[1]! 0).toUInt64 == capturedGen
@@ -3718,7 +3733,9 @@ partial def spawnRemoteJobPoller
                      "FROM mission_continuations WHERE mission_id=?1 AND phase=1;") #[missionId, toString capturedGen] then
                   if cRows.size > 1 then
                     armedWakeups := cellNat cRows[1]! 0
-                    decisionArmed := cellNat cRows[1]! 1 > 0
+                    -- The decision count is a subset of armedWakeups in this same
+                    -- snapshot. An armed decision always leads to awaiting_user.
+                    decisionArmed := armedWakeups > 0 && cellNat cRows[1]! 1 > 0
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
                   if turnState == "succeeded" && finalDrained && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
@@ -3774,8 +3791,7 @@ partial def spawnRemoteJobPoller
                 if turnState == "cancelled" then
                   match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
                       nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat) with
-                  | .ok true => pure ()
-                  | .ok false => discard <| closeRun
+                  | .ok _ => pure ()
                   | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
                 else
                   match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
@@ -4487,11 +4503,7 @@ def reattachActiveRemoteJobsOnStartup
         let reason := if ojstate == "cancelled" then "cancelled" else "managed_worker_lost"
         if ojstate == "cancelled" then
           match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen) with
-          | .ok true => pure ()
-          | .ok false =>
-            -- A newer owner fenced this cancellation. Close only the superseded run.
-            discard <| retryAnswerWrite (withImmediateTx store.missionsDb
-              (closeRemoteRunUnlocked store omid ojid ogen.toUInt64 reason nowIso))
+          | .ok _ => pure ()
           | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
           discard <| execParamQuery store.missionsDb
