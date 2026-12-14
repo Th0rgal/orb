@@ -13,6 +13,8 @@ CASES = [
      "through > covered && after != covered", "through > covered && false"),
     ("Kernel", "SendSpec", "wire_preserves_replacement",
      "draftInScope == 1 && revision == draftRevision", "draftInScope == 1"),
+    ("Kernel", "AnswerMeasurementWireSpec", "adjacent_token",
+     "checked != 0 && checked == rendered then 4", "checked != 0 then 4"),
     ("Send", "SendSpec", "kill_content_match",
      "| .unkeyed => { phase }", "| .unkeyed => { phase := .accepted }"),
     ("Lineage", "LineageSpec", "as_of_source_revision",
@@ -38,6 +40,10 @@ def check(root, module, *, emit=False):
 def audit(root):
     orb = root / "Orb"
     orb.mkdir()
+    for name in ("AnswerMeasurement", "AnswerMeasurementSpec"):
+        path = name + ".lean"
+        (orb / path).write_bytes((LEAN / "Orb" / path).read_bytes())
+        check(root, name, emit=True)
     for module, spec, *_ in CASES:
         for name in (module, spec):
             path = name + ".lean"

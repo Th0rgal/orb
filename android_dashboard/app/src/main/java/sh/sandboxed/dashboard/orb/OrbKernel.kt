@@ -1033,6 +1033,23 @@ object OrbKernel {
         draftRevision: Long
     ): Int
 
+    @JvmStatic
+    external fun orbMeasureAnswerStep(
+        version: Int,
+        pending: Int,
+        signal: Int,
+        flags: Int,
+        deadlineMs: Long,
+        first: Long,
+        scope: Long,
+        navigation: Long,
+        eventScope: Long,
+        eventNavigation: Long,
+        elapsedUs: Long,
+        checked: Long,
+        rendered: Long
+    ): Long
+
     data class WorkfoldVerdict(val foldItem: Boolean, val foldHasToolNext: Boolean)
 
     private fun bInt(v: Boolean): Int = if (v) 1 else 0
