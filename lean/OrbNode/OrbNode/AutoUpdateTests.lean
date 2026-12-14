@@ -78,7 +78,7 @@ def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String)
   let _ ← IO.Process.run { cmd := "ln", args := #["-s", "tools-real", tools] }
   -- Emulate the nonce contract of the real loopback probe. All candidates
   -- advertise the same version. The mutating candidate even passes the probe.
-  let install (tag : String) (publicOpt : System.FilePath := System.FilePath.mk root / "empty-opt") : IO (Except String Unit) := do
+  let candidate (tag : String) (publicOpt : System.FilePath) (sharedOnly : Bool) : IO (Except String Unit) := do
     writeHost package
     if tag == "missing-host" then IO.FS.removeFile (package / "bin" / "codex-code-mode-host")
     IO.FS.writeFile exe (s!"#!{python} -I\ntag = '{tag}'\n" ++ r#"
@@ -124,9 +124,18 @@ if tag == 'late-crash':
     let some digest ← sha256FileFast archive | throw (IO.userError "fixture hash failed")
     installDownloadedHarnessFromFile tools bin {
       name := "codex", bin := "codex", version := "1.2.3", format := "codex-npm-tgz", sha256 := digest
-    } archive publicOpt
+    } archive publicOpt sharedOnly
+  let install (tag : String) := candidate tag (System.FilePath.mk root / "empty-opt") true
+  let installFleet (tag : String) (opt : System.FilePath) := candidate tag opt false
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
+  let absentPublic := System.FilePath.mk root / "absent-public"
+  let unpaired ← installFleet "first" absentPublic
+  check "a missing public install cannot switch an unmarked confined node to a private-only launcher"
+    (!unpaired.isOk && !(← (System.FilePath.mk bin / "codex").pathExists) &&
+      !(← (System.FilePath.mk tools / "codex").pathExists) &&
+      ((← bindCodexLauncher root codexLauncherPrelude true true absentPublic).toOption == some codexLauncherPrelude))
+  if unpaired.isOk then throw (IO.userError "unpaired private promotion")
   check "first Codex candidate promoted" (← install "first").isOk
   -- The very first promotion has no rollback launcher. Losing the active
   -- wrapper must not reclassify this node as unmanaged on either job lane.
@@ -184,10 +193,19 @@ if tag == 'late-crash':
     | throw (IO.userError "expected one repaired generation")
   checkPreparation root opt (active.path / "bin" / "codex") publicExe
   let prior ← IO.FS.readBinFile exe
+  let activeText ← IO.FS.readFile launcher
+  check "losing all public paths blocks promotion without replacing the private launcher"
+    (!(← installFleet "unstaged" absentPublic).isOk && (← IO.FS.readFile launcher) == activeText &&
+      (← identity "") == "first")
   check "legacy public installation gates an unmatched private update"
-    (!(← install "unstaged" opt).isOk && (← identity "") == "first" &&
+    (!(← installFleet "unstaged" opt).isOk && (← identity "") == "first" &&
       (← bindCodexLauncher root command true true opt).isOk)
   IO.FS.writeBinFile exe prior
+  IO.FS.rename (publicBin / "codex") (publicBin / "codex.prev")
+  IO.FS.writeFile (publicBin / "codex") "#!/bin/sh\nV=/unrelated\n"
+  check "an old matched public wrapper still binds during migration"
+    ((← bindCodexLauncher root command true true opt).isOk)
+  IO.FS.rename (publicBin / "codex.prev") (publicBin / "codex")
   IO.FS.writeFile publicExe "#!/bin/sh\necho 1.2.3\n"
   check "confined rejects same version with different bytes"
     (!(← bindCodexLauncher root command true true opt).isOk)
@@ -199,12 +217,12 @@ if tag == 'late-crash':
   IO.FS.writeBinFile stagedExe (← IO.FS.readBinFile exe)
   let _ ← chmod stagedExe.toString 0o755
   check "staged public bytes alone are not approval"
-    (!(← bindCodexLauncher root command true true opt).isOk && !(← install "first" opt).isOk)
+    (!(← bindCodexLauncher root command true true opt).isOk && !(← installFleet "first" opt).isOk)
   IO.FS.writeFile (staged / ".orb-probe") s!"orb-codex-probe-v2 {digest}\n"
   let .ok pinned ← bindCodexLauncher root command true true opt
     | throw (IO.userError "staged generation not recognized")
   check "matching public generation works before pointer switch"
-    ((← runShell pinned) == "first" && !(← install "unmatched" opt).isOk && (← identity "") == "first")
+    ((← runShell pinned) == "first" && !(← installFleet "unmatched" opt).isOk && (← identity "") == "first")
   IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={staged}\n"
   let .ok publicOnly ← bindCodexLauncher (root ++ "/other") command true true opt
     | throw (IO.userError "public-only generation missing")

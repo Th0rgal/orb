@@ -23,6 +23,17 @@ Requirements on a node:
 To check a node: it appears in Core's `node_update_status.json` with
 `auto_update.cli_bundle_version` equal to the manifest's `cli_bundle.version`.
 
+## Codex promotion on fleet nodes
+
+A static node can receive a confined Unix user even for an admin lease.
+Both periodic updates and manual bundle sync require a matching public
+installation before replacing its private Codex. With neither public path,
+keep the existing launcher and report a staging error. An independent
+`/usr/local/bin/codex` symlink does not pin a generation. Only a dial-out
+single-tenant guest with no public install can promote private bytes alone.
+Once a public install exists, its pairing checks apply on both kinds of node.
+Do not use the x86_64 guest enrollment script as a fleet or ARM installer.
+
 ## Codex on managed x86_64 guests
 
 The private node installer and the public guest installer both run a local
