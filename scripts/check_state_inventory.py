@@ -582,7 +582,15 @@ PERSISTENCE_PLATFORMS: dict[str, PlatformScan] = {
     "android": PlatformScan(
         roots=("android_dashboard/app/src/main",),
         exts=(".kt",),
-        writes=(r"\.edit\(\)", r"\.writeText\(", r"\.writeBytes\(", r"FileOutputStream\("),
+        # Match direct storage APIs, including the Kotlin File extensions
+        # that wrap Java streams. Do not match generic write()/edit(value):
+        # they include network IO, in-memory buffers and queue editing.
+        writes=(
+            r"\.\s*edit\s*(?:\(\s*\)|(?:\(\s*(?:commit\s*=\s*)?(?:true|false)\s*\))?\s*\{)",
+            r"\.\s*(?:writeText|writeBytes|appendText|appendBytes|outputStream|bufferedWriter|printWriter|writer)\s*\(",
+            r"\b(?:FileOutputStream|FileWriter|openFileOutput|openOutputStream)\s*\(",
+            r"\bFiles\s*\.\s*(?:write|writeString|newOutputStream|newBufferedWriter)\s*\(",
+        ),
         def_re=r"\bfun\s+(?:<[^>]*>\s*)?{name}\b",
         rule_file="android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbPersistable.kt",
     ),

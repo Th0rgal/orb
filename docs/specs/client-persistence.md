@@ -47,9 +47,15 @@ ids persisted out), read by `orb/tests/client-persistence.test.ts` and
 
 ## Inventory (checked in CI)
 
-`scripts/check_state_inventory.py` scans the client sources for persistent
-writes (desktop `setItem`, `indexedDB.open`, `ui_cache_put`; Android `.edit()`,
-`writeText`, `writeBytes`, `FileOutputStream`) and fails when:
+`scripts/check_state_inventory.py` scans for direct storage API calls by
+file. On desktop it covers `setItem`, `indexedDB.open` and `ui_cache_put`.
+On Android it covers preference edits, Kotlin file write and append helpers,
+stream and writer creation (including `File.outputStream()`), content URI
+exports and NIO file writes. The check is textual. It cannot infer receiver
+types or follow arbitrary aliases and wrapper calls. Review data passed to
+existing storage helpers when adding a caller.
+
+The check fails when:
 
 - a file that writes is not in the table below (a new persistence site);
 - a row names a file that no longer writes (a stale row);
@@ -94,6 +100,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbApprovals.kt` | approval device id, grants panel state (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbAttachmentsAndImages.kt` | shared file temp copy | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbBackgroundSync.kt` | sync mode (SharedPreferences) | no | - | - |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbDebugInfo.kt` | server settings backup archive exported to a user-selected document URI | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbDictation.kt` | dictation language (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbDocuments.kt` | document drafts (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbFidoTrust.kt` | FIDO trust window (SharedPreferences) | no | - | - |
