@@ -98,6 +98,23 @@ network delivery, compiler, host identity checks or eventual success of retries.
 The coverage registry therefore leaves the new export unconnected until
 authoritative callers and corresponding evidence are reviewed.
 
+## Scalar boundary
+
+For all twelve inputs, including malformed discriminants and ranges,
+`packed_decision` and `decode_decision` relate the exported step to a typed
+decision with eight actions and a separate commit flag. `admitted_iff`
+characterizes exactly when the result is nonzero. `valid_tag` proves that
+each accepted code lies between 1 and 24 and preserves the action in the
+low nibble. `commit_bit_iff` and `committed_watermark` show that applying
+bit 4 advances coverage precisely on an admitted extension. Replays and
+refused inputs leave the cursor unchanged.
+
+A cached body can arrive first, as in `body-ahead-of-coverage`. A different
+body does not invalidate a page, but cannot satisfy the named answer.
+The scalar ABI treats revision as opaque, including zero on a present row.
+The v1 wire convention uses the positive message sequence as revision.
+Transport parsing, host decoding and durable writes remain adapter obligations.
+
 ## Desktop overlap on the selected canary
 
 The sequence of a live event can exceed the locally covered cursor. Before
