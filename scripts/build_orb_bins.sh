@@ -284,7 +284,29 @@ ensure_lean_sys_pkg() {
   (cd "$pkg_dir" && git checkout --quiet "$rev")
 }
 
+# CI only. Keep the command outside any conditional so errexit still applies
+# inside package builds. A failed operation must never record a finished phase.
+time_native_phase() {
+  local phase="$1"
+  shift
+  if [[ "${ORB_NATIVE_TIMINGS:-0}" == 1 ]]; then
+    python3 "$ROOT_DIR/scripts/ci_phase_timing.py" begin "$phase"
+  fi
+  "$@"
+  if [[ "${ORB_NATIVE_TIMINGS:-0}" == 1 ]]; then
+    python3 "$ROOT_DIR/scripts/ci_phase_timing.py" end "$phase"
+  fi
+}
+
+run_self_test() {
+  time_native_phase "suite-${1##*/}" "$@"
+}
+
 run_lean_pkg_build() {
+  time_native_phase "package-${1##*/}" build_lean_package "$@"
+}
+
+build_lean_package() {
   local pkg_dir="$1"
   shift
   ensure_lean_sys_pkg "$pkg_dir"
@@ -307,8 +329,23 @@ run_lean_pkg_build() {
       fi
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
-      RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
-        "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
+      if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
+        local scratch
+        scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/orb-link.XXXXXXXX")"
+        trap 'rm -rf -- "$scratch"' EXIT
+        RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
+          "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" 2>&1 | tee "$scratch/build.log" || status=$?
+        # Lean may reuse a generated specialization from another package.
+        # If its owner changed, a warm Lake retry links the same stale caller.
+        # Quarantine this package only, before the existing single retry.
+        if [[ "$status" -ne 0 ]] && grep -Eq '(undefined reference to|undefined symbol:).*lp_.*_spec__[0-9]+' "$scratch/build.log"; then
+          echo "WARNING: unresolved Lean specialization in ${pkg_dir##*/}; retrying with a clean package" >&2
+          mv -- .lake/build "$scratch/stale-build"
+        fi
+      else
+        RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
+          "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
+      fi
       if [[ "$status" -ne 0 ]]; then
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true
@@ -510,12 +547,12 @@ for out_dir in "${OUT_DIRS[@]}"; do
 done
 
 if [[ "$WITH_TESTS" == "1" ]]; then
-  "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
-  "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
-  "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
+  run_self_test "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
+  run_self_test "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
+  run_self_test "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
   run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test
-  "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
-  "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
-  "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"
-  "$ROOT_DIR/lean/OrbLocald/.lake/build/bin/orb-locald-test"
+  run_self_test "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
+  run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
+  run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"
+  run_self_test "$ROOT_DIR/lean/OrbLocald/.lake/build/bin/orb-locald-test"
 fi

@@ -16,9 +16,29 @@ class CoverageRegistryTests(unittest.TestCase):
     def test_inventory_roundtrip(self):
         registry.validate_registry(self.value)
         self.assertEqual(self.value["acceptance"], "INCOMPLETE")
-        self.assertEqual(self.value["total_exports"], 190)
-        self.assertEqual(self.value["counts_by_status"], {"partial": 127, "unconnected": 63})
+        self.assertEqual(self.value["total_exports"], 194)
+        self.assertEqual(self.value["counts_by_status"], {"partial": 127, "unconnected": 67})
         self.assertTrue(all(e["blockers"] for e in self.value["entries"]))
+
+    def test_consumer_references_are_checked_but_do_not_certify_coverage(self):
+        symbol = "orb_send_reconcile_step"
+        entry = next(e for e in self.value["entries"] if e["export"] == symbol)
+        self.assertIn("orb/src/sendReconciliation.ts", entry["consumer_sources"])
+        for layer, name in (("main", "OrbConversation"), ("main", "OrbSendEditor"),
+                            ("main", "OrbSendJournal"), ("test", "OrbKernelTest"),
+                            ("test", "OrbSendJournalTest")):
+            path = f"android_dashboard/app/src/{layer}/java/sh/sandboxed/dashboard/orb/{name}.kt"
+            self.assertIn(path, entry["consumer_sources"])
+        journal = "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendJournal.kt"
+        with patch.dict(registry.CONSUMER_SOURCES[symbol], {journal: "absentAndroidCall("}):
+            with self.assertRaisesRegex(ValueError, "stale consumer reference"):
+                registry.build_registry()
+        self.assertEqual(entry["status"], "unconnected")
+        self.assertEqual(entry["authoritative_callers"], [])
+        self.assertEqual(entry["adapter_tests"], [])
+        with patch.dict(registry.CONSUMER_SOURCES[symbol], {"orb/src/api.ts": "invented_symbol("}):
+            with self.assertRaisesRegex(ValueError, "stale consumer reference"):
+                registry.build_registry()
 
     def test_reject_unsupported_links_and_claims(self):
         for field, value in {
@@ -242,23 +262,25 @@ class CoverageRegistryTests(unittest.TestCase):
         self.assertNotIn("2aedbc0207ccf866c41d0392b82c7187c3941ee6", formal_audit)
         roadmap = (root / "docs/TRUSTWORTHY_SHARED_LEAN_ROADMAP.md").read_text(encoding="utf-8")
         self.assertIn("P0–P7 remain unaccepted.", roadmap)
-        self.assertIn("129 partial / 63 unconnected", roadmap)
+        self.assertIn("127 partial / 67 unconnected", roadmap)
         self.assertIn("BLOCKED_PHYSICAL_DEVICE", roadmap)
         self.assertIn("BLOCKED_HOST_UNREACHABLE", roadmap)
         self.assertIn(pin, roadmap)
         p1_doc = (root / "docs/P1_SHARED_KERNEL_CONFORMANCE.md").read_text(encoding="utf-8")
-        self.assertIn("150 Orb exports and 41 LeanSys exports", p1_doc)
-        self.assertIn("1528 base cases", p1_doc)
-        self.assertIn("1564 cases", p1_doc)
-        self.assertIn("129 partial / 63", p1_doc)
+        self.assertIn("152 Orb exports and 41 LeanSys exports", p1_doc)
+        self.assertIn("1544 base cases", p1_doc)
+        self.assertIn("30 answer recovery fixtures", p1_doc)
+        self.assertIn("16 send reconciliation fixtures", p1_doc)
+        self.assertIn("1718 cases", p1_doc)
+        self.assertIn("127 partial / 67", p1_doc)
         self.assertIn("3c70e5ada278a4e37e0180255f360aa2ff5fe86c", p1_doc)
         p2_doc = (root / "docs/P2_SHARED_WASM_ARTIFACT.md").read_text(encoding="utf-8")
-        self.assertIn("all 192 exported function names", p2_doc)
-        self.assertIn("191 public-prefix exports and one compiler helper", p2_doc)
+        self.assertIn("all 194 exported function names", p2_doc)
+        self.assertIn("193 public-prefix exports and one compiler helper", p2_doc)
         p3_doc = (root / "docs/P3_TARGET_QUALIFICATION_REPORT.md").read_text(encoding="utf-8")
         self.assertIn("QUALIFIED_WITH_HONEST_DEVICE_BLOCKERS", p3_doc)
-        self.assertIn("129 partial / 63 unconnected", p3_doc)
-        self.assertIn("192 manifest entries / 191", p3_doc)
+        self.assertIn("127 partial / 67 unconnected", p3_doc)
+        self.assertIn("194 manifest entries / 193", p3_doc)
 
 
 if __name__ == "__main__":

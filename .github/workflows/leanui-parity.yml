@@ -17,6 +17,7 @@ on:
       - 'lean/OrbDesktop/LeanUI/**'
       - 'lean/OrbDesktop/OrbDesktop/**'
       - 'lean/OrbDesktop/c/**'
+      - 'lean/OrbDesktop/tests/**'
       - 'lean/OrbDesktop/lakefile.lean'
       - 'lean/OrbDesktop/lake-manifest.json'
       - 'lean/OrbCore/OrbCore/current_bubble.sql'
@@ -96,9 +97,7 @@ jobs:
       - name: Install desktop and capture dependencies
         run: |
           set -euo pipefail
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ./scripts/ci_harden_ubuntu_apt.sh \
             libssl-dev libsqlite3-dev zstd \
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev \
             libfontconfig-dev weston fonts-inter fonts-dejavu-core unzip \
@@ -140,6 +139,18 @@ jobs:
           FONTCONFIG_FILE="$PWD/.ci/leanui/fontconfig/fonts.conf" fc-match Inter
           FONTCONFIG_FILE="$PWD/.ci/leanui/fontconfig/fonts.conf" fc-match 'DejaVu Sans Mono'
 
+      - name: Pin transcript thumb visibility at both scales
+        working-directory: .ci/leanui/reference-source/orb
+        run: |
+          # Both golden scales include the thumb. Permit only the existing 2x
+          # scroll trigger at 1x too, without importing any candidate UI code.
+          set -euo pipefail
+          capture=tests/leanui-reference.capture.ts
+          test "$(git hash-object "$capture")" = 5a217849e413e8e6dd60bfc41fe40763ebc7afa2
+          sed -i -e 's/2x transcript reference/transcript reference/' \
+            -e "s/screen.id === '03_mission_transcript' && scale === 2/screen.id === '03_mission_transcript'/" "$capture"
+          cmp "$capture" "$GITHUB_WORKSPACE/orb/$capture"
+
       - name: Install frontend dependencies
         working-directory: .ci/leanui/reference-source/orb
         run: bun install --frozen-lockfile
@@ -152,8 +163,11 @@ jobs:
           ORB_REFERENCE_OUT: ${{ github.workspace }}/.ci/leanui/ref
         run: |
           set -euo pipefail
+          # Keep the pinned UI and capture suite intact. Only prepare Vite's
+          # async entry points before its normal readiness probe completes.
+          cp "$GITHUB_WORKSPACE"/scripts/leanui_reference{.config.ts,_server.mjs} .
           node node_modules/.bin/playwright test \
-            -c playwright.leanui-reference.config.ts --reporter=line
+            -c leanui_reference.config.ts --reporter=line
           set +e
           (cd "$ORB_REFERENCE_OUT" && sha256sum -c \
             "$GITHUB_WORKSPACE/docs/ui/leanui-parity-reference.sha256") \

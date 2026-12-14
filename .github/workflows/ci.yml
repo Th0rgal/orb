@@ -34,14 +34,18 @@ on:
       - 'docs/ui/crops/**'
   pull_request:
     branches: [master, main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # Run CI on a schedule to catch issues even without new commits
   schedule:
-    - cron: '0 3 * * *' # Daily
+    # Rotate the existing daily slot. Thursday exercises the cold project
+    # paths, the remaining nights retain warm-cache coverage.
+    - cron: '0 3 * * 0,1,2,3,5,6'
+    - cron: '0 3 * * 4'
 
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 # Isolate scheduled nightly runs into their own concurrency group so cron
 # never cancels a post-merge push (nor vice versa), while superseded PR and
@@ -51,7 +55,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  ORB_COLD_PROJECT: ${{ inputs.cold_project && '1' || '0' }}
+  ORB_COLD_PROJECT: ${{ (inputs.cold_project || (github.event_name == 'schedule' && github.event.schedule == '0 3 * * 4')) && '1' || '0' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
@@ -61,7 +65,6 @@ jobs:
     name: Plan
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     outputs:
       tree_hash: ${{ steps.plan.outputs.tree_hash }}
       orb_build_hash: ${{ steps.plan.outputs.orb_build_hash }}
@@ -83,6 +86,19 @@ jobs:
       run_orb_macos_shell: ${{ steps.plan.outputs.run_orb_macos_shell }}
       run_docker: ${{ steps.plan.outputs.run_docker }}
     steps:
+      # A late synchronize can still say draft after ready_for_review ran on
+      # the previous head. Admit only this exact pair, before fetching history.
+      - name: Confirm this event names the ready candidate
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.number }}" |
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              $event[0].pull_request as $pr |
+              .state == "open" and .draft == false and .number == $pr.number and
+              .head.sha == $pr.head.sha and .base.sha == $pr.base.sha'
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -97,6 +113,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$ORB_COLD_PROJECT" == 1 ]]; then
+            echo "Cold project audit for \`$GITHUB_SHA\` (native, web dist, desktop binaries and Docker)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           python3 scripts/ci_plan.py \
             --event "${{ github.event_name }}" --ref "${{ github.ref }}" \
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
@@ -105,25 +124,29 @@ jobs:
 
   kernel-abi:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_kernel_abi == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_kernel_abi == 'true'
     uses: ./.github/workflows/kernel-abi.yml
 
   leanui-parity:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_leanui_parity == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_leanui_parity == 'true'
     uses: ./.github/workflows/leanui-parity.yml
 
   android-apk:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_android_apk == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
     uses: ./.github/workflows/android-debug.yml
+
+  android-lint:
+    needs: plan
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
+    uses: ./.github/workflows/android-lint.yml
 
   test:
     name: Test
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max8c-max20g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max8c-max20g-ubuntu-2604' || 'ubuntu-24.04' }}
     needs: plan
-    if: (needs.plan.outputs.run_test == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_test == 'true')
     outputs:
       module_cache_artifact: ${{ steps.upload-module-scope.outputs.artifact-id }}
     steps:
@@ -169,8 +192,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           if ! dpkg -s libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev zstd iproute2 wireguard-tools iputils-ping
           fi
 
       - name: Build all 12 native Lean binaries and run all self-test suites
@@ -178,10 +200,16 @@ jobs:
           set -euo pipefail
           unset ORB_SKIP_TURBO_LEAN ORB_ALLOW_RAW_LAKE_FALLBACK
           python3 scripts/ci_phase_timing.py begin build
+          # Measure delegated compiler calls after the existing object slot lock.
+          # ccache splits prefix commands on whitespace. Leave unusual paths alone.
+          timer="$PWD/scripts/ci_native_time.sh"
+          if [[ -x "$timer" && "$timer" != *[[:space:]]* ]]; then
+            export CCACHE_PREFIX="${CCACHE_PREFIX:+$CCACHE_PREFIX }$timer"
+          fi
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
           # The log feeds the consumer-build report at the end of this job.
-          ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
+          ORB_NATIVE_TIMINGS=1 ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
           python3 scripts/ci_phase_timing.py end build
           ccache --show-stats --verbose
           for bin in fido-agent-proxy orb-privd orb-sudo lean-mesh palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp sandboxed-node orb-core orb-locald; do
@@ -190,6 +218,19 @@ jobs:
             test "$elab_syms" -eq 0
           done
           cp lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test target/debug/orb-airvpn-sidecar-test
+
+      - name: Audit compiled test imports (advisory)
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python3 -B scripts/ci_compiled_imports.py test "$RUNNER_TEMP/compiled-test.json"
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: compiled-test
+          path: ${{ runner.temp }}/compiled-test.json
+          retention-days: 14
+          overwrite: true
 
       - name: Locate the verifier that built the Orb kernel
         id: module-producer
@@ -332,7 +373,7 @@ jobs:
           sizes() { du -sh "$TURBO_LEAN_HOME" lean/*/.lake/build lean/*/.lake/packages 2>/dev/null || true; }
           sizes
           if turbo-lean gc --help | grep -q -- --max-reclaimable-bytes; then
-            turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs -1
+            turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs=-1
             sizes
           fi
       # Which compile actions cas.lean.ci served and which were rebuilt, per
@@ -354,6 +395,7 @@ jobs:
           name: ci-phase-timing-${{ github.job }}
           path: |
             ${{ runner.temp }}/orb-ci-timing/phases.jsonl
+            ${{ runner.temp }}/orb-ci-timing/native.jsonl
             ${{ runner.temp }}/orb-ci-timing/consumer.jsonl
             ${{ runner.temp }}/orb-ci-timing/cas-pull.json
           if-no-files-found: ignore
@@ -419,18 +461,56 @@ jobs:
             sleep $((attempt * 30))
           done
           cat "$stage/push.json"
+          # The public index may be served stale for 60s after its 15s TTL.
+          # Poll the consumer URL only for timing. Even on timeout, let the
+          # clean client verify the manifest and blobs once, without retry.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          index=https://cas.lean.ci/v1/cas/repos/Th0rgal/orb/refs/master/latest.json
+          for delay in 0 5 15 30 45; do
+            if (( delay )); then
+              echo "Waiting ${delay}s for the public CAS index to show $tree"
+              sleep "$delay"
+            fi
+            if curl -q -fsS --max-time 8 --max-filesize 1048576 "$index" |
+               jq -e --arg tree "$tree" 'any(.entries[]; .tree == $tree)' >/dev/null; then
+              break
+            fi
+          done
+          publisher_home=$TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
-          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '.tree == $tree and .cas.downloaded_blobs > 0' "$stage/pull.json"
+          # This untrusted pull has no cone or local blobs. Verify the entire
+          # published manifest, including blobs the push reused remotely.
+          # verified_manifest_entries counts trusted Lake hydration, not imports.
+          jq -en --arg tree "$tree" --slurpfile pushes "$stage/push.json" --slurpfile pulls "$stage/pull.json" '
+            def complete:
+              .[0] as $n |
+              ($n | type == "number" and . > 0 and . == floor and . <= 9007199254740991) and
+              all(.[]; . == $n);
+            $pushes[0] as $push | $pulls[0] as $pull |
+            ($pushes | length == 1) and ($pulls | length == 1) and
+            $push.status == "pushed" and $push.transport == "cas" and $push.tree == $tree and
+            ($push.cas.already_published | type == "boolean") and
+            $pull.status == "pulled" and $pull.source == "cas" and $pull.tree == $tree and
+            $pull.cas.reused_local_blobs == 0 and
+            ([$push.cas.modules, $push.exported_actions, $pull.cas.manifest_modules,
+              $pull.cas.selected_modules, $pull.imported_actions] | complete) and
+            ([$push.cas.blobs, $push.exported_blobs, $pull.cas.needed_blobs,
+              $pull.cas.downloaded_blobs, $pull.imported_blobs] | complete)
+          '
+          # A 409 can be a different commit or build timing for identical outputs.
+          # Counts alone cannot distinguish that from an actual artifact mismatch.
+          conflict=$(jq -r '.cas.already_published' "$stage/push.json")
+          if [[ $conflict == true ]]; then
+            python3 "$GITHUB_WORKSPACE/scripts/ci_cas_outputs.py" "$stage" "$publisher_home" "$TURBO_LEAN_HOME"
+          fi
 
   fmt:
     name: Format & Hygiene
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    # Skip CI on draft PRs unless explicitly requested
-    if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: plan
     steps:
       - uses: actions/checkout@v6
 
@@ -449,15 +529,18 @@ jobs:
           python3 scripts/lint_kernel_calls.py
           python3 scripts/check_state_inventory.py --require-all-completed
           python3 scripts/test_state_inventory.py
+          python3 scripts/test_ci_cas_readback.py
           python3 scripts/test_ci_phase_timing.py
           python3 scripts/test_ci_plan.py
+          python3 -B scripts/test_ci_compiled_imports.py
+          python3 scripts/test_ci_desktop_cache.py
 
   harness-contract:
     name: Harness Contract Tests
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max10g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max2c-max14g-ubuntu-2604' || 'ubuntu-24.04' }}
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # Test can be intentionally skipped. Let a superseded run release its runner.
+    if: always() && !cancelled() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
@@ -472,8 +555,7 @@ jobs:
       - name: Install native build dependencies
         if: needs.plan.outputs.run_test != 'true' || env.ORB_COLD_PROJECT == '1'
         run: |
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev zstd
+          ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev zstd
 
       - name: Run harness contract tests
         env:
@@ -486,9 +568,8 @@ jobs:
     name: Capability Matrix Contract Check
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    # Skip CI on draft PRs unless explicitly requested
     needs: plan
-    if: (needs.plan.outputs.run_capability_matrix == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_capability_matrix == 'true')
     steps:
       - uses: actions/checkout@v6
 
@@ -497,10 +578,10 @@ jobs:
 
   policy-lint:
     name: Policy Lint
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
+    # Keep PRs off the 4c/8g pool after repeated runner losses (docs/ci/latency.md).
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) && 'lean-auto-max2c-max7g-ubuntu-2604' || 'ubuntu-24.04' }}
     needs: plan
-    if: (needs.plan.outputs.run_policy_lint == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_policy_lint == 'true')
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
@@ -522,8 +603,7 @@ jobs:
       - name: Build native Lean sandboxed-mcp companion for runtime tests
         run: |
           if ! dpkg -s libssl-dev zstd >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev zstd
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev zstd
           fi
           ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only sandboxed-mcp
 
@@ -536,7 +616,7 @@ jobs:
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_unit == 'true' || needs.plan.outputs.run_orb_browser == 'true' || needs.plan.outputs.run_orb_performance == 'true' || needs.plan.outputs.dist_run_id != '') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_unit == 'true' || needs.plan.outputs.run_orb_browser == 'true' || needs.plan.outputs.run_orb_performance == 'true' || needs.plan.outputs.dist_run_id != '')
     defaults:
       run:
         working-directory: orb
@@ -601,7 +681,7 @@ jobs:
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_unit == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_unit == 'true')
     defaults:
       run:
         working-directory: orb
@@ -636,7 +716,7 @@ jobs:
     # binaries, OS libraries and fonts; no per-shard apt update/install.
     container: mcr.microsoft.com/playwright:v1.55.0-noble
     needs: [plan, orb-build]
-    if: (needs.plan.outputs.run_orb_browser == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_browser == 'true')
     outputs:
       shard_1: ${{ steps.passed.outputs.shard_1 }}
       shard_2: ${{ steps.passed.outputs.shard_2 }}
@@ -765,55 +845,70 @@ jobs:
     # system libraries (lean.ci guests are Ubuntu 26.04; docs/ci-lean-runners.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_desktop_shell == 'true' || needs.plan.outputs.desktop_run_id != '') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_desktop_shell == 'true' || needs.plan.outputs.desktop_run_id != '')
+    env:
+      DESKTOP_BUILD_HASH: ${{ needs.plan.outputs.desktop_build_hash }}
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
-      # Shell-only edits do not change these two Lean binaries. Reuse their
-      # exact inputs, but always compile/test the shell and replay wakeup tests.
-      - uses: actions/cache@v5
+      # Validate in isolation before installing either executable. A transport
+      # hit alone says nothing about the actual inputs or restored bytes.
+      - uses: actions/cache/restore@v5
         id: desktop-bins
         if: env.ORB_COLD_PROJECT != '1'
+        continue-on-error: true
         with:
-          path: |
-            target/debug/orb-locald
-            target/debug/sandboxed-mcp
-          key: desktop-bins-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ needs.plan.outputs.desktop_build_hash }}
+          path: ${{ runner.temp }}/desktop-bins
+          key: desktop-bins-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ env.DESKTOP_BUILD_HASH }}
+      - id: checked-cache
+        if: steps.desktop-bins.outcome == 'success' && steps.desktop-bins.outputs.cache-hit == 'true'
+        run: python3 scripts/ci_desktop_cache.py restore "$RUNNER_TEMP/desktop-bins"
       - uses: actions/download-artifact@v4
         id: promoted-desktop
         continue-on-error: true
-        if: env.ORB_COLD_PROJECT != '1' && steps.desktop-bins.outputs.cache-hit != 'true' && needs.plan.outputs.desktop_run_id != ''
+        if: env.ORB_COLD_PROJECT != '1' && steps.checked-cache.outputs.usable != 'true' && needs.plan.outputs.desktop_run_id != ''
         with:
           name: desktop-bins
-          path: .ci/desktop
+          path: ${{ runner.temp }}/desktop-promoted
           github-token: ${{ github.token }}
           run-id: ${{ needs.plan.outputs.desktop_run_id }}
-      - if: steps.promoted-desktop.outcome == 'success'
-        run: tar -xf .ci/desktop/bins.tar
+      - id: checked-promotion
+        if: steps.promoted-desktop.outcome == 'success'
+        run: python3 scripts/ci_desktop_cache.py restore "$RUNNER_TEMP/desktop-promoted"
+      - id: desktop-plan
+        run: |
+          echo "rebuild=${{ steps.checked-cache.outputs.usable != 'true' && steps.checked-promotion.outputs.usable != 'true' }}" >> "$GITHUB_OUTPUT"
       # APT still resolves versions and authenticates packages against the
       # current signed indexes. Cache downloads only, never installed files.
-      - uses: actions/cache@v5
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+      # Keep PRs read-only. Per-merge copies compete with the shared Test ccache.
+      - uses: actions/cache/restore@v5
+        id: desktop-debs
+        if: env.ORB_COLD_PROJECT != '1' && needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
         with:
           path: ~/orb-desktop-debs
           key: desktop-debs-ubuntu24-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
           restore-keys: desktop-debs-ubuntu24-${{ runner.arch }}-
       - name: Install LeanUI and Lean build deps
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || (steps.desktop-bins.outputs.cache-hit != 'true' && steps.promoted-desktop.outcome != 'success')
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
           mkdir -p "$HOME/orb-desktop-debs"
-          sudo apt-get -o Dir::Cache::archives="$HOME/orb-desktop-debs" install -y --no-install-recommends \
+          ./scripts/ci_harden_ubuntu_apt.sh -o Dir::Cache::archives="$HOME/orb-desktop-debs" \
             libssl-dev libsqlite3-dev zstd \
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
             mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools python3-numpy python3-pil
           sudo rm -rf "$HOME/orb-desktop-debs/partial" "$HOME/orb-desktop-debs/lock"
+      - uses: actions/cache/save@v5
+        if: steps.desktop-debs.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.desktop-debs.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ~/orb-desktop-debs
+          key: ${{ steps.desktop-debs.outputs.cache-primary-key }}
       - name: Build orb-locald + sandboxed-mcp
-        if: steps.desktop-bins.outputs.cache-hit != 'true' && steps.promoted-desktop.outcome != 'success'
+        if: steps.desktop-plan.outputs.rebuild == 'true'
         run: ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-locald --only sandboxed-mcp
       - name: Run wakeup MCP tests
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
           set -euo pipefail
           test -x target/debug/orb-locald
@@ -825,31 +920,49 @@ jobs:
           python3 -m unittest -v orb/tests/wakeup_mcp_test.py
 
       - name: Native LeanUI build and warm-cache invalidation
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
           set -euo pipefail
           python3 scripts/gen_leanui_shaders.py --check
           python3 scripts/test_native_desktop_cache.py
           ORB_LEANUI_TEST_BINARY="$PWD/target/native/orb-desktop-native" python3 -IB lean/OrbDesktop/tests/test_vulkan_fallback_and_parity.py -v
 
-      # Tar preserves executable modes when promoted across run artifacts.
-      - run: |
-          mkdir -p .ci/desktop
-          tar -cf .ci/desktop/bins.tar target/debug/orb-locald target/debug/sandboxed-mcp
+      - name: Audit compiled desktop imports (advisory)
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python3 -B scripts/ci_compiled_imports.py desktop "$RUNNER_TEMP/compiled-desktop.json"
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
+        with:
+          name: compiled-desktop
+          path: ${{ runner.temp }}/compiled-desktop.json
+          retention-days: 14
+          overwrite: true
+
+      - name: Package verified desktop binaries
+        run: python3 scripts/ci_desktop_cache.py pack "$RUNNER_TEMP/desktop-bins"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-bins
           overwrite: true
-          path: .ci/desktop/bins.tar
-          include-hidden-files: true
+          path: ${{ runner.temp }}/desktop-bins
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/cache/save@v5
+        if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.desktop-bins.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/desktop-bins
+          key: ${{ steps.desktop-bins.outputs.cache-primary-key }}
 
   orb-macos-shell:
     name: Orb macOS Shell & Signer (Swift)
     runs-on: macos-26
     needs: plan
-    if: (needs.plan.outputs.run_orb_macos_shell == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_macos_shell == 'true')
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -871,9 +984,10 @@ jobs:
   docker:
     name: Docker image
     # Hosted only: builds and runs Docker images; lean.ci guests have no Docker (docs/ci-lean-runners.md).
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # Test can be intentionally skipped. Let a superseded run release its runner.
+    if: always() && !cancelled() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
@@ -897,8 +1011,7 @@ jobs:
       - name: Prepare native Lean binaries and WireGuard tools for Docker
         run: |
           set -euo pipefail
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev wireguard-tools iproute2 iptables
+          ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev wireguard-tools iproute2 iptables
           sudo modprobe wireguard
           sudo unshare --net sh -ec 'ip link add wg-probe type wireguard; iptables -t nat -S >/dev/null; ip6tables -t nat -S >/dev/null'
           if [[ "${{ needs.plan.outputs.run_test }}" == "true" && "${ORB_COLD_PROJECT:-0}" != "1" ]]; then
@@ -937,9 +1050,9 @@ jobs:
           push: false
           load: true
           tags: orb-ci:local
-          no-cache: ${{ inputs.cold_project == true }}
-          cache-from: ${{ !inputs.cold_project && 'type=gha' || '' }}
-          cache-to: ${{ !inputs.cold_project && 'type=gha,mode=max' || '' }}
+          no-cache: ${{ env.ORB_COLD_PROJECT == '1' }}
+          cache-from: ${{ env.ORB_COLD_PROJECT != '1' && 'type=gha' || '' }}
+          cache-to: ${{ env.ORB_COLD_PROJECT != '1' && 'type=gha,mode=max' || '' }}
 
       - name: Check fail-closed auth defaults and API proxy on default/custom backend ports
         run: |
@@ -961,7 +1074,7 @@ jobs:
               -e "JWT_SECRET=ci-test-random-jwt-secret-0123456789abcdef" \
               orb-ci:local
             ready=false
-            for attempt in {1..60}; do
+            for _ in {1..60}; do
               if health="$(docker exec "$name" curl -fsS http://127.0.0.1:80/api/health 2>/dev/null)"; then
                 echo "$health" | jq -e '.dev_mode == false and .auth_required == true' >/dev/null
                 ws_code="$(docker exec "$name" curl -sS -o /dev/null -w '%{http_code}' --http1.1 \
@@ -1001,6 +1114,7 @@ jobs:
           fetch-depth: 2
       - name: Record checks verified on the actual checkout tree
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           CI_PLAN: ${{ needs.plan.outputs.verification }}
           CI_NEEDS: ${{ toJSON(needs) }}
           PERFORMANCE_VERIFIED: ${{ needs.orb-performance.outputs.verified }}

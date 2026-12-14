@@ -89,6 +89,16 @@ covered by the Rust test `proxied_missions_are_not_double_counted_from_harness_e
 - Orb desktop Settings → Usage: group by caller, root mission or Core purpose, filter by
   caller, and an Hour / Day toggle. iOS and Android have no usage view yet (gap).
 
+Summary totals and recent calls count uncached input, cache reads, cache writes
+and output once each. Reasoning is reported separately within output.
+The billable token count excludes cache reads. This count does not change
+recorded costs or the weighted rates shown in Resources.
+
+Each model row groups a single model and source. Its provider is null unless
+all included requests identify the same provider. Filtering by provider happens
+before grouping. A rolling week can span 169 UTC hour buckets, including both
+partial ends.
+
 ## Account binding (2026-10-29)
 
 Core owns account priority and pre-stream failover. A Codex OAuth attempt sent
@@ -137,3 +147,22 @@ keepalives and clean EOF alone cannot establish success. Failure is sticky even
 if a completion marker is also received; the relay never rewrites these bytes.
 A missing `PORT` uses Core's configured default (3000), including the local
 Codex capability route.
+
+## Native Antigravity conversation counters
+
+A native agy result reports cumulative input, output and cache reads for the
+conversation. Reasoning is included in output. Local and remote parsers keep
+the highest sample in a turn. Core records each counter's increase over the
+previous high for that owner and conversation. Changing model or continuing
+the conversation in another mission does not charge the prefix again.
+For each component, previous plus charged equals the greater of previous and
+observed. Replays and older samples charge zero. A reset requires a new
+conversation ID. The checkpoint and usage row commit together.
+
+A new conversation starts at zero. Existing missions with a known agy session
+on upgrade use the first post-upgrade snapshot as a baseline because legacy
+rows lack conversation IDs. That interval remains unmeasured. Historical
+rows stay intact. If a conversation ID is unavailable, the compatibility
+path records the supplied turn without inferring identity from a mutable
+mission. A rollback to a writer without checkpoints requires reconciliation
+before enabling this path again.

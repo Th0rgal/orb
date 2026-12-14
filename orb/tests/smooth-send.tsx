@@ -14,7 +14,7 @@ const core={
  mission:{id,title:'Smooth send',backend:'opencode',status:'active',history:[],created_at:'',updated_at:'1',project:'default',remote_node_id:'nippur',remote_job:{job_id:'old',node_id:'nippur',phase:'running',node_state:'running'}} as any,
  rows:[{id:'q1',mission_id:id,content:'First queued message',source:'remote-queue'},{id:'q2',mission_id:id,content:'Second queued message',source:'remote-queue'}] as any[],
  events:[{id:1,event_id:'u0',sequence:1,event_type:'user_message',timestamp:'',content:'Run the steps',metadata:{queued:false}}] as any[],
- refuseEdit:false,
+ refuseEdit:new URLSearchParams(location.search).has('refuse-edit'),
  stopMs:400,
 };
 // `?cut`: one queued message, and a running turn with streamed text that the

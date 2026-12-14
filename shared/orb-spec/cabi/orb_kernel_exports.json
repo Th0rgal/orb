@@ -189,6 +189,10 @@
     "orb_multiuser_rbac_step",
     "orb_placement_role_admit",
     "orb_user_spend_cap_step",
-    "orb_privd_user_exec_step"
+    "orb_privd_user_exec_step",
+    "orb_recover_answer_step",
+    "orb_send_reconcile_step",
+    "orb_measure_answer_step",
+    "orb_snapshot_admitted"
   ]
 }

@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-impact-${{ github.event.pull_request.number || github.run_id }}
+  # A late draft synchronize can otherwise cancel the ready report and then skip itself.
+  group: native-impact-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -25,7 +26,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 scripts/test_ci_native_shadow.py
       - name: Record predicted consumers without affecting CI
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -43,3 +43,5 @@ jobs:
           path: native-impact.jsonl
           if-no-files-found: error
           retention-days: 30
+      # Publish full-fallback evidence even when a structural invariant fails.
+      - run: python3 scripts/test_ci_native_shadow.py

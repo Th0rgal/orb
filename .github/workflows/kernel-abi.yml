@@ -37,6 +37,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: kernel-abi-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
@@ -78,7 +79,8 @@ jobs:
       verified_sha: ${{ steps.verified.outputs.sha }}
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}
+    # Keep PRs off the 4c/8g pool after repeated runner losses (docs/ci/latency.md).
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-24.04' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -108,6 +110,14 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/Spec.lean \
             -o .lake/build/lib/lean/Orb/Spec.olean \
             -i .lake/build/lib/lean/Orb/Spec.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
+            -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
+            -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
+          for module in Lineage LineageSpec SnapshotAdmissionSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
+            LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false "Orb/$module.lean" \
+              -o ".lake/build/lib/lean/Orb/$module.olean" \
+              -i ".lake/build/lib/lean/Orb/$module.ilean"
+          done
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/MutantSuite.lean \
             -o .lake/build/lib/lean/Orb/MutantSuite.olean \
             -i .lake/build/lib/lean/Orb/MutantSuite.ilean
@@ -167,6 +177,12 @@ jobs:
           set -euo pipefail
           out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_transcript_fixtures.lean)
           diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/transcript-gates.json
+          out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_recovery_fixtures.lean)
+          diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/answer-recovery.json
+          out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_send_fixtures.lean)
+          diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/send-reconciliation.json
+          out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_measurement_fixtures.lean)
+          diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/answer-measurement.json
       - name: Streaming commit fixtures match Lean (Orb.Stream)
         run: |
           set -euo pipefail
@@ -244,8 +260,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! dpkg -s libssl-dev libsqlite3-dev >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev
+            ./scripts/ci_harden_ubuntu_apt.sh libssl-dev libsqlite3-dev
           fi
           c_lines=$(wc -l < lean/OrbNetLeaf/c/orb_net_leaf.c)
           wake_c_lines=$(wc -l < lean/OrbNetLeaf/c/orb_net_leaf_wake.c)
@@ -307,6 +322,12 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/check_spec_audit.py" "$out"
           ' _
           . lean/Orb/Spec.lean audit-results/spec-audit.json
+          . lean/Orb/RecoverySpec.lean audit-results/recovery-spec-audit.json
+          . lean/Orb/LineageSpec.lean audit-results/lineage-spec-audit.json
+          . lean/Orb/SnapshotAdmissionSpec.lean audit-results/snapshot-admission-spec-audit.json
+          . lean/Orb/AnswerMeasurementSpec.lean audit-results/answer-measurement-spec-audit.json
+          . lean/Orb/AnswerMeasurementWireSpec.lean audit-results/answer-measurement-wire-spec-audit.json
+          . lean/Orb/SendSpec.lean audit-results/send-spec-audit.json
           . lean/Orb/AccountVpn.lean audit-results/account-vpn-audit.json
           . lean/Orb/MutantSuite.lean audit-results/mutant-audit.json
           . lean/Orb/StatefulMutantSuite.lean audit-results/stateful-mutant-audit.json
@@ -360,6 +381,7 @@ jobs:
           fetch-depth: 2
       - name: Record Kernel ABI verification separately from CI OK
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           CI_PLAN: ${{ needs.plan.outputs.verification }}
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci_plan.py --workflow kernel-abi --write-receipt .ci/verified.json

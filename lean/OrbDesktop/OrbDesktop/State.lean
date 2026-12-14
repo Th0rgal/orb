@@ -712,6 +712,8 @@ structure DesktopState where
   toasts : List ToastSpec := []
   modal : ActiveModal := .none
   composer : ComposerBuffer := {}
+  /-- A pointer grab cannot transfer to a different editor after navigation. -/
+  composerDragOwner : Option (ScreenId × Option String × String) := none
   /-- Mission actions exposed by the native interaction layer. -/
   missionCreated : Bool := false
   messageSent : Bool := false
@@ -787,7 +789,7 @@ def MissionSummaryCard.isRunning (card : MissionSummaryCard) : Bool :=
   card.status == "active" || card.status == "running"
 
 def DesktopState.openCloud (st : DesktopState) (mission : String) : DesktopState :=
-  { st with screen := .cloud, cloudMission := mission, cloudLines := none, cloudFailed := false,
+  { st with screen := .cloud, composerDragOwner := none, cloudMission := mission, cloudLines := none, cloudFailed := false,
             cloudPage := 0, cloudActions := [], cloudDraft := {}, cloudAttempt := "", cloudProject := "", writeError := "",
             imeResetGen := st.imeResetGen + 1 }
 
@@ -798,6 +800,7 @@ def DesktopState.voiceDraft (st : DesktopState) : Bool :=
 /-- Cancel any active IME preedit across all editable buffers while preserving committed draft text. -/
 def DesktopState.clearAllPreedit (st : DesktopState) : DesktopState :=
   { st with
+    composerDragOwner := none
     composer := st.composer.setPreedit ""
     cloudDraft := st.cloudDraft.setPreedit ""
     settingsApiUrl := st.settingsApiUrl.setPreedit ""
@@ -896,9 +899,11 @@ def applyScrollRegionTo (scale : Nat) (regionId : WidgetId) (bounds : Rect)
   let clamped := min limitY targetOffsetY
   let damage := some (roundRectOut scale bounds)
   if regionId == Widgets.composerViewportId then
-    let current := st.composer.wheelTop.getD currentOffsetY
-    if clamped == current then return (st, none)
-    return ({ st with composer := { st.composer with wheelTop := some clamped } }, damage)
+    let draft := if st.screen == .cloud then st.cloudDraft else st.composer
+    if clamped == draft.wheelTop.getD currentOffsetY then return (st, none)
+    let next := { draft with wheelTop := some clamped }
+    if st.screen == .cloud then return ({ st with cloudDraft := next }, damage)
+    return ({ st with composer := next }, damage)
   if regionId == rosterViewportId then
     if clamped == st.rosterTopSub then return (st, none)
     return ({ st with rosterTopSub := clamped }, damage)
@@ -1510,10 +1515,10 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
       return (next, some viewport)
   let composer :=
     match ev with
-    | .text utf8 => st.composer.insertText utf8
+    | .text utf8 => st.composer.insertTextReplacingSelection utf8
     | .preedit utf8 _ _ => st.composer.setPreedit utf8
     | .imeBatch db da commit preedit _ _ => st.composer.applyImeBatch db da commit preedit
-    | .composerReturn true => st.composer.insertText "\n"
+    | .composerReturn true => st.composer.insertTextReplacingSelection "\n"
     | _ => st.composer
   let actionState :=
     match ev with
@@ -2223,10 +2228,10 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
           return ({ st with selectedMachineId := m.machineId }, some viewport)
     if st.cloudCanCreate || st.cloudAllows "send" then
       let draft := match ev with
-        | .text text => st.cloudDraft.insertText text
+        | .text text => st.cloudDraft.insertTextReplacingSelection text
         | .imeBatch db da text preedit _ _ => st.cloudDraft.applyImeBatch db da text preedit
         | .preedit text _ _ => st.cloudDraft.setPreedit text
-        | .composerReturn true => st.cloudDraft.insertText "\n"
+        | .composerReturn true => st.cloudDraft.insertTextReplacingSelection "\n"
         | _ => st.cloudDraft
       if draft != st.cloudDraft then
         return ({ st with
@@ -2585,16 +2590,25 @@ literal. -/
 private def mdSpans (line : String) : List (String × MdKind) :=
   mdScan [] [] line.toList
 
+/-- Opening and closing a Mermaid block require separate lines. Avoid
+splitting and trimming an entire single-line response as each token arrives. -/
+def hasMermaidFence (s : String) : Bool :=
+  s.contains '\n' && (splitMermaidFences s).any (·.1)
+
 /-- True when a single line needs the markdown-lite pipeline: a heading or bullet
 prefix, or any inline marker character (`*`, backtick, `[`). Plain lines keep the
 pre-shaped fast path so stream frames paint their already-shaped runs as-is. -/
 def needsMarkdownLite (line : String) : Bool :=
-  let l := mermaidTrim line
-  let hashes := (l.toList.takeWhile (· == '#')).length
-  let rest := l.toList.drop hashes
-  (hashes >= 1 && hashes <= 6 && rest.length > 1 && rest.head? == some ' ') ||
-  l.startsWith "- " || l.startsWith "* " ||
-  l.any (fun c => c == '*' || c == '`' || c == '[')
+  if line.any (fun c => c == '*' || c == '`' || c == '[') then true
+  else
+    let space := fun c : Char => c == ' ' || c == '\t'
+    let l := (line.dropWhile space).dropEndWhile space
+    if l.startsWith '-' then l.startsWith "- "
+    else if l.startsWith '#' then
+      let rest := l.dropWhile (· == '#')
+      -- Each '#' is one byte. A space after trimming has content after it.
+      l.utf8ByteSize - rest.utf8ByteSize <= 6 && rest.startsWith ' '
+    else false
 
 /-- One markdown-lite line of the live transcript, synthesized from plain text; the runtime
 `shapeWidgetTree` pass re-shapes synth runs with HarfBuzz on real displays. -/

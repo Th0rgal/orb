@@ -1,3 +1,4 @@
+import { confirmsSend } from "./sendReconciliation";
 import { swallow } from "./log";
 import { pollWhileVisible } from "./poll";
 import { ErrorToast } from "./toast";
@@ -9,11 +10,6 @@ import { api, connectionVersion, getMission, getRemoteNodes, openExternalUrl, ty
 import { ForkMission, type CloudHandoffTarget } from './ForkMission';
 import { harnessChoices, refreshHarnessChoices, refreshNodeAntigravityModels } from './harnessPick';
 import { orbCloudHandoffStep } from './orbKernel';
-import {
-  normalizeFollowupPrompt,
-  stepFollowupEnqueueOptimistic,
-  stepFollowupTurnReconcile,
-} from './followupQueueState';
 import { cloudAccounts, cloudAccountLabel, cloudAttachmentBlock, cloudLaunchSeeds, defaultCloudProvider, readCloudProvider, writeCloudProvider, type CloudLaunchSeed, cloudCanSend, cloudExecution, cloudNames, cloudPhase, launchCloud, safeCloudUrl, type CloudAccount, type CloudExecution, type CloudProvider, type CloudTurn } from './cloudAgentApi';
 import './cloudAgents.css';
 import { ProviderLogo } from './ProviderLogo';
@@ -209,7 +205,7 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
       setModelParams(e.turns.at(-1)?.model_params ?? e.selection.model_params ?? []);
     }
   });
-  let attempt: {signature: string; text: string; key: string; model:string; params:ModelParam[]} | undefined; let disposed = false; let refreshing: Promise<void> | undefined; let queuedManual = false;
+  let disposed = false; let refreshing: Promise<void> | undefined; let queuedManual = false;
   const refresh = (manual = false): Promise<void> => {
     if (manual) {
       setLoadError('');
@@ -247,83 +243,77 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
   createEffect(() => { if (execution()?.turns.length) cloudLaunchSeeds.delete(p.id); });
   const selection = () => execution()?.selection ?? (seed() ? { provider: seed()!.provider, account: seed()!.account ?? '' } : undefined);
   const account = () => accounts().find(a => a.id === selection()?.account && a.provider === selection()?.provider);
-  // Optimistic send, like a mission follow-up: the message is in the transcript
-  // the moment it is sent, and leaves only once `orbFollowupQueueStep` (`SM-24`)
-  // confirms its `(client_msg_id, posted_after_seq)` turn landed on the provider.
   const [outgoing, setOutgoing] = createSignal<{
     id: string;
-    clientMsgId: string;
     text: string;
-    sentPrompt: string;
     images: DraftImage[];
-    postedAfterSeq: number;
+    preparing?: boolean;
+    failure?: { error: string; retry: () => void };
   }[]>([]);
   const [sendError, setSendError] = createSignal<string | null>(null);
   const pin = createPinnedScroll({ key: () => p.id });
   let scroller: HTMLDivElement | undefined;
   pin.observe();
-  const send = async (text: string, images: DraftImage[] = []) => {
-    if ((!text.trim() && !images.length) || !execution() || !cloudCanSend(execution()!)) return false;
-    const signature = JSON.stringify({ text, images: images.map(i => i.id), model: model(), params: modelParams() });
-    const clientMsgId = attempt?.signature === signature ? attempt.key : crypto.randomUUID();
-    const postedAfterSeq = execution()!.turns.length;
-    const enqueueStep = stepFollowupEnqueueOptimistic({
-      serverRev: execution()!.revision || 1,
-      clientMsgId,
-      trackedMsgId: outgoing().find(r => r.clientMsgId === clientMsgId)?.clientMsgId,
-      postedAfterSeq,
-      alreadyDelivered: false,
-    });
-    if (!enqueueStep.admitted) return false;
-    const row = { id: clientMsgId, clientMsgId, text, sentPrompt: attempt?.signature === signature ? attempt.text : text, images, postedAfterSeq };
-    setOutgoing(rows => [...rows, row]); setSendError(null); pin.pin();
-    try {
-      if (attempt?.signature !== signature) {
-        const sent = images.length ? imagePrompt(text, await stageRemoteImages(images, undefined, "core"), images) : text;
-        attempt = { signature, text: sent, key: clientMsgId, model: model(), params: modelParams() };
-        setOutgoing(rows => rows.map(r => r.id === row.id ? { ...r, sentPrompt: sent } : r));
-      }
-      await api('/api/control/message', {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({mission_id: p.id, content: attempt.text, client_message_id: attempt.key,...(attempt.model || attempt.params.length || execution()?.selection.provider==='hermes' ? {cloud_model:attempt.model,cloud_model_params:attempt.params}: {})})});
-      attempt = undefined; await refresh(); return true;
-    } catch(e) { setOutgoing(rows => rows.filter(r => r.id !== row.id)); setSendError(String(e)); return false; }
-  };
-  // A sent row is retired only when `orbFollowupQueueStep` (`op = 3`) matches
-  // either its `client_message_id` (`turn.key`) or its prompt on a strictly later
-  // turn (`turnSeq > postedAfterSeq`), preventing historical `"yes"`/`"continue"`
-  // turns or unrelated concurrent turns from prematurely retiring the draft.
+  let outgoingScope = JSON.stringify([p.id, connectionVersion()]);
   createEffect(() => {
-    const e = execution();
-    const turns = e?.turns ?? [];
-    if (!turns.length) return;
-    const rev = e?.revision || 1;
-    setOutgoing(rows => {
-      if (!rows.length) return rows;
-      const consumedTurnIndices = new Set<number>();
-      const kept = rows.filter(row => {
-        const wantText = normalizeFollowupPrompt(row.text);
-        const wantSent = normalizeFollowupPrompt(row.sentPrompt);
-        for (let idx = 0; idx < turns.length; idx++) {
-          if (consumedTurnIndices.has(idx)) continue;
-          const t = turns[idx];
-          const turnSeq = idx + 1;
-          const turnPrompt = normalizeFollowupPrompt(t.prompt ?? '');
-          const contentMatched = Boolean(turnPrompt) && (turnPrompt === wantSent || turnPrompt === wantText);
-          const idMatched = Boolean(t.key) && t.key === row.clientMsgId;
-          const step = stepFollowupTurnReconcile({
-            serverRev: rev,
-            clientMsgId: row.clientMsgId,
-            deliveredMsgId: idMatched ? t.key : null,
-            postedAfterSeq: row.postedAfterSeq,
-            turnSeq,
-            contentMatched,
-          });
-          if (step.retiredNow) {
-            consumedTurnIndices.add(idx);
-            return false;
-          }
+    const next = JSON.stringify([p.id, connectionVersion()]);
+    if (outgoingScope !== next) {
+      outgoingScope = next;
+      setOutgoing([]);
+      setSendError(null);
+    }
+  });
+  const failedSend = () => outgoing().find(row => row.failure);
+  const sendingRows = () => outgoing().filter(row => !row.failure);
+  const send = async (text: string, images: DraftImage[] = [], _files?: unknown, id = crypto.randomUUID()) => {
+    const current = execution();
+    if ((!text.trim() && !images.length) || !current || !cloudCanSend(current)) return false;
+    const mission = p.id, version = connectionVersion();
+    const selectedModel = model(), params = modelParams();
+    const row = { id, text, images };
+    let body: string | undefined;
+    const activeScope = () => !disposed && p.id === mission && connectionVersion() === version;
+    const submit = async (): Promise<boolean | "retained"> => {
+      if (!activeScope() || outgoing().some(item => item.id === id && !item.preparing && !item.failure)) return false;
+      setOutgoing(rows => rows.some(item => item.id === id)
+        ? rows.map(item => item.id === id ? row : item) : [...rows, row]);
+      setSendError(null);
+      pin.pin();
+      try {
+        if (!body) {
+          const content = images.length ? imagePrompt(text, await stageRemoteImages(images, undefined, "core"), images) : text;
+          body = JSON.stringify({ mission_id: mission, content, client_message_id: id,
+            ...(selectedModel || params.length || current.selection.provider === "hermes"
+              ? { cloud_model: selectedModel, cloud_model_params: params } : {}) });
         }
+        if (!activeScope()) throw new Error("Conversation changed.");
+        const receipt = await api<{ id?: string; mission_id?: string; queued?: boolean; message_accepted?: boolean }>("/api/control/message",
+          { method: "POST", headers: { "Content-Type": "application/json" }, body });
+        if (!receipt || typeof receipt.queued !== "boolean" || (receipt.message_accepted !== undefined && receipt.message_accepted !== true) || (receipt.mission_id !== undefined && receipt.mission_id !== mission)
+            || !confirmsSend(mission, id, receipt.id)) throw new Error("Cloud send was not confirmed.");
+        if (activeScope()) await refresh();
         return true;
-      });
+      } catch (e) {
+        if (!activeScope()) return false;
+        // An exact canonical echo can win the race with a failed HTTP read.
+        if (!outgoing().some(item => item.id === id)) return true;
+        const failure = { error: String(e), retry: () => {
+          if (outgoing().some(item => item.id === id && item.failure)) void submit();
+        } };
+        setOutgoing(rows => rows.map(item => item.id === id ? { ...item, failure } : item));
+        void refresh();
+        return "retained";
+      }
+    };
+    return submit();
+  };
+  // Cloud Core echoes client_message_id as turn.key. A later prompt alone is insufficient.
+  createEffect(() => {
+    const current = execution();
+    if (!current || current.mission_id !== p.id) return;
+    const delivered = (id: string) => current.turns.some(turn => confirmsSend(p.id, id, turn.key));
+    setOutgoing(rows => {
+      const kept = rows.filter(row => !delivered(row.id));
       return kept.length === rows.length ? rows : kept;
     });
   });
@@ -388,7 +378,7 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
     <ErrorToast error={loadError()} title="Couldn’t load the conversation" background action={{ label: 'Retry', run: () => refresh(true) }} />
     <ErrorToast error={error()} onDismiss={() => setError('')} />
     <Show when={execution() || seed()} fallback={<div class="sk-transcript" role="status" aria-label="Loading conversation" aria-busy="true"><div class="sk-lines" aria-hidden="true"><i style={{ width: "58%" }} /><i style={{ width: "86%" }} /><i style={{ width: "72%" }} /></div></div>}>
-      <Transcript sizeKey={`m:${p.id || 'launch'}`} items={items()} pending={launchPending() || (active() && !outgoing().length)} sending={outgoing().at(-1)?.id} working={launchPending() || active() || outgoing().length > 0} workingLabel={progress() ?? (launchPending() ? 'Working…' : 'Sending…')}/>
+      <Transcript sizeKey={`m:${p.id || 'launch'}`} items={items()} pending={launchPending() || (active() && !sendingRows().length)} sending={sendingRows().at(-1)?.id} working={launchPending() || active() || sendingRows().length > 0} workingLabel={progress() ?? (launchPending() ? 'Working…' : 'Sending…')}/>
     </Show>
     <Show when={execution()}>{e => <>
       <Show when={children().length}><div aria-label="Delegated missions"><For each={children()}>{child=><p><button class="na-drop-btn" onClick={()=>{setError('');void getMission(child.id).then(m=>p.onOpenMission?.(m)).catch(e=>setError(String(e)));}}>{renamedTitle('mission', child.id, child.title) || child.id}</button> · {child.status}</p>}</For></div></Show>
@@ -405,9 +395,32 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
       <div class="cloud-conversation-meta"><ProviderLogo type={s().provider}/><span>{cloudNames[s().provider]}</span><span role="status">{cloudPhase('submitting')}</span></div>
     </>}</Show>
     <Show when={execution()}>{e => <>
-      <Show when={account()?.capabilities.follow_up}><Composer active={isSlotActive()} allowConcurrentSend retainFailedMessage onPending={() => {}} onSendError={setSendError} textOnly={!account()?.capabilities.attachments} imagesOnly={Boolean(account()?.capabilities.attachments) && e().selection.provider !== 'hermes'} directFileUpload={e().selection.provider === 'hermes'} picker={false} scope={`cloud:${p.id}`} placeholder="Send follow-up" busy={active()} disabled={!cloudCanSend(e())} onSend={send}
+      <Show when={account()?.capabilities.follow_up}><Composer active={isSlotActive()} allowConcurrentSend missionId={p.id}
+        onPending={(draft, id) => {
+          if (!id) return;
+          if (!draft) {
+            // The editor restored the draft unless another owner retained it.
+            setOutgoing(rows => rows.filter(row => row.id !== id || !row.preparing));
+            return;
+          }
+          const row = { id, text: draft.text, images: draft.images, preparing: true };
+          setOutgoing(rows => draft.replaces
+            ? rows.map(item => item.id === draft.replaces ? row : item) : [...rows, row]);
+        }}
+        onDetachedFailure={(id, text, images, retry, error) => {
+          const failure = { error: error ?? "Couldn’t send this message.", retry: () => {
+            if (outgoing().some(row => row.id === id && row.failure)) retry();
+          } };
+          setOutgoing(rows => rows.map(item => item.id === id ? { id, text, images, failure } : item));
+          return "retained";
+        }}
+        onSendError={setSendError} textOnly={!account()?.capabilities.attachments} imagesOnly={Boolean(account()?.capabilities.attachments) && e().selection.provider !== 'hermes'} directFileUpload={e().selection.provider === 'hermes'} picker={false} scope={`cloud:${p.id}`} placeholder="Send follow-up" busy={active()} disabled={!cloudCanSend(e())} onSend={send}
         onStop={account()?.capabilities.cancel && e().turns.some(t => t.phase === 'queued' || (t.external_id && ['running','submitting','waiting_user'].includes(t.phase))) ? () => void cancel() : undefined}/></Show>
-      <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)} />
+      <ErrorToast error={sendError() ?? failedSend()?.failure?.error ?? null} title="Couldn’t send your message" onDismiss={() => {
+          if (sendError()) setSendError(null);
+          else { const failed = failedSend(); setOutgoing(rows => rows.filter(row => row !== failed)); }
+        }}
+        action={!sendError() && failedSend() ? { label: "Retry", dismiss: false, run: failedSend()!.failure!.retry } : undefined} />
       <div class="cloud-conversation-meta"><ProviderLogo type={e().selection.provider}/><span title={account()?.label}>{cloudNames[e().selection.provider]}<Show when={!account() || cloudAccountLabel(account()!) !== cloudNames[e().selection.provider]}> · {account() ? cloudAccountLabel(account()!) : e().selection.account}</Show></span>
         {/* Like the agent composer: model and effort are chosen below the field, not inside it. */}
         <Show when={account()?.available && account()?.capabilities.models} fallback={<>

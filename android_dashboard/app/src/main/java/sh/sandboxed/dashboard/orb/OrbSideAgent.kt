@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +42,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -158,7 +164,8 @@ object OrbSideAgent {
         val question: String,
         val answer: String,
         val narration: List<String> = emptyList(),
-        val at: String = ""
+        val at: String = "",
+        val missionId: String
     )
 
     data class OpenTurn(
@@ -167,7 +174,8 @@ object OrbSideAgent {
         val at: String,
         val events: List<OrbRow>,
         val answer: String,
-        val narration: List<String>
+        val narration: List<String>,
+        val missionId: String
     )
 
     data class SideAnswer(val answer: String, val narration: List<String>)
@@ -480,7 +488,7 @@ object OrbSideAgent {
             val q = question.trim()
             val result = sideAnswer(texts, final = texts.lastOrNull())
             if (q.isNotEmpty() && result.answer.isNotEmpty() && !isSynthetic(result.answer)) {
-                turns.add(Turn(id = "btw:$missionId:h$seq", question = q, answer = result.answer, narration = result.narration, at = at))
+                turns.add(Turn(id = "btw:$missionId:h$seq", question = q, answer = result.answer, narration = result.narration, at = at, missionId = missionId))
             }
             question = ""
             texts = mutableListOf()
@@ -511,6 +519,7 @@ object OrbSideAgent {
             return ParsedThread(
                 turns = turns,
                 open = OpenTurn(
+                    missionId = missionId,
                     id = "btw:$missionId:h$index",
                     question = question,
                     at = at,
@@ -536,7 +545,8 @@ object OrbSideAgent {
         events: List<OrbRow>,
         active: Boolean,
         history: List<OrbRow> = emptyList(),
-        previous: ParsedThread? = null
+        previous: ParsedThread? = null,
+        subject: String? = null
     ): ParsedThread {
         val ordered = events
             .mapIndexed { idx, ev -> eventSeq(ev, idx.toLong()) to ev }
@@ -566,7 +576,7 @@ object OrbSideAgent {
             val q = question.trim()
             val result = sideAnswer(texts, final = final)
             if (q.isNotEmpty() && result.answer.isNotEmpty() && !isSynthetic(result.answer)) {
-                turns.add(Turn(id = "btw:$missionId:$seq", question = q, answer = result.answer, narration = result.narration, at = at))
+                turns.add(Turn(id = "btw:$missionId:$seq", question = q, answer = result.answer, narration = result.narration, at = at, missionId = missionId))
             }
             question = ""
             texts = mutableListOf()
@@ -585,19 +595,16 @@ object OrbSideAgent {
             when (type) {
                 "user_message" -> {
                     val queued = OrbJSON.bool(meta, "queued") == true || OrbJSON.bool(data, "queued") == true
-                    if (queued || isAutomaticUserEvent(rawContent, meta.ifEmpty { data })) continue
+                    val identity = OrbSendEvidence(ev.raw)
+                    if (queued || !identity.matchesMission(missionId) || !identity.delivered() ||
+                        isAutomaticUserEvent(rawContent, meta.ifEmpty { data })) continue
                     sawNonQueuedUser = true
-                    var primaryId: String? = null
-                    for (key in listOf("client_message_id", "message_id", "event_id")) {
-                        val cid = OrbJSON.str(meta, key) ?: OrbJSON.str(data, key) ?: ev.str(key)
-                        if (!cid.isNullOrEmpty()) {
-                            if (primaryId == null) primaryId = cid
-                            deliveredIds.add(cid)
-                        }
-                    }
                     if (question.isNotEmpty()) flush()
                     question = extractQuestion(rawContent)
-                    deliveredMessages[evSeq] = OrbDeliveredMessage(id = primaryId, content = question, sequence = evSeq)
+                    identity.queueDelivery(missionId, question, evSeq, subject)?.let { delivery ->
+                        delivery.id?.let(deliveredIds::add)
+                        deliveredMessages[evSeq] = delivery
+                    }
                     at = ev.str("timestamp", "created_at").orEmpty()
                     seq = evSeq
                     start = index + 1
@@ -654,6 +661,7 @@ object OrbSideAgent {
             return ParsedThread(
                 turns = mergeWithPrevious(turns),
                 open = OpenTurn(
+                    missionId = missionId,
                     id = "btw:$missionId:$seq",
                     question = question,
                     at = at,
@@ -986,7 +994,8 @@ fun OrbSideAgentSheet(
                                 events = evs,
                                 active = spec.isLive,
                                 history = historyRows,
-                                previous = spec.cached?.second
+                                previous = spec.cached?.second,
+                                subject = tokenSubject(core.token)
                             )
                             val next = if (tailMaxSeq > parsed.maxSequence) parsed.copy(maxSequence = tailMaxSeq) else parsed
                             ThreadFetchOutcome(
@@ -1378,11 +1387,11 @@ fun OrbSideAgentSheet(
         }
     }
 
-    LaunchedEffect(turns.size, openTurn?.id, pendingQuestion) {
-        if (turns.isNotEmpty() || openTurn != null || pendingQuestion != null) {
-            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
-        }
+    var preview by remember(session.parentId, core) { mutableStateOf<Pair<OrbFileScope, OrbFileRef>?>(null) }
+    val showPreview: (OrbFileScope, OrbFileRef) -> Unit = remember(session.parentId, core) {
+        { owner, ref -> preview = owner to ref }
     }
+    FollowSideTail(scrollState, session.parentId, localAskedAtMs)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1510,16 +1519,12 @@ fun OrbSideAgentSheet(
                     }
                     for (turn in turns.takeLast(visibleTurnLimit)) {
                         OrbBtwQuestionBubble(turn.question)
-                        OrbBtwNarrationFold(turn.narration)
-                        OrbRichText(markdown = turn.answer, tone = OrbRichTextTone.Primary)
+                        OrbSideReply(core, turn.missionId, turn.narration, turn.answer, false, showPreview)
                     }
                     if (!activeQuestion.isNullOrEmpty()) {
                         OrbBtwQuestionBubble(activeQuestion)
                         openTurn?.let { open ->
-                            OrbBtwNarrationFold(open.narration)
-                            if (open.answer.isNotEmpty()) {
-                                OrbRichText(markdown = open.answer, tone = OrbRichTextTone.Primary)
-                            }
+                            OrbSideReply(core, open.missionId, open.narration, open.answer, true, showPreview)
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1606,7 +1611,7 @@ fun OrbSideAgentSheet(
                         onValueChange = { inputText = it },
                         textStyle = TextStyle(color = Color.White, fontSize = 14.sp, lineHeight = 19.sp),
                         cursorBrush = SolidColor(Color.White),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().containComposerScroll()
                     )
                 }
 
@@ -1647,6 +1652,58 @@ fun OrbSideAgentSheet(
                 }
             }
         }
+    }
+    preview?.let { (owner, ref) ->
+        OrbFileViewerSheet(core = core, ref = ref, scope = owner, onDismiss = { preview = null })
+    }
+}
+
+internal fun followSideTail(previousMax: Int, measured: Int, position: Int, submitted: Boolean): Boolean =
+    measured != Int.MAX_VALUE && measured > position &&
+        (submitted || previousMax == Int.MAX_VALUE || position >= previousMax - 1)
+
+// A streamed answer grows without changing the open turn id. Use measured
+// bounds, wait out gestures and keep the reader's place until a new send.
+@Composable
+internal fun FollowSideTail(scrollState: ScrollState, parentId: String, askedAt: Long?) {
+    val latestAsk by rememberUpdatedState(askedAt)
+    LaunchedEffect(scrollState, parentId) {
+        var previousMax = Int.MAX_VALUE
+        var lastAsk: Long? = null
+        snapshotFlow {
+            if (scrollState.isScrollInProgress) null else scrollState.maxValue to latestAsk
+        }.filterNotNull().collectLatest { (measured, request) ->
+            // collectLatest isolates a scroll interrupted by a drag. Retain the
+            // last idle bound until scrolling actually succeeds.
+            if (followSideTail(previousMax, measured, scrollState.value, request != null && request != lastAsk)) {
+                scrollState.scrollTo(measured)
+            }
+            previousMax = measured
+            lastAsk = request
+        }
+    }
+}
+
+@Composable
+private fun OrbSideReply(
+    core: OrbCore,
+    missionId: String,
+    narration: List<String>,
+    answer: String,
+    streaming: Boolean,
+    open: (OrbFileScope, OrbFileRef) -> Unit
+) {
+    // Merged side threads can belong to different missions. Never substitute
+    // the currently bound child or the parent for a historical answer.
+    val files = remember(missionId, core, open) {
+        missionId.takeIf { it.isNotBlank() }?.let {
+            val scope = OrbFileScope(it, null)
+            OrbFileContext(scope, core = core) { ref -> open(scope, ref) }
+        }
+    }
+    CompositionLocalProvider(LocalOrbFiles provides files) {
+        OrbBtwNarrationFold(narration)
+        if (answer.isNotEmpty()) OrbRichText(markdown = answer, streaming = streaming)
     }
 }
 

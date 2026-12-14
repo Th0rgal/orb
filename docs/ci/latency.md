@@ -224,6 +224,14 @@ the client's maximum; the default 5 is too few for a busy master). Publish
 jobs share one concurrency group, so a burst of merges publishes the newest
 pending commit and skips the ones in between.
 
+On 13 Dec, run 49136311968 published tree `be99622064c4` and reported no
+matching ancestor 65 ms later. The same public index subsequently listed
+the exact tree. It allows 15 seconds of freshness plus 60 seconds of stale
+responses during revalidation. The publisher now polls that URL up to five
+times with 95 seconds of total backoff and an eight-second limit per request.
+The index only controls timing. The clean, untrusted readback still runs once
+and must download verified CAS blobs for the checked-out tree.
+
 ### Consumer build against the full index (10 Dec 2026, 19:03 UTC)
 
 Master `16707aa5c` published 274 modules (472 blobs, 307 new, 38.9 MB).
@@ -310,6 +318,20 @@ PR's ccache missed 325 of 331 compiles, because the Test job's ccache was gone:
 (no checkout; pull request code never gets `actions: write`), and the PR
 restore key uses master's layout.
 
+An exact-tree receipt can skip Test after a merge. The scheduled warm
+audit and warm manual audits of master therefore also save Test's ccache
+on success. PRs only restore it. Cold audits neither restore nor publish
+project caches. This exception is limited to ccache, which checks compiler
+content, flags and preprocessed input. It does not publish `.lake` trees or
+change what builds, links or runs. Check `ccache-restore` in the timing
+artifact and the delegated compilation list in `native.jsonl` on a later
+PR. A partial-key restore by itself does not demonstrate a compiler hit.
+
+When Test did not run, Harness Contract Tests still builds Core and runs
+all contracts. On read-only restores it tries its own compiler objects, then
+Test's, then any matching job. A newer parity or desktop cache can otherwise
+displace the Core objects. A miss still compiles locally.
+
 The clang out-of-memory fallback (ENOMEM spawning `clang` in OrbBin's native
 step) happened once in seven Test runs, so clang concurrency stays as it is.
 
@@ -355,3 +377,46 @@ red check. A re-run gives the job a new GitHub job id and a fresh webhook.
 In lean.ci itself: page through all active runs in the sync, keep
 re-dispatching while GitHub still reports the job queued and unclaimed (no
 attempt cap), and alert on a job queued > 15 min.
+
+### Android candidate verification
+
+For a selected Android PR, the debug job runs unit tests and uploads the APK.
+An independent runner builds the unsigned release with R8 and resource
+shrinking. CI OK requires the checked-out Git SHA from both jobs. Missing,
+skipped or stale release evidence is a failure even if the reusable workflow
+reports success. The separate lint job follows the same selection and uploads
+the `android-lint` artifact. It remains advisory until the lint baseline is
+clean. The signed release workflow is unchanged.
+
+Compare the interval from workflow creation through CI OK and the sum of
+runner minutes across all three jobs. Separate runners duplicate checkout,
+Gradle setup and some compilation. Compare like-for-like changes and report
+queue time, sample counts and cache state before claiming a speedup.
+
+### Native package and test timing
+
+The Test job sets `ORB_NATIVE_TIMINGS=1` for the combined build. Its existing
+phase artifact now includes `package-*` rows for each completed package
+invocation and `suite-*` rows for individual test programs. The aggregate
+`build` interval includes these measurements, staging and other overhead.
+Do not sum parent and child rows. A failed operation has no completed duration.
+Package times include dependency preparation, compilation and linking.
+
+## PR runner reliability for Policy Lint and Kernel ABI
+
+On 14 December a sample of 100 recent CI runs plus 20 manual runs
+(deduplicated, first attempts only, cancelled and skipped jobs excluded)
+showed 7/56 Policy Lint and 4/46 Kernel ABI failures on the 4c/8g pool.
+GitHub reported lost runner communication on all eleven jobs after 600–601s.
+One runner lost [Policy Lint](https://github.com/Th0rgal/orb/actions/runs/49184869049/job/151306180696)
+and [Kernel ABI](https://github.com/Th0rgal/orb/actions/runs/49187063467/job/151313528555)
+on different PRs.
+
+Hosted jobs had zero failures in 17 and 7 observations respectively.
+Successful median times from creation to completion were 291s vs 285s for
+Policy Lint and 368s vs 292.5s for Kernel ABI (hosted vs self-hosted).
+These are small, unmatched samples. Expect a possible slowdown for successful
+runs. Route PRs for both jobs to Ubuntu 24.04 and retain default-branch and
+manual runner controls. Keep the tests, cache checks and aggregate unchanged.
+Reconsider after the pool recovers using failure rate and time to green
+including retries.

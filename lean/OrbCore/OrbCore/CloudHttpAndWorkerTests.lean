@@ -498,6 +498,13 @@ def run : IO Unit := do
         | throw (IO.userError "member cancel not dispatched")
       check (memCanc == 404) s!"member cancel expected 404, got {memCanc}"
 
+      let staleCancel := "{\"expected_state_revision\":0,\"expected_run_generation\":90000000}"
+      let cancelPath := s!"/api/control/missions/{missionId}/cloud/transfer-stop"
+      let some (staleCode, _, _) ← dispatchCloudHttpRoute hub store none 3000 "POST" cancelPath cancelPath
+          staleCancel.toUTF8 "u-admin" "admin" "u-admin" true false
+        | throw (IO.userError "stale cloud cancel not dispatched")
+      check (staleCode == 409) "stale stop must leave the current cloud turn running"
+
       let some (admCanc1, _, _) ← dispatchCloudHttpRoute hub store none 3000 "POST" s!"/api/control/missions/{missionId}/cloud/cancel" s!"/api/control/missions/{missionId}/cloud/cancel" ByteArray.empty "u-admin" "admin" "u-admin" true false
         | throw (IO.userError "admin cancel not dispatched")
       let some (admCanc2, _, _) ← dispatchCloudHttpRoute hub store none 3000 "POST" s!"/api/control/missions/{missionId}/cloud/cancel" s!"/api/control/missions/{missionId}/cloud/cancel" ByteArray.empty "u-admin" "admin" "u-admin" true false

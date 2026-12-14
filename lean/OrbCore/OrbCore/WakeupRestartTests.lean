@@ -172,6 +172,10 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id='c-real-local';") #[]
   discard <| tick due
   check ((← state) == "1:2:launch_retry:1:interrupted:2") "real failed launch advances the generation and re-arms once"
+  check ((← cellOf db ("SELECT execution_state||':'||terminal_reason||':'||owner_actor_id||':'||scope_unit " ++
+    "FROM mission_runs WHERE mission_id='m-real-local' AND generation=2;") #[]) ==
+    "terminal:launch_failed:local-core:local-run:m-real-local:2")
+    "the failed local launch leaves a durable terminal run for its generation"
   check ((← warmMgr.launchGenerations.get).get? "m-real-local" == none)
     "real failed launch clears its launch-generation slot"
   discard <| tick (due + 59)
@@ -204,6 +208,27 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
     "real production launcher bounds retries and retires as launch_failed"
   check ((← cellOf db "SELECT status FROM missions WHERE id='m-real-local';" #[]) == "interrupted")
     "exhausted production local failures never strand a ghost-active mission"
+  -- Successful SQL execution without a durable run must not publish the
+  -- generation or release the corresponding claim to a harness.
+  sql db ("INSERT INTO missions(id,title,status,backend,run_generation,created_at,updated_at) " ++
+    "VALUES('m-run-write','wakeup','interrupted',?1,1,'t0','t0');") #[s!"missing-cli-{← newUuidV4}"]
+  sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id) " ++
+    "VALUES('c-run-write','m-run-write',1,2,'run-write');")
+  let some mr ← getMission? store "m-run-write" | throw (IO.userError "missing run-write mission")
+  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1⟩
+  sql db ("CREATE TRIGGER ignore_local_run BEFORE INSERT ON mission_runs " ++
+    "WHEN NEW.mission_id='m-run-write' BEGIN SELECT RAISE(IGNORE); END;")
+  check (!(← attempt)) "an ignored run insert rejects the launch"
+  sql db "DROP TRIGGER ignore_local_run;"
+  check ((← cellOf db ("SELECT m.status||':'||m.run_generation||':'||c.phase||':'||c.run_generation " ++
+    "FROM missions m JOIN mission_continuations c ON m.id=c.mission_id WHERE m.id='m-run-write';") #[]) ==
+    "interrupted:1:2:1" && (← warmMgr.launchGenerations.get).get? "m-run-write" == none)
+    "missing run rolls back claim and owner before registration"
+  check (!(← attempt)) "retry reaches the deliberately missing CLI"
+  check ((← cellOf db "SELECT execution_state||':'||terminal_reason FROM mission_runs WHERE mission_id='m-run-write';" #[]) ==
+    "terminal:launch_failed") "the same claim can try again after rollback"
+  check (!(← attempt) && (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-run-write';" #[]) == "1")
+    "an old claim cannot start another generation"
   -- Proxied local failure: blocking `codex-home/<id>` with a regular file forces a pre-spawn
   -- exception AFTER `mintMissionProxyToken`, verifying exception handling and token revocation.
   let prevPort ← sup.boundPortRef.get
@@ -646,14 +671,21 @@ def run : IO Unit := do
            "VALUES('m-follow','wakeup','awaiting_user','claudecode','','','managed','[]',3,1,'t0','t0');") #[]
         | throw (IO.userError "follow-up mission insert failed")
       for (cid, gen, phase, source) in #[("f-keep", "3", "1", "mcp"), ("f-old", "2", "1", "mcp"),
+          ("f-plan", "3", "1", "google-ai-plan-failover"),
           ("f-retry", "3", "1", "empty-turn-retry"), ("f-fired", "3", "2", "mcp")] do
         let .ok _ ← execParamQuery store.missionsDb
             ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
              "VALUES(?1,'m-follow',CAST(?2 AS INTEGER),CAST(?3 AS INTEGER),1900000000,'time','test','continue',?1,'',?4,'','',1,'t0','t0');") #[cid, gen, phase, source]
           | throw (IO.userError "follow-up continuation insert failed")
+      let reserved : ContinuationDraft := {
+        id := "reserved", missionId := "m-follow", requestId := "reserved",
+        prompt := "must not replace timer", reason := "test", source := "google-ai-plan-failover",
+        triggerKind := "time", dueEpoch := 1900000001 }
+      let .error "continuation_arm_rejected" ← registerContinuation store reserved 1800000000 "t1"
+        | throw (IO.userError "automation cannot register an internal retry")
       OrbCore.QueueCont.carryArmedWakeupsForward (execParamQuery store.missionsDb) "m-follow" 4 "t1"
       check ((← cellOf store.missionsDb "SELECT group_concat(id || ':' || run_generation || ':' || phase, ' ') FROM (SELECT * FROM mission_continuations WHERE mission_id='m-follow' ORDER BY id);" #[])
-          == "f-fired:3:2 f-keep:4:1 f-old:2:3 f-retry:3:3")
+          == "f-fired:3:2 f-keep:4:1 f-old:2:3 f-plan:3:3 f-retry:3:3")
         "a follow-up turn carries the armed wake-up forward and fences the rest"
       let staleClaim ← OrbCore.QueueCont.actOnContinuation store "f-keep" "resume" "t2" 2000000000 (some ("f-keep", 3))
       check (match staleClaim with | .error "continuation_snapshot_changed" => true | _ => false)

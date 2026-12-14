@@ -8,6 +8,79 @@ import org.junit.Test
 
 class OrbKernelTest {
     @Test
+    fun snapshotPriorityMatchesSharedFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/snapshot-admission.json")["scalars"])
+        assertEquals(64, cases.size)
+        for (c in cases) {
+            val result = OrbKernel.orbSnapshotAdmitted(
+                (c["generation"] as Number).toInt(),
+                (c["revision"] as Number).toInt(),
+                (c["updated"] as Number).toInt()
+            )
+            assertEquals(c.toString(), if (c["admitted"] as Boolean) 1L else 0L, result)
+        }
+        // Values that truncate to 2 or 0 must never become valid observations.
+        for (bad in listOf(258, -256)) {
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(bad, 0, 0))
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(2, bad, 0))
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(2, 0, bad))
+        }
+    }
+
+    @Test
+    fun measurementsMatchSharedLeanFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/answer-measurement.json")["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val t = (c["tags"] as List<*>).map { (it as Number).toInt() }
+            val w = (c["words"] as List<*>).map { (it as String).toULong().toLong() }
+            val result = OrbKernel.orbMeasureAnswerStep(
+                t[0], t[1], t[2], t[3], w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]
+            )
+            assertEquals(c["name"] as String, (c["code"] as Number).toLong(), result)
+        }
+        for (index in 0..3) {
+            val t = intArrayOf(1, 0, 0, 15)
+            t[index] += 256
+            assertEquals(255L, OrbKernel.orbMeasureAnswerStep(
+                t[0], t[1], t[2], t[3], 1, 0, 1, 1, 1, 1, 0, 1, 1
+            ))
+        }
+    }
+
+    @Test
+    fun sendsMatchSharedLeanFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/send-reconciliation.json")["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val t = (c["tags"] as List<*>).map { (it as Number).toInt() }
+            val w = (c["words"] as List<*>).map { (it as String).toULong().toLong() }
+            val result = OrbKernel.orbSendReconcileStep(t[0], t[1], t[2], t[3], t[4], t[5], w[0], w[1])
+            assertEquals(c["name"] as String, (c["code"] as Number).toInt(), result)
+        }
+        assertEquals(255, OrbKernel.orbSendReconcileStep(1, 0, 1, 1, 257, 1, 0, 0))
+        assertEquals(255, OrbKernel.orbSendReconcileStep(1, -1, 1, 1, 1, 1, 0, 0))
+    }
+
+    @Test
+    fun recoveryMatchesSharedLeanFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/answer-recovery.json")["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val tags = (c["tags"] as List<*>).map { (it as Number).toInt() }
+            val w = (c["words"] as List<*>).map { (it as String).toULong().toLong() }
+            val result = OrbKernel.orbRecoverAnswerStep(
+                tags[0], tags[1], tags[2], tags[3],
+                w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
+            )
+            assertEquals(c["name"] as String, (c["code"] as Number).toInt(), result)
+        }
+        // Casts must not let malformed versions or flags alias valid values.
+        assertEquals(0, OrbKernel.orbRecoverAnswerStep(257, 1, 1, 0, 84, 84, 94, 94, 93, 2, 93, 2))
+        assertEquals(0, OrbKernel.orbRecoverAnswerStep(1, 1, 1, -1, 84, 84, 94, 94, 93, 2, 93, 2))
+    }
+
+    @Test
     fun nativeJniLoadedAndSteppersMatchFixtures() {
         assertTrue("OrbKernel JNI library should load on JVM", OrbKernel.nativeLoaded)
         assertEquals("now", OrbKernel.relativeTimeString(0))

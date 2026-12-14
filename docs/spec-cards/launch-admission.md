@@ -66,3 +66,20 @@ marked), else `403 only_reserved_accounts`.
   missions, the native Antigravity subscription path, VPN pool and relay failures, and per-request
   VPN routing inside the proxy. These keep their per-path tests (`ProviderContractTests`,
   `HarnessProxyTests`).
+
+## Selection under fixed observations
+
+For the owner-authorized accounts in order, admit the first account with
+a login, a usable status and an available route. A waiting route, an
+unusable login and no login yield different refusals. Probe no account
+after success. A route probe can start a tunnel.
+
+`LaunchAdmissionTests.first_eligible` compares the actual monadic scan,
+specialized to fixed observations, against a list search.
+`grant_progress` proves that a ready result exists exactly when an
+eligible account exists. These guarantees concern the supplied candidates
+and observations. The launch matrix tests placement and the adapters must
+recheck mutable state when lending. A new sign-in must be immediately
+eligible even if a retired turn reports a failure. See the
+[plan grant tests](../../lean/OrbCore/OrbCore/GoogleAiPlanAccountsTests.lean)
+and [plan lifecycle](../harnesses/google-ai-plan.md).

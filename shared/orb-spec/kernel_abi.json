@@ -6273,6 +6273,207 @@
         "method": "orbPrivdUserExecStep",
         "ret": "jint"
       }
+    },
+    {
+      "name": "orb_recover_answer_step",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "version",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "sameScope",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "terminalKind",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "exhausted",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "covered",
+          "type": "uint64_t"
+        },
+        {
+          "name": "after",
+          "type": "uint64_t"
+        },
+        {
+          "name": "through",
+          "type": "uint64_t"
+        },
+        {
+          "name": "terminalSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "messageSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "revision",
+          "type": "uint64_t"
+        },
+        {
+          "name": "rowSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "rowRevision",
+          "type": "uint64_t"
+        }
+      ],
+      "jni": {
+        "method": "orbRecoverAnswerStep",
+        "ret": "jint"
+      }
+    },
+    {
+      "name": "orb_send_reconcile_step",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "version",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "phase",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "evidence",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "validKey",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "sameKey",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "draftInScope",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "revision",
+          "type": "uint64_t"
+        },
+        {
+          "name": "draftRevision",
+          "type": "uint64_t"
+        }
+      ],
+      "jni": {
+        "method": "orbSendReconcileStep",
+        "ret": "jint"
+      }
+    },
+    {
+      "name": "orb_measure_answer_step",
+      "ret": "uint64_t",
+      "params": [
+        {
+          "name": "version",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "pending",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "signal",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "flags",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "deadlineMs",
+          "type": "uint64_t"
+        },
+        {
+          "name": "first",
+          "type": "uint64_t"
+        },
+        {
+          "name": "scope",
+          "type": "uint64_t"
+        },
+        {
+          "name": "navigation",
+          "type": "uint64_t"
+        },
+        {
+          "name": "eventScope",
+          "type": "uint64_t"
+        },
+        {
+          "name": "eventNavigation",
+          "type": "uint64_t"
+        },
+        {
+          "name": "elapsedUs",
+          "type": "uint64_t"
+        },
+        {
+          "name": "checked",
+          "type": "uint64_t"
+        },
+        {
+          "name": "rendered",
+          "type": "uint64_t"
+        }
+      ],
+      "jni": {
+        "method": "orbMeasureAnswerStep",
+        "ret": "jlong"
+      }
+    },
+    {
+      "name": "orb_snapshot_admitted",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "generation",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "revision",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "updated",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        }
+      ],
+      "jni": {
+        "method": "orbSnapshotAdmitted",
+        "ret": "jlong"
+      }
     }
   ]
 }

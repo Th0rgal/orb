@@ -471,7 +471,7 @@ def main():
                 if inbox:
                     core_post(f"/api/control/missions/{inbox}/client-transcript",
                               {"role": "assistant", "content": msg})
-                    core_post(f"/api/control/missions/{inbox}/client-status", {"status": "awaiting_user"})
+                    # A notification has no client run receipt. Leave the inbox run and status alone.
                 ledger.setdefault("reported", {})[rid] = arg
                 print(msg)
         except Exception as exc:  # one failed action never blocks the others

@@ -18,13 +18,13 @@ render(()=>{
  // Same wiring as the conversation view in App.tsx.
  const edit=createQueuedEdit({setRevision,onError:message=>console.error(message)});
  return <main style={{padding:'32px','max-width':'760px',margin:'160px auto 0'}}>
-  <QueuedMessages mission="queue-fixture" editing={edit.editing()} pending={!edit.editing()?pendingList():undefined} onCancelPending={id=>{cancelledPending.add(id);setPendingList(prev=>prev.filter(item=>item.id!==id));}} onEdit={row=>void edit.start(row)}/>
+  <QueuedMessages mission="queue-fixture" editing={edit.editing()} editDisabled={edit.sendBusy()} pending={!edit.editing()?pendingList():undefined} onCancelPending={id=>{cancelledPending.add(id);setPendingList(prev=>prev.filter(item=>item.id!==id));}} onEdit={row=>void edit.start(row)}/>
   <Composer allowConcurrentSend revision={revision()} busy placeholder="Send follow-up" onDraft={edit.trackDraft}
-   editingQueued={edit.editing()?{onCancel:()=>edit.finish(true)}:undefined}
+   onSendBusy={edit.setSendBusy} editingQueued={edit.composerEdit()}
    onEmptySubmit={()=>{(window as unknown as {queueSent:number}).queueSent=((window as unknown as {queueSent?:number}).queueSent??0)+1;}}
    onEditFirstQueued={()=>{const first=queuedLocalMessages('queue-fixture').find(r=>r.waiting&&r.state==='queued'&&!r.error);if(first)void edit.start({id:first.id,text:first.text});}}
    onPending={draft=>{if(!draft)return;const nextId=crypto.randomUUID();sendingIds.push(nextId);if(!edit.editing())setPendingList(prev=>[...prev,{id:nextId,text:draft.text}]);}}
-   onSend={(text)=>{const attemptId=sendingIds.shift()??crypto.randomUUID();const id=edit.editing();const run=sendChain.then(async()=>{if(cancelledPending.has(attemptId))return true;await enqueueLocalMessage({...request,prompt:text},text,id?{id:id as ReturnType<typeof crypto.randomUUID>,replace:true}:{id:attemptId});setPendingList(prev=>prev.filter(item=>item.id!==attemptId));if(id)edit.finish(false);return true;});sendChain=run.then(()=>undefined,()=>undefined);return run;}}
+   onSend={(text)=>{const attemptId=sendingIds.shift()??crypto.randomUUID();const id=edit.editing();const run=sendChain.then(async()=>{if(cancelledPending.has(attemptId))return true;if(id)return edit.saveLocal(async replace=>{await enqueueLocalMessage({...request,prompt:text},text,{id:id as ReturnType<typeof crypto.randomUUID>,replace});return true;});await enqueueLocalMessage({...request,prompt:text},text,{id:attemptId});setPendingList(prev=>prev.filter(item=>item.id!==attemptId));return true;});sendChain=run.then(()=>undefined,()=>undefined);return run;}}
    onStop={()=>{}}/>
  </main>;
 },document.getElementById('root')!);

@@ -1,11 +1,9 @@
+export { isMermaidLang } from "./markdownAst";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { Dialog } from "./Dialog";
 import { CheckIcon, CopyIcon } from "./icons";
 import { cachedMermaid, orbMermaidTheme, svgDataUrl, renderMermaid, type MermaidResult, type MermaidTheme } from "./mermaidRenderer";
-
-/** Fenced languages rendered as diagrams. */
-export const isMermaidLang = (lang: string) => /^\s*mermaid\s*$/i.test(lang);
 
 // One observer for every block: the theme attribute changes rarely, and the
 // token-derived theme is part of each cache key.

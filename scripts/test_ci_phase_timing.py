@@ -53,6 +53,21 @@ class InJob(unittest.TestCase):
     def run_cli(self, *args, env):
         subprocess.run([sys.executable, str(SCRIPT), *args], env=env, check=True, capture_output=True)
 
+    def test_nested_build_timings(self):
+        def row(name, seconds):
+            return dict(phase=name, seconds=seconds, bytes=None, cache=None)
+
+        rows = [row("cas-pull", 3), row("package-Core", 10), row("suite-Node", 4)]
+        partial = t.phase_table(rows)
+        self.assertIn("| `package-Core` | 10.0 |", partial)
+        self.assertIn("| `suite-Node` | 4.0 |", partial)
+        self.assertNotIn("**total**", partial)
+        for build in (14, 11):  # Serial and overlapping suite.
+            with self.subTest(build=build):
+                table = t.phase_table(rows + [row("build", build)])
+                self.assertIn(f"| **total** | **{build + 3:.1f}** |", table)
+        self.assertIn("| **total** | **3.0** |", t.phase_table(rows[:1]))
+
     def test_phases_summary_and_consumer_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
@@ -104,6 +119,39 @@ class FromLog(unittest.TestCase):
                 ("lean-cas-save", 21.8, None),
             ])
             self.assertEqual(rows[1]["bytes"], 339782551)
+
+
+class NativeTimer(unittest.TestCase):
+    def invoke(self, temp, output, status=0):
+        timer = Path(__file__).with_name("ci_native_time.sh")
+        args = ["-DPRIVATE=abc", "-o", output, "path with spaces"]
+        result = subprocess.run(
+            [timer, sys.executable, "-c",
+             "import json,sys; print(json.dumps(sys.argv[1:])); sys.exit(" + str(status) + ")", *args],
+            env=dict(os.environ, RUNNER_TEMP=temp), text=True, capture_output=True)
+        self.assertEqual(result.returncode, status)
+        self.assertEqual(json.loads(result.stdout), args)
+        self.assertEqual(result.stderr, "")
+
+    def test_only_lake_output_labels_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp, "orb-ci-timing")
+            directory.mkdir()
+            self.invoke(temp, "/private/checkout/.lake/build/ir/OrbCore/Control.c.o.export", 19)
+            self.invoke(temp, ".lake/build/bin/orb-core")
+            self.invoke(temp, ".lake/build/ir/unsafe\nname.c.o")
+            self.invoke(temp, "/private/other.o")
+            rows = list(map(json.loads, (directory / "native.jsonl").read_text().splitlines()))
+            self.assertEqual([(r["output"], r["status"]) for r in rows],
+                             [("ir/OrbCore/Control.c.o.export", 19), ("bin/orb-core", 0)])
+            for row in rows:
+                self.assertEqual(set(row), {"output", "status", "start_us", "duration_us"})
+                self.assertGreater(row["duration_us"], 0)
+
+    def test_missing_log_directory_does_not_change_exit_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for status in (0, 27):
+                self.invoke(temp, ".lake/build/ir/OrbCore/Control.c.o", status)
 
 
 if __name__ == "__main__":

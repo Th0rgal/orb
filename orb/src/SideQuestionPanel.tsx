@@ -1,4 +1,6 @@
 import { swallow } from "./log";
+import { copyText } from "./clipboard";
+import { observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
 import {createStore, reconcile} from "solid-js/store";
 import {NativeInteraction} from "./NativeInteraction";
 import * as btwMod from "./btwAgent";
@@ -17,10 +19,10 @@ import { createEffect, createMemo, createSignal, For, getOwner, on, onCleanup, o
 import { connectionVersion, isTransientNetworkError, sendMissionMessage, type QueuedMessage } from './api';
 import { consumeSideQuestionOpenHint, peekSavedSideQuestion, readSideQuestion, peekSideQuestionOpen, rememberSideQuestionOpen, writeSideQuestion, sideQuestionKey, BTW_HISTORY_LIMIT, type QueuedSideQuestion, type SavedSideQuestion } from './sideQuestionStorage';
 import { RemoteQueue, type PendingRemoteQueueItem, type RemoteQueueHandle } from './RemoteQueue';
-import { stepFollowupEnqueueOptimistic, stepFollowupTurnReconcile } from './followupQueueState';
+import { stepFollowupEnqueueOptimistic } from './followupQueueState';
 import { QueuedMessages } from './QueuedMessages';
 import { createQueuedEdit } from './queuedEdit';
-import { queuedLocalMessages, sendQueuedNow } from './localMessageQueue';
+import { type LocalQueueEdit, queuedLocalMessages, sendQueuedNow } from './localMessageQueue';
 import { messagePresentation } from './messagePresentation';
 import { ErrorToast } from './toast';
 import { usageTelemetry } from './usageTelemetry';
@@ -194,7 +196,8 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   }
   onCleanup(()=>unregister?.());
  });
- onCleanup(()=>{abort?.abort();});
+ let disposed=false;
+ onCleanup(()=>{disposed=true;abort?.abort();});
  let ready:Promise<void>=Promise.resolve();
  let reconnectSession:(sideId:string)=>Promise<void>=async sideId=>{await p.onOpenSession?.(sideId);};
  let watchActiveSession:((agent:NonNullable<ReturnType<typeof btwSession>>,initialAttachments?:SideAttachment[])=>void)|undefined;
@@ -232,14 +235,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
    if(!id)return;
    setDeliveredQueuedIds(prev=>{
     if(prev.includes(id))return prev;
-    const step=stepFollowupTurnReconcile({
-     clientMsgId:id,
-     deliveredMsgId:id,
-     postedAfterSeq:0,
-     turnSeq:1,
-     contentMatched:true,
-    });
-    return step.retiredNow?[...prev,id]:prev;
+    return [...prev,id];
    });
    setPendingQueued(prev=>prev.filter(item=>item.id!==id));
    if(handoffId()===id)setHandoffId(undefined);
@@ -661,12 +657,13 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   files:UploadedFile[],
   retryAttachments:SideAttachment[]|undefined,
   clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),
-  replace=false,
+  replace:LocalQueueEdit|false=false,
  )=>{
   const selected=key(),missionId=p.mission;
   const attachments=retryAttachments??await sideAttachments(images,files);
   if(selected!==key())return false;
   for(const file of files)text=text.replaceAll(uploadToken(file.path),`[File: ${file.source.name}]`);
+  if(replace&&(!replace.current()||!hasQueueFollowUp()))return false;
   if(!hasQueueFollowUp()){
    setQueue(rows=>[...rows,{id:clientMessageId,question:text,attachments}].slice(0,20));
    markOpen();showSide();setDraft('');
@@ -782,14 +779,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      const deliveredId=event.messageId;
      setDeliveredQueuedIds(prev=>{
       if(prev.includes(deliveredId))return prev;
-      const step=stepFollowupTurnReconcile({
-       clientMsgId:deliveredId,
-       deliveredMsgId:deliveredId,
-       postedAfterSeq:0,
-       turnSeq:1,
-       contentMatched:true,
-      });
-      return step.retiredNow?[...prev,deliveredId]:prev;
+      return [...prev,deliveredId];
      });
      setPendingQueued(prev=>prev.filter(item=>item.id!==deliveredId));
      if(handoffId()===deliveredId)setHandoffId(undefined);
@@ -817,11 +807,62 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
   });
   return true;
  };
+ // The side agent owns a separate mission and a private wrapped prompt.
+ // Never render that prompt or allow the main mission to retry it.
+ const sideScope=createMemo(()=>{
+  const id=sideSessionId();
+  if(!id||sideSessionLocal())return;
+  const scope=remoteSendScope(id);
+  return scope&&JSON.stringify(["btw",p.mission,scope]);
+ });
+ const [pendingTransfers,setPendingTransfers]=createSignal<RemoteSend[]>([]);
+ const [transferTick,reloadTransfers]=createSignal(0);
+ const [postingTransfer,setPostingTransfer]=createSignal(false);
+ const refreshTransfers=()=>reloadTransfers(n=>n+1);
+ createEffect(on([sideScope,transferTick],([scope])=>{
+  setPendingTransfers([]);
+  if(!scope)return;
+  onCleanup(observeQueueSettlement(scope,refreshTransfers));
+  let live=true;
+  onCleanup(()=>{live=false;});
+  void recoverRemoteSends(scope).then(rows=>{
+   if(live)setPendingTransfers(rows);
+  }).catch(swallow("btw.recoverTransfers"));
+ }));
+ const [claimedSources,setClaimedSources]=createSignal<string[]>();
+ const pendingTransfer=()=>pendingTransfers().find(row=>!row.awaitingRemoval||
+  (claimedSources()&&!remoteQueuedIds().includes(row.sourceId!)));
+ createEffect(()=>{
+  const scope=sideScope();
+  if(!scope)return;
+  const delivered=new Set([...deliveredQueuedIds(),...history().flatMap(turn=>turn.userEventId?[turn.userEventId]:[])]);
+  for(const row of pendingTransfers()){
+   if(row.awaitingRemoval&&row.sourceId&&(delivered.has(row.sourceId)||claimedSources()?.includes(row.sourceId)))
+    void retireQueueTransferBySource(scope,row.sourceId,row.id).catch(swallow("btw.retireQueueTransfer"));
+  }
+  const known=new Set([...remoteQueuedIds(),...delivered]);
+  const confirmed=pendingTransfers().filter(row=>!row.awaitingRemoval&&known.has(row.id));
+  if(!confirmed.length)return;
+  setPendingTransfers(rows=>rows.filter(row=>!confirmed.includes(row)));
+  for(const row of confirmed)void retireRemoteSend(scope,row.id,row.id).catch(swallow("btw.confirmEcho"));
+ });
+ const prepareSideImmediate=async(row:PendingRemoteQueueItem)=>{
+  const scope=sideScope();
+  if(!scope)throw new Error("Wait for the original side session before sending.");
+  const parent=p.mission,target=sideSessionId();
+  const {release,retire}=await prepareQueueTransfer(scope,row.id,row.content,[]);
+  return {retire,release:async()=>{
+   const transfer=await release();
+   if(!disposed&&scope===sideScope())btwMod.rekeyBtwQueuedCursor(parent,target,row.id,transfer.id);
+   return {...row,id:transfer.id};
+  }};
+ };
  const sendSideImmediate=async(
-  ordered:{id:string;content:string;attached?:boolean}[],
-  liveInjected?:{id:string;content:string;attached?:boolean}[],
+  ordered:PendingRemoteQueueItem[],
+  liveInjected?:PendingRemoteQueueItem[],
+  retry=false,
  )=>{
-  const targetId=sideSessionId()||btwSession(p.mission)?.id;
+  const targetId=sideSessionId();
   if(!targetId)return;
   if(liveInjected?.length){
    const first=liveInjected[0];
@@ -829,24 +870,62 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
    setConfirmedQueued(rows=>rows.filter(r=>r.id!==first.id));
    return;
   }
-  if(!ordered.length)return;
-  const first=ordered[0];
-  let firstTurnId=first.id as ReturnType<typeof crypto.randomUUID>;
-  setHandoffId(first.id);
-  abort?.abort();
-  await stopBtw(p.mission).catch(swallow("sideQuestions.stopForSendNow"));
-  for(const [idx,row] of ordered.entries()){
-   // A delete-and-resend fallback may carry an edited `row.content`: mint a fresh
-   // idempotency key so Core never rejects it against the original enqueue payload.
-   const nextId=crypto.randomUUID();
-   if(idx===0)firstTurnId=nextId;
-   await sendMissionMessage(targetId,row.content,undefined,nextId).catch(e=>setQueueToast(e instanceof Error?e.message:String(e)));
+  if(!ordered.length||postingTransfer())return;
+  const scope=sideScope(),version=connectionVersion(),parent=p.mission;
+  if(!scope)throw new Error("Wait for the original side session before sending.");
+  const current=()=>!disposed&&sideScope()===scope&&connectionVersion()===version&&p.mission===parent&&sideSessionId()===targetId;
+  setPostingTransfer(true);
+  try{
+   const records=await recoverRemoteSends(scope);
+   const batch=ordered.map(item=>{
+    const row=records.find(candidate=>candidate.id===item.id&&!candidate.awaitingRemoval);
+    if(!row)throw new Error("This side question is no longer pending.");
+    return row;
+   });
+   if(!current())return;
+   if(!retry){
+    abort?.abort();
+    setBusy(false);setStartedAt(undefined);setHandoffId(undefined);setRunStatus('');
+    await stopBtw(parent,targetId);
+   }
+   let watching=false;
+   for(const row of batch){
+    if(!current())return;
+    if(!await reserveRemoteSend(scope,row,true))continue;
+    if(!current())return;
+    if(row.sourceId)btwMod.rekeyBtwQueuedCursor(parent,targetId,row.sourceId,row.id);
+    const receipt=await sendMissionMessage(targetId,row.staged,undefined,row.id);
+    await retireRemoteSend(scope,row.id,receipt.id).catch(swallow("btw.confirmTransfer"));
+    if(!current())return;
+    if(receipt.replacement){
+     await reconnectSession(receipt.replacement.id);
+     return;
+    }
+    if(receipt.queued){
+     setConfirmedQueued(rows=>[...rows.filter(r=>r.id!==row.id),{id:row.id,mission_id:targetId,content:row.staged}]);
+     continue;
+    }
+    const session=btwSession(parent);
+    if(!watching&&session?.id===targetId){
+     watching=true;
+     pendingBaselineHistory=history();
+     setTurnId(row.id);
+     watchActiveSession?.({...session,question:messagePresentation(row.text).text,active:true,startedAt:new Date().toISOString()});
+    }
+   }
+  }finally{
+   setPostingTransfer(false);
+   if(retry)refreshTransfers();
   }
-  const presented=messagePresentation(first.content).text;
-  pendingBaselineHistory=history();
-  setTurnId(firstTurnId);
-  setStartedAt(new Date().toISOString());
-  setBusy(true);setQuestion(presented);setAnswer('');setNarration([]);setError('');setNotSent(false);setRunStatus('Starting side agent…');
+ };
+ const discardTransfer=async(row:RemoteSend)=>{
+  const scope=sideScope();
+  if(!scope||!pendingTransfers().includes(row))return;
+  await retireRemoteSend(scope,row.id,null);
+  if(scope===sideScope()){
+   if(!row.awaitingRemoval)dropBtwQueuedCursor(p.mission,row.id);
+   refreshTransfers();
+  }
  };
  const sendQueueFromSideComposer=()=>{
   if(editingQueued())return;
@@ -956,11 +1035,19 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
    </div>
    <div class="btw-composer-dock" ref={floatingDock}>
     <Show when={storageError()}><p class="dim" role="status">Local storage is unavailable. This side conversation may be lost on refresh.</p></Show>
+    <Show keyed when={!postingTransfer()&&pendingTransfer()}>{row=>
+     <div class="resend-status" role="status">{row.awaitingRemoval?"Queue removal unconfirmed":"Side send unconfirmed"} · {messagePresentation(row.text).text.slice(0,100)}
+      <Show when={!row.awaitingRemoval} fallback={<button type="button" onClick={()=>void copyText(messagePresentation(row.text).text)}>Copy question</button>}>
+       <button type="button" onClick={()=>void sendSideImmediate([{id:row.id,content:row.staged}],undefined,true).catch(e=>setQueueToast(String(e)))}>Retry</button>
+      </Show>
+      <button type="button" onClick={()=>void discardTransfer(row).catch(e=>setQueueToast(String(e)))}>Discard copy</button>
+     </div>}
+    </Show>
     <Show when={hasQueueFollowUp()&&(sideSessionId()||pendingQueued().length)}>
      <Show when={!sideSessionLocal()} fallback={
       <QueuedMessages
        mission={sideSessionId()}
-       editing={editingQueued()}
+       editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        pending={!editingQueued()?pendingQueued().map(item=>({id:item.id,text:item.content})):undefined}
        onCancel={id=>dropBtwQueuedCursor(p.mission,id)}
        onCancelPending={id=>{dropBtwQueuedCursor(p.mission,id);setPendingQueued(rows=>rows.filter(r=>r.id!==id));}}
@@ -970,8 +1057,10 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
       <RemoteQueue
        mission={sideSessionId()}
        ref={handle=>remoteQueue=handle}
-       editing={editingQueued()}
+       editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
        onEdit={row=>void queuedEdit.start(row)}
+       prepareImmediate={prepareSideImmediate}
+       transferScope={sideScope()}
        onSendImmediate={sendSideImmediate}
        pending={!editingQueued()?pendingQueued():undefined}
         confirmed={confirmedQueued()}
@@ -980,6 +1069,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
        onRetract={id=>{if(handoffId()===id)setHandoffId(undefined);}}
        onSendNowAccepted={(id,live)=>{if(live&&handoffId()===id)setHandoffId(undefined);}}
        onEdited={(id,content)=>setConfirmedQueued(rows=>rows.map(r=>r.id===id?{...r,content}:r))}
+       onPoll={setClaimedSources}
        onRows={setRemoteQueuedIds}
        onRemove={id=>dropBtwQueuedCursor(p.mission,id)}
        onCancel={id=>{
@@ -1000,7 +1090,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      busy={busy()}
      scope={key()}
      uploadTarget="side"
-     editingQueued={editingQueued()?{onCancel:()=>queuedEdit.finish(true)}:undefined}
+     onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
      onEmptySubmit={sendQueueFromSideComposer}
      onEditFirstQueued={editFirstSideQueued}
      onDraft={val=>{setDraft(val);queuedEdit.trackDraft(val);}}
@@ -1024,14 +1114,16 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
          if(saved)queuedEdit.finish(false);
          return saved;
         }
+        const version=connectionVersion(), parent=p.mission, target=sideSessionId();
         const revertFinish=queuedEdit.finish(false);
         const result=await queueRef.editInPlace(id,text);
+        if(disposed||p.mission!==parent||sideSessionId()!==target||version!==connectionVersion())return false;
         if(result==='failed'){
-         revertFinish();
+         revertFinish(text);
          return false;
         }
         if(result!=='unsupported')return true;
-        revertFinish();
+        revertFinish(text);
         const saved=await queueRef.replaceEdited(
          id,
          ()=>submitQueuedFollowUp(text,images,files??[],undefined),
@@ -1045,9 +1137,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
         if(saved)queuedEdit.finish(false);
         return saved;
        }
-      const saved=await submitQueuedFollowUp(text,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,true);
-      if(saved)queuedEdit.finish(false);
-      return saved;
+      return queuedEdit.saveLocal(edit=>submitQueuedFollowUp(text,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,edit));
      }}
      onStop={cancel}
     />

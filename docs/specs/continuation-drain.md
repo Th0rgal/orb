@@ -96,3 +96,17 @@ replays the incident in order:
    all twelve rows stay armed. The park event appears once, not once per tick.
 5. The mission is moved off the node. One turn carries the wake-up and all eleven
    notices, no row is left armed, and nothing fires again.
+
+## Timer ownership
+
+Time is a scheduling condition. A mission timer may be replaced by another
+mission timer and follows the mission across turns and handoffs. Empty-turn,
+transient-turn, Antigravity quota and Google AI Plan retries are one-shot
+occurrences owned by the originating run, even on older rows with an empty
+job ID. Their source names are reserved for internal writers.
+
+An unrelated timer cannot replace a claimed retry during failed-launch
+settlement or restart recovery, and a retry cannot displace a timer. A new
+turn fences an armed retry with `stale_run_generation`. Transfer leaves it
+on the source, where archive retires it with `owner_terminal`. A retry on the
+destination does not occupy its timer slot.

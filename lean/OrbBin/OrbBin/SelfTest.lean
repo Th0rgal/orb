@@ -1340,6 +1340,21 @@ private def runCodexMessageBoundaryTests : IO Unit := do
     if !parsed.textDelta.isEmpty then
       codexText := codexText ++ (joinHarnessText "codex" codexText none parsed).1
   assertEq "Codex tool commentary and final item retain a paragraph boundary" codexText "Checking.\n\nabc123"
+  let usage := fun (h fields : String) =>
+    let ev := parseOneShotHarnessEvent h ("{\"type\":\"turn.completed\",\"usage\":{" ++ fields ++ "}}")
+    (ev.inputTokens?, ev.cacheReadTokens?, ev.outputTokens?)
+  assertEq "Codex cached input is included in input, not a second prompt"
+    (usage "codex" "\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7") (some 20, some 80, some 7)
+  assertEq "Codex inclusive cache cannot underflow a UInt64 prompt"
+    (usage "codex" "\"input_tokens\":2,\"cached_input_tokens\":3") (some 0, some 2, none)
+  assertEq "Responses details cached input is also inclusive"
+    (usage "codex" "\"input_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":80}") (some 20, some 80, none)
+  assertEq "Codex without cache keeps full input"
+    (usage "codex" "\"input_tokens\":100") (some 100, none, none)
+  assertEq "Separate cache reads stay additive"
+    (usage "codex" "\"input_tokens\":20,\"cache_read_tokens\":80") (some 20, some 80, none)
+  assertEq "OpenCode separate cache accounting stays additive"
+    (usage "opencode" "\"input\":20,\"cache\":{\"read\":80}") (some 20, some 80, none)
   let codexChunk := parseOneShotHarnessEvent "codex" "{\"type\":\"text\",\"text\":\"lo\"}"
   assertEq "Codex partial text frames stay contiguous" (joinHarnessText "codex" "Hel" none codexChunk).1 "lo"
 
@@ -2401,8 +2416,10 @@ def runAllTests : IO UInt32 := do
       "printf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\"}}\\n'\n")
     let _ ← IO.Process.output { cmd := "chmod", args := #["+x", mock.toString] }
     let stdinMgr ← newWarmHarnessManager spool?
+    let spawned ← IO.mkRef false
     let launched ← startHarnessTurn stdinMgr s!"m-stdin-{label}" "antigravity" mock.toString repoDir.toString bigPrompt
-      1 none none none .bypassPermissions "local" #[] {}
+      1 none none none .bypassPermissions "local" #[] { oneShotSpawned? := some spawned }
+    assertTrue s!"{label}: spawn transfers one-shot ownership" (← spawned.get)
     assertTrue s!"{label}: >256 KiB Antigravity prompt launches" launched.toOption.isSome
     let mut waited := 0
     while waited < 10000 && !(← capture.pathExists) do

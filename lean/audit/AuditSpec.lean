@@ -14,13 +14,19 @@
   - any of the 10 Universal Meta-Specs (`StickyFence`, `ClockDiscipline`, `ScopedAuthority`,
     `ConservedResource`, `ProjectionStability`, `EffectSafety`, `EffectLiveness`, `CostBound`,
     `ReplayIdempotence`, `GrammarConfinement`) or `MetaStepSpec` is missing from `Orb.Spec`;
-  - an `@[export]`ed kernel function is not referenced by any `Orb.Spec` declaration
-    (a C-ABI export without a spec);
+  - a kernel export lacks a specification reference. The send reconciliation,
+    snapshot admission and measurement exports require their dedicated theorem statements. Other
+    exports require a declaration in Orb.Spec or Orb.RecoverySpec;
   - the built-in adversarial self-test fails to reject any of the 4 synthetic vacuous/reflexive
     theorem shapes (`bad_true_concl`, `bad_false_hyp`, `bad_refl_eq`, `bad_refl_beq`).
 -/
 import Lean
 import Orb.Spec
+import Orb.RecoverySpec
+import Orb.LineageSpec
+import Orb.SnapshotAdmissionSpec
+import Orb.SendSpec
+import Orb.AnswerMeasurementWireSpec
 import Orb.MutantSuite
 import Orb.StatefulMutantSuite
 import Orb.Lifecycle
@@ -106,7 +112,15 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   runAdversarialSelfTest
   let env ← getEnv
   let kernel ← moduleConsts env `Orb.Kernel
-  let spec ← moduleConsts env `Orb.Spec
+  let snapshotSpec ← moduleConsts env `Orb.SnapshotAdmissionSpec
+  let spec := (← moduleConsts env `Orb.Spec) ++ (← moduleConsts env `Orb.RecoverySpec) ++ snapshotSpec
+  let send ← moduleConsts env `Orb.Send
+  let measurement ← moduleConsts env `Orb.AnswerMeasurement
+  let measurementSpec := (← moduleConsts env `Orb.AnswerMeasurementSpec) ++
+    (← moduleConsts env `Orb.AnswerMeasurementWireSpec)
+  let sendSpec ← moduleConsts env `Orb.SendSpec
+  let lineage ← moduleConsts env `Orb.Lineage
+  let lineageSpec ← moduleConsts env `Orb.LineageSpec
   let mutants ← moduleConsts env `Orb.MutantSuite
   let statefulMutants ← moduleConsts env `Orb.StatefulMutantSuite
   let lifecycle ← moduleConsts env `Orb.Lifecycle
@@ -124,7 +138,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for req in requiredMetaSpecs do
     unless env.contains req do
       errors := errors.push s!"missing required Meta-Spec in Orb.Spec: {req}"
-  for n in kernel ++ spec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
+  for n in kernel ++ spec ++ send ++ measurement ++ sendSpec ++ measurementSpec ++ lineage ++ lineageSpec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
     let some ci := env.find? n | continue
     if ci matches .axiomInfo _ then
       errors := errors.push s!"{n}: declares an axiom"
@@ -133,7 +147,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
       unless allowedAxioms.contains a do
         errors := errors.push s!"{n}: depends on {a}"
   let mut theorems : Nat := 0
-  for n in spec ++ lifecycleSpec ++ harnessCloudSpec ++ managedNodeSpec ++ allMutants do
+  for n in spec ++ sendSpec ++ measurementSpec ++ lineageSpec ++ lifecycleSpec ++ harnessCloudSpec ++ managedNodeSpec ++ allMutants do
     let some (.thmInfo t) := env.find? n | continue
     theorems := theorems + 1
     if let some reason := checkTheoremVacuity t.type then
@@ -147,12 +161,26 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for n in kernel do
     let some sym := getExportNameFor? env n | continue
     exports := exports + 1
-    let used := spec.any fun s => match env.find? s with
-      | some ci => ci.type.getUsedConstants.contains n ||
-          (ci.value?.map (·.getUsedConstants.contains n)).getD false
-      | none => false
-    unless used do
-      errors := errors.push s!"{n} (export {sym}): not referenced by any Orb.Spec declaration"
+    if n == ``Orb.Kernel.sendReconcileStep || n == ``Orb.Kernel.measureAnswerStep ||
+        n == ``Orb.Kernel.snapshotAdmitted then
+      -- A helper call or incidental use in a proof body cannot certify the ABI.
+      let (proof, declarations) := if n == ``Orb.Kernel.sendReconcileStep then
+          (`Orb.Send.send_reconcile_clear_iff, sendSpec)
+        else if n == ``Orb.Kernel.snapshotAdmitted then
+          (`Orb.Kernel.SnapshotProof.admits_iff, snapshotSpec)
+        else (`Orb.AnswerMeasurement.Wire.wire_refines, measurementSpec)
+      let covered := declarations.contains proof && match env.find? proof with
+        | some (.thmInfo t) => t.type.getUsedConstants.contains n
+        | _ => false
+      unless covered do
+        errors := errors.push s!"{n} (export {sym}): missing direct theorem statement in {proof}"
+    else
+      let used := spec.any fun s => match env.find? s with
+        | some ci => ci.type.getUsedConstants.contains n ||
+            (ci.value?.map (·.getUsedConstants.contains n)).getD false
+        | none => false
+      unless used do
+        errors := errors.push s!"{n} (export {sym}): not referenced by any Orb.Spec declaration"
   let mut metaStepSpecs : Nat := 0
   for n in spec do
     let some ci := env.find? n | continue
@@ -163,4 +191,4 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
     errors := errors.push s!"audit found {theorems} theorems / {exports} exports / {metaStepSpecs} MetaStepSpecs / {mutantKills} mutant kills; expected theorems > 0, exports > 0, metaStepSpecs >= 15, mutantKills >= 36"
   unless errors.isEmpty do
     throwError "Orb spec audit failed:\n{String.intercalate "\n" errors.toList}"
-  logInfo m!"Orb spec audit OK: {kernel.size + spec.size + lifecycle.size + lifecycleEffectFence.size + lifecycleSpec.size + harnessCloud.size + harnessCloudSpec.size + managedNode.size + managedNodeSpec.size + allMutants.size} declarations, {theorems} theorems ({mutantKills} mutant kills), {exports} exports, {metaStepSpecs} MetaStepSpec instances, 10 Meta-Specs + adversarial self-test verified, axioms ⊆ {allowedAxioms}"
+  logInfo m!"Orb spec audit OK: {kernel.size + spec.size + send.size + sendSpec.size + measurement.size + measurementSpec.size + lineage.size + lineageSpec.size + lifecycle.size + lifecycleEffectFence.size + lifecycleSpec.size + harnessCloud.size + harnessCloudSpec.size + managedNode.size + managedNodeSpec.size + allMutants.size} declarations, {theorems} theorems ({mutantKills} mutant kills), {exports} exports, {metaStepSpecs} MetaStepSpec instances, 10 Meta-Specs + adversarial self-test verified, axioms ⊆ {allowedAxioms}"

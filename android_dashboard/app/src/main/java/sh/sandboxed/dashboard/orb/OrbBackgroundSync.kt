@@ -449,6 +449,17 @@ object OrbBackgroundSyncMonitor {
 }
 
 object OrbLiveEventReducer {
+    private val messageFields = setOf(
+        "bubble_id", "revision", "success", "partial", "truncated", "inbox_preview", "completion_evidence"
+    )
+
+    internal fun inboxMessages(history: List<OrbRow>, event: OrbRow, contiguous: Boolean): List<OrbRow> {
+        if (contiguous) return OrbConversationHistory.merge(history, listOf(event))
+        // A gap can show a preview but cannot assert sequence coverage.
+        val projected = OrbConversationHistory.merge(emptyList(), listOf(event)).singleOrNull() ?: return history
+        return history + OrbRow(projected.id, (projected.raw - "sequence" - "seq") + ("inbox_preview" to true))
+    }
+
     /**
      * Converts a sequenced `/api/control/sync` WebSocket frame directly into an `OrbRow`
      * matching `/api/control/missions/:id/events` rows so cached conversations and `/btw`
@@ -461,48 +472,41 @@ object OrbLiveEventReducer {
     ): OrbRow? {
         val seq = (parsed["sequence"] as? Number)?.toLong()?.takeIf { it > 0L } ?: return null
         val timestamp = OrbJSON.str(parsed, "timestamp", "at") ?: Instant.now().toString()
-        val normalizedType = type.lowercase()
-        return when (normalizedType) {
-            "user_message" -> {
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                val eventId = OrbJSON.str(parsed, "id")
-                val meta = LinkedHashMap<String, Any?>()
-                if (OrbJSON.bool(parsed, "queued") == true) meta["queued"] = true
-                if (!eventId.isNullOrEmpty()) meta["client_message_id"] = eventId
-                OrbRow(
-                    eventId ?: "seq-$seq",
-                    mapOf(
-                        "id" to seq,
-                        "mission_id" to missionId,
-                        "sequence" to seq,
-                        "event_type" to "user_message",
-                        "timestamp" to timestamp,
-                        "event_id" to eventId,
-                        "content" to content,
-                        "metadata" to meta,
-                    )
-                )
+        val normalizedType = if (type == "inbox_answer_push") {
+            when (val original = parsed["event_type"] as? String) {
+                "assistant_message", "assistant_message_canonical" -> original
+                else -> return null
             }
-            "assistant_message", "assistant_message_canonical" -> {
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                val eventId = OrbJSON.str(parsed, "id", "bubble_id")
-                val meta = LinkedHashMap<String, Any?>()
-                OrbJSON.bool(parsed, "success")?.let { meta["success"] = it }
-                OrbJSON.str(parsed, "bubble_id")?.let { meta["bubble_id"] = it }
-                (parsed["revision"] as? Number)?.toInt()?.let { meta["revision"] = it }
-                parsed["shared_files"]?.let { meta["shared_files"] = it }
-                parsed["cost_cents"]?.let { meta["cost_cents"] = it }
-                OrbJSON.str(parsed, "model")?.let { meta["model"] = it }
+        } else type.lowercase()
+        // The multiplex frame carries a payload ID, never the numeric
+        // database row ID. Older servers omitted id_synthetic, so an
+        // unmarked seq-N still cannot establish opaque identity.
+        val messageId = (parsed["id"] as? String)?.takeUnless { it == "seq-$seq" && parsed["id_synthetic"] != false }
+            ?: (parsed["event_id"] as? String)
+        return when (normalizedType) {
+            "user_message", "assistant_message", "assistant_message_canonical" -> {
+                // Preserve both copies of raw markers. Flattening them here
+                // would hide a malformed value behind a well-formed one.
+                val fields = parsed.filterKeys { it in messageFields }
+                val meta = LinkedHashMap(fields)
+                meta.putAll(OrbJSON.dict(parsed["metadata"]) ?: emptyMap())
+                if (normalizedType == "user_message") {
+                    if (OrbJSON.bool(parsed, "queued") == true) meta["queued"] = true
+                    if (!messageId.isNullOrEmpty()) meta["client_message_id"] = messageId
+                } else {
+                    parsed["shared_files"]?.let { meta["shared_files"] = it }
+                    parsed["cost_cents"]?.let { meta["cost_cents"] = it }
+                    OrbJSON.str(parsed, "model")?.let { meta["model"] = it }
+                }
                 OrbRow(
-                    eventId ?: "seq-$seq",
-                    mapOf(
-                        "id" to seq,
+                    messageId ?: "seq-$seq",
+                    fields + mapOf(
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to normalizedType,
                         "timestamp" to timestamp,
-                        "event_id" to eventId,
-                        "content" to content,
+                        "event_id" to messageId,
+                        "content" to ((parsed["content"] as? String) ?: (parsed["message"] as? String).orEmpty()),
                         "metadata" to meta,
                     )
                 )
@@ -519,7 +523,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     callId ?: "seq-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "tool_call",
@@ -553,7 +556,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     "res-${callId ?: seq}",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "tool_result",
@@ -573,7 +575,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     eventId ?: "thought-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to "thinking",
@@ -596,7 +597,6 @@ object OrbLiveEventReducer {
                 OrbRow(
                     "goal-$seq",
                     mapOf(
-                        "id" to seq,
                         "mission_id" to missionId,
                         "sequence" to seq,
                         "event_type" to normalizedType,
@@ -1378,6 +1378,7 @@ object OrbWarmSyncCoordinator {
                 active = active,
                 history = nextBound?.rows("history").orEmpty(),
                 previous = prevParsed,
+                subject = tokenSubject(activeCore?.token),
             )
             val otherTurns = currentSnap.turns.filterNot { it.id.startsWith("btw:$missionId:") }
             val mergedTurns = OrbSideAgent.mergeTurns(listOf(otherTurns, nextParsed.turns))
@@ -1411,7 +1412,7 @@ object OrbWarmSyncCoordinator {
             (warmSubs[missionId]?.isCaughtUpHealthy == true) to activeScopeKey
         }
         if (alreadyWarmHealthy) return
-        val storedRow = OrbLiveEventReducer.streamFrameToStoredRow(missionId, "assistant_message", parsed) ?: return
+        val storedRow = OrbLiveEventReducer.streamFrameToStoredRow(missionId, "inbox_answer_push", parsed) ?: return
         val incomingSeq = storedRow.int("sequence", "seq")?.toLong() ?: 0L
         coordinatorScope.launch(Dispatchers.IO) {
             val isSameScope: () -> Boolean = {
@@ -1436,26 +1437,7 @@ object OrbWarmSyncCoordinator {
                 .ifEmpty { OrbReadCache.loadRows(msgKey) }
                 .filter { it.raw["inbox_preview"] != true }
             if (!isSameScope()) return@launch
-            val mergedMsgs = if (isContiguous) {
-                OrbConversationHistory.merge(existingMsgs, listOf(storedRow))
-            } else {
-                val content = storedRow.str("content")?.trim().orEmpty()
-                if (content.isNotEmpty()) {
-                    val metadata = storedRow.dict("metadata") ?: emptyMap()
-                    val previewRaw = (storedRow.raw - "sequence" - "seq") + mapOf(
-                        "role" to "assistant",
-                        "content" to content,
-                        "mission_id" to missionId,
-                        "canonical" to false,
-                        "bubble_id" to (metadata["bubble_id"] ?: "text_delta_latest"),
-                        "revision" to (metadata["revision"] ?: 0),
-                        "inbox_preview" to true,
-                    )
-                    existingMsgs + OrbRow(storedRow.id, previewRaw)
-                } else {
-                    existingMsgs
-                }
-            }
+            val mergedMsgs = OrbLiveEventReducer.inboxMessages(existingMsgs, storedRow, isContiguous)
             if (mergedMsgs.isNotEmpty()) {
                 if (!isSameScope()) return@launch
                 OrbReadCache.saveRows(msgKey, mergedMsgs)

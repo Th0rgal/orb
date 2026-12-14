@@ -27,6 +27,80 @@ class OrbSupersedeChainTest {
     }
 
     @Test
+    fun confirmedLineageRequiresACompleteNonConflictingDecision() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        check(cases.isNotEmpty())
+        for (c in cases) {
+            val rows = OrbJSON.dictList(c["missions"]).map { OrbRow(it) }
+            val byId = rows.associateBy { it.id }
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersionId("a") { byId[it] })
+            assertEquals(c["name"].toString(), c["expected"], OrbMissionTree.latestVersion(rows.first(), rows).id)
+            val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+            val linked = OrbMissionTree.linkSupersedeChains(listOf(worker), rows).single()
+            assertEquals(c["name"].toString(), c["expected"], linked.str("parent_mission_id"))
+        }
+    }
+
+    @Test
+    fun overlappingPagesUseFreshestLineageFacts() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        val rows = OrbJSON.dictList(cases.first()["missions"]).map { OrbRow(it) }
+        val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+        for (fields in listOf(mapOf("state_revision" to 2), mapOf("state_revision" to 99, "run_generation" to 1))) {
+            val stale = OrbRow("b", rows[1].raw + fields)
+            for (known in listOf(rows + stale, listOf(stale) + rows)) {
+                assertEquals("c", OrbMissionTree.latestVersion(rows.first(), known).id)
+                val linked = OrbMissionTree.linkSupersedeChains(listOf(worker), known).single()
+                assertEquals("c", linked.str("parent_mission_id"))
+            }
+        }
+    }
+
+    @Test
+    fun linkedInboxRowsAndFocusUseTheSameHeadEvenWithoutDuplicates() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/confirmed-lineage.json")["cases"])
+        val rows = OrbJSON.dictList(cases.first()["missions"]).map { OrbRow(it) }
+        val worker = OrbRow("worker", mapOf("parent_mission_id" to "a"))
+        val index = checkNotNull(OrbMissionTree.linkedSnapshotIndex(rows + worker))
+        assertEquals(rows.size + 1, index.size)
+        assertEquals("c", index.getValue("worker").str("parent_mission_id"))
+        assertEquals("c", OrbMissionTree.focusId("a", listOf("a", "c"), index))
+        assertEquals("a", OrbMissionTree.focusId("a", listOf("a"), index))
+        assertEquals("a", OrbMissionTree.focusId("a", listOf("ab", "a", "c"), null))
+        assertEquals("ab", OrbMissionTree.focusId("a", listOf("ab", "ab"), null))
+        org.junit.Assert.assertNull(OrbMissionTree.focusId("a", listOf("ab", "ac"), null))
+    }
+
+    @Test
+    fun sharedSnapshotAdmission() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/snapshot-admission.json")["cases"])
+        check(cases.isNotEmpty())
+        for ((i, c) in cases.withIndex()) {
+            val prev = OrbRow("a", checkNotNull(OrbJSON.dict(c["prev"])))
+            val incoming = OrbRow("a", checkNotNull(OrbJSON.dict(c["incoming"])))
+            val byId = OrbMissionTree.snapshotIndex(listOf(incoming), listOf(prev))
+            val expected = if (c["admitted"] == true) incoming else prev
+            org.junit.Assert.assertSame("snapshot case $i", expected, byId?.get("a"))
+        }
+    }
+
+    @Test
+    fun unavailableSnapshotKernelDisablesAmbiguousNavigation() {
+        val original = OrbRow("a", mapOf("state_revision" to 1))
+        val next = OrbRow("a", mapOf("state_revision" to 2))
+        val rows = listOf(original, next)
+        for (admission in listOf(
+            OrbMissionTree.SnapshotAdmission({ false }) { _, _, _ -> error("unloaded JNI was called") },
+            OrbMissionTree.SnapshotAdmission({ true }) { _, _, _ -> throw UnsatisfiedLinkError("missing symbol") }
+        )) {
+            val index = OrbMissionTree.linkedSnapshotIndex(rows, admission)
+            org.junit.Assert.assertNull(index)
+            for (row in rows) org.junit.Assert.assertSame(row, OrbMissionTree.latestFromIndex(row, index))
+            assertEquals(mapOf("a" to original), OrbMissionTree.linkedSnapshotIndex(listOf(original), admission))
+        }
+    }
+
+    @Test
     fun supersedeChainIsOneRow() {
         val cases = OrbJSON.dictList(fixture["cases"])
         check(cases.isNotEmpty())

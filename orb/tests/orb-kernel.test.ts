@@ -1,8 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { kernelAbi } from "../src/orbKernelAbi";
+import { kernelAbi, kernelArities } from "../src/orbKernelAbi";
 import { ensureKernelLinearScratch, kernelScratchBaseOffset } from "../src/orbKernelRuntime";
+import manifest from "../../shared/orb-spec/kernel_abi.json";
+import admission from "../../shared/orb-spec/fixtures/snapshot-admission.json";
+import measurements from "../../shared/orb-spec/fixtures/answer-measurement.json";
+import sends from "../../shared/orb-spec/fixtures/send-reconciliation.json";
+import recovery from "../../shared/orb-spec/fixtures/answer-recovery.json";
 import fixtureClientLinkGovernor from "../../shared/orb-spec/fixtures/client-link-governor.json";
 import {
   ORB_WIRE_SCHEMA_SCROLL_SLICE, ORB_WIRE_SCHEMA_STREAM_SLICE, ORB_WIRE_SCHEMA_TRANSCRIPT_SLICE,
@@ -27,6 +32,83 @@ import { normalizeLoosePipeTables } from "../src/pipeTables";
 import { RICH_TAG, parseRichTag, richTagSpan } from "../src/richTags";
 import { advanceStreamBoundedCommit } from "../src/stream";
 import { buildTranscript } from "../src/transcriptModel";
+
+it("preserves every ABI signature when sharing parameter vectors", () => {
+  expect(Object.keys(kernelAbi)).toEqual(manifest.functions.map(fn => fn.name));
+  for (const fn of manifest.functions) {
+    expect(kernelArities[fn.name]).toBe(fn.params.length);
+    const call = kernelAbi[fn.name as keyof typeof kernelAbi] as (...args: (number | bigint)[]) => number | bigint;
+    const args = fn.params.map(p => p.type === "uint64_t" ? 0n : 0);
+    expect(typeof call(...args), fn.name).toBe(fn.ret === "uint64_t" ? "bigint" : "number");
+    for (const [i, param] of fn.params.entries()) {
+      // Check each slot independently, including 8 vs 32 bits on the WASM i32 boundary.
+      const bad: (number | bigint)[] = [...args];
+      bad[i] = -1;
+      expect(() => call(...bad), fn.name).toThrow("Expected UInt" + param.type.slice(4, -2));
+    }
+  }
+});
+
+it("checks snapshot priority and rejects malformed comparisons through shipped WASM", () => {
+  expect(admission.scalars).toHaveLength(64);
+  for (const { generation, revision, updated, admitted } of admission.scalars) {
+    expect(kernelAbi.orb_snapshot_admitted(generation, revision, updated)).toBe(Number(admitted));
+  }
+});
+
+describe("answer measurements through shipped WASM", () => {
+  it.each(measurements.cases)("$name", ({ tags, words, code }) => {
+    const [v, phase, signal, flags] = tags;
+    const w = words.map(BigInt);
+    expect(kernelAbi.orb_measure_answer_step(v, phase, signal, flags,
+      w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8])).toBe(BigInt(code));
+  });
+
+  it("rejects malformed state and reserved flags", () => {
+    for (const [phase, signal, flags, deadline, first] of [
+      [3, 0, 15, 1, 0], [0, 9, 0, 1, 0], [0, 0, 16, 1, 0], [0, 8, 4, 1, 0],
+      [0, 1, 4, 1, 0], [0, 6, 1, 1, 0], [0, 0, 15, 0, 0], [0, 0, 15, 60001, 0],
+      [0, 0, 15, 1, 1], [1, 0, 15, 1, 0], [2, 0, 15, 1, 3],
+    ]) {
+      expect(kernelAbi.orb_measure_answer_step(1, phase, signal, flags, BigInt(deadline),
+        BigInt(first), 1n, 1n, 1n, 1n, 0n, 0n, 0n)).toBe(255n);
+    }
+  });
+});
+
+describe("send reconciliation through shipped WASM", () => {
+  it.each(sends.cases)("$name", ({ tags, words, code }) => {
+    const [v, phase, evidence, valid, same, scoped] = tags;
+    const [revision, draft] = words.map(BigInt);
+    expect(kernelAbi.orb_send_reconcile_step(v, phase, evidence, valid, same, scoped, revision, draft)).toBe(code);
+  });
+
+  it("refuses malformed flags and narrowing", () => {
+    const step = (same: number) => kernelAbi.orb_send_reconcile_step(1, 0, 1, 1, same, 1, 0n, 0n);
+    expect(step(2)).toBe(255);
+    expect(() => step(257)).toThrow(RangeError);
+  });
+});
+
+describe("answer recovery through shipped WASM", () => {
+  it("witnesses refusal and every action with and without a cursor commit", () => {
+    const actions = [1, 2, 3, 4, 5, 6, 7, 8];
+    expect(new Set(recovery.cases.map(c => c.code))).toEqual(new Set([0, ...actions, ...actions.map(a => a | 16)]));
+  });
+
+  it.each(recovery.cases)("$name", ({ tags, words, code }) => {
+    const [v, scope, kind, spent] = tags;
+    const [cursor, lo, hi, t, m, rev, row, rr] = words.map(BigInt);
+    expect(kernelAbi.orb_recover_answer_step(v, scope, kind, spent, cursor, lo, hi, t, m, rev, row, rr)).toBe(code);
+  });
+
+  it("refuses narrowing a malformed version or cursor", () => {
+    const step = (v: number, cursor: bigint) =>
+      kernelAbi.orb_recover_answer_step(v, 1, 1, 0, cursor, 84n, 94n, 94n, 93n, 2n, 93n, 2n);
+    expect(() => step(257, 84n)).toThrow(RangeError);
+    expect(() => step(1, (1n << 64n) + 84n)).toThrow(RangeError);
+  });
+});
 
 describe("orb kernel gates mirror lean-sys", () => {
   it("rejects a negative row offset", () => {

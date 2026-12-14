@@ -138,6 +138,7 @@ class OrbTurnText {
                     turnEnded = false
                 }
                 "assistant_message_canonical" -> {
+                    if (!row.success) continue
                     val bid = row.bubbleId ?: "text_delta_latest"
                     canonicalIds.add(bid)
                     storedOpsByBubble.remove(bid)
@@ -276,7 +277,7 @@ class OrbTurnText {
                 ?: (data["text"] as? String)
                 ?: ""
             val queued = OrbJSON.bool(meta, "queued") == true
-            val success = OrbJSON.bool(meta, "success") != false && OrbJSON.bool(data, "success") != false
+            val success = ev.messageSuccess() == true
             val partial = OrbJSON.bool(meta, "partial") == true || OrbJSON.str(meta, "turn_end") == "partial"
             StoredRow(seq, type, content, bid, queued, success, partial)
         }

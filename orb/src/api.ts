@@ -1,3 +1,4 @@
+import { confirmsSend } from "./sendReconciliation";
 import { observeCoreMissionTitle } from "./renames";
 import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
@@ -375,7 +376,9 @@ function headerValue(headers: HeadersInit | undefined, name: string): string | u
   return undefined;
 }
 
-export function withIdempotencyKey(init: RequestInit | undefined, key: string = crypto.randomUUID()): RequestInit {
+type ApiInit = RequestInit & { manualTransferRetry?: true };
+
+export function withIdempotencyKey(init: ApiInit | undefined, key: string = crypto.randomUUID()): ApiInit {
   const existing = headerValue(init?.headers, "Idempotency-Key");
   if (existing) return init ?? {};
   return {
@@ -1021,7 +1024,7 @@ export function upstreamUnreachableDetail(text: string): string | null {
 
 export function api<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
 ): Promise<T> {
@@ -1069,7 +1072,7 @@ function redactDiagnosticPath(path: string): string {
 
 async function apiRequest<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1109,7 +1112,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
 
 async function sendRequest<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1127,7 +1130,7 @@ async function sendRequest<T>(
 
 async function sendRequestOnce<T>(
   path: string,
-  init?: RequestInit,
+  init?: ApiInit,
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
@@ -1140,11 +1143,12 @@ async function sendRequestOnce<T>(
     ...((init?.headers as Record<string, string> | undefined) ?? {}),
   };
   const started = performance.now();
+  const { manualTransferRetry, ...wire } = init ?? {};
   let res: Response;
   try {
     res = await transportFetch(
       path,
-      { ...init, headers, ...(init?.signal ? { signal: init.signal } : {}) },
+      { ...wire, headers, ...(init?.signal ? { signal: init.signal } : {}) },
       explicitBase,
       explicitPriority,
       REQUEST_TIMEOUT_MS,
@@ -1183,6 +1187,9 @@ async function sendRequestOnce<T>(
       }
       const current = getJwt();
       if (!retried && current && current !== jwt && connectionVersion() === version) {
+        // A transfer can lose its picker or durable receipt during renewal.
+        // Only its owner can recheck both before sending another mutation.
+        if (manualTransferRetry) throw new Error("Session renewed. Retry the transfer.");
         return sendRequestOnce<T>(path, init, mode, explicitBase, explicitPriority, true);
       }
     }
@@ -1444,6 +1451,7 @@ export interface Mission {
   authority_mode?: string | null;
   placement_kind?: string | null;
   superseded_by_mission_id?: string | null;
+  lineage?: import("./missionTree").MissionLineage;
   track?: string | null;
   github_pr?: string | null;
   tags?: string[];
@@ -2676,6 +2684,7 @@ export async function editQueuedMessage(id: string, content: string, expectedRev
 export class MessageRejectedError extends Error {}
 
 export interface MessageReceipt {
+  mission_id?: string;
   id: string;
   queued: boolean;
   message_accepted?: boolean;
@@ -2873,7 +2882,7 @@ export async function sendMissionMessage(
     // receipt from Core's durable queue without re-posting behind the user's back.
     if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError || isCoreRestarting(error)) && connectionVersion() === version) {
       const queued = await listQueuedMessages(id).catch(() => null);
-      const found = queued?.find(row => row.id === clientMessageId);
+      const found = queued?.find(row => row.mission_id === id && confirmsSend(id, clientMessageId, row.id));
       if (found) return { id: clientMessageId, queued: !found.inflight, message_accepted: true };
     }
     if (
@@ -2911,27 +2920,53 @@ export async function sendMissionMessage(
     }
   }
   if (receipt?.message_accepted === false) throw new MessageRejectedError("Message was not accepted. Your draft is kept.");
-  if (!receipt || typeof receipt.id !== "string" || !receipt.id || typeof receipt.queued !== "boolean") throw new Error("Invalid message receipt. Your draft is kept.");
+  if (!receipt || (receipt.message_accepted !== undefined && receipt.message_accepted !== true) ||
+      (receipt.mission_id !== undefined && receipt.mission_id !== id) || !confirmsSend(id, clientMessageId, receipt.id) || typeof receipt.queued !== "boolean") {
+    throw new Error("Invalid message receipt. Your draft is kept.");
+  }
   return receipt;
+}
+
+// A receipt belongs to one launch. Looking up the current run at completion
+// can accidentally close a replacement after a restart or delayed callback.
+export function clientReceiptFields(receipt?: ClientRunReceipt) {
+  if (!receipt || receipt.legacy) return undefined;
+  const { run_id, generation, generation_decimal } = receipt;
+  const exact = generation_decimal === undefined && Number.isSafeInteger(generation) ? String(generation) : generation_decimal;
+  if (!run_id?.trim() || run_id !== run_id.trim() || typeof exact !== "string" ||
+      !/^[1-9][0-9]{0,18}$/.test(exact) || (exact.length === 19 && exact > "9223372036854775807") ||
+      Number(exact) !== generation) {
+    throw new Error("Invalid local launch receipt");
+  }
+  return { run_id, exact };
+}
+
+// Core expects a JSON integer. Only the validated digits above may bypass
+// JSON.stringify, which would otherwise round large SQLite generations.
+function clientBody(payload: object, receipt: ReturnType<typeof clientReceiptFields>) {
+  if (!receipt) return JSON.stringify(payload);
+  const fields = JSON.stringify({ ...payload, run_id: receipt.run_id });
+  return fields.slice(0, -1) + ',"generation":' + receipt.exact + '}';
 }
 
 export async function appendClientTranscript(id: string, role: "user" | "assistant", content: string, eventId: string = crypto.randomUUID(), receipt?: ClientRunReceipt, activities?: unknown[]): Promise<void> {
   await api(`/api/control/missions/${id}/client-transcript`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: eventId, role, content, ...(activities?.length ? { activities } : {}), ...(receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id))) }),
+    body: clientBody({ id: eventId, role, content, ...(activities?.length ? { activities } : {}) }, clientReceiptFields(receipt)),
   }, `tx:${id}:${eventId}`));
 }
 
 export async function setClientMissionStatus(id: string, status: "completed" | "failed" | "interrupted" | "awaiting_user", receipt?: ClientRunReceipt, scheduledExecutionId?: string): Promise<void> {
+  const resolvedReceipt = clientReceiptFields(receipt);
+  // Reattached and stop-only callers leave settlement to the native owner.
+  if (!resolvedReceipt) return;
   noteMissionMutated(id);
-  const resolvedReceipt = receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id));
-  const runPart = (resolvedReceipt as { run_id?: string } | undefined)?.run_id || scheduledExecutionId || crypto.randomUUID();
   await api(`/api/control/missions/${id}/client-status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status, ...(scheduledExecutionId ? {scheduled_execution_id: scheduledExecutionId} : {}), ...resolvedReceipt }),
-  }, `cstatus:${id}:${runPart}:${status}`));
+    body: clientBody({ status, ...(scheduledExecutionId ? {scheduled_execution_id: scheduledExecutionId} : {}) }, resolvedReceipt),
+  }, `cstatus:${id}:${resolvedReceipt.run_id}:${status}`));
 }
 
 /** Explicitly archived conversations, independent of project expansion. */
@@ -2939,11 +2974,51 @@ export function listArchivedMissions(offset = 0): Promise<Mission[]> {
   return api(`/api/control/missions?status=acknowledged&limit=100&offset=${offset}`);
 }
 
-/** Acknowledge an idle conversation, retaining its transcript and original location.
- * `successorId` names the fork that replaces it after a transfer, so Core hands the
- * conversation's live child missions and wake-ups to it (docs/specs/harness-transfer-archive.md). */
-export async function archiveMission(id: string, successorId?: string): Promise<void> {
+export interface TransferFence {
+  expected_state_revision: number;
+  expected_run_generation: number;
+}
+
+export function transferFence(mission: Pick<Mission, "state_revision" | "run_generation">): TransferFence {
+  const { state_revision: revision, run_generation: generation } = mission;
+  if (revision == null || !Number.isSafeInteger(revision) || revision < 0 ||
+      generation == null || !Number.isSafeInteger(generation) || generation < 0) {
+    throw new Error("Core did not return an exact mission version. Refresh before transferring.");
+  }
+  return { expected_state_revision: revision, expected_run_generation: generation };
+}
+
+/** A transfer must reach Core even on an already acknowledged source. Only
+ * Core can replay the handoff receipt for the original version pair. */
+export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string }]): Promise<void> {
   const version = connectionVersion();
+  if (handoff.length) {
+    const [successor, fence, intent] = handoff;
+    const backend = intent.backend.trim().toLowerCase();
+    if (!backend) throw new Error("Missing transfer backend.");
+    if (!successor?.trim() || successor === id || !fence) throw new Error("Invalid transfer destination or version.");
+    const checked = transferFence({ state_revision: fence.expected_state_revision, run_generation: fence.expected_run_generation });
+    const receipt = await api<{ ok: boolean; mission_id: string; status: string }>(
+      `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
+        manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "acknowledged", successor_mission_id: successor, ...checked,
+          expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
+          expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
+      })).catch(transferRouteError);
+    if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id || receipt.status !== "acknowledged") {
+      throw new Error("Core did not confirm the transfer.");
+    }
+    const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+    if (version !== connectionVersion() || source.status !== "acknowledged" || source.superseded_by_mission_id !== successor ||
+        // A first archive advances the run generation too. Linking an
+        // already acknowledged source advances just its revision.
+        (source.run_generation !== checked.expected_run_generation && source.run_generation !== checked.expected_run_generation + 1) ||
+        transferFence(source).expected_state_revision !== checked.expected_state_revision + 1) {
+      throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
+    }
+    await confirmCoreChange({ id, status: "acknowledged" });
+    return;
+  }
   const mission = await getMission(id, { fresh: true, includeHistory: false });
   if (connectionVersion() !== version) throw new Error("Connection changed. Try again.");
   if (mission.execution?.state === "running") throw new Error("Wait for the mission to stop before archiving it.");
@@ -2955,7 +3030,7 @@ export async function archiveMission(id: string, successorId?: string): Promise<
   await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "acknowledged", ...(successorId ? { successor_mission_id: successorId } : {}) }),
+    body: JSON.stringify({ status: "acknowledged" }),
   }));
   await confirmCoreChange({ id, status: "acknowledged" });
 }
@@ -3099,6 +3174,25 @@ export async function resumeRemoteGoal(id: string, generation: number): Promise<
   noteMissionMutated(id);
 }
 
+export function transferArchiveConflict(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  try {
+    const code = JSON.parse(error.detail)?.error;
+    return (error.status === 409 && ["transfer_source_changed", "transfer_lineage_conflict", "successor_changed", "successor_archived"].includes(code))
+      || (error.status === 404 && code === "successor_not_found")
+      || (error.status === 403 && code === "successor_owner_mismatch")
+      || (error.status === 400 && code === "successor_not_fork");
+  } catch { return false; }
+}
+
+export function transferRouteError(error: unknown): never {
+  if (transferArchiveConflict(error)) throw error;
+  if (error instanceof ApiError && [404, 405, 501].includes(error.status)) {
+    throw new Error("Transfer unavailable. Refresh the original conversation and check that Core supports versioned transfers.");
+  }
+  throw error;
+}
+
 export async function cancelMission(id: string): Promise<void> {
   noteMissionMutated(id);
   await api<void>(`/api/control/missions/${id}/cancel`, withIdempotencyKey({ method: "POST" }));
@@ -3234,18 +3328,6 @@ export const CAP_SLOT_STATUSES = new Set([
 
 export function holdsCapSlot(status: string | null | undefined): boolean {
   return CAP_SLOT_STATUSES.has((status ?? "").toLowerCase());
-}
-
-/** A conversation fork preserves the source workspace (or hands off a cloud conversation into a fresh workspace) and never switches the source harness. */
-export async function forkMission(id: string, body: { backend: string; model_override: string; model_effort: string; service_tier?: CodexServiceTier; idempotency_key: string; /** Edit-and-resend: keep the history before this message and continue with `replacement`. */ replace_message_id?: string; replacement?: string; remote_node_id?: string | null; workspace_id?: string | null; working_directory?: string | null }): Promise<Mission> {
-  try {
-    return await api<Mission>(`/api/control/missions/${encodeURIComponent(id)}/fork`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-  } catch (e) {
-    if (e instanceof ApiError && [404, 405].includes(e.status)) throw new Error("This backend needs the conversation-fork update. The original mission has not been changed.");
-    throw e;
-  }
 }
 
 export function startProviderOAuth(id: string) {

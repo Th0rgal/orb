@@ -1005,6 +1005,54 @@ object OrbKernel {
         elanRootOwned: Int
     ): Int
 
+    @JvmStatic
+    external fun orbRecoverAnswerStep(
+        version: Int,
+        sameScope: Int,
+        terminalKind: Int,
+        exhausted: Int,
+        covered: Long,
+        after: Long,
+        through: Long,
+        terminalSeq: Long,
+        messageSeq: Long,
+        revision: Long,
+        rowSeq: Long,
+        rowRevision: Long
+    ): Int
+
+    @JvmStatic
+    external fun orbSendReconcileStep(
+        version: Int,
+        phase: Int,
+        evidence: Int,
+        validKey: Int,
+        sameKey: Int,
+        draftInScope: Int,
+        revision: Long,
+        draftRevision: Long
+    ): Int
+
+    @JvmStatic
+    external fun orbMeasureAnswerStep(
+        version: Int,
+        pending: Int,
+        signal: Int,
+        flags: Int,
+        deadlineMs: Long,
+        first: Long,
+        scope: Long,
+        navigation: Long,
+        eventScope: Long,
+        eventNavigation: Long,
+        elapsedUs: Long,
+        checked: Long,
+        rendered: Long
+    ): Long
+
+    @JvmStatic
+    external fun orbSnapshotAdmitted(generation: Int, revision: Int, updated: Int): Long
+
     data class WorkfoldVerdict(val foldItem: Boolean, val foldHasToolNext: Boolean)
 
     private fun bInt(v: Boolean): Int = if (v) 1 else 0

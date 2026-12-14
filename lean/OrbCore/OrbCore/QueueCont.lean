@@ -601,7 +601,9 @@ def registerContinuation
     let status := cell (mrs[1]!) 0
     let runGen := cellNat (mrs[1]!) 1 |>.toUInt64
     let effTrigger := if d.triggerKind == "job" then "durable_job_terminal" else d.triggerKind
-    if status == "acknowledged" then
+    -- Only internal run-owned writers may arm retries. Automation payloads
+    -- supply their own source and must never overwrite a timer as a retry.
+    if status == "acknowledged" || runRetrySources.contains d.source then
       return .error "continuation_arm_rejected"
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
@@ -619,7 +621,8 @@ def registerContinuation
       return .ok prevId
     if effTrigger == "time" then
       let prior ← execParamQueryUnlocked st.missionsDb
-        "SELECT id,phase,run_generation,due_epoch FROM mission_continuations WHERE mission_id=?1 AND trigger_kind='time' AND phase=1 ORDER BY id ASC;"
+        ("SELECT id,phase,run_generation,due_epoch FROM mission_continuations WHERE mission_id=?1 AND " ++
+         missionTimerSql "" ++ " AND phase=1 ORDER BY id ASC;")
         #[d.missionId]
       let .ok prs := prior | return .error "continuation_prior_failed"
       if prs.size > 1 then
@@ -719,7 +722,8 @@ def bumpRunGenerationFence (st : CoreStore) (missionId nowAt : String) : IO (Exc
     if changesOf crs == 0 then return .error "fence_cas_lost"
     return .ok next
 
-private def revokeContinuationsUnlocked
+/-- Caller holds the immediate mission transaction, including its ownership check. -/
+def revokeContinuationsUnlocked
     (st : CoreStore) (missionId nowAt : String) (alsoOutbox : Bool) : IO (Except String Nat) := do
   let isoNow := normalizeContinuationIso8601 nowAt
   let armed ← execParamQueryUnlocked st.missionsDb
@@ -890,16 +894,32 @@ private def applyMissionInterrupt
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     return .ok ()
 
+/-- Empty bodies and objects without a version pair are legacy stops.
+    A partial or malformed request must never degrade to an unfenced one. -/
+def parseStopFence (body : ByteArray) : Except String (Option (Nat × Nat)) := do
+  if body.isEmpty then return none
+  let .ok jv := OrbBin.Json.parseBytes body | throw "invalid_json"
+  let .obj _ := jv | throw "invalid_transfer_fence"
+  if (jv.field? "expected_state_revision").isNone && (jv.field? "expected_run_generation").isNone then
+    return none
+  let some rev := jv.fieldNat? "expected_state_revision" | throw "invalid_transfer_fence"
+  let some gen := jv.fieldNat? "expected_run_generation" | throw "invalid_transfer_fence"
+  return some (rev, gen)
+
 /-- Hosted Stop: interrupt + run-generation fence + continuation/outbox/queue revocation inside ONE `BEGIN IMMEDIATE` transaction. -/
-def hostedStop (st : CoreStore) (missionId nowAt : String)
-    (terminalReason : String := "hosted_stop")
-    (onlyWhenRunning : Bool := false) : IO (Except String UInt64) :=
+def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
+    (terminalReason : String) (onlyWhenRunning : Bool)
+    (expected? : Option (Nat × Nat)) (nowSec : UInt64) : IO (Except String (UInt64 × UInt32)) :=
   withImmediateTx st.missionsDb do
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT status,superseded_by_mission_id,COALESCE(owner_epoch,1),COALESCE(state_revision,0),COALESCE(not_before,0),COALESCE(resume_intent,0),COALESCE(run_generation,1) FROM missions WHERE id=?1;"
       #[missionId]
     let .ok rs := rows | return .error "interrupt_select_failed"
     if rs.size ≤ 1 then return .error "mission_not_found"
+    if let some (revision, generation) := expected? then
+      if !(cell rs[1]! 1).isEmpty || (cell rs[1]! 3).toNat? != some revision ||
+          (cell rs[1]! 6).toNat? != some generation then
+        return .error "transfer_source_changed"
     let status := cell (rs[1]!) 0
     if onlyWhenRunning && status != "active" && status != "pending" then
       return .error s!"interrupt_rejected:{status}"
@@ -930,12 +950,35 @@ def hostedStop (st : CoreStore) (missionId nowAt : String)
     let .ok crs := ch | return .error "interrupt_changes_failed"
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     let isoNow := normalizeContinuationIso8601 nowAt
-    let _ ← execParamQueryUnlocked st.missionsDb
+    let runs ← execParamQueryUnlocked st.missionsDb
       "UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
       #[missionId, isoNow, effReason]
+    if let .error e := runs then return .error e
+    if expected?.isSome then
+      let .ok pending ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
+        | return .error "interrupt_jobs_failed"
+      if pending.size > 1 then return .error "transfer_source_changed"
+      -- FLT-06 pollers deliver each intent by job ID. Never look up the
+      -- latest job after committing the stop. FLT-05 owns uncertain rows.
+      let jobs ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
+         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+        #[missionId, isoNow]
+      if let .error e := jobs then return .error e
+      let leases ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE mac_tether_requests SET state='revoked', lease_token='', revoked_at=?2, updated_at=?2 " ++
+         "WHERE mission_id=?1 AND session_scoped=1 AND state IN ('pending','approved');")
+        #[missionId, toString nowSec]
+      if let .error e := leases then return .error e
     match ← revokeContinuationsUnlocked st missionId nowAt true with
     | .error e => return .error e
-    | .ok _ => return .ok nextGen
+    | .ok _ => return .ok (nextGen, nextRev)
+
+def hostedStop (st : CoreStore) (missionId nowAt : String)
+    (terminalReason : String := "hosted_stop")
+    (onlyWhenRunning : Bool := false) : IO (Except String UInt64) := do
+  return (← hostedStopWithReceipt st missionId nowAt terminalReason onlyWhenRunning none 0).map Prod.fst
 
 def reportLocalInterrupt (st : CoreStore) (missionId nowAt : String) : IO (Except String Unit) :=
   applyMissionInterrupt st missionId nowAt "local_process_interrupted"
@@ -962,7 +1005,7 @@ def carryArmedWakeupsForward
     (missionId : String) (nextGen : Nat) (nowIso : String) : IO Unit := do
   discard <| query
     ("UPDATE mission_continuations SET run_generation=CAST(?2 AS INTEGER), updated_at=?3 WHERE mission_id=?1 AND phase=1 " ++
-     "AND COALESCE(source,'') NOT IN ('empty-turn-retry','transient-turn-retry','antigravity-quota-failover','user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
+     "AND COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
      "AND run_generation=(SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1);")
     #[missionId, s!"{nextGen}", nowIso]
   discard <| query
@@ -1264,9 +1307,10 @@ def missionDetailJson
     "COALESCE(m.history_json,'[]')," ++
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ " " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
+    missionLineageSql (callerUserId?.map fun _ => 2) ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id " ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;"
-  let rows ← execParamQuery st.missionsDb sql #[missionId]
+  let rows ← execParamQuery st.missionsDb sql (#[missionId] ++ callerUserId?.toArray)
   match rows with
   | .error e => return .error e
   | .ok rs =>
@@ -1381,6 +1425,7 @@ def missionDetailJson
       s!"\"authority_mode\":{jsonEscape authMode},\"placement_kind\":{jsonEscape place}," ++
       s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orph},\"reserved_disk_gib\":{diskGib}," ++
       s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
+      s!"\"lineage\":{missionLineageJson (cell r 0) superBy (cell r 14) (cell r 54)}," ++
       s!"\"state_revision\":{cellNat r 14},\"not_before\":{cellNat r 17},\"resume_intent\":{cellNat r 18}," ++
       s!"\"run_generation\":{cellNat r 19},\"health_verdict\":{jsonEscape verdict}," ++
       s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++

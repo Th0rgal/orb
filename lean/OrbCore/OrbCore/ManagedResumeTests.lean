@@ -126,8 +126,18 @@ private def runInventoryTests (root : String) : IO Unit := do
           |>.bind (·.field? "availability") |>.bind (·.fieldStr? "status")
         check (catStaleElapsed < 15 && staleColabStatus == some "available")
           s!"stale catalog SWR returns last-known availability in <15 ms ({catStaleElapsed} ms)"
-        -- Wait for background refresh to complete and verify degraded (only T4 eligible) is now cached.
-        IO.sleep 450
+        -- Three 150 ms RPCs can run serially. Observe only work started by
+        -- the stale read, without requesting another refresh. Publication
+        -- and removal from inFlight are atomic. Wait outside the mutex.
+        let pending ← catCache.mu.atomically do return (← get).inFlight
+        for (_, _, task) in pending do
+          let .ok _ ← IO.wait task | throw (IO.userError "background catalog probe failed")
+        let published ← catCache.mu.atomically do
+          let state ← get
+          return state.inFlight.isEmpty && state.entries.any fun e =>
+            e.provider == "colab" && e.fetchedMs == 80000 && e.availability.fieldStr? "status" == some "degraded"
+        check (published && (← colabAccelCalls.get) == 2)
+          "stale read alone publishes degraded Colab availability with one new probe"
         catClock.set 81000
         let .ok postRefreshCat ← OrbCore.RemoteFleetAndRelay.loadManagedProviderCatalog mc core.rootDir fleet true #[] none catCache
           | throw (IO.userError "post-refresh catalog SWR load failed")

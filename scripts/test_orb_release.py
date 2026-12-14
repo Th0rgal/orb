@@ -2,6 +2,7 @@
 """Offline tests for scripts/orb_release.py (no network, no GitHub)."""
 import io
 import json
+import struct
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ import urllib.error
 import zipfile
 from email.message import Message
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import orb_release as r  # noqa: E402
@@ -16,15 +18,25 @@ import orb_release as r  # noqa: E402
 TREE = "a" * 40
 
 
+def x86_elf(isa: int | None = 3, prop: int = 0xC0008002) -> bytes:
+    # Minimal ELF64 with a PT_NOTE containing a single GNU property.
+    ident = b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
+    header = struct.pack("<16sHHIQQQIHHHHHH", ident, 3, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    if isa is None:
+        return header + struct.pack("<II6Q", 1, 4, 0, 0, 0, 120, 120, 4096)  # PT_LOAD only
+    note = struct.pack("<III4sIIII", 4, 16, 5, b"GNU\0", prop, 4, isa, 0)
+    return header + struct.pack("<II6Q", 4, 4, 120, 0, 0, len(note), len(note), 8) + note
+
+
 def fake_root(tmp: Path) -> Path:
     root = tmp / "repo"
     (root / "lean").mkdir(parents=True)
     (root / "lean" / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n")
     (root / "lean" / "turbo-lean-revision").write_text("rev\n")
-    for name, rel in r.RELEASE_BINS.items():
+    for rel in r.RELEASE_BINS.values():
         p = root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(f"#!/bin/sh\necho {name}\n".encode())
+        p.write_bytes(x86_elf())
     return root
 
 
@@ -96,10 +108,52 @@ class PackageRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(r.ReleaseError, "not this repository"):
             r.fetch(FakeGitHub(z, run_path=".github/workflows/evil.yml"), TREE, self.tmp / "d", "x86_64")
 
+    def test_rejects_node_isa_above_ivy_bridge_before_writing_release(self):
+        for mask in (7, 8, 16):  # baseline + v2 + v3, v4, unrecognized future ISA
+            with self.subTest(mask=mask):
+                (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(x86_elf(mask))
+                out = self.tmp / f"bad-{mask}"
+                with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node.*Ivy Bridge"):
+                    r.package(out, TREE, "c" * 40, root=self.root, arch="x86_64")
+                self.assertFalse((out / r.MANIFEST).exists())
+                self.assertFalse((out / r.TAR_NAME).exists())
+
+    def test_rejects_mixed_cache_with_a_compatible_node(self):
+        for name in sorted(set(r.RELEASE_BINS) - {"sandboxed-node"}):
+            with self.subTest(name=name):
+                binary = self.root / r.RELEASE_BINS[name]
+                binary.write_bytes(x86_elf(4))
+                with self.assertRaisesRegex(r.ReleaseError, f"{name}.*x86-64-v3"):
+                    r.package(self.tmp / "mixed", TREE, "c" * 40, root=self.root, arch="x86_64")
+                binary.write_bytes(x86_elf())
+
+    def test_isa_used_is_not_a_loader_requirement(self):
+        (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(x86_elf(7, 0xC0010002))
+        r.package(self.tmp / "used", TREE, "c" * 40, root=self.root, arch="x86_64")
+
+    def test_elf_without_an_isa_note_is_allowed(self):
+        (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(x86_elf(None))
+        r.package(self.tmp / "no-note", TREE, "c" * 40, root=self.root, arch="x86_64")
+
+    def test_missing_inspector_blocks_x86_packaging(self):
+        with patch.dict("os.environ", {"PATH": ""}):
+            with self.assertRaisesRegex(r.ReleaseError, "GNU readelf"):
+                r.package(self.tmp / "no-readelf", TREE, "c" * 40, root=self.root, arch="x86_64")
+
+    def test_invalid_x86_node_fails_inspection_without_inspecting_arm(self):
+        (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(b"not an ELF")
+        with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node"):
+            r.package(self.tmp / "invalid", TREE, "c" * 40, root=self.root, arch="x86_64")
+        r.package(self.tmp / "arm", TREE, "c" * 40, root=self.root, arch="aarch64")
+
     def test_missing_binary_fails_packaging(self):
-        (self.root / r.RELEASE_BINS["orb-privd"]).unlink()
-        with self.assertRaisesRegex(r.ReleaseError, "missing built binary"):
-            r.package(self.tmp / "out2", TREE, "c" * 40, root=self.root, arch="x86_64")
+        for name in ("orb-privd", "sandboxed-node"):
+            with self.subTest(name=name):
+                binary = self.root / r.RELEASE_BINS[name]
+                binary.unlink()
+                with self.assertRaisesRegex(r.ReleaseError, f"missing built binary .*{name}"):
+                    r.package(self.tmp / "out2", TREE, "c" * 40, root=self.root, arch="x86_64")
+                binary.write_bytes(x86_elf())
 
 
 class TokenHandling(unittest.TestCase):

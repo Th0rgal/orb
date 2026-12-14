@@ -57,6 +57,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -95,6 +97,7 @@ data class OrbFileContext(
     val shared: List<OrbSharedFile> = emptyList(),
     /** Loads shared images inline; without it images stay chips. */
     val core: OrbCore? = null,
+    val document: OrbDocument? = null,
     val open: (OrbFileRef) -> Unit
 )
 
@@ -170,7 +173,7 @@ fun OrbFileChip(ref: OrbFileRef, onClick: () -> Unit) {
 
 /** An image an agent shared, shown in the transcript; tap opens the preview. The chip stands in until it loads. */
 @Composable
-fun OrbInlineImage(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onClick: () -> Unit) {
+fun OrbInlineImage(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onClick: () -> Unit): Unit = key(core, OrbDisk.currentScope(), scope, ref) {
     val context = LocalContext.current
     val service = remember { OrbFileService.get(core, context) }
     var bitmap by remember(ref) { mutableStateOf<Bitmap?>(null) }
@@ -301,7 +304,7 @@ private fun OrbSheetHeader(title: String, onBack: (() -> Unit)?, file: File?, on
 /** One preview component for chips, the Files tab and the workspace. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrbFileViewerSheet(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onDismiss: () -> Unit) {
+fun OrbFileViewerSheet(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onDismiss: () -> Unit): Unit = key(core, OrbDisk.currentScope(), scope, ref) {
     TrackPage("file_viewer", UsageTelemetry.Surface.Sheet, entryPoint = "transcript")
     androidx.compose.runtime.LaunchedEffect(Unit) { UsageTelemetry.trackAction(UsageTelemetry.Action.FileViewerOpen, "transcript") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -315,10 +318,11 @@ fun OrbFileViewerSheet(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onDi
 }
 
 @Composable
-fun OrbFileViewer(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onLoaded: (File?) -> Unit = {}) {
+fun OrbFileViewer(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onLoaded: (File?) -> Unit = {}): Unit = key(core, OrbDisk.currentScope(), scope, ref) {
     val context = LocalContext.current
     val service = remember { OrbFileService.get(core, context) }
     var file by remember(ref) { mutableStateOf<File?>(null) }
+    var origin by remember { mutableStateOf<OrbDocument?>(null) }
     var progress by remember(ref) { mutableStateOf<Float?>(null) }
     var failure by remember(ref) { mutableStateOf<OrbFileError?>(null) }
     var attempt by remember(ref) { mutableIntStateOf(0) }
@@ -326,6 +330,9 @@ fun OrbFileViewer(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onLoaded:
         failure = null
         try {
             val loaded = service.fetch(ref, scope) { value -> progress = value }
+            if (ref.kind == OrbFileKind.Markdown) {
+                origin = withContext(Dispatchers.IO) { service.document(loaded) }
+            }
             file = loaded
             onLoaded(loaded)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -338,7 +345,16 @@ fun OrbFileViewer(core: OrbCore, ref: OrbFileRef, scope: OrbFileScope, onLoaded:
     val error = failure
     Box(Modifier.fillMaxSize().testTag("file.viewer"), contentAlignment = Alignment.Center) {
         when {
-            loaded != null -> OrbFileContent(ref, loaded)
+            loaded != null -> {
+                val document = origin
+                var child by remember { mutableStateOf<OrbFileRef?>(null) }
+                val files = document?.let {
+                    val pinned = remember(scope, it) { service.documentScope(scope, it) }
+                    OrbFileContext(pinned, core = core, document = it) { target -> child = target }
+                }
+                CompositionLocalProvider(LocalOrbFiles provides files) { OrbFileContent(ref, loaded) }
+                if (files != null) child?.let { OrbFileViewerSheet(core, it, files.scope) { child = null } }
+            }
             error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(24.dp)) {
                 Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = OrbStyle.warning, modifier = Modifier.size(30.dp))
                 Text(error.message ?: "Couldn’t open this file.", color = Color.White, fontSize = 14.sp, modifier = Modifier.testTag("file.viewer.error"))
@@ -545,14 +561,14 @@ fun OrbCsvTable(rows: List<List<String>>) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit) {
+fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit): Unit = key(core, OrbDisk.currentScope(), scope) {
     val context = LocalContext.current
     val service = remember { OrbFileService.get(core, context) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var files by remember { mutableStateOf<List<OrbFileRef>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var workspace by remember { mutableStateOf(false) }
+    var workspace by remember { mutableStateOf<OrbFileScope?>(null) }
     var sessions by remember { mutableStateOf<List<OrbFileSession>>(emptyList()) }
     // The source being browsed: the workspace, or an earlier session of the chain.
     var browsing by remember(scope) { mutableStateOf(scope) }
@@ -572,10 +588,15 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit) {
         }
     }
     val currentDir = browse.lastOrNull()
-    LaunchedEffect(currentDir) {
+    // A revision learned from this listing pins subsequent reads without fetching the same directory twice.
+    LaunchedEffect(currentDir, scope, browsing.source) {
         val dir = currentDir ?: return@LaunchedEffect
         entries = emptyList(); browseError = null
-        try { entries = service.list(browsing, dir) } catch (e: Throwable) { browseError = e.message }
+        try {
+            val (pinned, listed) = service.list(browsing, dir)
+            browsing = pinned
+            entries = listed
+        } catch (e: Throwable) { browseError = e.message }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = OrbStyle.background, contentColor = Color.White) {
@@ -642,9 +663,9 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit) {
                                 tag = "files.row.${file.name}"
                             ) { viewing = file }
                         }
-                        if (workspace) {
+                        workspace?.let { selected ->
                             item { Spacer(Modifier.height(12.dp)); OrbSectionLabel("Workspace") }
-                            item { OrbFileRow(Icons.Default.Folder, "Browse workspace", "Read-only view of the mission’s files, wherever it runs.", "files.workspace") { browsing = scope; browseTitle = "Workspace"; browse.add("") } }
+                            item { OrbFileRow(Icons.Default.Folder, "Browse workspace", "Read-only view of the mission’s files, wherever it runs.", "files.workspace") { browsing = selected; browseTitle = "Workspace"; browse.add("") } }
                         }
                         for (later in listOf(false, true)) {
                             val group = sessions.filter { it.later == later }
@@ -652,7 +673,7 @@ fun OrbFilesSheet(core: OrbCore, scope: OrbFileScope, onDismiss: () -> Unit) {
                             item { Spacer(Modifier.height(12.dp)); OrbSectionLabel(if (later) "Later sessions" else "Earlier sessions") }
                             items(group, key = { it.id }) { session ->
                                 OrbFileRow(Icons.Default.History, session.label, "Read-only workspace of that session on the same machine.", "files.session.${session.id}") {
-                                    browsing = scope.copy(source = session.id); browseTitle = session.label; browse.add("")
+                                    browsing = scope.copy(source = session.id, sourceRevision = session.sourceRevision); browseTitle = session.label; browse.add("")
                                 }
                             }
                         }

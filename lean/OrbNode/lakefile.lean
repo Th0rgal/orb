@@ -37,8 +37,16 @@ lean_exe «orb-node» where
   root := `OrbNode.CliMain
   supportInterpreter := false
 
+-- Lake selects the last matching library. Only the test driver gets -O0.
+-- Its imports still use the same optimized objects as sandboxed-node.
+lean_lib «OrbNodeTests» where
+  roots := #[]
+  globs := #[.one `OrbNode.SelfTest]
+  moreLeancArgs := #["-O0"]
+
 @[default_target]
 lean_exe «orb-node-test» where
+  moreLeancArgs := #["-O0"]
   moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbNode.SelfTest
   supportInterpreter := false

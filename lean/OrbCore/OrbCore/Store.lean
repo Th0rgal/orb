@@ -8,6 +8,7 @@ import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanSys
 import Orb.Kernel
+import Orb.Lineage
 import Orb.Lifecycle
 import Orb.LifecycleEffectFence
 import OrbBin.Json
@@ -217,6 +218,9 @@ def missionsSchemaSql : String :=
   remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
+  "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
+  "request_revision INTEGER,request_generation INTEGER,committed_revision INTEGER NOT NULL,committed_generation INTEGER NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','member')), unix_username TEXT UNIQUE, session_epoch INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, daily_spend_cap_cents INTEGER, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', password_seeded INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS auth_refresh_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_epoch INTEGER NOT NULL, token_sha256 TEXT NOT NULL, prev_token_sha256 TEXT NOT NULL DEFAULT '', rotated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, client TEXT NOT NULL DEFAULT '', revoked_at INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_auth_refresh_sessions_user ON auth_refresh_sessions(user_id);" ++
@@ -236,7 +240,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS mission_terminal_evidence (mission_id TEXT PRIMARY KEY, terminal_reason TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', artifact_ref TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 1, evidence TEXT NOT NULL DEFAULT '{}', recorded_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS effect_outbox (effect_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, state_revision INTEGER NOT NULL, intent_kind TEXT NOT NULL, payload_json TEXT NOT NULL, phase INTEGER NOT NULL DEFAULT 0, delivered INTEGER NOT NULL DEFAULT 0, attempt_epoch INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS dispatch_lease_intents (reservation_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, project_slug TEXT NOT NULL, track TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', authority_mode TEXT NOT NULL DEFAULT 'writer', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'preparing', boot_epoch INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS remote_log_offsets (job_id TEXT PRIMARY KEY, published_offset INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', terminal_code TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS remote_log_offsets (job_id TEXT PRIMARY KEY, published_offset INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', terminal_code TEXT NOT NULL DEFAULT '', answer_checkpoint TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_runs (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1, execution_state TEXT NOT NULL DEFAULT 'terminal', owner_actor_id TEXT NOT NULL DEFAULT '', scope_unit TEXT, terminal_reason TEXT NOT NULL DEFAULT '', remote_job_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_remote_waits (mission_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, failed_job_id TEXT NOT NULL, scheduled_origin_job_id TEXT NOT NULL DEFAULT '', retries INTEGER NOT NULL DEFAULT 0, max_retries INTEGER NOT NULL DEFAULT 10, replays INTEGER NOT NULL DEFAULT 0, deadline_epoch INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_events (id INTEGER PRIMARY KEY AUTOINCREMENT, mission_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, sequence INTEGER NOT NULL DEFAULT 0, event_type TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', timestamp TEXT NOT NULL DEFAULT '', event_id TEXT, tool_call_id TEXT, tool_name TEXT, content TEXT, content_file TEXT, metadata TEXT);" ++
@@ -244,6 +248,8 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS cloud_executions (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'hermes', prompt TEXT NOT NULL DEFAULT '', response_text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', request_key TEXT, revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS cloud_events (mission_id TEXT NOT NULL, run_id TEXT NOT NULL, event_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(mission_id, run_id, event_id, kind));" ++
   "CREATE TABLE IF NOT EXISTS local_origins (mission_id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS remote_usage_receipts (mission_id TEXT NOT NULL, job_id TEXT NOT NULL, generation INTEGER NOT NULL, inp TEXT NOT NULL, outp TEXT NOT NULL, cached TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY(mission_id,job_id,generation));" ++
+  "CREATE TABLE IF NOT EXISTS agy_usage_cursor (owner TEXT NOT NULL, conversation TEXT NOT NULL, inp TEXT, outp TEXT, cached TEXT, PRIMARY KEY(owner,conversation));" ++
   "CREATE TABLE IF NOT EXISTS proxy_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0, provider TEXT, account_id TEXT, api_key_id TEXT, api_key_name TEXT, mission_id TEXT, caller_kind TEXT, purpose TEXT, reasoning_tokens INTEGER NOT NULL DEFAULT 0, account_bound INTEGER NOT NULL DEFAULT 0, owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS proxy_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, chain_id TEXT NOT NULL, provider TEXT, account_id TEXT, model TEXT, status TEXT NOT NULL, http_status INTEGER, retries INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, total_ms INTEGER, fallback_depth INTEGER NOT NULL DEFAULT 0, stream INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, mission_id TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS proxy_attempts (" ++
@@ -444,6 +450,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE missions ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE missions ADD COLUMN resume_intent INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_log_offsets ADD COLUMN terminal_code TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE remote_log_offsets ADD COLUMN answer_checkpoint TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_runs ADD COLUMN id TEXT;",
   "ALTER TABLE mission_runs ADD COLUMN owner_actor_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_runs ADD COLUMN scope_unit TEXT;",
@@ -1070,14 +1077,22 @@ def insertMissionRunUnlocked
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs, effActor]
   else
     let verb := if orReplace then "INSERT OR REPLACE" else "INSERT"
-    if hasRunId && hasStartedAt then
+    if hasRunId then
+      -- Older databases can have a run_id without a heartbeat column. Do
+      -- not discard the actor that client receipt settlement checks.
+      let actorCol := if hasOwnerActorId then ",owner_actor_id" else ""
+      let actorVal := if hasOwnerActorId then ",?8" else ""
+      let hasScopeArg := hasOwnerActorId && hasScopeUnit
+      let scopeCol := if hasScopeArg then ",scope_unit" else ""
+      let scopeVal := if hasScopeArg then ",NULLIF(?9,'')" else ""
+      let startCol := if hasStartedAt then ",started_at" else ""
+      let startVal := if hasStartedAt then ",?7" else ""
+      let args := #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
+      let args := if hasOwnerActorId then args.push effActor else args
       sqliteQueryRowsRaw db.handle
-        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,started_at,updated_at) VALUES(?1,?1,?2,?3,?4,?5,?6,?7,?7);"
-        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
-    else if hasRunId then
-      sqliteQueryRowsRaw db.handle
-        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at) VALUES(?1,?1,?2,?3,?4,?5,?6,?7);"
-        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
+        (s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at{startCol}{actorCol}{scopeCol}) " ++
+         s!"VALUES(?1,?1,?2,CAST(?3 AS INTEGER),?4,?5,?6,?7{startVal}{actorVal}{scopeVal});")
+        (if hasScopeArg then args.push scopeUnit else args)
     else if hasOwnerActorId && hasScopeUnit then
       sqliteQueryRowsRaw db.handle
         s!"{verb} INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id,scope_unit,terminal_reason,remote_job_id,updated_at) VALUES(?1,?2,?3,?4,?8,NULLIF(?9,''),?5,?6,?7);"
@@ -1086,6 +1101,29 @@ def insertMissionRunUnlocked
       sqliteQueryRowsRaw db.handle
         s!"{verb} INTO mission_runs(id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7);"
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, updatedAt]
+
+/-- Reserve a new local generation under the launcher's immediate transaction.
+    The compatibility writer can retire or upsert rows. Never invoke it over a
+    live owner or a generation already consumed, even on an upgraded database. -/
+def reserveLocalRunUnlocked (db : SqliteDb) (mid : String) (gen : UInt64) (ts : String) :
+    IO (Except String Unit) := do
+  let .ok prior ← sqliteQueryRowsRaw db.handle
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND (CAST(generation AS INTEGER)>=CAST(?2 AS INTEGER) " ++
+       "OR (execution_state NOT IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted') " ++
+       "AND NOT (CAST(generation AS INTEGER)<CAST(?2 AS INTEGER)-1 AND owner_actor_id='local-core' " ++
+       "AND COALESCE(remote_job_id,'')=''))) LIMIT 1;")
+      #[mid, toString gen] | return .error "local_run_read_failed"
+  if prior.size > 1 then return .error "local_run_busy_or_fenced"
+  let runId := s!"local-{mid}-{gen}"
+  if let .error e ← insertMissionRunUnlocked db runId mid (toString gen) "running" "" "" ts
+      false "local-core" s!"local-run:{mid}:{gen}" then return .error e
+  -- INSERT may succeed without writing a row (e.g. RAISE(IGNORE)).
+  let .ok rows ← sqliteQueryRowsRaw db.handle
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND CAST(generation AS INTEGER)=CAST(?2 AS INTEGER) " ++
+       "AND id=?3 AND execution_state='running' AND remote_job_id='' AND owner_actor_id='local-core';")
+      #[mid, toString gen, runId] | return .error "local_run_read_failed"
+  if rows.size != 2 then return .error "local_run_write_failed"
+  return .ok ()
 
 /-- Thread-safe wrapper around `insertMissionRunUnlocked` acquiring `db.mu`. -/
 def insertMissionRun
@@ -1294,6 +1332,19 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
   let (missionsPath, askPath) ← resolveCoreStoreDbPaths trimmedRoot envTenant
   let mRes ← openSqliteDb missionsPath missionsSchemaSql missionsAdditiveAlters
   let .ok mDb := mRes | return .error (match mRes with | .error e => e | .ok _ => "err")
+  -- Legacy rows do not identify their conversation. Never charge the whole
+  -- conversation again on upgrade. Seed only once, after additive columns exist.
+  let cursorInit ← sqliteExecRaw mDb.handle
+    ("BEGIN IMMEDIATE;" ++
+     "INSERT OR IGNORE INTO agy_usage_cursor(owner,conversation) " ++
+     "SELECT COALESCE(owner_user_id,''),session_id FROM missions WHERE NOT EXISTS " ++
+     "(SELECT 1 FROM legacy_state_migrations WHERE name='agy_usage_cursor_v1') " ++
+     "AND session_id IS NOT NULL AND session_id<>'' AND lower(backend) IN ('antigravity','agy');" ++
+     "INSERT OR IGNORE INTO legacy_state_migrations(name,applied_at) VALUES('agy_usage_cursor_v1',datetime('now'));COMMIT;")
+  if let .error e := cursorInit then
+    discard <| sqliteExecRaw mDb.handle "ROLLBACK;"
+    sqliteCloseRaw mDb.handle
+    return .error s!"core_store_usage_migration_failed:{e}"
   let boardSchemaRes ← OrbCore.MissionBoard.initSchema mDb
   if let .error boardErr := boardSchemaRes then
     sqliteCloseRaw mDb.handle
@@ -1769,23 +1820,34 @@ def reapOrphanedMissionRuns (mDb : SqliteDb) (nowAt : String) : IO Nat := do
   | .ok rows => return rows.size - 1
   | .error _ => return 0
 
-/-- Execute `act` inside an atomic, mutex-serialized `BEGIN IMMEDIATE ... COMMIT` SQLite write transaction. -/
-def withImmediateTx {α : Type} (db : SqliteDb) (act : IO (Except String α)) : IO (Except String α) :=
+/-- Publish in-memory state only after SQLite commits, before releasing the DB mutex.
+    The callback must not re-enter SQLite. -/
+def withImmediateTxAndPublish {α : Type} (db : SqliteDb) (publish : IO Unit)
+    (act : IO (Except String α)) : IO (Except String α) :=
   db.mu.atomically do
     if ← db.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw db.handle "BEGIN IMMEDIATE;" with
     | .error e => return .error s!"tx_begin_failed:{e}"
     | .ok () =>
-      match ← act with
+      let result ← try act catch e =>
+        discard <| sqliteExecRaw db.handle "ROLLBACK;"
+        throw e
+      match result with
       | .ok v =>
         match ← sqliteExecRaw db.handle "COMMIT;" with
-        | .ok () => return .ok v
+        | .ok () =>
+          publish
+          return .ok v
         | .error e =>
           discard <| sqliteExecRaw db.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
       | .error err =>
         discard <| sqliteExecRaw db.handle "ROLLBACK;"
         return .error err
+
+/-- Execute `act` inside an atomic, mutex-serialized `BEGIN IMMEDIATE ... COMMIT` SQLite write transaction. -/
+def withImmediateTx {α : Type} (db : SqliteDb) (act : IO (Except String α)) : IO (Except String α) :=
+  withImmediateTxAndPublish db (pure ()) act
 
 /-- Spawn the single ordered FIFO drainer task for `st.eventDispatchState?`. -/
 private def spawnMissionEventDrainer
@@ -2421,6 +2483,27 @@ def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
 
+/-- These one-shot retries use the scheduler clock but belong to a single run.
+    Existing rows have an empty job_id just like ordinary timers. -/
+def runRetrySources : List String :=
+  ["empty-turn-retry", "transient-turn-retry", "antigravity-quota-failover", "google-ai-plan-failover"]
+
+def runRetrySourcesSql : String :=
+  String.intercalate "," (runRetrySources.map fun source => s!"'{source}'")
+
+/-- Only this slot can be replaced, carried between turns or transferred.
+    The prefix is a static SQL table alias (including the dot), never user input. -/
+def missionTimerSql (aliasPrefix : String) : String :=
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+
+/-- Shared by restart and launch settlement. A run retry has its own occurrence
+    identity, so another armed row cannot replace it. -/
+def wakeupReplacedSql : String :=
+  "EXISTS(SELECT 1 FROM mission_continuations n WHERE n.mission_id=c.mission_id AND n.phase=1 AND " ++
+  "((" ++ missionTimerSql "c." ++ " AND " ++ missionTimerSql "n." ++ ") OR " ++
+  "(c.trigger_kind<>'time' AND n.trigger_kind=c.trigger_kind AND n.job_id=c.job_id) OR " ++
+  "(c.trigger_kind IN ('job','durable_job_terminal') AND n.trigger_kind IN ('job','durable_job_terminal') AND n.job_id=c.job_id))) "
+
 /-- Retire the armed (`phase=1`) continuations of a mission whose owner can never resume
     (decision prompts keep their own lifecycle). Runs inside the caller's transaction. -/
 def retireOwnerTerminalContinuationsUnlocked
@@ -2515,6 +2598,56 @@ def missionRemoteJobJsonSql : String :=
   "'lease_state',NULLIF(job_run.execution_state,''),'heartbeat_at',NULLIF(job.updated_at,'')," ++
   "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END," ++
   s!"'forced',json(CASE WHEN {operatorForcedJobSql "job.payload_json"} THEN 'true' ELSE 'false' END)) END"
+
+private def lineageBudget : Nat := 16
+
+/-- Fetch the bounded evidence in the same SQLite snapshot as the viewed row.
+    The usual unlinked case performs no subquery. Each destination must pass
+    the same ownership, direct fork and viewer checks as the original read. -/
+def missionLineageSql (viewerParam? : Option Nat) : String :=
+  let scope := match viewerParam? with
+    | none => ""
+    | some p => s!" AND (x.owner_user_id=?{p} OR EXISTS (SELECT 1 FROM mission_shares s WHERE s.mission_id=x.id AND s.user_id=?{p}))"
+  "CASE WHEN COALESCE(m.superseded_by_mission_id,'')='' THEN '' ELSE (" ++
+  "WITH RECURSIVE hops(id,rev,gen,status,next,depth) AS (" ++
+  "SELECT m.id,m.state_revision,m.run_generation,m.status,m.superseded_by_mission_id,1 UNION ALL " ++
+  "SELECT x.id,x.state_revision,x.run_generation,x.status,COALESCE(x.superseded_by_mission_id,''),h.depth+1 " ++
+  "FROM hops h JOIN missions x ON x.id=h.next " ++
+  s!"WHERE h.depth<{lineageBudget} AND h.status IN ('acknowledged','archived') AND h.next<>'' " ++
+  "AND x.owner_user_id=m.owner_user_id AND x.parent_mission_id=h.id " ++
+  "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(x.tags) THEN x.tags ELSE '[]' END) tag " ++
+  "WHERE typeof(tag.key)='integer' AND tag.type='text' AND tag.value='fork-of:'||h.id)" ++ scope ++ ") " ++
+  "SELECT json_group_array(json_object('id',id,'revision',rev,'generation',gen,'next',next)) " ++
+  "FROM (SELECT * FROM hops ORDER BY depth)) END"
+
+/-- Keep the source's own harness and job. Only a complete, confirmed path
+    exposes destination identities. No unshared next ID leaves this adapter. -/
+def missionLineageJson (id successor revision raw : String) : String := Id.run do
+  let some rev := revision.toNat? | return "{\"kind\":\"incomplete\"}"
+  let incomplete := s!"\{\"kind\":\"incomplete\",\"revision\":{rev}}"
+  if successor.isEmpty then return s!"\{\"kind\":\"current\",\"revision\":{rev}}"
+  let .ok (.arr rows) := OrbBin.Json.parse raw | return incomplete
+  if rows.isEmpty || rows.size > lineageBudget then return incomplete
+  let mut ids := #[id]
+  let mut facts : List Orb.Lineage.Fact := []
+  let mut path : Array JVal := #[]
+  for i in [0:rows.size] do
+    let row := rows[i]!
+    let some source := row.fieldStr? "id" | return incomplete
+    let some r := row.fieldNat? "revision" | return incomplete
+    let some g := row.fieldNat? "generation" | return incomplete
+    let some next := row.fieldStr? "next" | return incomplete
+    if ids[i]? != some source || (i == 0 && (r != rev || next != successor)) then return incomplete
+    if i > 0 then path := path.push (.obj #[("id", .str source), ("revision", JVal.nat r), ("generation", JVal.nat g)])
+    ids := ids.push next
+    facts := .confirmed (ids.idxOf source) r (if next.isEmpty then none else some (ids.idxOf next)) :: facts
+  let ceiling := fun n => ((rows[n]?.bind (·.fieldNat? "revision")).getD 0)
+  match Orb.Lineage.resolve facts ceiling 0 lineageBudget with
+  | .current head =>
+    if head != path.size || path.isEmpty then return incomplete
+    return renderCompact (.obj #[("kind", .str "current"), ("revision", JVal.nat rev), ("path", .arr path)])
+  | .incomplete _ => return incomplete
+  | .conflict _ => return s!"\{\"kind\":\"conflict\",\"revision\":{rev}}"
 
 /-- List missions from `missions.db` joined with `mission_terminal_evidence` as JSON (`SM-01`, `SM-02`),
     preserving `total_cost_cents` telemetry, typed authority/placement/revision columns, `#1545` folder/placement
@@ -2664,7 +2797,8 @@ def listMissionsJson
     "COALESCE(m.agent,'') AS agent," ++
     "COALESCE(m.resumable,0) AS resumable," ++
     liveChildrenCountSql ++ " AS live_children_count," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation," ++
+    missionLineageSql (callerUserId?.map fun _ => 1) ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++ missionRemoteJobJoinSql ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
@@ -2854,6 +2988,7 @@ def listMissionsJson
             s!"\"resumable\":{if resumableBool then "true" else "false"},\"total_cost_cents\":{total_cost_cents}," ++
             s!"\"authority_mode\":{jsonEscape authMode},\"placement_kind\":{jsonEscape placeKind}," ++
             s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orphAt}," ++
+            s!"\"lineage\":{missionLineageJson c0 superBy (r[14]?.getD "") (r[47]?.getD "")}," ++
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
             s!"\"autonomous_decisions\":{r[44]?.getD "[]"},\"remote_job\":{r[45]?.getD "null"},\"run_generation\":{(r[46]?.bind String.toNat?).getD 1}," ++
@@ -3746,18 +3881,46 @@ def archiveTreeForkFilterSql (skipForks : Bool) : String :=
   " AND m.id <> t.superseded_by" ++
   if skipForks then " AND instr(COALESCE(m.tags,''), '\"fork-of:' || t.id || '\"')=0" else ""
 
+/-- Transfer writes authorize precisely two distinct rows. A proposed new edge may
+    replace a clear, never a committed link. Resolve a retry against the stored
+    link. Any third ID lacks a row in this snapshot and must remain unresolved.
+    No fact from the prospective snapshot is published before commit. -/
+private def admitsTransferEdge (source target : String) (src dst : Array String) : Bool := Id.run do
+  let some revision := src[6]?.bind String.toNat? | return false
+  let some targetRevision := dst[6]?.bind String.toNat? | return false
+  let some previous := src[7]? | return false
+  let some onward := dst[7]? | return false
+  let ids := #[source, target, previous, onward]
+  let next := if previous.isEmpty then target else previous
+  let proposed := if previous.isEmpty then revision + 1 else revision
+  let facts : List Orb.Lineage.Fact := [
+    .confirmed 0 proposed (some (ids.idxOf next)),
+    .confirmed 1 targetRevision (if onward.isEmpty then none else some (ids.idxOf onward))]
+  return Orb.Lineage.resolve facts (fun id => if id == 0 then proposed else targetRevision) 0 2 == .current 1
+
+/-- The selected harness and any explicit model and effort choices. -/
+structure TransferTarget where
+  backend : String
+  model? : Option String
+  effort? : Option String
+
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
     `successorId` replaces `sourceId`: it must be a conversation fork of it (`fork-of:<sourceId>`),
     have the same owner and not be archived. The source's direct children that are still live
     (busy, an open run or an armed wake-up anywhere below them) move under the successor, the
     source's armed child-completion and time wake-ups move to the successor at its
-    `run_generation`, and the source records `superseded_by_mission_id`. -/
+    `run_generation`, and the source records `superseded_by_mission_id`.
+    Returns true only for a replay of an already committed transfer. -/
 private def adoptTransferSuccessorUnlocked
-    (st : CoreStore) (sourceId successorId updatedAt : String) : IO (Except String Unit) := do
+    (st : CoreStore) (sourceId successorId updatedAt : String)
+    (expectedRevision? expectedGeneration? : Option Nat)
+    (target? : Option TransferTarget) : IO (Except String Bool) := do
   let q ← execParamQueryUnlocked st.missionsDb
-    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,'') " ++
-     "FROM missions WHERE id IN (?1,?2);")
+    ("SELECT m.id,COALESCE(m.status,''),COALESCE(m.owner_user_id,''),COALESCE(m.tags,'[]')," ++
+     "COALESCE(m.run_generation,1),COALESCE(m.parent_mission_id,''),m.state_revision,COALESCE(m.superseded_by_mission_id,'')," ++
+     "COALESCE(m.backend,''),COALESCE(m.model_override,''),COALESCE(m.model_effort,''),COALESCE(job.state,'') " ++
+     "FROM missions m " ++ missionRemoteJobJoinSql ++ "WHERE m.id IN (?1,?2);")
     #[sourceId, successorId]
   match q with
   | .error e => return .error e
@@ -3774,6 +3937,42 @@ private def adoptTransferSuccessorUnlocked
       return .error "successor_not_fork"
     if Orb.LifecycleEffectFence.isArchivedMissionStatus ((succ[1]?).getD "").trimAscii.toString then
       return .error "successor_archived"
+    if !admitsTransferEdge sourceId successorId src succ then
+      return .error "transfer_lineage_conflict"
+    let stale := expectedRevision?.any (fun n => src[6]?.bind String.toNat? != some n) ||
+                 expectedGeneration?.any (fun n => src[4]?.bind String.toNat? != some n)
+    if src[7]? == some successorId && src[1]? == some "acknowledged" then
+      -- A stale precondition may only acknowledge an identical committed
+      -- request, never authorize writes. Missing receipts predate this fence
+      -- and still need the legacy retained-worker repair below.
+      let prior ← execParamQueryUnlocked st.missionsDb
+        ("SELECT request_revision,request_generation,committed_revision,committed_generation " ++
+         "FROM mission_handoff_receipts WHERE source_id=?1 AND successor_id=?2;")
+        #[sourceId, successorId]
+      let .ok receipts := prior | return .error "transfer_receipt_read_failed"
+      if let some receipt := receipts[1]? then
+        if stale && !(expectedRevision?.isSome && expectedGeneration?.isSome &&
+            receipt[0]?.bind String.toNat? == expectedRevision? &&
+            receipt[1]?.bind String.toNat? == expectedGeneration? &&
+            receipt[2]? == src[6]? && receipt[3]? == src[4]?) then
+          return .error "transfer_source_changed"
+        return .ok true
+    if stale then return .error "transfer_source_changed"
+    -- An edited fork cannot replace the source on the strength of its id.
+    -- A receipt above is already committed and must survive later edits.
+    let destinationStatus := ((succ[1]?).getD "").trimAscii.toString.toLower
+    -- The poller stores the job result before settling the mission. Use the
+    -- detail view's current-generation binding, never an older failed job.
+    let jobState := (succ[11]?).getD ""
+    if destinationStatus == "interrupted" || isDeadContinuationOwnerStatus destinationStatus ||
+        ["failed", "cancelled", "canceled", "lost", "aborted"].contains jobState then
+      return .error "successor_changed"
+    if let some target := target? then
+      let backend := ((succ[8]?).getD "").trimAscii.toString.toLower
+      let model := ((succ[9]?).getD "").trimAscii.toString
+      let effort := ((succ[10]?).getD "").trimAscii.toString.toLower
+      if backend != target.backend || target.model?.any (· != model) || target.effort?.any (· != effort) then
+        return .error "successor_changed"
     let succGen := ((succ[4]?).bind String.toNat?).getD 1
     let reparent ← execParamQueryUnlocked st.missionsDb
       ("WITH RECURSIVE sub(root,id,superseded_by) AS (" ++
@@ -3800,15 +3999,19 @@ private def adoptTransferSuccessorUnlocked
     let moveTimeWake ← execParamQueryUnlocked st.missionsDb
       ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
        "WHERE id=(SELECT c.id FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
-       "AND c.trigger_kind='time' ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
+       "AND " ++ missionTimerSql "c." ++ " ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
        "AND NOT EXISTS(SELECT 1 FROM mission_continuations d WHERE d.mission_id=?2 AND d.phase=1 " ++
-       "AND d.trigger_kind='time');")
+       "AND " ++ missionTimerSql "d." ++ ");")
       #[sourceId, successorId, s!"{succGen}", updatedAt]
     if let .error e := moveTimeWake then return .error e
     let link ← execParamQueryUnlocked st.missionsDb
-      "UPDATE missions SET superseded_by_mission_id=?2 WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')<>?2;"
-      #[sourceId, successorId]
-    return link.map (fun _ => ())
+      -- The cascade bumps the revision for every newly archived row. An
+      -- already acknowledged source still needs a fresh revision on first link.
+      ("UPDATE missions SET superseded_by_mission_id=?2," ++
+       "state_revision=state_revision+(status='acknowledged'),updated_at=?3 " ++
+       "WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')='';")
+      #[sourceId, successorId, updatedAt]
+    return link.map (fun _ => false)
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     When `nextStatus == "acknowledged"`, atomically cascades to all `parent_mission_id` descendants,
@@ -3824,8 +4027,10 @@ def setMissionStatusFromClientCascade
     (st : CoreStore) (missionId nextStatus updatedAt : String)
     (fenceArchiveFor : String → IO (Array String) := fun _ => pure #[])
     (successorId : String := "")
-    (blockedBy? : Option (IO.Ref (Array String)) := none) : IO (Except String (Array String)) :=
-  withImmediateTx st.missionsDb do
+    (blockedBy? : Option (IO.Ref (Array String)) := none)
+    (expectedRevision? expectedGeneration? : Option Nat := none)
+    (target? : Option TransferTarget := none) : IO (Except String (Array String)) := do
+  let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -3839,7 +4044,7 @@ def setMissionStatusFromClientCascade
         let liveRuns := ((rows[1]?.bind (·[1]?)).bind String.toNat?).getD 0
         if liveRuns > 0 then
           return .error "mission_running"
-        if curStatus == nextStatus then return .ok #[]
+        if curStatus == nextStatus then return .ok (#[], false)
         let upd ← execParamQueryUnlocked st.missionsDb
           ("UPDATE missions SET status=?2,state_revision=state_revision+1,updated_at=?3," ++
            "superseded_by_mission_id=CASE WHEN status IN ('acknowledged','archived') AND EXISTS(" ++
@@ -3851,13 +4056,14 @@ def setMissionStatusFromClientCascade
         if isDeadContinuationOwnerStatus nextStatus then
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st missionId updatedAt then
             return .error e
-        return .ok #[missionId]
+        return .ok (#[missionId], false)
     else
       let transfer := !successorId.isEmpty
       if transfer then
-        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt with
+        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt expectedRevision? expectedGeneration? target? with
         | .error e => return .error e
-        | .ok () => pure ()
+        | .ok true => return .ok (#[], false)
+        | .ok false => pure ()
       let q ← execParamQueryUnlocked st.missionsDb
         ("WITH RECURSIVE tree(id,superseded_by) AS (" ++
          "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
@@ -3916,7 +4122,24 @@ def setMissionStatusFromClientCascade
           -- archived missions' remaining armed continuations can never fire.
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st id updatedAt then
             return .error e
-        return .ok toArchive
+        if transfer then
+          let receipt ← execParamQueryUnlocked st.missionsDb
+            ("INSERT OR REPLACE INTO mission_handoff_receipts " ++
+             "(source_id,successor_id,request_revision,request_generation,committed_revision,committed_generation) " ++
+             "SELECT id,?2,NULLIF(?3,''),NULLIF(?4,''),state_revision,run_generation FROM missions WHERE id=?1;")
+            #[missionId, successorId, (expectedRevision?.map toString).getD "",
+              (expectedGeneration?.map toString).getD ""]
+          if let .error e := receipt then return .error e
+        return .ok (toArchive, transfer)
+  match result with
+  | .error e => return .error e
+  | .ok (changed, adopted) =>
+    -- A new edge can leave both statuses unchanged. Invalidate both views
+    -- after commit without emitting a spurious archive for the successor.
+    if adopted then
+      emitMissionPresentationNotice st missionId "mission_updated"
+      emitMissionPresentationNotice st successorId "mission_updated"
+    return .ok changed
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     Returns `false` when the mission already has that status. A mission with a live run is refused:
@@ -4444,6 +4667,27 @@ def userIsServerOwner (st : CoreStore) (userId : String) : IO Bool := do
   if userId.isEmpty then return (← getBootstrapAdmin? st).isNone
   return ((← getUserById? st userId).map (fun u => !u.disabled && u.role == "admin")).getD false
 
+/-- Legacy aliases are the same principal. Carry the accounting checkpoint
+    with the mission so the first post-bootstrap result cannot replay history. -/
+private def normalizeMissionOwner (db : SqliteDb) (prior admin : String) : IO (Except String Unit) :=
+  withImmediateTx db do
+    let query := execParamQueryUnlocked db
+    -- Counters are unsigned decimal strings. Compare length then digits,
+    -- preserving values beyond SQLite's signed 64-bit integer range.
+    let moved ← query
+      ("INSERT INTO agy_usage_cursor(owner,conversation,inp,outp,cached) " ++
+       "SELECT ?2,conversation,inp,outp,cached FROM agy_usage_cursor WHERE owner=?1 " ++
+       "ON CONFLICT(owner,conversation) DO UPDATE SET " ++
+       "inp=CASE WHEN inp IS NULL OR (length(excluded.inp),excluded.inp)>(length(inp),inp) THEN excluded.inp ELSE inp END," ++
+       "outp=CASE WHEN outp IS NULL OR (length(excluded.outp),excluded.outp)>(length(outp),outp) THEN excluded.outp ELSE outp END," ++
+       "cached=CASE WHEN cached IS NULL OR (length(excluded.cached),excluded.cached)>(length(cached),cached) THEN excluded.cached ELSE cached END;")
+      #[prior,admin]
+    if let .error e := moved then return .error e
+    let removed ← query "DELETE FROM agy_usage_cursor WHERE owner=?1;" #[prior]
+    if let .error e := removed then return .error e
+    let updated ← query "UPDATE missions SET owner_user_id=?2 WHERE COALESCE(owner_user_id,'')=?1;" #[prior,admin]
+    return updated.map fun _ => ()
+
 /-- The single-tenant owner used to authenticate with a signed legacy token whose subject
     (for example `prod`) was stored as the owner of the sessions, missions and workspaces it
     created. Once an administrator record exists that same token resolves to the administrator, but
@@ -4465,7 +4709,7 @@ def adoptLegacyOwnerAlias (st : CoreStore) (legacySubject adminId : String) : IO
   match ← execParamQuery st.missionsDb "SELECT 1 FROM missions WHERE owner_user_id=?1 LIMIT 1;" #[subj] with
   | .ok rows =>
     if rows.size > 1 then
-      discard <| execParamQuery st.missionsDb "UPDATE missions SET owner_user_id=?2 WHERE owner_user_id=?1;" #[subj, adminId]
+      discard <| normalizeMissionOwner st.missionsDb subj adminId
       discard <| execParamQuery st.missionsDb "UPDATE workspaces SET owner_user_id=?2 WHERE owner_user_id=?1;" #[subj, adminId]
   | .error _ => pure ()
 
@@ -4523,9 +4767,8 @@ def bootstrapUsersAndBackfill
          "VALUES(?1,'admin',?2,'admin',NULL,1,0,NULL,?3,?3,1);")
         #[uid, pwHash, nowAt]
       pure uid
-  discard <| execParamQuery st.missionsDb
-    "UPDATE missions SET owner_user_id=?1 WHERE COALESCE(owner_user_id,'')='';"
-    #[bootstrapAdminId]
+  if let .error e ← normalizeMissionOwner st.missionsDb "" bootstrapAdminId then
+    return .error e
   discard <| execParamQuery st.missionsDb
     "UPDATE workspaces SET owner_user_id=?1 WHERE COALESCE(owner_user_id,'')='';"
     #[bootstrapAdminId]
@@ -5228,13 +5471,39 @@ def registerMissionEventListener
     return do
       ref.modify fun xs => xs.filter (fun (k, _) => k != uid)
 
-/-- Append one event row to `mission_events` with monotonically increasing `seq` & `sequence` per mission,
-    enqueue the notification in SQLite commit order before releasing `missionsDb.mu`, and drain
-    asynchronously on a single ordered dispatcher task so callers never block on listener or
-    socket backpressure while committed `seq` order is strictly preserved. -/
-def appendMissionEvent
-    (st : CoreStore) (missionId eventType payloadJson createdAt : String)
-    (generation? : Option UInt64 := none) : IO (Except String UInt64) := do
+/-- A trigger may ignore an insert without raising a SQLite error. Require
+    the exact sequence before committing any prepared changes or notices. -/
+private def insertPreparedEventUnlocked (db : SqliteDb) (missionId : String) (seq : UInt64)
+    (kind payload createdAt : String) (clientFields? : Option (String × String) := none) :
+    IO (Except String Unit) := do
+  let fields := #[missionId, toString seq, kind, payload, createdAt]
+  let ins ← match clientFields? with
+    | none =>
+      execParamQueryUnlocked db
+        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5) RETURNING seq;"
+        fields
+    | some (eventId, content) =>
+      execParamQueryUnlocked db
+        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp,event_id,content) VALUES(?1,?2,?2,?3,?4,?5,?5,?6,?7) RETURNING seq;"
+        (fields ++ #[eventId, content])
+  match ins with
+  | .error e => return .error e
+  | .ok inserted =>
+    if inserted.size != 2 || (inserted[1]?.bind (·[0]?)) != some (toString seq) then
+      return .error "mission_event_insert_missing"
+    return .ok ()
+
+/-- Prepare domain changes and their event under a single SQLite write lock.
+    Only use unlocked database operations in `prepare`. Returning no payload
+    rolls back the transaction and returns a previous result without notifying
+    listeners twice. Client turns can commit preceding activity rows alongside
+    their final event. Notifications are queued in commit order under the lock. -/
+def appendPreparedMissionEvent {α : Type}
+    (st : CoreStore) (missionId eventType createdAt : String)
+    (prepare : IO (Except String (Option String × α)))
+    (clientFields? : Option (String × String) := none)
+    (preceding : Array (String × String) := #[]) :
+    IO (Except String (UInt64 × String × α)) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5248,25 +5517,32 @@ def appendMissionEvent
         else
           set { s with queue := nextQ, draining := true }
           return true
-  let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
+  let txRes : Except String (UInt64 × Bool × String × α) ← st.missionsDb.mu.atomically do
+    if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
     | .error e => return .error s!"tx_begin_failed:{e}"
     | .ok () =>
-      if let some generation := generation? then
-        let owner ← execParamQueryUnlocked st.missionsDb
-          "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';" #[missionId, s!"{generation}"]
-        unless owner.toOption.any (·.size > 1) do
+      let prepared ← try prepare catch _ => pure (.error "mission_event_prepare_failed")
+      let (payload?, result) ← match prepared with
+        | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
-          return .error "event_generation_fenced"
+          return .error e
+        | .ok pair => pure pair
+      let some payloadJson := payload?
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .ok (0, false, "", result)
       let seqRes ← execParamQueryUnlocked st.missionsDb
         nextEventSeqSql #[missionId]
       let .ok srs := seqRes
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
-      let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let ins ← execParamQueryUnlocked st.missionsDb
-        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
-        #[missionId, s!"{nextSeq}", eventType, payloadJson, createdAt]
+      let mut nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
+      for (kind, body) in preceding do
+        if let .error e ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq kind body createdAt then
+          discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error e
+        nextSeq := nextSeq + 1
+      let ins ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType payloadJson createdAt clientFields?
       match ins with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5277,27 +5553,45 @@ def appendMissionEvent
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
         | .ok () =>
-          let shouldSpawn ← enqueueNotice {
-            missionId := missionId
-            seq := nextSeq
-            eventType := eventType
-            payloadJson := payloadJson
-            createdAt := createdAt
-          }
-          return .ok (nextSeq, shouldSpawn)
+          let mut shouldSpawn := false
+          let mut seq := nextSeq - preceding.size.toUInt64
+          for (kind, body) in preceding do
+            if ← enqueueNotice ⟨missionId, seq, kind, body, createdAt⟩ then shouldSpawn := true
+            seq := seq + 1
+          if ← enqueueNotice ⟨missionId, nextSeq, eventType, payloadJson, createdAt⟩ then shouldSpawn := true
+          return .ok (nextSeq, shouldSpawn, payloadJson, result)
   match txRes with
   | .error e => return .error e
-  | .ok (committedSeq, shouldSpawn) =>
+  | .ok (committedSeq, shouldSpawn, payloadJson, result) =>
+    if committedSeq == 0 then return .ok (0, "", result)
     match st.eventListenersRef?, st.eventDispatchState? with
     | some ref, some dMu =>
       if shouldSpawn then
         spawnMissionEventDrainer ref dMu
     | some ref, none =>
       let listeners ← ref.get
+      let mut seq := committedSeq - preceding.size.toUInt64
+      for (kind, body) in preceding do
+        for (_, cb) in listeners do
+          try cb missionId seq kind body createdAt catch _ => pure ()
+        seq := seq + 1
       for (_, cb) in listeners do
         try cb missionId committedSeq eventType payloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
-    return .ok committedSeq
+    return .ok (committedSeq, payloadJson, result)
+
+def appendMissionEvent
+    (st : CoreStore) (missionId eventType payloadJson createdAt : String)
+    (generation? : Option UInt64 := none) : IO (Except String UInt64) := do
+  let prepare : IO (Except String (Option String × Unit)) := do
+    if let some generation := generation? then
+      match ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';"
+          #[missionId, s!"{generation}"] with
+      | .error e => return .error e
+      | .ok rows => if rows.size ≤ 1 then return .error "event_generation_fenced"
+    return .ok (some payloadJson, ())
+  return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
 /-- Synthesize canonical `payload` JSON when reading legacy `mission_events` rows whose `payload`
     is `'{}'` or `''` and whose structured fields live in `event_id`, `tool_call_id`, `tool_name`,
@@ -5340,6 +5634,8 @@ def renderStoredMissionEventJson
   let mut eventIdJson := "null"
   let mut callIdJson := "null"
   let mut toolNameJson := "null"
+  let message := evType == "assistant_message" || evType == "assistant_message_canonical" || evType == "user_message"
+  let mut evidence := ""
   let mut extraMetaPairs : Array (String × JVal) := #[]
   if let .ok jv := OrbBin.Json.parse rawPayload then
     if let some eid := jv.fieldStr? "id" then
@@ -5375,8 +5671,9 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("sender_user_id", .str uidVal)
     if let some unmVal := jv.fieldStr? "sender_username" then
       extraMetaPairs := extraMetaPairs.push ("sender_username", .str unmVal)
-    if let some succ := jv.fieldBool? "success" then
-      extraMetaPairs := extraMetaPairs.push ("success", .bool succ)
+    unless message do
+      if let some succ := jv.fieldBool? "success" then
+        extraMetaPairs := extraMetaPairs.push ("success", .bool succ)
     -- A failed turn's account reference (`RemoteDispatch.turnErrorPayload`) survives history reads.
     if evType == "error" then
       if let some codeVal := jv.fieldStr? "code" then
@@ -5385,13 +5682,25 @@ def renderStoredMissionEventJson
         extraMetaPairs := extraMetaPairs.push ("account_action", action)
     if let some (.obj mPairs) := jv.field? "metadata" then
       extraMetaPairs := extraMetaPairs ++ mPairs
+    if evType == "mission_status_changed" then
+      if let some reason := jv.fieldStr? "reason" then
+        extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != "reason")).push ("reason", .str reason)
+    if message then
+      -- A history read must not turn a preview into a complete answer.
+      -- Keep malformed and conflicting copies visible to strict readers.
+      -- Older clients only consult metadata, so fill absent keys there.
+      for key in #["bubble_id", "revision", "success", "partial", "truncated", "inbox_preview", "completion_evidence"] do
+        if let some value := jv.field? key then
+          evidence := evidence ++ "," ++ jsonEscape key ++ ":" ++ renderCompact value
+          unless extraMetaPairs.any (fun (k, _) => k == key) do
+            extraMetaPairs := extraMetaPairs.push (key, value)
   if let some maxP := maxPayload? then
     if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && content.utf8ByteSize > maxP then
       content := (content.take maxP).toString
       if !extraMetaPairs.any (fun (k, _) => k == "truncated") then
         extraMetaPairs := extraMetaPairs.push ("truncated", .bool true)
   let metaJson := renderCompact (.obj extraMetaPairs)
-  return s!"\{\"id\":{rowId},\"event_id\":{eventIdJson},\"mission_id\":{jsonEscape missionId},\"sequence\":{seq},\"event_type\":{jsonEscape evType},\"timestamp\":{jsonEscape createdAt},\"tool_call_id\":{callIdJson},\"tool_name\":{toolNameJson},\"content\":{jsonEscape content},\"metadata\":{metaJson}}"
+  return s!"\{\"id\":{rowId},\"event_id\":{eventIdJson},\"mission_id\":{jsonEscape missionId},\"sequence\":{seq},\"event_type\":{jsonEscape evType},\"timestamp\":{jsonEscape createdAt},\"tool_call_id\":{callIdJson},\"tool_name\":{toolNameJson},\"content\":{jsonEscape content},\"metadata\":{metaJson}{evidence}}"
 
 /-- Render one `mission_events` item as a `/api/control/sync` WebSocket frame compatible across
     Desktop (`stream.ts`), iOS (`StoredEvent.fromStreamFrame`), and Android (`OrbLiveEventReducer`). -/
@@ -5419,7 +5728,10 @@ def renderSyncWsEventJson
     let mut hasMode := false
     let mut deltaStr? : Option String := none
     for (k, v) in pairs do
-      if k != "type" && k != "mission_id" && k != "sequence" && k != "timestamp" && k != "at" then
+      -- The envelope is authoritative. Duplicate keys resolve differently
+      -- across parsers even if Core itself reads the first occurrence.
+      if k != "type" && k != "event_type" && k != "inbox_push" && k != "id_synthetic" &&
+          k != "mission_id" && k != "sequence" && k != "timestamp" && k != "at" then
         if k == "id" || k == "event_id" then hasId := true
         if k == "name" then hasName := true
         if k == "tool_name" then hasToolName := true
@@ -5440,6 +5752,8 @@ def renderSyncWsEventJson
           kvs := kvs.push (k, v)
     if !hasId then
       kvs := kvs.push ("id", .str s!"seq-{seq}")
+    -- Keep legacy id strings while distinguishing a genuine "seq-N" ID.
+    kvs := kvs.push ("id_synthetic", .bool (!hasId))
     if evType == "text_delta" then
       if let some dChunk := deltaStr? then
         if !hasContent then
@@ -5459,6 +5773,7 @@ def renderSyncWsEventJson
         text := (text.take maxP).toString
         kvs := kvs.push ("truncated", .bool true)
     kvs := kvs.push ("id", .str s!"seq-{seq}")
+    kvs := kvs.push ("id_synthetic", .bool true)
     kvs := kvs.push ("content", .str text)
   return renderCompact (.obj kvs)
 

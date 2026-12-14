@@ -1,7 +1,11 @@
 package sh.sandboxed.dashboard.orb
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import kotlinx.coroutines.delay
+
+/** Abandon this owner's request, even if it is inside a restart retry loop. */
+internal class OrbRequestSuperseded : InterruptedIOException("Conversation changed.")
 
 /**
  * A follow-up must survive a Core restart (a deploy answers 502/503/504 for a
@@ -15,7 +19,7 @@ object OrbSendRetry {
     val CORE_RESTART_RETRY_MS = listOf(500L, 1000L, 2000L, 3000L, 5000L)
     const val CORE_RESTART_GIVE_UP_MS = 30_000L
     const val RESTARTING_NOTICE = "Orb is restarting, retrying…"
-    const val GAVE_UP = "Orb is restarting and did not answer in time. Your message was not sent; your draft is kept."
+    const val GAVE_UP = "Orb is restarting and did not answer in time. Delivery is unconfirmed. Your draft is kept."
 
     /**
      * Core is away (its proxy answers a gateway status with its own page or
@@ -30,6 +34,7 @@ object OrbSendRetry {
             if (status == 409) body.contains("message_outcome_uncertain") || error.message.contains("message_outcome_uncertain")
             else status != null && OrbConnection.isFastRetryableStatus(status) && (body.isBlank() || isProxyPage(body))
         }
+        is OrbRequestSuperseded -> false
         is IOException -> true
         else -> false
     }

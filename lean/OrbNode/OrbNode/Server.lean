@@ -1017,7 +1017,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
       | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
     let missionDir := jobBrowserRoot rt.cfg.workDir rec.missionId reqJson
-    match ← executeFileBrowser missionDir reqJson with
+    match ← executeFileBrowserRequest missionDir reqJson with
     | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
     | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
   | "GET", ["fs", "list"] =>
@@ -1146,7 +1146,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
     let area := System.FilePath.mk rt.cfg.workDir / ".transfers" / tid / "destination"
     if !(← (area / "verified").pathExists) then
       return (rt, textResp 409 "Workspace is not verified", preLaunches, #[])
-    match ← executeFileBrowser (area / "workspace").toString opVal with
+    match ← executeFileBrowserRequest (area / "workspace").toString opVal with
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
     | .error msg => return (rt, textResp 409 msg, preLaunches, #[])
   | "PUT", ["managed-auth", "antigravity"] =>
@@ -1563,12 +1563,12 @@ def handleRequestConcurrent
         set rt
         if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
           return (Except.error (textResp 401 "invalid node token"), preL)
-        return (Except.ok (rt.cfg.workDir, rt.cfg.autoUpdateStateDir, rt.cfg.coreUrl?, rt.cfg.token), preL)
+        return (Except.ok (rt.cfg.workDir, rt.cfg.autoUpdateStateDir, rt.cfg.coreUrl?, rt.cfg.token, rt.cfg.managedSandbox), preL)
       if !preLaunches.isEmpty then
         spawnAsyncLaunches mtx preLaunches
       match authRes with
       | .error errResp => return errResp
-      | .ok (workDir, cfgStateDir, cfgCoreUrl?, nodeTok) =>
+      | .ok (workDir, cfgStateDir, cfgCoreUrl?, nodeTok, sharedOnly) =>
         let bodyJv := match String.fromUTF8? req.body with
           | some s => (OrbBin.Json.parse s).toOption.getD (.obj #[])
           | none => .obj #[]
@@ -1591,7 +1591,7 @@ def handleRequestConcurrent
           let some cliBundle := manifest.cliBundle?
             | return jsonResp 200 (.obj #[("ok", .bool true), ("updated", .nat 0)])
           let curVers ← OrbNode.AutoUpdate.collectLocalCliVersions stateDir true
-          match ← OrbNode.AutoUpdate.syncCliBundleIfDrifted stateDir coreUrl nodeTok none cliBundle curVers with
+          match ← OrbNode.AutoUpdate.syncCliBundleIfDrifted stateDir coreUrl nodeTok none cliBundle curVers sharedOnly with
           | .error err =>
             return jsonResp 500 (.obj #[("ok", .bool false), ("error", .str err)])
           | .ok updated =>
@@ -1627,7 +1627,7 @@ def handleRequestConcurrent
           | .ok v => return jsonResp 200 v
           | .error msg => return textResp 400 msg
         let missionDir := jobBrowserRoot workDir missionId reqJson
-        match ← executeFileBrowser missionDir reqJson with
+        match ← executeFileBrowserRequest missionDir reqJson with
         | .ok v => return jsonResp 200 v
         | .error msg => return textResp 400 msg
   if req.method == "POST" then
@@ -2049,7 +2049,7 @@ def handleRequestConcurrent
       let area := System.FilePath.mk workDir / ".transfers" / tid / "destination"
       if !(← (area / "verified").pathExists) then
         return textResp 409 "Workspace is not verified"
-      match ← executeFileBrowser (area / "workspace").toString opVal with
+      match ← executeFileBrowserRequest (area / "workspace").toString opVal with
       | .ok res => return jsonResp 200 res
       | .error msg => return textResp 409 msg
   else if req.method == "POST" && segs.length == 3 && segs[0]? == some "jobs" && segs[2]? == some "cancel" then
@@ -2232,16 +2232,16 @@ private def spawnAutoUpdateDaemon
           | none => pure (dialCred?.map (·.coreUrl))
         if let some coreUrl := coreUrl? then
           if !coreUrl.isEmpty then
-            let (nodeId, nodeToken, runningJobs, queuedJobs, enabled) ← mtx.atomically do
+            let (nodeId, nodeToken, runningJobs, queuedJobs, enabled, sharedOnly) ← mtx.atomically do
               let rt ← get
               let activeJobs := rt.launching.size + rt.liveProcs.size + rt.activeExecMain.toNat + rt.activeExecSide.toNat
-              return (rt.cfg.nodeId, rt.cfg.token, activeJobs, rt.queueOrder.size, rt.cfg.autoUpdateEnabled)
+              return (rt.cfg.nodeId, rt.cfg.token, activeJobs, rt.queueOrder.size, rt.cfg.autoUpdateEnabled, rt.cfg.managedSandbox)
             let binShas ← collectNodeBinaryShas
             let curSha := (binShas.fieldStr? "sandboxed-node").getD ""
             let localCordoned ← cordonedRef.get
             let machineId? := dialCred?.map (·.machineId)
             let shouldRestart ← OrbNode.AutoUpdate.runAutoUpdateTick
-              stateDir coreUrl nodeId nodeToken curSha machineId? enabled runningJobs queuedJobs localCordoned
+              stateDir coreUrl nodeId nodeToken curSha machineId? enabled runningJobs queuedJobs localCordoned sharedOnly
             if shouldRestart then
               goneRef.set true
               break

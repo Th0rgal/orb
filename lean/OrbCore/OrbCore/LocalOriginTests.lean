@@ -51,7 +51,52 @@ def run (root : String) : IO Unit := do
     | throw (IO.userError "local origin: mission_runs read back failed")
   check (runRows.size == 2 && (runRows[1]!)[0]? == some runId && (runRows[1]!)[1]? == some runId && (runRows[1]!)[2]? == some "terminal" && (runRows[1]!)[3]? == some "client_runner")
     "legacy mission_runs keeps run_id/id in sync and updates terminal state"
+  let reserve := fun (gen : UInt64) => withImmediateTx db
+    (reserveLocalRunUnlocked db mid gen "2026-11-16T16:12:00Z")
+  let .error "local_run_busy_or_fenced" ← reserve 1
+    | throw (IO.userError "local generation must not overwrite a terminal client receipt")
+  let .ok () ← reserve 2 | throw (IO.userError "local launch rejected on upgraded database")
+  let .error "local_run_busy_or_fenced" ← reserve 3
+    | throw (IO.userError "new generation displaced a running owner")
+  let .ok localRows ← execParamQuery db
+    "SELECT owner_actor_id,scope_unit,execution_state FROM mission_runs WHERE mission_id=?1 AND generation=2;" #[mid]
+    | throw (IO.userError "local run missing on upgraded database")
+  check (localRows.size == 2 && localRows[1]? == some #["local-core", s!"local-run:{mid}:2", "running"])
+    "legacy launch keeps the original live owner and scope"
+  let .ok _ ← execParamQuery db
+    "UPDATE mission_runs SET execution_state='cancelled' WHERE mission_id=?1 AND generation=2;" #[mid]
+    | throw (IO.userError "legacy cancellation fixture")
+  let .ok () ← reserve 3 | throw (IO.userError "cancelled history blocked the next launch")
+  -- A deferred constraint exercises the gap after a successful INSERT but
+  -- before COMMIT. The failed write must never publish an in-memory owner.
+  let .ok _ ← execParamQuery db "PRAGMA foreign_keys=ON;" #[]
+    | throw (IO.userError "enable deferred constraint")
+  let .ok _ ← execParamQuery db
+    "CREATE TABLE deferred_owner(mid TEXT REFERENCES missions(id) DEFERRABLE INITIALLY DEFERRED);" #[]
+    | throw (IO.userError "deferred owner fixture")
+  let published ← IO.mkRef false
+  let failed ← withImmediateTxAndPublish db (published.set true) do
+    sqliteQueryRowsRaw db.handle "INSERT INTO deferred_owner VALUES('missing');" #[]
+  check ((match failed with | .error e => e.startsWith "tx_commit_failed:" | _ => false) && !(← published.get))
+    "failed commit never publishes the owner"
+  let .ok _ ← withImmediateTxAndPublish db (published.set true)
+      (sqliteQueryRowsRaw db.handle "INSERT INTO deferred_owner VALUES(?1);" #[mid])
+    | throw (IO.userError "post-rollback retry failed")
+  check (← published.get) "successful commit publishes the owner"
   IO.println "PASS local_origin_upsert_on_legacy_schema"
+  let .ok oldDb ← openSqliteDb s!"{root}/client-run-pre-heartbeat.db"
+      (legacyMissionsDdl.replace "heartbeat_at TEXT NOT NULL, " "")
+    | throw (IO.userError "local origin: pre-heartbeat db open failed")
+  try
+    let inserted ← insertMissionRun oldDb runId mid "1" "running" "" "" "2026-11-16T16:10:00Z" false "orb-client" "orb-client:owner"
+    check inserted.isOk "insert client permit without heartbeat column"
+    let .ok permits ← execParamQuery oldDb
+        "SELECT id,owner_actor_id,started_at,scope_unit FROM mission_runs WHERE run_id=?1;" #[runId]
+      | throw (IO.userError "local origin: pre-heartbeat permit read failed")
+    check (permits[1]? == some #[runId,"orb-client","2026-11-16T16:10:00Z","orb-client:owner"])
+      "pre-heartbeat permits retain the owner required by client-status"
+  finally
+    closeSqliteDb oldDb
   -- The mission records which device runs it (`docs/client-placement-device.md`).
   let cid := "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21"
   let tagsOf (xs : Array OrbBin.Json.JVal) := OrbCore.ResourcesAndSystem.localOriginTagsJson cid xs

@@ -28,6 +28,18 @@ Separate **merge-gating verification** from **heavy packaging / visual parity / 
 - Unclaimed paths, CI workflow edits, or uncomputable diffs fail safe to a full run.
 - Keep disjoint domains granular (e.g. docs-only, desktop UI, Android APK, LeanUI parity, individual Lean packages) so a UI edit never triggers a Lean build and a LeanUI edit never triggers a 55-minute `orb-core` Nix build.
 
+A late synchronize event can still say draft when the ready event named a
+previous commit. Plan queries the live PR before checkout. A draft, a changed
+base or head, or an API error fails Plan and CI OK without launching the
+selected suites. Both receipt writers check the live PR again and verify the
+original merge parents. A ready event cannot supply a different head.
+
+If delivery order or an API outage leaves the current candidate blocked,
+confirm GitHub shows the expected head and base, then rerun **all jobs** on
+the matching PR run. A draft event can recover once that same pair is ready.
+If there is no matching run, toggle draft then ready on the settled candidate.
+Never use a previous head's green result.
+
 ## 4. Zero-Copy Warm Caches & Lean 4 Acceleration
 
 - **Sticky disks with `main`/`master` fallback (Verity Labs pattern):** On `lean.ci` (`boost-jit-*` / `lean-*`) runners, mount persistent NVMe sticky disks for `.lake/packages`, `.lake/build`, `turbo-lean` CAS, and `ccache`, with PRs falling back to `ref-main` / `ref-master` so cold PRs start warm without tar/zstd download overhead.
@@ -78,3 +90,21 @@ They describe the intended checks. Verify enforcement in the live repository.
 - **Release.** Verify the tested artifacts on affected targets, including real
   JNI execution for Android changes. Check upgrade, canary health and rollback
   before wider rollout. Hold promotion for relevant unresolved failures.
+
+### Reducer mutation audit
+
+Every Wednesday at 05:29 UTC the advisory Reducer mutation audit recompiles
+the original Lean modules and then changes one decision at a time in a
+temporary directory. Recovery and draft replacement exercise exported
+kernel functions. Unkeyed echoes and lineage ceilings exercise executable
+models. Neither check establishes client wiring through the native ABI. A compiler failure, timeout or unrelated broken proof
+does not count as detecting the regression. Each designated witness must
+evaluate to false. Run locally with the pinned Lean on PATH using
+`python3 scripts/audit_reducer_mutations.py`.
+
+The Orb CI maintainer triages failed scheduled audits. Record the run, SHA
+and witness, rerun on the last passing revision and identify the first bad
+change. Route a surviving mutation to the reducer owner and pause rollout of
+the affected behavior until the required proof or test catches it. Refresh
+a moved mutation site only after checking that it still changes the same
+decision. The ordinary required proof checks continue to run on affected PRs.

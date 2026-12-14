@@ -81,8 +81,8 @@ private def mkTestApp (store : CoreStore) (root : String)
     (rHub? : Option RelayHub := none)
     (remSup? : Option RemoteJobSupervisor := none)
     (warmMgr? : Option WarmHarnessManager := none)
-    (telem? : Option TelemetrySink := none) : IO (CoreAppState × String × String) := do
-  let nowSec ← coreEpochSec
+    (telem? : Option TelemetrySink := none) (clock? : Option UInt64 := none) : IO (CoreAppState × String × String) := do
+  let nowSec ← match clock? with | some t => pure t | none => coreEpochSec
   let jwtSec := "r18-liveness-jwt-secret-0123456789abcdef"
   let cfg : CoreConfig := {
     host := "127.0.0.1"
@@ -370,6 +370,101 @@ def lineageMissionBudget (root : String) : IO Unit := do
     finally closeManagedComputeStore mc
   finally closeCoreStore core
 
+private def checkRemoteForks (store : CoreStore) (app : CoreAppState) (adminId jwt nowIso : String)
+    (nowSec : UInt64) (postModeRef pollModeRef : IO.Ref String) : IO Unit := do
+  -- === Fork Edit & Resend (`POST /api/control/missions/:id/fork` with `replace_message_id` + `replacement`) ===
+  missionSql store.missionsDb "m-fork-src" "awaiting_user" "remote" 1
+  discard <| require (← execParamQuery store.missionsDb
+    "UPDATE missions SET owner_user_id=?1, backend='codex', tags='[\"remote-node:mockr18\"]' WHERE id='m-fork-src';" #[adminId])
+  discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"msg-u1\",\"role\":\"user\",\"content\":\"first question\"}" nowIso)
+  discard <| require (← appendMissionEvent store "m-fork-src" "assistant_message"
+    "{\"type\":\"assistant_message\",\"id\":\"msg-a1\",\"role\":\"assistant\",\"content\":\"first answer\"}" nowIso)
+  discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"msg-u2\",\"role\":\"user\",\"content\":\"original second\"}" nowIso)
+
+  -- 1. Edit & Resend with healthy remote node dispatches turn immediately (`status=active`, 1 remote job, no duplicate user_message)
+  postModeRef.set "200"
+  pollModeRef.set "running"
+  let (fkSt, fkBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-edit-ok\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited second\"}"
+    (some (nowSec + 5))
+  let fkJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-edit-ok';"
+  let fkUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-fork-edit-ok' AND event_type='user_message';"
+  check (fkSt == 201 && fkBody.contains "\"status\":\"active\"" && fkJobs == 1 && fkUserEvs == 2)
+    s!"Fork Edit & Resend must dispatch remote turn without duplicate user_message (st={fkSt} jobs={fkJobs} userEvs={fkUserEvs} body={fkBody})"
+
+  -- 2. Definite dispatch failure on Edit & Resend cleans up unborn fork row and returns error
+  postModeRef.set "400"
+  let (fkErrSt, _) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-edit-fail\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited fail\"}"
+    (some (nowSec + 6))
+  let fkFailRows ← count store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-fork-edit-fail';"
+  check (fkErrSt != 201 && fkFailRows == 0)
+    s!"Fork Edit & Resend definite dispatch failure must clean up unborn fork (st={fkErrSt} rows={fkFailRows})"
+
+  -- 3. Plain fork without replacement/prompt stays `awaiting_user` with 0 remote jobs
+  postModeRef.set "200"
+  let (fkPlainSt, fkPlainBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+    "{\"id\":\"m-fork-plain\",\"backend\":\"codex\"}" (some (nowSec + 7))
+  let fkPlainJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-plain';"
+  check (fkPlainSt == 201 && fkPlainBody.contains "\"status\":\"awaiting_user\"" && fkPlainJobs == 0)
+    s!"Plain fork without prompt must stay awaiting_user with 0 remote jobs (st={fkPlainSt} jobs={fkPlainJobs} body={fkPlainBody})"
+  IO.sleep 150
+
+private def checkRestartReceipts (store : CoreStore) (app : CoreAppState) (adminId jwt workDir : String)
+    (nowSec : UInt64) (postModeRef pollModeRef : IO.Ref String) (postCountRef : IO.Ref Nat)
+    (rHub : RelayHub) (bHub : BroadcastHub) (remSup : RemoteJobSupervisor) : IO Unit := do
+  -- === RST-01: a deploy restarts Core after the follow-up is recorded, before its turn (2 Dec 2026) ===
+  missionSql store.missionsDb "m-rst" "awaiting_user" "remote" 1
+  discard <| require (← execParamQuery store.missionsDb
+    "UPDATE missions SET owner_user_id=?1, backend='claudecode', tags='[\"remote-node:mockr18\"]' WHERE id='m-rst';" #[adminId])
+  let rstScope := controlMessageReceiptScope adminId "m-rst"
+  let rstIso := formatEpochIso8601Utc (nowSec + 20)
+  -- What the dead process left: the reserved key, the transcript entry, no remote job.
+  match ← claimIdempotencySlot store rstScope "cm-rst-1" rstIso with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 claim")
+  discard <| require (← appendMissionEvent store "m-rst" "user_message"
+    "{\"type\":\"user_message\",\"id\":\"cm-rst-1\",\"content\":\"continue after deploy\",\"mission_id\":\"m-rst\"}" rstIso)
+  -- A send that died before anything was recorded.
+  match ← claimIdempotencySlot store rstScope "cm-rst-2" rstIso with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 second claim")
+  let (preSt, preBody) ← sendRest app jwt "POST" "/api/control/message"
+    "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 20))
+  check (preSt == 409 && preBody.contains "message_outcome_uncertain")
+    s!"RST-01 before recovery a retry is told the outcome is uncertain (st={preSt} body={preBody})"
+  -- The new process starts.
+  -- A key left open long before this start belongs to a send that already failed visibly.
+  match ← claimIdempotencySlot store rstScope "cm-rst-old" (formatEpochIso8601Utc (nowSec + 21 - recoverMessagesWindowSecs - 60)) with
+  | .ok .Claimed => pure ()
+  | _ => throw (IO.userError "RST-01 old claim")
+  let settled ← recoverMessagesLostToRestart store none workDir adminId (nowSec + 21)
+  check (settled == 2) s!"RST-01 both orphaned keys settled (got {settled})"
+  check ((← queryCell store.missionsDb "SELECT state FROM remote_message_queue WHERE message_id='cm-rst-1';") == "waiting")
+    "RST-01 the recorded follow-up is queued for its turn"
+  check ((← count store.idempotencyDb "SELECT COUNT(*) FROM idempotency_keys WHERE request_key='cm-rst-2';") == 0)
+    "RST-01 a send with nothing recorded releases its key for the retry"
+  check ((← queryCell store.idempotencyDb "SELECT phase FROM idempotency_keys WHERE request_key='cm-rst-old';") == "in_progress")
+    "RST-01 a key older than the restart window is left alone"
+  postModeRef.set "200"
+  pollModeRef.set "running"
+  let rstPostsBefore ← postCountRef.get
+  let r1 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 22)
+  let r2 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 24)
+  check (r1 == 1 && r2 == 0) s!"RST-01 the turn is dispatched once after the restart (ticks {r1}, {r2})"
+  -- The client retries with the same key: it gets the receipt, not a second turn.
+  let (retrySt, retryBody) ← sendRest app jwt "POST" "/api/control/message"
+    "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 25))
+  check (retrySt == 200 && retryBody.contains "\"message_accepted\":true")
+    s!"RST-01 the client retry replays the receipt (st={retrySt} body={retryBody})"
+  let rstJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-rst';"
+  let rstUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-rst' AND event_type='user_message';"
+  check ((← postCountRef.get) == rstPostsBefore + 1 && rstJobs == 1 && rstUserEvs == 1)
+    s!"RST-01 exactly one turn and one transcript entry (posts={(← postCountRef.get) - rstPostsBefore} jobs={rstJobs} userEvs={rstUserEvs})"
+  IO.sleep 150
+
 /-- `FLT-05` + `FLT-06` + `FLT-07` + `RUN-10`:
     Uncertain remote submission preservation & reconciliation, partitioned durable cancel
     and poller recovery, stale-poller generation fencing, and idle-owner follow-up pump
@@ -414,7 +509,9 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
               let p0 := (req.path.drop 6).toString
               let jid := (p0.splitOn "/cancel")[0]?.getD ""
               let cm ← cancelModeRef.get
-              if cm == "503" then
+              if cm == "wrong" then
+                pure ("200 OK", "{\"job_id\":\"other\",\"state\":\"cancelled\"}")
+              else if cm == "503" then
                 pure ("503 Service Unavailable", "{\"error\":\"partitioned\"}")
               else
                 let _ ← cancelCountRef.modifyGet fun c => (c + 1, c + 1)
@@ -422,24 +519,27 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
             else if req.method == "GET" && req.path.startsWith "/jobs/" && (req.path.splitOn "/log").length > 1 then do
               let p0 := (req.path.drop 6).toString
               let jid := (p0.splitOn "/log")[0]?.getD ""
+              -- Match the Node log contract, including the empty final read
+              -- at EOF. Replaying offset zero here simulated a corrupt page.
+              let slice := fun (ndjson : String) =>
+                let len := ndjson.utf8ByteSize
+                let off := if req.path.contains s!"/log?offset={len}&" then len else 0
+                renderCompact (.obj #[
+                  ("job_id", .str jid), ("offset", .nat off), ("next_offset", .nat len),
+                  ("log_len", .nat len), ("data", .str (if off == len then "" else ndjson)),
+                  ("state", .str "succeeded")])
               if jid == "job-flt07-old" then
                 let d ← staleDelayMsRef.get
                 if d > 0 then IO.sleep d.toUInt32
                 let ndjson := "{\"type\":\"system\",\"session_id\":\"ses-stale\"}\n{\"type\":\"result\",\"result\":\"STALE_OUTPUT_DO_NOT_APPLY\"}\n"
-                pure ("200 OK", renderCompact (.obj #[
-                  ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat ndjson.utf8ByteSize),
-                  ("log_len", .nat ndjson.utf8ByteSize), ("data", .str ndjson), ("state", .str "succeeded")
-                ]))
+                pure ("200 OK", slice ndjson)
               else
                 let pm ← pollModeRef.get
                 if pm == "503" then
                   pure ("503 Service Unavailable", "{\"error\":\"partitioned\"}")
                 else if pm == "succeeded" then
                   let ndjson := "{\"type\":\"result\",\"result\":\"R18_REMOTE_OK\"}\n"
-                  pure ("200 OK", renderCompact (.obj #[
-                    ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat ndjson.utf8ByteSize),
-                    ("log_len", .nat ndjson.utf8ByteSize), ("data", .str ndjson), ("state", .str "succeeded")
-                  ]))
+                  pure ("200 OK", slice ndjson)
                 else
                   pure ("200 OK", renderCompact (.obj #[
                     ("job_id", .str jid), ("offset", .nat 0), ("next_offset", .nat 0),
@@ -514,6 +614,11 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       if st == "awaiting_user" || st == "completed" then flt05Done := true; break
       IO.sleep 40
     check flt05Done "FLT-05 reconciled original job completed cleanly"
+    let savedAnswers ← count store.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-flt05' AND event_type='assistant_message' " ++
+       "AND json_extract(payload,'$.content')='R18_REMOTE_OK' AND json_extract(payload,'$.metadata.answer_job') " ++
+       "IN (SELECT job_id FROM remote_node_jobs WHERE mission_id='m-flt05');")
+    check (savedAnswers == 1) "FLT-05 saved exactly one answer from the original job"
     let finalJobId ← queryCell store.missionsDb "SELECT job_id FROM remote_node_jobs WHERE mission_id='m-flt05' LIMIT 1;"
     check (finalJobId == origJobId) "FLT-05 kept exact original job_id"
 
@@ -562,6 +667,62 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       if st == "cancelled" then cancelledDone := true; break
       IO.sleep 40
     check (cancelledDone && (← cancelCountRef.get) >= 1) "FLT-06 healed node received POST /cancel and finalized cancelled"
+
+    -- A watchdog expiry reserves only the observed job. A partition must
+    -- leave a retryable intent, never a successful stop or a failed mission.
+    missionSql store.missionsDb "m-watch" "active" "remote" 3
+    let watchSql := fun sql => execParamQuery store.missionsDb sql #[]
+    discard <| require (← watchSql "UPDATE missions SET placement_job_id='watch' WHERE id='m-watch';")
+    discard <| require (← watchSql
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('run-watch','m-watch',3,'running','watch');")
+    discard <| require (← watchSql
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES" ++
+       "('watch','m-watch','mockr18','running'),('other','m-watch','mockr18','running');"))
+    let watchAt := "2026-11-26T00:00:00Z"
+    let reserve := claimOwnedRemoteStop store "m-watch"
+    check ((← reserve "watch" 2 watchAt false).toOption.isNone && (← reserve "other" 3 watchAt false).toOption.isNone)
+      "stale generation and competing same-generation job cannot reserve a stop"
+    check ((← require (← observeStopTarget store "m-watch")) == (3, "watch"))
+      "an unrelated ledger entry does not hide the live owner"
+    let node ← require (← reserve "watch" 3 watchAt true)
+    let deliver := deliverRemoteStop store none (some rHub) "m-watch" "watch" node "timeout" watchAt
+    cancelModeRef.set "503"
+    check ((← deliver).isNone) "a failed watchdog stop has no receipt"
+    cancelModeRef.set "wrong"
+    check ((← deliver).isNone) "a receipt for another job cannot retire the stop"
+    let watchCell := queryCell store.missionsDb
+    check ((← watchCell "SELECT state FROM remote_node_jobs WHERE job_id='watch';") == "cancel_requested" &&
+      (← watchCell "SELECT state FROM remote_node_jobs WHERE job_id='other';") == "running" &&
+      (← watchCell "SELECT execution_state FROM mission_runs WHERE id='run-watch';") == "running" &&
+      (← watchCell "SELECT status FROM missions WHERE id='m-watch';") == "active")
+      "only the timed-out job records a retryable intent"
+    cancelModeRef.set "200"
+    check ((← deliver) == some "cancelled") "a later exact receipt settles the stop"
+    let applied ← require (← applyLateRemoteCancelFence store none "m-watch" "watch" "cancelled" "cancelled" "" watchAt 3)
+    check (applied && (← watchCell "SELECT status||':'||terminal_reason FROM missions WHERE id='m-watch';") ==
+      "failed:harness_no_output") "confirmed watchdog cancellation recovers its cause"
+    discard <| require (← watchSql "DELETE FROM remote_node_jobs WHERE job_id='other';")
+
+    -- User stop wins over a prior timeout, but only committed cancellation
+    -- revokes continuations. A transport failure leaves them recoverable.
+    missionSql store.missionsDb "m-stop" "active" "remote" 1
+    discard <| require (← watchSql
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('run-stop','m-stop',1,'running','stop');")
+    discard <| require (← watchSql
+      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) VALUES('stop','m-stop','mockr18','running','');")
+    discard <| require (← watchSql
+      "INSERT INTO mission_continuations(id,mission_id,run_generation) VALUES('stop-wakeup','m-stop',1);")
+    discard <| require (← claimOwnedRemoteStop store "m-stop" "stop" 1 watchAt true)
+    let stopNode ← require (← claimOwnedRemoteStop store "m-stop" "stop" 1 watchAt false)
+    let stop := deliverRemoteStop store none (some rHub) "m-stop" "stop" stopNode "user" watchAt
+    cancelModeRef.set "503"
+    let phase := watchCell "SELECT phase FROM mission_continuations WHERE id='stop-wakeup';"
+    check ((← stop).isNone && (← phase) == "1") "unconfirmed stop retains wakeup"
+    cancelModeRef.set "200"
+    check ((← stop) == some "cancelled") "user stop reaches the originally reserved node"
+    let stopped ← require (← applyLateRemoteCancelFence store none "m-stop" "stop" "cancelled" "cancelled" "" watchAt 1)
+    check (stopped && (← phase) == "4" && (← watchCell "SELECT status FROM missions WHERE id='m-stop';") == "cancelled")
+      "user stop revokes wakeups at settlement and supersedes the timeout"
 
     -- === FLT-07: Stale poller (gen=1) completing late cannot corrupt newer turn (gen=2) ===
     missionSql store.missionsDb "m-flt07" "active" "remote" 1
@@ -654,95 +815,9 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
       s!"RUN-10 /goal activated goal_mode=1 and transitioned queue item to phase=2 with delivered_seq>0 (goal={gModeAfter200} phase={gQPhaseAfter200} seq={gQDelivSeq})"
     IO.sleep 150
 
-    -- === Fork Edit & Resend (`POST /api/control/missions/:id/fork` with `replace_message_id` + `replacement`) ===
-    missionSql store.missionsDb "m-fork-src" "awaiting_user" "remote" 1
-    discard <| require (← execParamQuery store.missionsDb
-      "UPDATE missions SET owner_user_id=?1, backend='codex', tags='[\"remote-node:mockr18\"]' WHERE id='m-fork-src';" #[adminId])
-    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"msg-u1\",\"role\":\"user\",\"content\":\"first question\"}" nowIso)
-    discard <| require (← appendMissionEvent store "m-fork-src" "assistant_message"
-      "{\"type\":\"assistant_message\",\"id\":\"msg-a1\",\"role\":\"assistant\",\"content\":\"first answer\"}" nowIso)
-    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"msg-u2\",\"role\":\"user\",\"content\":\"original second\"}" nowIso)
-
-    -- 1. Edit & Resend with healthy remote node dispatches turn immediately (`status=active`, 1 remote job, no duplicate user_message)
-    postModeRef.set "200"
-    pollModeRef.set "running"
-    let (fkSt, fkBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-edit-ok\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited second\"}"
-      (some (nowSec + 5))
-    let fkJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-edit-ok';"
-    let fkUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-fork-edit-ok' AND event_type='user_message';"
-    check (fkSt == 201 && fkBody.contains "\"status\":\"active\"" && fkJobs == 1 && fkUserEvs == 2)
-      s!"Fork Edit & Resend must dispatch remote turn without duplicate user_message (st={fkSt} jobs={fkJobs} userEvs={fkUserEvs} body={fkBody})"
-
-    -- 2. Definite dispatch failure on Edit & Resend cleans up unborn fork row and returns error
-    postModeRef.set "400"
-    let (fkErrSt, _) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-edit-fail\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited fail\"}"
-      (some (nowSec + 6))
-    let fkFailRows ← count store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-fork-edit-fail';"
-    check (fkErrSt != 201 && fkFailRows == 0)
-      s!"Fork Edit & Resend definite dispatch failure must clean up unborn fork (st={fkErrSt} rows={fkFailRows})"
-
-    -- 3. Plain fork without replacement/prompt stays `awaiting_user` with 0 remote jobs
-    postModeRef.set "200"
-    let (fkPlainSt, fkPlainBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
-      "{\"id\":\"m-fork-plain\",\"backend\":\"codex\"}" (some (nowSec + 7))
-    let fkPlainJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-plain';"
-    check (fkPlainSt == 201 && fkPlainBody.contains "\"status\":\"awaiting_user\"" && fkPlainJobs == 0)
-      s!"Plain fork without prompt must stay awaiting_user with 0 remote jobs (st={fkPlainSt} jobs={fkPlainJobs} body={fkPlainBody})"
-    IO.sleep 150
-
-    -- === RST-01: a deploy restarts Core after the follow-up is recorded, before its turn (2 Dec 2026) ===
-    missionSql store.missionsDb "m-rst" "awaiting_user" "remote" 1
-    discard <| require (← execParamQuery store.missionsDb
-      "UPDATE missions SET owner_user_id=?1, backend='claudecode', tags='[\"remote-node:mockr18\"]' WHERE id='m-rst';" #[adminId])
-    let rstScope := controlMessageReceiptScope adminId "m-rst"
-    let rstIso := formatEpochIso8601Utc (nowSec + 20)
-    -- What the dead process left: the reserved key, the transcript entry, no remote job.
-    match ← claimIdempotencySlot store rstScope "cm-rst-1" rstIso with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 claim")
-    discard <| require (← appendMissionEvent store "m-rst" "user_message"
-      "{\"type\":\"user_message\",\"id\":\"cm-rst-1\",\"content\":\"continue after deploy\",\"mission_id\":\"m-rst\"}" rstIso)
-    -- A send that died before anything was recorded.
-    match ← claimIdempotencySlot store rstScope "cm-rst-2" rstIso with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 second claim")
-    let (preSt, preBody) ← sendRest app jwt "POST" "/api/control/message"
-      "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 20))
-    check (preSt == 409 && preBody.contains "message_outcome_uncertain")
-      s!"RST-01 before recovery a retry is told the outcome is uncertain (st={preSt} body={preBody})"
-    -- The new process starts.
-    -- A key left open long before this start belongs to a send that already failed visibly.
-    match ← claimIdempotencySlot store rstScope "cm-rst-old" (formatEpochIso8601Utc (nowSec + 21 - recoverMessagesWindowSecs - 60)) with
-    | .ok .Claimed => pure ()
-    | _ => throw (IO.userError "RST-01 old claim")
-    let settled ← recoverMessagesLostToRestart store none workDir adminId (nowSec + 21)
-    check (settled == 2) s!"RST-01 both orphaned keys settled (got {settled})"
-    check ((← queryCell store.missionsDb "SELECT state FROM remote_message_queue WHERE message_id='cm-rst-1';") == "waiting")
-      "RST-01 the recorded follow-up is queued for its turn"
-    check ((← count store.idempotencyDb "SELECT COUNT(*) FROM idempotency_keys WHERE request_key='cm-rst-2';") == 0)
-      "RST-01 a send with nothing recorded releases its key for the retry"
-    check ((← queryCell store.idempotencyDb "SELECT phase FROM idempotency_keys WHERE request_key='cm-rst-old';") == "in_progress")
-      "RST-01 a key older than the restart window is left alone"
-    postModeRef.set "200"
-    pollModeRef.set "running"
-    let rstPostsBefore ← postCountRef.get
-    let r1 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 22)
-    let r2 ← tickRemoteFollowupPump store none (some rHub) (some bHub) remSup workDir (nowSec + 24)
-    check (r1 == 1 && r2 == 0) s!"RST-01 the turn is dispatched once after the restart (ticks {r1}, {r2})"
-    -- The client retries with the same key: it gets the receipt, not a second turn.
-    let (retrySt, retryBody) ← sendRest app jwt "POST" "/api/control/message"
-      "{\"mission_id\":\"m-rst\",\"content\":\"continue after deploy\",\"client_message_id\":\"cm-rst-1\"}" (some (nowSec + 25))
-    check (retrySt == 200 && retryBody.contains "\"message_accepted\":true")
-      s!"RST-01 the client retry replays the receipt (st={retrySt} body={retryBody})"
-    let rstJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-rst';"
-    let rstUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-rst' AND event_type='user_message';"
-    check ((← postCountRef.get) == rstPostsBefore + 1 && rstJobs == 1 && rstUserEvs == 1)
-      s!"RST-01 exactly one turn and one transcript entry (posts={(← postCountRef.get) - rstPostsBefore} jobs={rstJobs} userEvs={rstUserEvs})"
-    IO.sleep 150
+    checkRemoteForks store app adminId jwt nowIso nowSec postModeRef pollModeRef
+    checkRestartReceipts store app adminId jwt workDir nowSec postModeRef pollModeRef postCountRef
+      rHub bHub remSup
   finally
     closeCoreStore store
     stopRef.set true
@@ -812,7 +887,17 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       let gs ← mgr.activeGroupsRef.get
       pure ((gs.find? (fun p => p.1 == "m-drain")).map fun p => p.2.pid)
     let some drainPid := drainPid? | throw (IO.userError "r18 liveness: drain process not registered")
+    missionSql store.missionsDb "m-bg-drain" "waiting_background" "local" 4
+    -- Keep this unrelated fixture out of the subsequent same-boot watcher.
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET node_boot_epoch=0 WHERE id='m-bg-drain';" #[])
+    discard <| require (← mintMissionProxyToken store "m-bg-drain" "" (nowSec + 86400))
+    let .ok _ ← startHarnessTurn mgr "m-bg-drain" "codex" sleeperPath workDir "shutdown" 4 none none none .bypassPermissions "local"
+      | throw (IO.userError "r18 liveness: background drain fixture failed")
     let drained ← drainLocalHarnessRunsOnShutdown app
+    let bgLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-bg-drain' AND revoked=0;"
+    let bgStatus ← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-bg-drain';"
+    check (bgLive == 0 && bgStatus == "waiting_background") "RUN-01 drain revokes background tokens without changing status"
     check (drained == 1) s!"RUN-01 shutdown drained active local run (got {drained})"
     let drainReason ← queryCell store.missionsDb "SELECT terminal_reason FROM missions WHERE id='m-drain';"
     let drainRec ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-drain' AND event_type='recovery_receipt';"
@@ -867,8 +952,28 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       { unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost", startedSec := nowSec - 60, isNodeScope := false },
       { unitName := "orb-node-job-99.scope", missionId := "m-sc-done", startedSec := nowSec - 99999, isNodeScope := true }
     ]
-    let fakeStop (u : String) : IO Bool := do stoppedRef.modify (·.push u); return true
+    discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86400))
+    let fakeStop (u : String) : IO Bool := do
+      stoppedRef.modify (·.push u)
+      if u == "orb-mission-m-sc-done.scope" then
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE missions SET status='active',run_generation=2 WHERE id='m-sc-done';" #[])
+        discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86401))
+      return true
     let scReaped ← reapOrphanedCoreScopes app nowSec (some fakeScopes) (some fakeStop)
+    let live ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=0 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86401)]
+    let old ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=1 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86400)]
+    check (old == 1 && live == 1) "RUN-03 a delayed scope stop revokes only the old token"
+    discard <| require (← mintMissionProxyToken store "m-sc-ghost" "" (nowSec + 86400))
+    let missed ← reapOrphanedCoreScopes app nowSec
+      (some (pure #[{ unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost" }]))
+      (some (fun _ => pure false))
+    let ghostLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-ghost' AND revoked=0;"
+    check (missed == 0 && ghostLive == 0) "RUN-03 deleted scope disappearance cannot strand a token"
     let stopped ← stoppedRef.get
     check (scReaped == 3 && stopped.contains "orb-mission-m-sc-done.scope" && stopped.contains "orb-mission-m-sc-ghost.scope" &&
            stopped.contains "orb-mission-m-sc-zombie.scope" &&
@@ -1692,10 +1797,27 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       missionSql store.missionsDb "m-c2-settled" "completed" "remote" 2
       discard <| require (← execParamQuery store.missionsDb
         "UPDATE missions SET placement_job_id='job-c2-done', terminal_reason='completed' WHERE id='m-c2-settled';" #[])
+      discard <| require (← execParamQuery store.missionsDb
+        "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('c2-orphan','m-c2-settled',2,'running','job-c2-done');" #[])
       let appliedSettled ← require (← applyLateRemoteCancelFence store none "m-c2-settled" "job-c2-done" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!appliedSettled) "C2: late cancel refused on completed mission (#2176)"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-settled';") == "completed")
         "C2: completed mission status untouched after late cancel"
+
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-orphan';") == "terminal")
+        "C2: fenced cancellation still closes its own orphan run"
+
+      -- The replaced job can still have a loan. Only its durable terminal
+      -- receipt permits abandoning that exact loan, even after a retry.
+      let loan := fun (mission jobId : String) =>
+        ({ mission, jobId, account := "test", harness := "pi", tokenSha := jobId,
+           startedAt := 1, expires := 9999999999 } : OrbCore.GoogleAiPlanAccounts.Lease)
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := #[loan "m-c2-busy" "job-c2-live", loan "m-c2-busy" "job-c2-other",
+          loan "m-c2-replaced" "cancelled-old", loan "m-c2-replaced" "replacement"] }, ())
+      let held := fun (job : String) => do
+        return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any (·.jobId == job)
+      check (← held "cancelled-old") "C2: old loan present before cancellation"
 
       -- Stale generation & mismatched jobId refused on active mission
       let appliedStaleGen ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 1)
@@ -1705,11 +1827,93 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
         "C2: active mission untouched by stale gen or wrong job cancel"
 
+      -- The replacement can own placement before the old run row is retired.
+      missionSql store.missionsDb "m-c2-replaced" "active" "remote" 2
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET placement_job_id='replacement' WHERE id='m-c2-replaced';" #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
+         "('c2-replaced','m-c2-replaced',2,'running','cancelled-old');") #[])
+      let replaced ← require (← applyLateRemoteCancelFence store none "m-c2-replaced" "cancelled-old"
+        "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!replaced && (← queryCell store.missionsDb
+        "SELECT status || ':' || placement_job_id FROM missions WHERE id='m-c2-replaced';") == "active:replacement")
+        "C2: same-generation replacement retains placement and status"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-replaced';") == "terminal")
+        "C2: same-generation replacement does not strand a cancelled run"
+
+      check (!(← held "cancelled-old") && (← held "replacement"))
+        "C2: superseded cancellation releases only its own loan"
+      check (← held "job-c2-live") "C2: wrong generation cannot release the current job"
+
+      -- A failed notice must leave the run and its checkpoint reattachable.
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
+         "('c2-live','m-c2-busy',2,'running','job-c2-live'),('c2-other','m-c2-busy',1,'running','job-c2-other');") #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO remote_log_offsets(job_id,answer_checkpoint) VALUES('job-c2-live'," ++
+         "json_object('mission','m-c2-busy','generation','2'));") #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TRIGGER c2_cancel_fail BEFORE INSERT ON mission_events WHEN NEW.mission_id='m-c2-busy' " ++
+         "AND NEW.event_type='mission_status_changed' BEGIN SELECT RAISE(ABORT,'injected cancel failure'); END;") #[])
+      let failedCancel ← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2
+      discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_cancel_fail;" #[])
+      check (!failedCancel.isOk) "C2: failed notice insertion reported"
+      check (← held "job-c2-live") "C2: failed notice retains the loan for retry"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
+        "C2: failed cancel notice rolls back mission"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "running")
+        "C2: failed cancel notice leaves run reattachable"
+      check ((← queryCell store.missionsDb "SELECT answer_checkpoint<>'' FROM remote_log_offsets WHERE job_id='job-c2-live';") == "1")
+        "C2: failed cancel notice retains checkpoint"
+
       -- Matching active job + generation IS admitted
       let appliedExact ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check appliedExact "C2: matching live cancel admitted"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "cancelled")
         "C2: matching live cancel transitioned mission to cancelled"
+
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "terminal")
+        "C2: matching cancel closes the owning run"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-other';") == "running")
+        "C2: matching cancel never closes a different job"
+      check ((← queryCell store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id='job-c2-live';").isEmpty)
+        "C2: committed cancellation clears its checkpoint"
+      check (!(← held "job-c2-live") && (← held "job-c2-other"))
+        "C2: committed cancellation releases only its own loan"
+      -- A later reservation belongs to a distinct job on this same mission.
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-next") }, ())
+      check (← held "job-c2-next") "C2: replacement loan present before stale completion"
+      -- The stale completion can arrive after the current turn already settled.
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TRIGGER c2_close_fail BEFORE UPDATE ON mission_runs WHEN OLD.id='c2-other' " ++
+         "BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;") #[])
+      let retire := retireSupersededRemoteTurn store "m-c2-busy" "job-c2-other" 1 "completed" nowIso
+      check (!(← retire).isOk && (← held "job-c2-other")) "C2: failed run closure retains the loan"
+      discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_close_fail;" #[])
+      for _ in [:2] do
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
+          "C2: stale generation closes and releases its own job exactly once"
+      -- A previous process may already have committed a terminal receipt.
+      for phase in #["completed", "failed", "aborted"] do
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE mission_runs SET execution_state=?1 WHERE id='c2-other';" #[phase])
+        OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+          ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-other") }, ())
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
+          s!"C2: exact {phase} receipt releases the orphan loan"
+      let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!repeated) "C2: replay of settled cancellation is inert"
+      check (!(← held "job-c2-live") && (← held "job-c2-next"))
+        "C2: replay of settled cancellation preserves the replacement loan"
+      check ((← queryCell store.missionsDb
+        ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed' " ++
+         "AND json_extract(payload,'$.metadata.answer_generation')='2' AND json_extract(payload,'$.metadata.answer_job')='job-c2-live' " ++
+         "AND json_extract(payload,'$.metadata.answer_outcome')='cancelled' AND json_extract(payload,'$.metadata.answer_sequence') IS NULL;")) == "1")
+        "C2: exactly one scoped cancellation notice without a text reference"
 
       -- (c) Live Control archive handler + Store cascade enforce `admitArchiveFence` (`checkRemoteArchiveFenceUnlocked`)
       let (app, adminId, jwt) ← mkTestApp store workDir none none none (some remSup)
@@ -1749,6 +1953,17 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       let opClaims : McpSessionClaims := {
         sessionId := "c2-op", missionId := "", role := "operator", project := "", expiresAt := nowSec + 3600
       }
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET owner_user_id=?1 WHERE id='m-c2-busy';" #[adminId])
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='job-c2-live';" #[])
+      let repeatRaw ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} workDir opClaims
+        "cancel_mission" (.obj #[("mission_id", .str "m-c2-busy"), ("idempotency_key", .str "c2-cancel-repeat")])
+        nowSec (remoteSup? := some remSup) (authenticatedUserId := adminId) (authenticatedAdmin := true)
+      check (repeatRaw.contains "cancelled") "C2: repeated MCP cancellation returns existing status"
+      check ((← queryCell store.missionsDb
+        "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed';") == "1")
+        "C2: repeated MCP cancellation preserves latest scoped receipt"
       discard <| OrbCore.McpGateway.dispatchMcpToolCall store none none none {} workDir opClaims
         "cancel_mission" (.obj #[("mission_id", .str "m-c2-settled"), ("idempotency_key", .str "c2-cancel-completed")])
         nowSec (remoteSup? := some remSup) (authenticatedUserId := adminId) (authenticatedAdmin := true)
@@ -1766,6 +1981,70 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
   finally
     closeCoreStore store
     discard <| (IO.FS.removeDirAll workDir).toBaseIO
+
+/-- A transfer stop must bind the job and warm process before any cancellation
+    effects. The successful reply is a receipt for the resulting version. -/
+def testTransferSourceStop (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root | throw (IO.userError "r18 liveness: open transfer stop store")
+  try
+    let db := store.missionsDb
+    let mgr ← newWarmHarnessManager
+    let (app, adminId, jwt) ← mkTestApp store root (warmMgr? := some mgr)
+    let exec (sql : String) (params : Array String) : IO Unit := do
+      discard <| require (← execParamQuery db sql params)
+    let mid := "transfer-stop"
+    let path := s!"/api/control/missions/{mid}/transfer-stop"
+    missionSql db mid "active" "managed" 9
+    exec "UPDATE missions SET owner_user_id=?1,state_revision=60 WHERE id='transfer-stop';" #[adminId]
+    addRun db "stop-run" mid "9" "running"
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('stop-job','transfer-stop','unknown','running','2026-01-01');" #[]
+    exec "INSERT INTO mac_tether_requests(id,mission_id,session_scoped,state) VALUES('stop-lease','transfer-stop',1,'approved');" #[]
+    let intact : IO Unit := do
+      check ((← queryCell db "SELECT status FROM missions WHERE id='transfer-stop';") == "active" &&
+        (← queryCell db "SELECT execution_state FROM mission_runs WHERE id='stop-run';") == "running" &&
+        (← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='stop-job';") == "running" &&
+        (← queryCell db "SELECT state FROM mac_tether_requests WHERE id='stop-lease';") == "approved" &&
+        (← mgr.stopEpochs.get).getD mid 0 == 0) "refused stop leaves execution, jobs, tethers and warm launch alone"
+    for body in #["{}", "{\"expected_state_revision\":60}", "{\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":null,\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":60,\"expected_run_generation\":\"9\"}"] do
+      let (code, _) ← sendRest app jwt "POST" path body
+      check (code == 400) "partial or malformed transfer cancellation"
+      intact
+    for body in #["{\"expected_state_revision\":59,\"expected_run_generation\":9}",
+                  "{\"expected_state_revision\":60,\"expected_run_generation\":8}"] do
+      let (code, detail) ← sendRest app jwt "POST" path body
+      check (code == 409 && detail.contains "transfer_source_changed") "stale transfer cancellation"
+      intact
+    let stop := "{\"expected_state_revision\":60,\"expected_run_generation\":9}"
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,state) VALUES('inflight','transfer-stop','submitting');" #[]
+    let (busy, _) ← sendRest app jwt "POST" path stop
+    check (busy == 409) "do not claim a stop while submission is unresolved"
+    intact
+    exec "DELETE FROM remote_node_jobs WHERE job_id='inflight';" #[]
+    exec "CREATE TRIGGER reject_cancel BEFORE UPDATE ON remote_node_jobs BEGIN SELECT RAISE(ABORT,'no intent'); END;" #[]
+    let (failed, _) ← sendRest app jwt "POST" path stop
+    check (failed == 500) "an undurable job intent must roll back cancellation"
+    intact
+    exec "DROP TRIGGER reject_cancel;" #[]
+    -- Model a newly registered harness racing the delayed post-commit stop.
+    mgr.launchGenerations.modify (·.insert mid 11)
+    let (code, reply) ← sendRest app jwt "POST" path stop
+    let .ok body := OrbBin.Json.parse reply | throw (IO.userError reply)
+    let revision ← count db "SELECT state_revision FROM missions WHERE id='transfer-stop';"
+    check (code == 200 && body.fieldBool? "ok" == some true && body.fieldStr? "mission_id" == some mid &&
+      body.fieldNat? "state_revision" == some revision && revision > 60 && body.fieldNat? "run_generation" == some 10)
+      s!"committed stop versions: {reply}"
+    check ((← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='stop-job';") == "cancel_requested" &&
+      (← queryCell db "SELECT state FROM mac_tether_requests WHERE id='stop-lease';") == "revoked" &&
+      (← mgr.stopEpochs.get).getD mid 0 == 0) "stop targets committed job, never a later warm generation"
+    exec "UPDATE missions SET status='active',run_generation=11,state_revision=state_revision+1 WHERE id='transfer-stop';" #[]
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('new-job','transfer-stop','unknown','running','2026-01-02');" #[]
+    let (late, _) ← sendRest app jwt "POST" path stop
+    check (late == 409 && (← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='new-job';") == "running")
+      "late retry cannot cancel replacement"
+  finally
+    closeCoreStore store
 
 /-- Transfer-archive (`docs/specs/harness-transfer-archive.md`), replaying the production order:
     the source is stopped, the destination starts as its child, a worker completes and its
@@ -1791,6 +2070,8 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     addRun db "t-dst-run" "t-dst" "7" "running"
     exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) VALUES" ++
       "('tc-child','t-src',1,1,9999999999,'child_mission_terminal','notify-parent:t-live','t-live','notify-parent')," ++
+      "('tc-retry','t-src',1,1,100,'time','req-retry','','google-ai-plan-failover')," ++
+      "('tc-next-retry','t-dst',7,1,101,'time','req-next-retry','','google-ai-plan-failover')," ++
       "('tc-time','t-src',1,1,9999999999,'time','req-time','','automation-manager')," ++
       "('tc-armed','t-armed',1,1,9999999999,'time','req-armed','','automation-manager');") #[]
     let statusPath := "/api/control/missions/t-src/status"
@@ -1832,9 +2113,93 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (stReopenSucc == 400) s!"a successor is only accepted with an archive (got {stReopenSucc})"
     check ((← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
       "refused requests leave the source unchanged"
-    -- Transfer-archive: the destination replaces the source.
-    let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath
+    let revision ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
+    let generation ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
+    let transferPath := "/api/control/missions/t-src/transfer-archive"
+    let (missing, _) ← sendRest app jwt "POST" transferPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (missing == 400) "the transfer-specific route always requires both version fields"
+    let transfer := fun (rev gen : String) => sendRest app jwt "POST" transferPath
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       rev ++ ",\"expected_run_generation\":" ++ gen ++ "}")
+    let notices ← IO.mkRef (#[] : Array String)
+    let stopNotices ← registerMissionEventListener store fun mid _ kind payload _ => do
+      if kind == "__presentation__" && payload.contains "mission_updated" then
+        notices.modify (·.push mid)
+    for invalid in #[
+        "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":1}",
+        "{\"status\":\"paused\",\"expected_state_revision\":1,\"expected_run_generation\":1}"] do
+      let (code, body) ← sendRest app jwt "POST" statusPath invalid
+      check (code == 400 && body.contains "invalid_transfer_fence")
+        "an incomplete transfer fence or one used on plain status changes cannot be ignored"
+    let (malformed, _) ← transfer "null" generation
+    check (malformed == 400) "a malformed source revision must not silently disable the fence"
+    for (rev, gen) in #[("1" ++ revision, generation), (revision, "1" ++ generation)] do
+      let (code, body) ← transfer rev gen
+      check (code == 409 && body.contains "transfer_source_changed")
+        s!"a stale source revision or generation blocks the handoff (got {code}: {body})"
+    for target in #["t-src", "t-dst", "t-missing", "t-foreign"] do
+      exec "UPDATE missions SET superseded_by_mission_id=?1 WHERE id='t-dst';" #[target]
+      let (code, body) ← transfer revision generation
+      check (code == 409 && body.contains "transfer_lineage_conflict")
+        s!"a cycle or unresolved destination refuses transfer (got {code}: {body})"
+    exec "UPDATE missions SET superseded_by_mission_id='' WHERE id='t-dst';" #[]
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "refused handoffs preserve workers and reminders"
+    let targetBody := fun (fields : String) =>
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       revision ++ ",\"expected_run_generation\":" ++ generation ++ "," ++ fields ++ "}")
+    let withTarget := fun fields => sendRest app jwt "POST" transferPath (targetBody fields)
+    let selected := "\"expected_successor_backend\":\"Codex\",\"expected_successor_model\":\"astra\",\"expected_successor_effort\":\" High \""
+    exec "UPDATE missions SET backend='codex',model_override='astra',model_effort='high' WHERE id='t-dst';" #[]
+    let (legacyTarget, legacyBody) ← sendRest app jwt "POST" statusPath (targetBody selected)
+    check (legacyTarget == 400 && legacyBody.contains "invalid_transfer_target")
+      "the legacy endpoint cannot silently discard the expected destination"
+    for fields in #["\"expected_successor_effort\":\"high\"", "\"expected_successor_backend\":\"codex\",\"expected_successor_effort\":null",
+        "\"expected_successor_model\":\"astra\"", "\"expected_successor_backend\":null",
+        "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"  \"",
+        "\"expected_successor_backend\":\"  \"", "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":7"] do
+      let (code, body) ← withTarget fields
+      check (code == 400 && body.contains "invalid_transfer_target") "never drop a malformed target"
+    let initialStatus ← cellOf "SELECT status FROM missions WHERE id='t-dst';"
+    for status in #["failed", "interrupted", "cancelled", "canceled", "timed_out", " Error "] do
+      exec "UPDATE missions SET status=?1 WHERE id='t-dst';" #[status]
+      let (code, body) ← withTarget selected
+      check (code == 409 && body.contains "successor_changed") "a failed destination cannot replace the original"
+    let (unbound, _) ← sendRest app jwt "POST" transferPath
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
+       revision ++ ",\"expected_run_generation\":" ++ generation ++ "}")
+    check (unbound == 409) "omitting settings cannot adopt a failed destination"
+    exec "UPDATE missions SET status=?1 WHERE id='t-dst';" #[initialStatus]
+    -- The process has failed but the poller has not settled the mission yet.
+    exec "INSERT INTO remote_node_jobs(job_id,mission_id,state) VALUES('t-job','t-dst','failed');" #[]
+    exec "UPDATE mission_runs SET remote_job_id='t-job' WHERE id='t-dst-run';" #[]
+    let (jobCode, jobBody) ← withTarget selected
+    check (jobCode == 409 && jobBody.contains "successor_changed")
+      "the destination's failed remote job takes precedence over stale active status"
+    -- An old job on the same mission must not veto the actual transfer below.
+    exec "UPDATE mission_runs SET remote_job_id='' WHERE id='t-dst-run';" #[]
+    exec "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('t-old-run','t-dst',6,'terminal','t-job');" #[]
+    for fields in #["\"expected_successor_backend\":\"codex\",\"expected_successor_effort\":\"low\"",
+        "\"expected_successor_backend\":\"pi\"",
+        "\"expected_successor_backend\":\"codex\",\"expected_successor_model\":\"other\""] do
+      let (code, body) ← withTarget fields
+      check (code == 409 && body.contains "successor_changed") "an edited fork cannot replace the original"
+    check ((← cellOf "SELECT state_revision FROM missions WHERE id='t-src';") == revision &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "refusing an edited destination preserves source, workers and timers"
+    exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
+      "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
+    let (failed, _) ← withTarget "\"expected_successor_backend\":\"codex\""
+    exec "DROP TRIGGER reject_handoff;" #[]
+    check (failed == 500 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "interrupted|" &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
+      "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
+    let (stOk, bodyOk) ← withTarget selected
     check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
       "the source is acknowledged and superseded by the destination"
@@ -1855,6 +2220,9 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
         (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-time';") == "t-dst|7|1")
       "the source's armed child-completion and time wake-ups move to the destination at its run generation"
+    check ((← cellOf "SELECT mission_id||'|'||phase||'|'||error FROM mission_continuations WHERE id='tc-retry';") == "t-src|4|owner_terminal" &&
+        (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-next-retry';") == "t-dst|7|1")
+      "transfer retires the source retry without displacing the successor's own retry or blocking the timer"
     let cursor ← cellOf "SELECT updated_at FROM missions WHERE id='t-src';"
     let delta ← require (← listMissionsJson store none (some adminId)
       { updatedSince? := some cursor, includeArchived := true })
@@ -1862,11 +2230,54 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     for child in #["t-done", "t-live", "t-old", "t-armed"] do
       check (rows.any fun r => r.fieldStr? "id" == some child && r.fieldStr? "parent_mission_id" == some "t-dst")
         s!"incremental sidebar sync includes the new parent of {child}"
+    exec "UPDATE missions SET parent_mission_id='t-src',tags=?1 WHERE id='t-other';" #[forkTags]
+    let committed ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
+    let dstRevision ← cellOf "SELECT state_revision FROM missions WHERE id='t-dst';"
+    let projection := s!"\"lineage\":\{\"kind\":\"current\",\"revision\":{committed},\"path\":[\{\"id\":\"t-dst\",\"revision\":{dstRevision},\"generation\":7}]}"
+    let listing ← require (← listMissionsJson store none (some adminId) { includeArchived := true })
+    check (listing.contains projection) "list carries the confirmed successor's own generation"
+    for suffix in #["", "/open"] do
+      let (status, body) ← sendRest app jwt "GET" ("/api/control/missions/t-src" ++ suffix) ""
+      check (status == 200 && body.contains projection) s!"detail{suffix} agrees with the list"
+    exec "INSERT INTO mission_shares(mission_id,user_id) VALUES('t-src','lineage-reader');" #[]
+    let shared ← require (← listMissionsJson store none (some "lineage-reader") { includeArchived := true })
+    check (shared.contains "\"lineage\":{\"kind\":\"incomplete\"" && !shared.contains "\"path\":[")
+      "sharing the source does not disclose its successor's version"
+    exec "DELETE FROM mission_shares WHERE user_id='lineage-reader';" #[]
+    let (competing, conflict) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (competing == 409 && conflict.contains "transfer_lineage_conflict" &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-dst")
+      "a second valid fork cannot replace the confirmed successor"
+    -- A later child and reminder are not part of the committed handoff.
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) " ++
+      "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
+    exec "UPDATE missions SET model_override='later' WHERE id='t-dst';" #[]
+    let (replay, replayBody) ← withTarget selected
+    check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
+    -- Drain the ordered queue before legacy repair can mask an extra
+    -- source hint from the dedicated route's success or replay.
+    emitMissionPresentationNotice store "t-replay-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-replay-barrier" then break
+      IO.sleep 10
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier"])
+      s!"the dedicated handoff and replay refresh each endpoint exactly once (got {← notices.get})"
+    let currentGeneration ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
+    for (rev, gen) in #[(revision, currentGeneration), (committed, generation)] do
+      let (rejected, _) ← transfer rev gen
+      check (rejected == 409) "mixed original and current fences cannot replay a committed transfer"
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
-    -- A pre-fix transfer left acknowledged workers under the acknowledged source.
-    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    check (committed != revision && (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';") == committed)
+      "only the first successful transfer increments the source revision"
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-old';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-late';") == "t-src")
+      "neither fenced nor legacy clients can replay worker or reminder movement"
+    -- A pre-fix transfer has no handoff receipt and left an acknowledged worker under the source.
+    exec "DELETE FROM mission_handoff_receipts WHERE source_id='t-src';" #[]
     let refuseOld := fun (id : String) => pure (if id == "t-old" then #[id] else #[])
     let refused ← setMissionStatusFromClientCascade store "t-src" "acknowledged" cursor refuseOld "t-dst"
     check ((match refused with | .error e => e == "mission_running" | .ok _ => false) &&
@@ -1894,6 +2305,62 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check (stReopen == 200 &&
         (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
       s!"reopening the archived source clears its transfer supersession (got {stReopen})"
+    let (stUnchanged, _) ← sendRest app jwt "POST" statusPath "{\"status\":\"paused\"}"
+    check (stUnchanged == 200) "a repeated plain status is a successful no-op"
+    let (stDelayed, _) ← transfer revision generation
+    check (stDelayed == 409 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
+      "a delayed fenced request cannot undo the committed reopen"
+    exec "UPDATE missions SET status='acknowledged' WHERE id='t-src';" #[]
+    let archived := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
+    -- The plain ancestor archive followed all children except the confirmed
+    -- successor. The earlier competing fork is therefore no longer eligible.
+    let (retired, retiredBody) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (retired == 409 && retiredBody.contains "successor_archived" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-other';") == "acknowledged" &&
+        (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat? == archived &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "")
+      s!"an archived fork cannot become the successor (got {retired}: {retiredBody})"
+    missionSql db "t-fresh" "awaiting_user" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1,parent_mission_id='t-src',tags=?2 WHERE id='t-fresh';" #[adminId, forkTags]
+    let (relinked, relinkBody) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-fresh\"}"
+    let linked := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
+    check (relinked == 200 && archived.isSome && linked == archived.map (· + 1) &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-fresh")
+      s!"a new handoff on an already acknowledged source advances its revision once (got {relinked}: {relinkBody}, {archived} → {linked})"
+    -- Wait for the ordered dispatcher, so the exact sequence also detects
+    -- notifications leaked from the rollback, replays or fenced refusal.
+    emitMissionPresentationNotice store "t-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-barrier" then break
+      IO.sleep 10
+    stopNotices
+    -- Two transfer pairs, plain ancestor archive, source reopen and a
+    -- fresh pair. No extra source hint on replay or repeated pause.
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier", "t-src", "t-dst",
+        "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
+      s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
+    for id in #["choice-src", "choice-dst"] do
+      missionSql db id "interrupted" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id IN ('choice-src','choice-dst');" #[adminId]
+    exec ("UPDATE missions SET parent_mission_id='choice-src',backend='codex',model_override='resolved'," ++
+      "tags='[\"fork-of:choice-src\"]' WHERE id='choice-dst';") #[]
+    let choiceRev ← cellOf "SELECT state_revision FROM missions WHERE id='choice-src';"
+    let choiceGen ← cellOf "SELECT run_generation FROM missions WHERE id='choice-src';"
+    let submitChoice := sendRest app jwt "POST" "/api/control/missions/choice-src/transfer-archive"
+      ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"choice-dst\",\"expected_successor_backend\":\" Codex \"," ++
+       "\"expected_state_revision\":" ++ choiceRev ++ ",\"expected_run_generation\":" ++ choiceGen ++ "}")
+    let (rejected, rejection) ← submitChoice
+    check (rejected == 409 && rejection.contains "successor_changed" &&
+        (← cellOf "SELECT COUNT(*) FROM missions WHERE id='choice-src' AND COALESCE(superseded_by_mission_id,'')='';") == "1" &&
+        (← cellOf "SELECT state_revision FROM missions WHERE id='choice-src';") == choiceRev)
+      "backend-only selection cannot archive into an interrupted successor"
+    exec "UPDATE missions SET status='completed' WHERE id='choice-dst';" #[]
+    let (chosen, _) ← submitChoice
+    check (chosen == 200 && (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='choice-src';") == "choice-dst")
+      "selecting only a backend permits a resolved default model"
   finally closeCoreStore store
 
 /-- Transfer-archive blocked by a receipt nobody settles (`docs/specs/harness-transfer-archive.md`,
@@ -2011,8 +2478,98 @@ def testTransferArchiveLostReceipt (root : String) : IO Unit := do
   finally
     closeCoreStore store
 
+/-- The on-device plan grant checks placement and model before consulting
+    any account or available tunnel. Use a fixed time inside the pilot. -/
+private def localPlanAdmission (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root | throw (IO.userError "plan admission test store")
+  try
+    let now : UInt64 := 1797000000
+    let (app, owner, jwt) ← mkTestApp store root (clock? := some now)
+    missionSql store.missionsDb "plan-local" "active" "client" 1
+    missionSql store.missionsDb "plan-remote" "active" "managed" 1
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET owner_user_id=?1,backend='pi' WHERE id IN ('plan-local','plan-remote');" #[owner])
+    let request := fun (id model : String) => sendRest app jwt "POST"
+      s!"/api/control/missions/{id}/google-ai-plan-grant"
+      s!"\{\"harness\":\"pi\",\"model\":\"{model}\"}" (some now)
+    let (remote, why) ← request "plan-remote" "google-ai-ultra/gemini-4-neon"
+    check (remote == 409 && why.contains "not_local_mission") "managed placement cannot receive a local grant"
+    for model in #["google-ai-plan/gemini-4-neon", "google-ai-ultra/gpt-6.3-astra"] do
+      let (status, msg) ← request "plan-local" model
+      check (status == 409 && msg.contains "google_ai_plan_refused") "reject wrong provider or unknown model"
+    let (unavailable, reason) ← request "plan-local" "google-ai-ultra/gemini-4-neon"
+    check (unavailable == 503 && reason.contains "google_ai_plan_unavailable")
+      "a valid route without a supervisor reports service availability"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET placement_job_id='new-job',run_generation=2 WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET model_override='google-ai-ultra/gemini-4-neon' WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('plan-run','plan-remote',2,'running','new-job');" #[])
+    let verdict := settlePlanFailover store root "plan-remote" "2026-12-11T00:00:00Z" now
+      (some "You've reached your monthly Google AI Ultra allowance in third-party apps.") false true
+    check ((← verdict ⟨1, owner, "new-job"⟩).isNone) "stale generation cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "old-job"⟩).isNone) "stale placement cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "new-job"⟩).any (·.1 == "failed")) "current owner sees the missing next account"
+    let arm := armPlanFailover store "plan-remote" "retry me" "2026-12-11T00:00:00Z" now
+    check (!(← arm ⟨1, owner, "new-job"⟩)) "late failure cannot adopt a new generation"
+    check (!(← arm ⟨2, owner, "old-job"⟩)) "late failure cannot adopt a replacement job"
+    check (!(← arm ⟨2, owner, ""⟩)) "a local callback cannot arm work for a node"
+    check (!(← arm ⟨2, "previous-owner", "new-job"⟩)) "ownership changed before insertion"
+    check ((← verdict ⟨2, "previous-owner", "new-job"⟩).isNone) "ownership changed before routing"
+    check (← arm ⟨2, owner, "new-job"⟩) "matching failure arms a retry"
+    check (← arm ⟨2, owner, "new-job"⟩) "replayed receipt is still armed"
+    check (!(← armPlanFailover store "plan-remote" "changed" "2026-12-11T00:00:00Z" now
+      ⟨2, owner, "new-job"⟩)) "a conflicting prompt cannot reuse a retry receipt"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET status='cancelled' WHERE id='plan-remote';" #[])
+    check (!(← arm ⟨2, owner, "new-job"⟩)) "cancellation prevents a retry"
+    let rows ← require (← execParamQuery store.missionsDb
+      "SELECT run_generation FROM mission_continuations WHERE mission_id='plan-remote';" #[])
+    check (rows.size == 2 && rows[1]?.bind (·[0]?) == some "2") "only the current job enqueued work"
+    missionSql store.missionsDb "plan-host" "active" "managed" 3
+    let db := store.missionsDb
+    let host : RetryTurn := ⟨3, "", ""⟩
+    let empty := settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host
+    check ((← empty).isNone) "no host retry without a reservation"
+    addRun db "local-plan-host-3" "plan-host" "3" "running"
+    discard <| require (← execParamQuery db
+      "UPDATE mission_runs SET owner_actor_id='local-core' WHERE id='local-plan-host-3';" #[])
+    check ((← empty) == some "awaiting_user") "a reserved host run can arm one retry"
+    let total := count db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='plan-host';"
+    let notices := count db "SELECT COUNT(*) FROM mission_events WHERE mission_id='plan-host';"
+    check ((← total) == 1 && (← notices) == 1) "retry and notice committed together"
+    check ((← empty) == some "awaiting_user" && (← total) == 1 && (← notices) == 1)
+      "replay preserves verdict without duplicate retry or notice"
+    check (!(← armPlanFailover store "plan-host" "retry me" "2026-12-11T00:00:00Z" now host))
+      "a second source cannot replace an armed retry"
+    check ((← settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host false).isNone &&
+      (← notices) == 1) "an armed retry suppresses a competing failure notice"
+    let readReason := withImmediateTx db (committedRetryReasonUnlocked store "plan-host" host)
+    check ((← require (← readReason)) == some "empty_turn_retry") "settlement recovers the committed cause"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=4 WHERE id='plan-host';" #[])
+    check ((← empty).isNone && (← total) == 1 && (← notices) == 1)
+      "an obsolete completion cannot arm or announce a retry"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=3 WHERE id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      "UPDATE mission_continuations SET phase=4 WHERE mission_id='plan-host';" #[])
+    check ((← empty).isNone && (← require (← readReason)).isNone && (← total) == 1 && (← notices) == 1)
+      "revocation must not be mistaken for an armed replay"
+    discard <| require (← execParamQuery db
+      "DELETE FROM mission_continuations WHERE mission_id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      ("CREATE TEMP TRIGGER ignore_arm BEFORE INSERT ON mission_continuations " ++
+       "WHEN NEW.mission_id='plan-host' BEGIN SELECT RAISE(IGNORE); END;") #[])
+    check ((← empty).isNone && (← total) == 0 && (← notices) == 1)
+      "an ignored insert is not a successful retry"
+  finally
+    closeCoreStore store
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
+  localPlanAdmission s!"{root}/r18-plan-grant"
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
   lineageMissionBudget s!"{root}/r18-lineage"
   testRemoteFaultsAndFollowupPump s!"{root}/r18-remote"
@@ -2021,6 +2578,7 @@ def runAll (root : String) : IO Unit := do
   testContinuationsAndTelemetry s!"{root}/r18-cont-telem"
   testMcpAndQueueContracts s!"{root}/r18-mcp-queue"
   testCategoryC2LifecycleFencing s!"{root}/r18-c2-fencing"
+  testTransferSourceStop s!"{root}/r18-transfer-stop"
   testTransferArchiveSuccessor s!"{root}/r18-transfer-archive"
   testTransferArchiveLostReceipt s!"{root}/r18-transfer-lost-receipt"
   IO.println "[PASS] R18LivenessTests: all 16 R18 runtime liveness checks passed"

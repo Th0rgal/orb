@@ -117,9 +117,13 @@ def run : IO Unit := do
   let staleElapsed := (← IO.monoMsNow) - tStale0
   check (staleElapsed < 15 && staleVals.all (· == some 2500000))
     s!"stale SWR read returns last-known quota in <15 ms ({staleElapsed} ms) without blocking on 120 ms upstream"
-  -- Wait for the single background refresh task to finish and verify deduplication + updated value.
-  let bgTask ← OrbCore.ManagedProvider.ensureColabRefreshTask swrHub swrCache mockApi clock.get
-  discard <| IO.wait bgTask
+  -- Joining via ensureColabRefreshTask would start a second probe if the
+  -- stale refresh already finished, or mask a missing background launch.
+  let pending ← swrHub.mu.atomically do return (← get).inFlight?
+  if let some (_, task) := pending then
+    let .ok (.ok _) ← IO.wait task | throw (IO.userError "background Colab refresh failed")
+  check (((← swrCache.get).map Prod.fst) == some 75000 && (← accelHits.get) == 2)
+    "stale reads alone publish the new snapshot with one new probe"
   clock.set 76000
   let .ok (_, _, some refreshedX) ← OrbCore.ManagedProvider.readColabSnapshotSwr swrHub swrCache mockApi 60000 clock.get
     | throw (IO.userError "post-refresh SWR read failed")

@@ -1085,6 +1085,42 @@ private def proxyHealthClientShapeContract (app : CoreAppState) (store : CoreSto
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
   return failures
 
+private def usageSummaryAccountingContract (app : CoreAppState) (store : CoreStore) (jwt : String)
+    (now wallNow : UInt64) : IO (Array String) := do
+  let mut failures : Array String := #[]
+  -- A cached prompt counts once and reasoning is already part of output.
+  let usage := extractProxyUsage
+    "{\"usage\":{\"input_tokens\":13,\"input_tokens_details\":{\"cached_tokens\":3},\"output_tokens\":6,\"output_tokens_details\":{\"reasoning_tokens\":2}}}".toUTF8
+  let path := "/api/ai/usage/summary?window=24h&model=gpt-6-astra"
+  for provider in #["openai", "openrouter"] do
+    recordProxyUsage store wallNow "gpt-6-astra" provider "acct" "" "" "api" usage
+  let summary ← getJson app jwt path now
+  let models := (summary.fieldArr? "by_model").getD #[]
+  let recent := (summary.fieldArr? "recent").getD #[]
+  if models.size != 1 || models[0]!.field? "provider" != some .null ||
+      models[0]!.fieldNat? "requests" != some 2 || models[0]!.fieldNat? "total_tokens" != some 38 ||
+      models[0]!.fieldNat? "billable_tokens" != some 32 || models[0]!.fieldNat? "reasoning_tokens" != some 4 ||
+      recent.size != 2 || !recent.all (fun r => r.fieldNat? "total_tokens" == some 19) then
+    failures := failures.push s!"usage/summary: mixed providers or repeated reasoning in {renderCompact summary}"
+  let filtered ← getJson app jwt (path ++ "&provider=openai") now
+  let single := (filtered.fieldArr? "by_model").getD #[]
+  if single.size != 1 || single[0]!.fieldStr? "provider" != some "openai" ||
+      single[0]!.fieldNat? "total_tokens" != some 19 then
+    failures := failures.push s!"usage/summary: filtered model attribution in {renderCompact filtered}"
+  -- Put one event in each intersected hour with a spare hour of window
+  -- slack so this assertion does not depend on the current minute.
+  let .ok _ ← execParamQuery store.missionsDb
+    ("WITH RECURSIVE hours(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM hours WHERE i<168) " ++
+     "INSERT INTO proxy_usage(timestamp,model,input_tokens,provider,account_id) " ++
+     "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',CAST(?1 AS INTEGER)-3600*i,'unixepoch')," ++
+     "'gemini-hourly',1,'antigravity','native:antigravity' FROM hours;") #[toString wallNow]
+    | throw (IO.userError "hourly usage fixture failed")
+  let hourly ← getJson app jwt "/api/ai/usage/summary?window=169h&model=gemini-hourly" now
+  if ((hourly.fieldArr? "by_hour").getD #[]).size != 169 ||
+      (hourly.fieldOrNull "totals").fieldNat? "requests" != some 169 then
+    failures := failures.push "usage/summary: missing the first partial hour of a rolling week"
+  return failures
+
 /-- Contract test for `GET /api/ai/usage/summary`: verifies additive client-read fields
     (`since`, `by_route`, `by_root_mission`, `by_hour`, `by_mission`, flattened `UsageTotals`
     field `requests` on `totals`/`today`/`this_week` and every group/day/hour row,
@@ -1255,6 +1291,7 @@ private def usageSummaryClientShapeContract (app : CoreAppState) (store : CoreSt
     let days30 := (s30d.fieldArr? "by_day").getD #[]
     if !(days30.any (fun d => d.fieldStr? "day" == some day20dPrefix)) then
       failures := failures.push s!"usage/summary: window=30d by_day missing 20-day-old row ({day20dPrefix}), got {days30.size} days: {renderCompact (.arr days30)}"
+    failures := failures ++ (← usageSummaryAccountingContract app store jwt now wallNow)
   finally
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
     discard <| execParamQuery store.missionsDb
@@ -3082,6 +3119,35 @@ private def v2RoutingEndToEndContract
 private def v1LocalHarnessAndChainRefreshContract
     (app : CoreAppState) (store : CoreStore) (root jwt : String) (now : UInt64) : IO (Array String) := do
   let mut failures : Array String := #[]
+  -- A rejected spawn must not park a plan login or strand its lease.
+  let releases ← IO.mkRef 0
+  let abandon := releases.modify (· + 1)
+  let refused ← startWithPlanLease (α := Unit) abandon (fun _ => pure (.error "launch_fenced"))
+  unless (refused matches .error "launch_fenced") && (← releases.get) == 1 do
+    failures := failures.push "refused plan launch did not abandon exactly once"
+  let before ← startWithPlanLease (α := Unit) abandon (fun _ => throw (IO.userError "handoff"))
+  unless (before matches .error "local_plan_launch_failed") && (← releases.get) == 2 do
+    failures := failures.push "pre-spawn exception did not abandon exactly once"
+  let launched ← startWithPlanLease abandon fun flag => do
+    flag.set true
+    return .ok ()
+  let after ← (startWithPlanLease (α := Unit) abandon fun flag => do
+    flag.set true
+    throw (IO.userError "post-spawn")).toBaseIO
+  unless launched.isOk && !after.isOk && (← releases.get) == 2 do
+    failures := failures.push "started plan lost ownership"
+  let cleanup ← startWithPlanLease (α := Unit) (throw (IO.userError "storage"))
+    (fun _ => pure (.error "launch_failed"))
+  unless (cleanup matches .error "local_plan_cleanup_failed") do
+    failures := failures.push "cleanup exception escaped launch settlement"
+  -- Exercise the real registration fence without starting a harness.
+  let fenceMgr ← OrbBin.ClaudeControl.newWarmHarnessManager
+  let fenced ← startWithPlanLease abandon fun flag =>
+    OrbBin.ClaudeControl.startHarnessTurn fenceMgr "plan-fenced" "pi" "/bin/sh" root "fixture"
+      (generation := 3) (worktreeMode := "local") (callbacks := { oneShotSpawned? := some flag })
+      (launchAllowed := pure false)
+  unless (fenced matches .error "launch_fenced") && (← releases.get) == 3 do
+    failures := failures.push "registration fence failed to release unstarted plan"
   let agId := "v1-refresh-ag"
   let agFile := "antigravity-v1-refresh.json"
   let agPath := s!"{root}/auth-empty/{agFile}"
@@ -3153,7 +3219,7 @@ private def v1LocalHarnessAndChainRefreshContract
 
     -- 1. `resolveLocalCoreHarnessSetup`: mixed-case `Grok` with boundPort routes through Core router.
     let tokRef ← IO.mkRef (none : Option String)
-    match ← resolveLocalCoreHarnessSetup app "v1-mid" "" "Grok" "xai/grok-4" 3123 now tokRef with
+    match ← resolveLocalCoreHarnessSetup app "v1-mid" "" "Grok" "xai/grok-4" 3123 now tokRef 1 with
     | .error e => failures := failures.push s!"v1 local grok boundPort setup failed: {e}"
     | .ok setup =>
       let hasBase := setup.env.any (fun kv => kv.1 == "GROK_XAI_API_BASE_URL" && kv.2 == "http://127.0.0.1:3123")
@@ -3167,7 +3233,7 @@ private def v1LocalHarnessAndChainRefreshContract
     -- 30 Nov 2026 end to end: an xAI route stops Grok but no longer every Claude Code mission.
     let localNoRouter := fun (h : String) => do
       tokRef.set none
-      resolveLocalCoreHarnessSetup app "v1-mid" "" h "" 0 now tokRef
+      resolveLocalCoreHarnessSetup app "v1-mid" "" h "" 0 now tokRef 1
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId (some "NL"))
     match ← localNoRouter "Grok" with
     | .error "local_harness_vpn_requires_router" => pure ()
@@ -3180,21 +3246,21 @@ private def v1LocalHarnessAndChainRefreshContract
     let boundTok ← IO.ofExcept (← mintNativeAntigravityToken store boundMid "admin" boundJob agId "gemini-4-carbon" (now + 300))
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb agId (some "CH"))
     -- (a) Bound mission with no pool -> exact `antigravity_vpn_coordinator_unavailable`.
-    match ← resolveLocalCoreHarnessSetup { app with vpnPool? := none } boundMid "" "Antigravity" "gemini-4-carbon" 3123 now tokRef with
+    match ← resolveLocalCoreHarnessSetup { app with vpnPool? := none } boundMid "" "Antigravity" "gemini-4-carbon" 3123 now tokRef 1 with
     | .error "antigravity_vpn_coordinator_unavailable" => pure ()
     | other => failures := failures.push s!"v1 bound local antigravity with no pool must fail with coordinator_unavailable, got {other.isOk}"
     -- (b) Unbound mission with 1 enabled VPN Antigravity login + 1 disabled login -> reaches coordinator (not `requires_account_binding`).
-    match ← resolveLocalCoreHarnessSetup { app with vpnPool? := none } "v1-unbound-mid" "" "antigravity" "gemini-4-carbon" 3123 now tokRef with
+    match ← resolveLocalCoreHarnessSetup { app with vpnPool? := none } "v1-unbound-mid" "" "antigravity" "gemini-4-carbon" 3123 now tokRef 1 with
     | .error "antigravity_vpn_coordinator_unavailable" => pure ()
     | other => failures := failures.push s!"v1 unbound local antigravity with 1 enabled + 1 disabled login must resolve enabled login, got {other.isOk}"
     -- (c) Bound mission with verified allocation but no relay port -> fails closed with `antigravity_vpn_relay_unconfigured`.
     let mockAlloc : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun _ _ => pure (.ok 39999)
-    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := none } boundMid "" "antigravity" "gemini-4-carbon" 3123 now tokRef (some mockAlloc) with
+    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := none } boundMid "" "antigravity" "gemini-4-carbon" 3123 now tokRef 1 (some mockAlloc) with
     | .error "antigravity_vpn_relay_unconfigured" => pure ()
     | other => failures := failures.push s!"v1 bound local antigravity without relay must fail closed, got {other.isOk}"
     -- (d) Bound mission with verified allocation and relay port -> routes via authenticated `AccountVpnRelay` `socks5h://` URL (never raw wireproxy port).
     let expectedRelay? := AccountVpnRelay.proxyUrl app.cfg.jwtSecret 43210 "antigravity" agId "127.0.0.1" "socks5h"
-    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } boundMid "" "antigravity" "gemini-4-carbon" 3123 now tokRef (some mockAlloc) with
+    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } boundMid "" "antigravity" "gemini-4-carbon" 3123 now tokRef 1 (some mockAlloc) with
     | .error e => failures := failures.push s!"v1 bound local antigravity with relay failed: {e}"
     | .ok setup =>
       let okRelay := expectedRelay?.any fun expectedUrl =>
@@ -3218,7 +3284,7 @@ private def v1LocalHarnessAndChainRefreshContract
       pure (if acct == agId then .error "vpn_exit_in_use" else .ok 39999)
     let agyHome := s!"{store.rootDir}/core-turns/agy-home/v1-unbound-mid"
     match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
-        "gemini-4-carbon" 3123 now tokRef (some busyFirst) with
+        "gemini-4-carbon" 3123 now tokRef 1 (some busyFirst) with
     | .error e => failures := failures.push s!"v1 local antigravity must pass over a busy VPN account, got {e}"
     | .ok setup =>
       let token ← IO.FS.readFile s!"{agyHome}/.gemini/antigravity-cli/antigravity-oauth-token"
@@ -3230,7 +3296,7 @@ private def v1LocalHarnessAndChainRefreshContract
     let allBusy : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun _ _ =>
       pure (.error "vpn_exit_in_use")
     match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
-        "gemini-4-carbon" 3123 now tokRef (some allBusy) with
+        "gemini-4-carbon" 3123 now tokRef 1 (some allBusy) with
     | .error "antigravity_vpn_unavailable:vpn_exit_in_use" => pure ()
     | other => failures := failures.push s!"v1 local antigravity with every exit in use must be refused with the route, got {other.isOk}"
     -- (g) The second account's exit is free: it runs through its own relay URL, as itself.
@@ -3238,7 +3304,7 @@ private def v1LocalHarnessAndChainRefreshContract
       pure (if acct == agId then .error "airvpn_device_in_use" else .ok 39999)
     let expectedRelay2? := AccountVpnRelay.proxyUrl app.cfg.jwtSecret 43210 "antigravity" agId2 "127.0.0.1" "socks5h"
     match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
-        "gemini-4-carbon" 3123 now tokRef (some busyFirstOnly) with
+        "gemini-4-carbon" 3123 now tokRef 1 (some busyFirstOnly) with
     | .error e => failures := failures.push s!"v1 local antigravity must use the next VPN account, got {e}"
     | .ok setup =>
       unless expectedRelay2?.any (fun u => setup.env.contains ("HTTPS_PROXY", u)) && setup.env.contains ("HOME", agyHome) do
@@ -3248,9 +3314,9 @@ private def v1LocalHarnessAndChainRefreshContract
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb agId none)
     -- When all routes are Direct, local `grok` (boundPort=0) and `antigravity` succeed.
     discard <| execParamQuery store.missionsDb "DELETE FROM account_vpn_routes;" #[]
-    if !(← resolveLocalCoreHarnessSetup app "v1-mid" "" "grok" "grok-4" 0 now tokRef).isOk then
+    if !(← resolveLocalCoreHarnessSetup app "v1-mid" "" "grok" "grok-4" 0 now tokRef 1).isOk then
       failures := failures.push "v1 local direct grok (boundPort=0) should succeed"
-    if !(← resolveLocalCoreHarnessSetup { app with vpnPool? := none } "v1-mid" "" "antigravity" "gemini-4-carbon" 0 now tokRef).isOk then
+    if !(← resolveLocalCoreHarnessSetup { app with vpnPool? := none } "v1-mid" "" "antigravity" "gemini-4-carbon" 0 now tokRef 1).isOk then
       failures := failures.push "v1 local direct antigravity should succeed"
 
     -- 2. Live `chainsRef` refresh on `PUT /alternative-routers` and `PUT /vpn` (including sidecar `orb-vpn-*` prefix)

@@ -199,7 +199,7 @@ def valid_receipt(receipt, workflow, repository):
 
 
 def github_get(repository, token, path, binary=False):
-    """Read only from this repository's Actions API; never log credentials."""
+    """Read only from this repository's API; never log credentials."""
     url = f"https://api.github.com/repos/{repository}/{path}"
     request = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}",
@@ -346,6 +346,16 @@ def reuse_verified(result, inputs, receipts, workflow, repository):
     return result
 
 
+def ready_candidate(pr):
+    """Refresh readiness only. Never substitute newer commits for those tested."""
+    live = github_get(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"],
+                      f"pulls/{pr['number']}")
+    if (live["number"] != pr["number"] or live["state"] != "open" or live["draft"] is not False
+            or any(live[ref]["sha"] != pr[ref]["sha"] for ref in ("head", "base"))):
+        raise ValueError("PR is not ready on the tested base and head")
+    return {**pr, "draft": live["draft"]}
+
+
 def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
     """Validate the checked-out candidate before issuing any receipt.
 
@@ -366,15 +376,20 @@ def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
         # Allow a conservative full fallback, never a narrower PR plan.
         if not expected <= selected or result.get("reused") or result.get("unaffected"):
             raise ValueError("PR plan omits required checks or reuses results")
+    audit = event in {"schedule", "workflow_dispatch"}
+    if audit and (selected != set(all_jobs(domains)) or result.get("reused") or result.get("unaffected")):
+        raise ValueError("a full audit requires all jobs without reuse")
     if workflow != "ci":
         return
-    if event == "pull_request":
+    if event == "pull_request" or audit:
         for job in sorted(selected):
             if job.startswith("wf:"):
                 called = needs.get(job[3:], {})
                 if called.get("result") != "success" or called.get("outputs", {}).get("verified_sha") != sha:
                     raise ValueError(f"{job} did not verify this candidate")
-    elif "orb-performance" in selected and (
+                if job == "wf:android-apk" and called["outputs"].get("release_sha") != sha:
+                    raise ValueError("unsigned Android release did not verify this candidate")
+    if event != "pull_request" and "orb-performance" in selected and (
             needs.get("orb-performance", {}).get("result") != "success"
             or os.environ.get("PERFORMANCE_VERIFIED") != "true"):
         raise ValueError("missing required performance verification")
@@ -478,7 +493,7 @@ def main(argv=None):
         event = os.environ["GITHUB_EVENT_NAME"]
         pr = None
         if event == "pull_request":
-            pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+            pr = ready_candidate(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"])
         check_candidate(result, needs, args.workflow, event, os.environ["GITHUB_SHA"], domains, pr)
         receipt = verification_receipt(
             result, needs,

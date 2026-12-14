@@ -103,3 +103,151 @@ it("preserves caret position on mid-string edits and toggles has-value without c
 });
 
 
+
+it.each([true, false])("persists new typing before and after a delayed send resolves %s", async accepted => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const pending = vi.fn();
+  const view = render(() => <Composer scope="m:slow" missionId="slow" placeholder="Reply" busy={false}
+    allowConcurrentSend onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "outgoing" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  fireEvent.input(input, { target: { value: "new draft" } });
+  await vi.waitFor(() => expect(saveComposerDraft).toHaveBeenLastCalledWith("m:slow", expect.objectContaining({ text: "new draft" })));
+  finish(accepted);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  pending.mock.calls[0][0].retry();
+  expect(input.value).toBe("new draft");
+  expect(send).toHaveBeenCalledTimes(1);
+  view.unmount();
+  expect(saveComposerDraft).toHaveBeenLastCalledWith("m:slow", expect.objectContaining({ text: "new draft" }));
+});
+
+it("keeps the second identical send pending when the first reply arrives", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const replies: ((ok: boolean) => void)[] = [];
+  const send = vi.fn((..._args: unknown[]) => new Promise<boolean>(resolve => replies.push(resolve)));
+  const pending = vi.fn(), busy = vi.fn();
+  render(() => <Composer scope="m:two" missionId="two" placeholder="Reply" busy={false}
+    allowConcurrentSend onSendBusy={busy} onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  for (let i = 0; i < 2; i++) {
+    fireEvent.input(input, { target: { value: "same" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+  await vi.waitFor(() => expect(replies).toHaveLength(2));
+  expect(send.mock.calls[0][3]).toBe(pending.mock.calls[0][1]);
+  expect(send.mock.calls[1][3]).toBe(pending.mock.calls[1][1]);
+  expect(send.mock.calls[0][3]).not.toBe(send.mock.calls[1][3]);
+  replies[0](true);
+  await vi.waitFor(() => expect(saveComposerDraft).toHaveBeenLastCalledWith("m:two", expect.objectContaining({ text: "same" })));
+  expect(busy).toHaveBeenLastCalledWith(true);
+  replies[1](false);
+  await vi.waitFor(() => expect(input.value).toBe("same"));
+  expect(busy).toHaveBeenLastCalledWith(false);
+});
+
+it.each([false, true])("routes a late failure only to its own attempt (scope changed: %s)", async changed => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const [scope, setScope] = createSignal("first");
+  const pending = vi.fn(), error = vi.fn(), detached = vi.fn(() => "retained" as const);
+  let reject!: (error: Error) => void;
+  const send = vi.fn(() => new Promise<boolean>((_, fail) => { reject = fail; }));
+  render(() => <Composer scope={scope()} missionId={scope()} placeholder="Reply" busy={false}
+    allowConcurrentSend onPending={pending} onSendError={error} onDetachedFailure={detached} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "first draft" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+  if (changed) setScope("second");
+  fireEvent.input(input, { target: { value: "new draft" } });
+  reject(new Error("first failed"));
+  await vi.waitFor(() => expect(pending).toHaveBeenLastCalledWith(null, pending.mock.calls[0][1]));
+  if (changed) expect(detached).not.toHaveBeenCalled();
+  else expect(detached).toHaveBeenCalledWith(pending.mock.calls[0][1], "first draft", [], expect.any(Function), "first failed");
+  expect(error).not.toHaveBeenCalled();
+  expect(input.value).toBe("new draft");
+});
+
+it("restores the draft when the consumer throws before taking retry ownership", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const error = vi.fn();
+  render(() => <Composer scope="m:throw" missionId="throw" placeholder="Reply" busy={false}
+    onPending={() => {}} onSendError={error} onSend={() => { throw new Error("stage failed"); }} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "keep me" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(error).toHaveBeenCalledWith("stage failed"));
+  expect(input.value).toBe("keep me");
+});
+
+it("does not retarget a prepared edit when another row becomes active before dispatch", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const [key, setKey] = createSignal("first-hold");
+  const send = vi.fn();
+  const pending = vi.fn();
+  render(() => <Composer scope="m:edit" missionId="edit" placeholder="Reply" busy
+    editingQueued={{key:key(),onCancel:()=>{}}} onPending={pending} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "first edit" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input.value).toBe("");
+  setKey("second-hold");
+  fireEvent.input(input, { target: { value: "second edit" } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(send).not.toHaveBeenCalled();
+  expect(pending).toHaveBeenLastCalledWith(null, expect.any(String));
+  expect(input.value).toBe("second edit");
+});
+
+it("cannot submit a new message or drain the queue while waiting for an edit hold", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const send = vi.fn(), drain = vi.fn();
+  const [pending,setPending] = createSignal(true);
+  render(() => <Composer scope="m:hold" missionId="hold" placeholder="Reply" busy allowConcurrentSend
+    editingQueued={{key:"hold",pending:pending(),onCancel:()=>{}}} onEmptySubmit={drain} onSend={send} />);
+  const input = screen.getByPlaceholderText("Reply") as HTMLTextAreaElement;
+  expect(input.readOnly).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(drain).not.toHaveBeenCalled();
+  fireEvent.input(input, { target: { value: "draft" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(send).not.toHaveBeenCalled();
+  setPending(false);
+  expect(input.readOnly).toBe(false);
+});
+
+it.each(['/btw','/btw edited text'])('keeps %s in the queued edit instead of routing a side question',async text=>{
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const send=vi.fn().mockResolvedValue(true),ask=vi.fn(),open=vi.fn();
+  render(()=><Composer scope="m:btw-edit" missionId="btw-edit" placeholder="Reply" busy
+    editingQueued={{key:"hold",onCancel:()=>{}}} onSend={send} onBtw={ask} onOpenBtw={open}/>);
+  const input=screen.getByPlaceholderText('Reply') as HTMLTextAreaElement;
+  fireEvent.input(input,{target:{value:text}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(open).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0][0]).toBe(text);
+});
+
+it("reports a rejected goal draft atomically so validation survives restoration", async () => {
+  vi.mocked(readComposerDraft).mockResolvedValue(undefined);
+  const restored: string[] = [];
+  let rejected = false;
+  render(() => <Composer scope="new-agent" placeholder="Launch" busy={false}
+    onPending={() => {}} onDraft={value => { if (rejected) restored.push(value); }}
+    onSend={async value => { rejected = value === "/goal"; return false; }} />);
+  const input = screen.getByPlaceholderText("Launch") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "/goal " } });
+  expect(input.value).toBe("");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(restored).toContain("/goal"));
+  expect(restored).toEqual(["/goal"]);
+  expect(document.activeElement).toBe(input);
+});

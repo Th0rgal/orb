@@ -65,9 +65,7 @@ runs:
         arch_name="$(uname -m)"
         if [[ "$os_name" == "Linux" ]]; then
           if ! command -v bwrap >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap zstd
+            ./scripts/ci_harden_ubuntu_apt.sh bubblewrap zstd
           fi
           if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -219,7 +217,7 @@ runs:
     # only the downstream C compilation, keyed by preprocessed input, compiler
     # contents and flags. Never replace the Lean build or the executable link.
     - name: Configure validated native object cache
-      if: runner.os == 'Linux' && (github.job == 'test' || github.job == 'kernel-abi' || github.job == 'parity' || github.job == 'docker' || github.job == 'orb-desktop-shell' || github.job == 'harness-contract')
+      if: runner.os == 'Linux' && (github.job == 'test' || github.job == 'kernel-abi' || github.job == 'parity' || github.job == 'docker' || github.job == 'orb-desktop-shell' || github.job == 'harness-contract' || github.job == 'policy-lint')
       shell: bash
       run: |
         set -euo pipefail
@@ -230,17 +228,10 @@ runs:
         [[ -x /usr/bin/clang ]] || missing+=(clang)
         if (( ${#missing[@]} )); then
           cc_cache=miss
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          ./scripts/ci_harden_ubuntu_apt.sh "${missing[@]}"
         fi
-        mkdir -p "$RUNNER_TEMP/orb-cc"
-        # Lean emits deeply nested C for long `do` blocks (SelfTest/Proxy.c); the
-        # system clang's default bracket depth of 256 rejects it on some runners.
-        printf '%s\n' '#!/bin/sh' 'exec /usr/bin/ccache /usr/bin/clang -fbracket-depth=4096 "$@"' > "$RUNNER_TEMP/orb-cc/clang"
-        chmod 755 "$RUNNER_TEMP/orb-cc/clang"
+        bash .github/actions/setup-turbo-lean/linux-compiler.sh
         {
-          echo "LEAN_CC=$RUNNER_TEMP/orb-cc/clang"
           if [[ ( "$GITHUB_JOB" == test || "$GITHUB_JOB" == kernel-abi || "$GITHUB_JOB" == parity ) && "$RUNNER_NAME" == boost-jit-* ]]; then
             # Lake fans out native object builds independently of turbo-lean's
             # module budget. Bound concurrent clang cache misses so giant C files
@@ -281,32 +272,40 @@ runs:
         } >> "$GITHUB_ENV"
         python3 scripts/ci_phase_timing.py end ccache-install --cache "$cc_cache"
         python3 scripts/ci_phase_timing.py begin ccache-restore
-    - name: Restore native C compiler cache (read-only PRs and non-default branches)
-      id: cc-restore
-      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && (github.event_name != 'push' || github.ref != 'refs/heads/master')
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ runner.temp }}/orb-ci-cache/native-objects
-        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
-        restore-keys: |
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
+    # Exact-tree receipt reuse often skips Test on master pushes. Let
+    # successful warm master audits seed its validated C objects as well.
+    # Run the writer first so other jobs can only take the read-only path.
     - name: Restore and save native C compiler cache
       id: cc-cache
-      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.repository == 'Th0rgal/orb' && github.job == 'test' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')))
       uses: actions/cache@v5
       with:
         path: ${{ runner.temp }}/orb-ci-cache/native-objects
-        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
+    - name: Restore native C compiler cache (read-only PRs and non-default branches)
+      id: cc-restore
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && steps.cc-cache.outcome == 'skipped'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ runner.temp }}/orb-ci-cache/native-objects
+        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        # Standalone Harness builds orb-core. After its own objects, try Test's
+        # before a more recent desktop or parity cache with little Core overlap.
+        restore-keys: |
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          ${{ github.job == 'harness-contract' && format('orb-cc-v2-{0}-{1}-{2}-{3}-test-', runner.os, runner.arch, hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh'), hashFiles('lean/lean-toolchain')) || '' }}
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
+    # actions/cache@v5 only exposes cache-hit. A prefix hit is the string
+    # 'false', while a miss leaves the output unset.
     - name: Time the native C compiler cache restore
       if: steps.cc-restore.outcome == 'success' || steps.cc-cache.outcome == 'success'
       shell: bash
       run: |
         python3 scripts/ci_phase_timing.py end ccache-restore --bytes-path "$CCACHE_DIR" \
-          --cache "${{ (steps.cc-restore.outputs.cache-hit == 'true' || steps.cc-cache.outputs.cache-hit == 'true') && 'hit' || (steps.cc-restore.outputs.cache-matched-key != '' || steps.cc-cache.outputs.cache-matched-key != '') && 'partial' || 'miss' }}"
+          --cache "${{ (steps.cc-restore.outputs.cache-hit == 'true' || steps.cc-cache.outputs.cache-hit == 'true') && 'hit' || (steps.cc-restore.outputs.cache-matched-key != '' || steps.cc-cache.outputs.cache-hit == 'false') && 'partial' || 'miss' }}"
     - name: Start timing the Lean CAS restore
       shell: bash
       run: python3 scripts/ci_phase_timing.py begin lean-cas-restore
@@ -321,11 +320,11 @@ runs:
           lean/**/.lake/packages
         # Same key layout as the master save below (job before the source hash), so a
         # pull request restores its own job's tree first, not whichever job saved last.
-        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
+        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
         restore-keys: |
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
     # Hosted Docker cannot use lean.ci's cache service. Keep its latest native
     # build on the same-repository PR's merge ref; a later push can restore it
     # without publishing anything to master or trusting another PR's binaries.
@@ -338,11 +337,11 @@ runs:
           ${{ runner.temp }}/orb-ci-cache/turbo-lean-cas
           lean/**/.lake/build
           lean/**/.lake/packages
-        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
+        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
         restore-keys: |
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
     # Per-phase timings: a table in the step summary and one JSON line per
     # phase in the `ci-phase-timing-<job>` artifact (scripts/ci_phase_timing.py,
     # docs/ci/latency.md). Cache saves run as post steps; time them from the

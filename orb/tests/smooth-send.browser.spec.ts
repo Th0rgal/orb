@@ -72,8 +72,8 @@ test('editing a queued message keeps its place and count and clears the chip at 
 });
 
 test('a refused edit reverts with a toast',async({page})=>{
- await page.goto('/tests/smooth-send.html');
- await page.evaluate(()=>{(window as any).core.refuseEdit=true;});
+ // Keep the rejection active across development-server reloads.
+ await page.goto('/tests/smooth-send.html?refuse-edit');
  const queue=page.getByRole('region',{name:'Queued messages'}),input=page.getByPlaceholder('Send follow-up');
  await page.getByRole('button',{name:'Edit queued message: First queued message'}).click();
  await input.fill('Too late');await input.press('Enter');

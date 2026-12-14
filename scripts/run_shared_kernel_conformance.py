@@ -39,7 +39,8 @@ MUTATION_FAMILIES = (
 
 
 # Retiring the structured-board gate removes its dedicated scheduling mutant.
-MUTATION_MINIMUMS = {fam: 2 if fam == "scheduling_resources" else 3 for fam in MUTATION_FAMILIES}
+MUTATION_MINIMUMS = {fam: 3 for fam in MUTATION_FAMILIES}
+MUTATION_MINIMUMS.update(scheduling_resources=2, mission_merge_hierarchy=4)
 
 
 def canonical_hash(value):
@@ -155,7 +156,8 @@ def qualifications_complete(report):
         not isinstance(v, dict) or v.get("status") != "KILLED" for v in checks.values()
     ):
         return False
-    return report.get("total_domain_mutants_killed", 0) >= 21
+    required = {f"{mid}_{engine}" for mid, *_ in DOMAIN_MUTANTS for engine in ("native", "wasm")}
+    return required.issubset(checks) and report.get("total_domain_mutants_killed", 0) == len(DOMAIN_MUTANTS)
 
 
 def summarize(report, values, partial_values, cases, qualification_failed=False):
@@ -323,6 +325,8 @@ def record_mutant(checks, name, reference, baseline, action, cases, target, witn
 
 
 DOMAIN_MUTANTS = (
+    ("m46", "orb_mut_m46", "mission_merge_hierarchy", "orb_snapshot_admitted",
+     "Orb.MutantSuite.kill_m46_snapshot_revisionFirst", [1, 2, 2]),
     ("m01", "orb_mut_m01", "mission_merge_hierarchy", "orb_mission_control_step",
      "Orb.MutantSuite.kill_m01_missionControl_archivedRevive", [1, 0, 1, 0, 0, 0, 0, 0, 0]),
     ("m02", "orb_mut_m02", "mission_merge_hierarchy", "orb_sidebar_merge_step",
@@ -426,7 +430,7 @@ def public_export_functions(manifest):
     # `internal` also marks public-prefix steppers not exposed to mobile.
     # The roadmap includes those steppers; exclude only the compiler helper.
     functions = [f for f in manifest["functions"] if f["name"].startswith(("orb_", "leansys_"))]
-    if len(functions) != 189 or len(manifest["functions"]) != 190:
+    if len(functions) != 193 or len(manifest["functions"]) != 194:
         raise ValueError("public export inventory changed; qualify the new surface explicitly")
     return functions
 
@@ -442,6 +446,21 @@ def build_corpus(functions):
                 cap = (1 << bits[p["type"]]) - 1
                 args.append([0, 1, 2, 3, cap, cap - 1, rng.randrange(cap + 1), rng.randrange(cap + 1)][kind])
             cases.append({"id": len(cases), "symbol": f["name"], "args": args})
+        if f["name"] == "orb_snapshot_admitted":
+            fixtures = ORB / "shared/orb-spec/fixtures/snapshot-admission.json"
+            for row in json.loads(fixtures.read_text())["scalars"]:
+                args = [row[p["name"]] for p in f["params"]]
+                cases.append({"id": len(cases), "symbol": f["name"], "args": args})
+        fixture = {
+            "orb_recover_answer_step": "answer-recovery.json",
+            "orb_measure_answer_step": "answer-measurement.json",
+            "orb_send_reconcile_step": "send-reconciliation.json",
+        }.get(f["name"])
+        if fixture:
+            fixtures = ORB / "shared/orb-spec/fixtures" / fixture
+            for row in json.loads(fixtures.read_text())["cases"]:
+                args = row["tags"] + list(map(int, row["words"]))
+                cases.append({"id": len(cases), "symbol": f["name"], "args": args})
     witness_cases = {}
     for mut_id, _, _, target_sym, _, witness_args in DOMAIN_MUTANTS:
         existing = [c["id"] for c in cases if c["symbol"] == target_sym and c["args"] == witness_args]
@@ -881,7 +900,7 @@ for c in json.loads(Path(sys.argv[3]).read_text()):
         report["loop_alias_rc"] = {"status": "BLOCKED", "reason": str(error)}
         qualification_failed |= isinstance(error, (RowFailure, ValueError))
 
-    # 3. Scalar bit-flip & 38 Lean-witnessed domain mutants across all 13 roadmap families.
+    # 3. Scalar bit-flip & 39 Lean-witnessed domain mutants across all 13 roadmap families.
     report["mutation_checks"] = {}
     try:
         # Rename the real target, then interpose a bit-flipping forwarding shim.

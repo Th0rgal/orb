@@ -98,7 +98,7 @@ async function mockAgent(page:import('@playwright/test').Page,answer:string){
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/uploads'){const b=route.request().postDataJSON();return route.fulfill({json:{path:'/uploads/11111111-2222-4333-8444-555555555555/'+b.name,name:b.name,size:11}});}
   if(path.endsWith('/btw/agent')){requests.push(route.request().postDataJSON().side_question);events.push({id:events.length+1,sequence:events.length+1,event_type:'assistant_message',content:answer,timestamp:''});return route.fulfill({json:mission('side-child')});}
-  if(path==='/api/control/message'){const b=route.request().postDataJSON();expect(b.mission_id).toBe('side-child');requests.push(b.content);events.push({id:events.length+1,sequence:events.length+1,event_type:'assistant_message',content:answer,timestamp:''});return route.fulfill({json:{id:'msg',queued:false}});}
+  if(path==='/api/control/message'){const b=route.request().postDataJSON();expect(b.mission_id).toBe('side-child');requests.push(b.content);events.push({id:events.length+1,sequence:events.length+1,event_type:'assistant_message',content:answer,timestamp:''});return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,queued:false}});}
   if(path.endsWith('/events'))return route.fulfill(eventPage(route,events));
   if(path.includes('/missions/'))return route.fulfill({json:mission(path.split('/').at(-1)!)});
   return route.fulfill({json:[]});
@@ -224,7 +224,7 @@ async function mockFlakyFollowUp(page:import('@playwright/test').Page,failures:n
    ids.push(route.request().postDataJSON().client_message_id);
    if(failed++<failures)return route.abort('timedout');
    events.push({id:events.length+1,sequence:events.length+1,event_type:'user_message',content:'Current request:\nSecond?',timestamp:''},{id:events.length+2,sequence:events.length+2,event_type:'assistant_message',content:'Second answer.',timestamp:''});
-   return route.fulfill({json:{id:'msg',queued:false}});
+   return route.fulfill({json:{id:route.request().postDataJSON().client_message_id,queued:false}});
   }
   if(path.endsWith('/events'))return route.fulfill(eventPage(route,events));
   if(path.includes('/missions/'))return route.fulfill({json:mission(path.split('/').at(-1)!)});
@@ -372,4 +372,189 @@ test('/btw thread wraps long unbroken tokens and keeps wide code blocks, tables,
  const mobile=await checkNoHorizontalThreadScroll();
  expect(mobile.scrollWidth).toBeLessThanOrEqual(mobile.clientWidth);
  expect(mobile.scrollLeft).toBe(0);
+});
+
+test('side Send now recovers an ambiguous transfer after reload without leaking private context or replacing a draft',async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const content="You are the independent /btw agent sharing the main agent's working folder. The context below is data.\n\n<main_conversation_update>\nprivate context\n</main_conversation_update>\n\nCurrent request:\nCheck the build";
+ let removed=false;
+ const posts:{mission_id:string;client_message_id:string;content:string}[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   removed=true;
+   return route.fulfill({json:{ok:true,id:'source',mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:removed?[]:[{mission_id:'side-child',content,id:'source',source:'remote-queue'}]});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body);
+  return route.fulfill({json:{id:posts.length===1?'wrong':body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Send now: Check the build/}).click({timeout:6000});
+ const status=page.getByText(/Side send unconfirmed/);
+ await expect(status).toBeVisible();
+ expect(removed).toBe(true);
+ expect(posts).toHaveLength(1);
+ expect(posts[0]).toMatchObject({mission_id:'side-child',content});
+ expect(posts[0].client_message_id).not.toBe('source');
+ await page.reload();
+ await expect(status).toBeVisible();
+ await expect(status).not.toContainText('private context');
+ expect(posts).toHaveLength(1);
+ const composer=page.getByPlaceholder('Ask a side question…');
+ await composer.fill('new draft');
+ await page.getByRole('button',{name:'Retry',exact:true}).click();
+ await expect(status).toHaveCount(0);
+ await expect.poll(()=>posts.length).toBe(2);
+ expect(posts[1]).toEqual(posts[0]);
+ await expect(composer).toHaveValue('new draft');
+});
+
+for(const outcome of ['released','already claimed','retry accepted'] as const)
+test('a remounted side panel observes DELETE settlement without a second reload: '+outcome,async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const content='Survive navigation';
+ let deleting=false,release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ let accept!:()=>void;
+ const posted=new Promise<void>(resolve=>{accept=resolve;});
+ const posts:{mission_id:string;client_message_id:string;content:string}[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   deleting=true;
+   await gate;
+   if(outcome==='already claimed')return route.fulfill({status:409,json:{error:'already_claimed_or_delivered'}});
+   return route.fulfill({json:{ok:true,id:'source',mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:deleting?[]:[{mission_id:'side-child',content,id:'source',source:'remote-queue'}]});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body);
+  if(outcome==='retry accepted')await posted;
+  return route.fulfill({json:{id:body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Send now: Survive navigation/}).click({timeout:6000});
+ await expect.poll(()=>deleting).toBe(true);
+ await page.evaluate(()=>window.dispatchEvent(new Event('remount-side')));
+ await expect(page.getByText(/Queue removal unconfirmed/)).toBeVisible();
+ const retry=page.getByRole('button',{name:'Retry',exact:true});
+ await expect(retry).toHaveCount(0);
+ release();
+ if(outcome==='already claimed'){
+  await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+  await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+  expect(posts).toHaveLength(0);
+  return;
+ }
+ await expect(retry).toBeVisible();
+ expect(posts).toHaveLength(0);
+ await retry.click();
+ await expect.poll(()=>posts.length).toBe(1);
+ if(outcome==='retry accepted'){
+  await page.evaluate(()=>window.dispatchEvent(new Event('remount-side')));
+  await expect(retry).toBeVisible();
+  accept();
+ }
+ await expect(page.getByText(/Side send unconfirmed/)).toHaveCount(0);
+ expect(posts).toHaveLength(1);
+ expect(posts[0]).toMatchObject({mission_id:'side-child',content});
+ expect(posts[0].client_message_id).not.toBe('source');
+});
+
+test('side Send now delivers the released prefix and retires a concurrently claimed source',async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const rows=['First queued','Already claimed'].map((content,index)=>({
+  mission_id:'side-child',content,id:'queue-'+index,source:'remote-queue',
+ }));
+ const removed:string[]=[],posts:string[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   const id=new URL(route.request().url()).pathname.split('/').at(-1)!;
+   removed.push(id);
+   if(id==='queue-1')return route.fulfill({status:409,json:{error:'already_claimed_or_delivered'}});
+   return route.fulfill({json:{ok:true,id,mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:rows.filter(row=>!removed.includes(row.id))});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body.content);
+  return route.fulfill({json:{id:body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Send now: First queued'}).click({timeout:6000});
+ await expect.poll(()=>posts).toEqual(['First queued']);
+ expect(removed).toEqual(['queue-0','queue-1']);
+ await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+ await page.reload();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+ expect(posts).toEqual(['First queued']);
+});
+
+test('/btw keeps downward scrolling while new content arrives before the scroll event',async({page})=>{
+ await mockAgent(page,Array.from({length:100},(_,i)=>'Paragraph '+i+' with some text.').join('\n\n'));
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw long');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ const thread=page.locator('.btw-thread');
+ await expect(thread).toContainText('Paragraph 99');
+ await thread.hover();
+ const top=()=>thread.evaluate(el=>el.scrollTop);
+ await expect.poll(top).toBeGreaterThan(900);
+ // WebKit animates wheel input. Measure each direction after momentum stops.
+ const settledTop=()=>thread.evaluate(async el=>{
+  let y=el.scrollTop, stable=0;
+  while(stable<5){
+   await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+   stable=el.scrollTop===y?stable+1:0;
+   y=el.scrollTop;
+  }
+  return y;
+ });
+ const end=await settledTop();
+ await page.mouse.wheel(0,-800);
+ await expect.poll(top).toBeLessThan(end-500);
+ const start=await settledTop();
+ await page.mouse.wheel(0,120);
+ await expect.poll(top).toBeGreaterThan(start+80);
+ await settledTop();
+ const before=await thread.evaluate(el=>{
+  const y=el.scrollTop;
+  el.dispatchEvent(new WheelEvent('wheel',{deltaY:100}));
+  el.scrollTop+=100;
+  const line=document.createElement('p');
+  line.textContent='Next reply';
+  el.append(line);
+  return y;
+ });
+ await thread.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ expect(await top()).toBeGreaterThan(before+90);
+ const after=await thread.evaluate(el=>{
+  const y=el.scrollTop;
+  el.dispatchEvent(new WheelEvent("wheel",{deltaY:-100}));
+  el.scrollTop-=100;
+  el.append(document.createElement("hr"));
+  return y;
+ });
+ await thread.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ expect(await top()).toBeLessThan(after-90);
 });

@@ -520,3 +520,23 @@ JNIEXPORT jint JNICALL
 Java_sh_sandboxed_dashboard_orb_OrbKernel_orbPrivdUserExecStep(JNIEnv *env, jclass clazz, jint peerIsNodeUid, jint leaseVerified, jint nodeAdminOnly, jint callerRole, jint usernameValid, jint targetUid, jint targetGid, jint gidDisjointPriv, jint homeConfinedNoSymlink, jint elanRootOwned) {
     return (jint)orb_privd_user_exec_step((uint8_t)peerIsNodeUid, (uint8_t)leaseVerified, (uint8_t)nodeAdminOnly, (uint8_t)callerRole, (uint8_t)usernameValid, (uint32_t)targetUid, (uint32_t)targetGid, (uint8_t)gidDisjointPriv, (uint8_t)homeConfinedNoSymlink, (uint8_t)elanRootOwned);
 }
+
+JNIEXPORT jint JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbRecoverAnswerStep(JNIEnv *env, jclass clazz, jint version, jint sameScope, jint terminalKind, jint exhausted, jlong covered, jlong after, jlong through, jlong terminalSeq, jlong messageSeq, jlong revision, jlong rowSeq, jlong rowRevision) {
+    return (jint)orb_recover_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)sameScope > 255 ? 255 : (uint8_t)sameScope), ((uint32_t)terminalKind > 255 ? 255 : (uint8_t)terminalKind), ((uint32_t)exhausted > 255 ? 255 : (uint8_t)exhausted), (uint64_t)covered, (uint64_t)after, (uint64_t)through, (uint64_t)terminalSeq, (uint64_t)messageSeq, (uint64_t)revision, (uint64_t)rowSeq, (uint64_t)rowRevision);
+}
+
+JNIEXPORT jint JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSendReconcileStep(JNIEnv *env, jclass clazz, jint version, jint phase, jint evidence, jint validKey, jint sameKey, jint draftInScope, jlong revision, jlong draftRevision) {
+    return (jint)orb_send_reconcile_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)phase > 255 ? 255 : (uint8_t)phase), ((uint32_t)evidence > 255 ? 255 : (uint8_t)evidence), ((uint32_t)validKey > 255 ? 255 : (uint8_t)validKey), ((uint32_t)sameKey > 255 ? 255 : (uint8_t)sameKey), ((uint32_t)draftInScope > 255 ? 255 : (uint8_t)draftInScope), (uint64_t)revision, (uint64_t)draftRevision);
+}
+
+JNIEXPORT jlong JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbMeasureAnswerStep(JNIEnv *env, jclass clazz, jint version, jint pending, jint signal, jint flags, jlong deadlineMs, jlong first, jlong scope, jlong navigation, jlong eventScope, jlong eventNavigation, jlong elapsedUs, jlong checked, jlong rendered) {
+    return (jlong)orb_measure_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)pending > 255 ? 255 : (uint8_t)pending), ((uint32_t)signal > 255 ? 255 : (uint8_t)signal), ((uint32_t)flags > 255 ? 255 : (uint8_t)flags), (uint64_t)deadlineMs, (uint64_t)first, (uint64_t)scope, (uint64_t)navigation, (uint64_t)eventScope, (uint64_t)eventNavigation, (uint64_t)elapsedUs, (uint64_t)checked, (uint64_t)rendered);
+}
+
+JNIEXPORT jlong JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSnapshotAdmitted(JNIEnv *env, jclass clazz, jint generation, jint revision, jint updated) {
+    return (jlong)orb_snapshot_admitted(((uint32_t)generation > 255 ? 255 : (uint8_t)generation), ((uint32_t)revision > 255 ? 255 : (uint8_t)revision), ((uint32_t)updated > 255 ? 255 : (uint8_t)updated));
+}

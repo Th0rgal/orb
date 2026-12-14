@@ -247,6 +247,36 @@ def nodeFileLink? (owner raw : String) : Option String :=
         workspaceRelPath? "" owner name == some name then some raw else none
   | _ => workspaceRelPath? "" owner raw
 
+/-- The desktop normally removes line references before calling Core.
+    Preserve literal relative filenames and strip only numeric link suffixes
+    on absolute transfer links. Decode URI paths once, after stripping anchors. -/
+private def transferLinkPath? (raw : String) : Option String := do
+  let p := raw.trimAscii.toString
+  let uri := (p.take 5).toString.toLower == "file:"
+  if !uri && !p.startsWith "/" then return raw
+  let path ← if uri then do
+      let tail := (p.drop 7).toString
+      guard ((p.drop 5).toString.startsWith "//")
+      if tail.startsWith "/" then pure tail
+      else
+        guard ((tail.take 10).toString.toLower == "localhost/")
+        pure (tail.drop 9).toString
+    else pure p
+  let digits := fun (s : String) => !s.isEmpty && s.toList.all Char.isDigit
+  let plain := match path.splitOn "#L" with
+    | [base, line] => if digits line then base else path
+    | _ =>
+      match (path.splitOn ":").reverse with
+      | col :: line :: rest@(_ :: _) =>
+        if digits col && digits line then String.intercalate ":" rest.reverse
+        else if digits col then String.intercalate ":" (line :: rest).reverse else path
+      | [line, base] => if digits line then base else path
+      | _ => path
+  if !uri then return plain
+  let decoded ← percentDecodeStrict plain
+  guard (!decoded.toList.any (fun c => c.toNat < 32 || c.toNat == 127))
+  return decoded
+
 private def inferMimeType (path : String) : String :=
   let low := path.toLower
   if low.endsWith ".png" then "image/png"
@@ -965,11 +995,14 @@ structure FileSourceCandidate where
   kind   : String
   root   : String
   live   : Bool
-  /-- `(node id, job id)` when the workspace lives on a remote node; `root` is then unused. -/
+  /-- Node and job handle. An activated transfer has no job handle and
+      uses the verified transfer browser, including before its first turn. -/
   node?  : Option (String × String) := none
-  /-- The mission whose folder holds the files on that node: the mission itself, or the one a
+  /-- The mission whose folder holds the local or node workspace files: the mission itself, or the one a
       fork borrows its workspace from (`fork-workspace:<id>`, `Store.forkWorkspaceOwner`). -/
   owner  : String := ""
+  activation : String := ""
+  workspaceId : String := ""
 
 /-- Only an omitted source may use the default. A named source may have
     disappeared between resolution and download, e.g. after a transfer. -/
@@ -988,6 +1021,46 @@ theorem namedFileSource_missing_iff {sources : Array FileSourceCandidate} {reque
     (named : requested.isEmpty = false) :
     selectFileSource? sources requested = none ↔ ∀ src ∈ sources, src.id ≠ requested := by
   simp [selectFileSource?, named, Array.find?_eq_none]
+
+/-- A job is a handle to the node workspace, not its identity. Bind the
+    logical source to the current machine and activation even on A→B→A.
+    Root is a second component because only the node knows its actual path. -/
+def fileBinding (mid : String) (s : FileSourceCandidate) : String :=
+  let machine := match s.node? with
+    | some (node, _) => JVal.str node
+    | none => JVal.null
+  let fields := JVal.arr #[.str mid, .str s.id, machine, .str s.owner, .str s.activation, .str s.workspaceId]
+  bytesToHexLower (sha256Bytes (renderCompact fields).toUTF8) ++ "."
+
+def fileRevision (binding root : String) : String :=
+  binding ++ bytesToHexLower (sha256Bytes root.toUTF8)
+
+/-- Called on the actual root used for this operation. The digest is an
+    equality validator, never a substitute for checking access. -/
+def pinFileReply (expected : Option String) (actual : String) (reply : JVal) : Option JVal :=
+  if expected = none ∨ expected = some actual then
+    some (reply.setField "source_revision" (.str actual))
+  else none
+
+theorem pinnedFileReply_iff (expected actual : String) (reply : JVal) :
+    (pinFileReply (some expected) actual reply).isSome = true ↔ expected = actual := by
+  by_cases same : expected = actual <;> simp [pinFileReply, same]
+
+/-- A new job on the same machine and root cannot by itself stall a
+    multi-chunk download. Other fields, including activation, stay fixed. -/
+theorem pinnedFileReply_jobRotation (s : FileSourceCandidate) (mid node oldJob newJob root : String)
+    (reply : JVal) :
+    (pinFileReply
+      (some (fileRevision (fileBinding mid { s with node? := some (node, oldJob) }) root))
+      (fileRevision (fileBinding mid { s with node? := some (node, newJob) }) root)
+      reply).isSome = true := by
+  apply (pinnedFileReply_iff _ _ _).mpr
+  rfl
+
+private def fileSuccess (expected : Option String) (actual : String) (reply : JVal) :=
+  match pinFileReply expected actual reply with
+  | some body => jsonResp 200 body
+  | none => jsonErr 409 "File source changed"
 
 /-- The remote node and node job that hold a mission's workspace, from the `remote_node_jobs` ledger
     (a live job first, then the most recent one). The node confines `POST /jobs/:id/files` to that
@@ -1010,12 +1083,15 @@ private def missionNodeJob? (store : CoreStore) (missionId : String) : IO (Optio
 private def nodeFileBrowser
     (managedStore? : Option ManagedComputeStore)
     (relayHub? : Option RelayHub)
-    (node job : String) (op : JVal) (timeoutMs : Nat) : IO (Except (Nat × String) JVal) := do
+    (node job activation : String) (op : JVal) (timeoutMs : Nat) : IO (Except (Nat × String) JVal) := do
   let some mc := managedStore?
     | return .error (502, s!"{node} is offline or unreachable")
-  match ← callRemoteNodeHttp relayHub? mc node "POST" s!"/jobs/{urlEncodeComponent job}/files" (some op) #[] timeoutMs with
+  let (path, body) := if activation.isEmpty then (s!"/jobs/{urlEncodeComponent job}/files", op)
+    else ("/machine-transfer/browse", JVal.obj #[("transfer_id", .str activation), ("operation", op)])
+  match ← callRemoteNodeHttp relayHub? mc node "POST" path (some body) #[] timeoutMs with
   | .ok (200, _, some jv, _, _) => return .ok jv
   | .ok (404, _, _, _, _) => return .error (410, s!"{node} no longer keeps this session's workspace")
+  | .ok (409, _, _, _, _) => return .error (409, "Workspace or file is unavailable")
   | .ok (400, txt, _, _, _) =>
     return .error (400, if txt.isEmpty || txt.length > 200 then "File is unavailable" else txt)
   | _ => return .error (502, s!"{node} is offline or unreachable")
@@ -1029,41 +1105,99 @@ private def nodeFileBrowser
 private def handleNodeFileOp
     (managedStore? : Option ManagedComputeStore)
     (relayHub? : Option RelayHub)
-    (node job owner : String) (borrowed : Bool) (action : String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+    (node job activation owner binding : String) (expected : Option String)
+    (borrowed : Bool) (action : String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
   let withOwner (fields : Array (String × JVal)) : JVal :=
-    .obj (if borrowed then fields.push ("workspace_owner", .str owner) else fields)
-  if action == "resolve" then
-    let allPaths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
-    let paths := allPaths.extract 0 (Nat.min 64 allPaths.size)
-    let rels := paths.map fun p => (nodeFileLink? owner p).filter (!·.isEmpty)
-    let sent := rels.filterMap id
-    let mut nodeRows : Array JVal := #[]
-    if !sent.isEmpty then
-      match ← nodeFileBrowser managedStore? relayHub? node job
-          (withOwner #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) 15000 with
-      | .ok jv => nodeRows := (jv.fieldArr? "results").getD #[]
+    let op := fields.push ("report_workspace_path", .bool true)
+    .obj (if borrowed then op.push ("workspace_owner", .str owner) else op)
+  let probe := nodeFileBrowser managedStore? relayHub? node job activation
+    ((withOwner #[("action", .str "roots")]).removeField "report_workspace_path") 5000
+  -- A transferred directory is keyed by transfer UUID, not mission UUID.
+  -- Resolve absolute links only against the verified destination reported
+  -- by this node. A later reply must attest the same root.
+  let paths := if action == "resolve" then
+      (((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).extract 0 64
+    else #[(reqJv.fieldStr? "path").getD ""]
+  let isLink := action == "resolve" || action == "read" || action == "download"
+  let transfer := !activation.isEmpty
+  let pathOwner := if transfer then "" else owner
+  let transferRoot ← if transfer && (isLink || action == "list" || action == "search") &&
+      paths.any (fun p => p.trimAscii.toString.startsWith "/" ||
+        (isLink && (p.trimAscii.toString.take 5).toString.toLower == "file:")) then do
+      match ← probe with
       | .error (code, msg) => return jsonErr code msg
+      | .ok jv =>
+        let root := (jv.fieldStr? "path").getD ""
+        if !root.startsWith "/" || root == "/" then return jsonErr 502 "Workspace path unavailable"
+        pure root
+    else pure ""
+  let link := fun (raw : String) => do
+    let path ← if transfer then transferLinkPath? raw else some raw
+    if transfer && path.startsWith "/" then workspaceRelPath? transferRoot "" path
+    else nodeFileLink? pathOwner path
+  -- A legacy reply cannot identify its own root. Discard its bytes and
+  -- bracket a fresh read of the same job with two matching roots probes.
+  let fetch (op : JVal) : IO (Except (Nat × String) JVal) := do
+    let call := fun body => nodeFileBrowser managedStore? relayHub? node job activation body 15000
+    match ← call op with
+    | .error e => return .error e
+    | .ok reply =>
+      if (reply.field? "workspace_path").isSome then return .ok reply
+    let .ok before ← probe | return .error (502, "Workspace path unavailable")
+    let root := (before.fieldStr? "path").getD ""
+    if root.isEmpty then return .error (502, "Workspace path unavailable")
+    if let some pin := expected then
+      if pin != fileRevision binding root then return .error (409, "File source changed")
+    match ← call (op.removeField "report_workspace_path") with
+    | .error e => return .error e
+    | .ok reply =>
+      let .ok after ← probe | return .error (502, "Workspace path unavailable")
+      if after.fieldStr? "path" != some root then return .error (409, "File source changed")
+      return .ok (reply.setField "workspace_path" (.str root))
+  let finish (reply : JVal) : IO (Nat × String × ByteArray) := do
+    let root := (reply.fieldStr? "workspace_path").getD ""
+    if root.isEmpty then return jsonErr 502 "Workspace path unavailable"
+    if !transferRoot.isEmpty && root != transferRoot then return jsonErr 409 "File source changed"
+    return fileSuccess expected (fileRevision binding root) (reply.removeField "workspace_path")
+  if action == "resolve" then
+    let rels := paths.map fun p => (link p).filter (!·.isEmpty)
+    let sent := rels.filterMap id
+    let mut resolved := JVal.obj #[]
+    if !sent.isEmpty then
+      match ← fetch (withOwner #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) with
+      | .ok jv => resolved := jv
+      | .error (code, msg) => return jsonErr code msg
+    else
+      match ← probe with
+      | .error (code, msg) => return jsonErr code msg
+      | .ok info => resolved := resolved.setField "workspace_path" ((info.field? "path").getD .null)
+    let nodeRows := (resolved.fieldArr? "results").getD #[]
     -- One row per requested reference, in order: a refused path answers with no match.
     let mut results : Array JVal := #[]
     let mut next := 0
     for (raw, rel?) in paths.zip rels do
       let mut found : Array JVal := #[]
       if rel?.isSome then
-        found := ((nodeRows[next]?).bind (·.fieldArr? "matches")).getD #[]
+        -- Nodes may search by suffix. Only a direct Core lookup can attest this field.
+        let matches_ := ((nodeRows[next]?).bind (·.fieldArr? "matches")).getD #[]
+        found := matches_.map (·.removeField "exact_reference")
         next := next + 1
       results := results.push (.obj #[("reference", .str raw), ("matches", .arr found)])
-    return jsonResp 200 (.obj #[("results", .arr results)])
+    return ← finish (.obj #[("results", .arr results),
+      ("workspace_path", (resolved.field? "workspace_path").getD .null)])
   if action == "list" || action == "search" || action == "read" || action == "download" then
     let path := (reqJv.fieldStr? "path").getD ""
-    let some rel := (if action == "read" || action == "download" then nodeFileLink? owner path else workspaceRelPath? "" owner path)
+    let rel? := if action == "read" || action == "download" then link path
+      else workspaceRelPath? transferRoot pathOwner path
+    let some rel := rel?
       | return jsonErr 400 "That file is outside this mission's workspace or protected"
     let op := withOwner #[
       ("action", .str action),
       ("path", .str rel),
       ("query", .str ((reqJv.fieldStr? "query").getD "")),
       ("offset", JVal.nat ((reqJv.fieldNat? "offset").getD 0))]
-    match ← nodeFileBrowser managedStore? relayHub? node job op 15000 with
-    | .ok jv => return jsonResp 200 jv
+    match ← fetch op with
+    | .ok jv => return ← finish jv
     | .error (code, msg) => return jsonErr code msg
   return jsonErr 400 s!"Unsupported file-resources action `{action}`"
 
@@ -1072,25 +1206,44 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
   let mut effProj := (project?.getD "").trimAscii.toString
   if let some mid := missionId? then
     if let .ok mrs ← execParamQuery store.missionsDb
-        "SELECT COALESCE(working_directory,''), COALESCE(project,''), COALESCE(tags,'[]') FROM missions WHERE id=?1 LIMIT 1;"
+        ("SELECT COALESCE(m.working_directory,''), COALESCE(m.project,''), COALESCE(m.tags,'[]'), " ++
+         "COALESCE(t.id,''), COALESCE(json_extract(t.data,'$.destination.kind'),''), " ++
+         "COALESCE(json_extract(t.data,'$.destination.id'),''), COALESCE(m.workspace_id,'') " ++
+         "FROM missions m LEFT JOIN machine_transfers t ON t.rowid=" ++
+         "(SELECT rowid FROM machine_transfers WHERE mission_id=m.id AND phase IN ('committed','activated') " ++
+         "ORDER BY rowid DESC LIMIT 1) WHERE m.id=?1 LIMIT 1;")
         #[mid] then
       if mrs.size > 1 then
         let wd := ((mrs[1]![0]?).getD "").trimAscii.toString
         let pr := ((mrs[1]![1]?).getD "").trimAscii.toString
         if effProj.isEmpty && !pr.isEmpty then effProj := pr
-        if !wd.isEmpty && (← (System.FilePath.mk wd).pathExists) then
-          cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := wd, live := true }
+        -- A previous job or a same-named local directory must not override
+        -- an activated destination. Preserve legacy local-first placement.
+        let activation := (mrs[1]![3]?).getD ""
+        let kind := (mrs[1]![4]?).getD ""
+        let destination := (mrs[1]![5]?).getD ""
+        let owner := (parseUuidCanonical? (forkWorkspaceOwner mid ((mrs[1]![2]?).getD "[]"))).getD mid
+        let workspaceId := (mrs[1]![6]?).getD ""
+        let workspace : FileSourceCandidate := {
+          id := "workspace", label := "Mission workspace", kind := "workspace", root := "",
+          live := true, owner := owner, activation := activation, workspaceId := workspaceId }
+        if (activation.isEmpty || kind == "core") && !wd.isEmpty && (← (System.FilePath.mk wd).pathExists) then
+          cands := cands.push { workspace with root := wd }
+        else if !activation.isEmpty then
+          if kind == "node" && !destination.isEmpty && parseUuidCanonical? activation == some activation then
+            -- Dispatch cd's to destination_root even after the first job.
+            -- Preserve fork access checks without switching to a job directory.
+            cands := cands.push { workspace with node? := some (destination, "") }
         else
           -- No workspace on this host: the mission ran on a remote node, which keeps its files. A
           -- fork's turns run in the workspace it borrows (`<work root>/<owner>`), not in its own
           -- folder, so the files are looked up there; a fork that has not run yet reaches that
           -- folder through its source's job.
-          let owner := (parseUuidCanonical? (forkWorkspaceOwner mid ((mrs[1]![2]?).getD "[]"))).getD mid
           let nodeJob? ← match ← missionNodeJob? store mid with
             | some nj => pure (some nj)
             | none => if owner != mid then missionNodeJob? store owner else pure none
           if let some nodeJob := nodeJob? then
-            cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := "", live := true, node? := some nodeJob, owner := owner }
+            cands := cands.push { workspace with node? := some nodeJob }
     let mediaDir := s!"{workingDir}/.sandboxed-sh/cloud_media/{mid}"
     if (← (System.FilePath.mk mediaDir).pathExists) then
       cands := cands.push { id := "media", label := "Mission media", kind := "media", root := mediaDir, live := false }
@@ -1099,75 +1252,16 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
     for base in #[s!"{store.rootDir}/project-files/{cleanSlug}", s!"{workingDir}/.sandboxed-sh/project-files/{cleanSlug}"] do
       if (← (System.FilePath.mk base).pathExists) && !cands.any (fun c => c.id == "context") then
         cands := cands.push { id := "context", label := "Project files", kind := "context", root := base, live := true }
-  if cands.isEmpty && (← (System.FilePath.mk workingDir).pathExists) then
+  if missionId?.isNone && cands.isEmpty && (← (System.FilePath.mk workingDir).pathExists) then
     cands := cands.push { id := "workspace", label := "Workspace", kind := "workspace", root := workingDir, live := true }
   return cands
 
-def handleFileResourcesPost
-    (store : CoreStore)
-    (workingDir : String)
-    (callerUserId bootstrapAdminId : String)
-    (isLegacyUnscoped : Bool)
-    (managedStore? : Option ManagedComputeStore)
-    (relayHub? : Option RelayHub)
-    (reqJv : JVal) : IO (Nat × String × ByteArray) := do
-  let action := ((reqJv.fieldStr? "action").getD "roots").trimAscii.toString
-  let mid? := (reqJv.fieldStr? "mission_id").bind parseUuidCanonical?
-  if let some mid := mid? then
-    let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped false
-    if !allowed then return jsonErr 404 "Mission not found"
-  let proj? := reqJv.fieldStr? "project"
-  -- A fork reads the workspace it borrows only if its caller may open that mission as well.
-  let borrows (s : FileSourceCandidate) : Bool := s.node?.isSome && !s.owner.isEmpty && some s.owner != mid?
-  let mut sources : Array FileSourceCandidate := #[]
-  for s in (← collectFileSources store workingDir mid? proj?) do
-    if !borrows s || (← canAccessMission store s.owner callerUserId bootstrapAdminId isLegacyUnscoped false) then
-      sources := sources.push s
-
-  if action == "roots" then
-    let mut arr : Array JVal := #[]
-    for s in sources do
-      match s.node? with
-      | none =>
-        arr := arr.push (.obj #[
-          ("id", .str s.id),
-          ("label", .str s.label),
-          ("kind", .str s.kind),
-          ("available", .bool true),
-          ("live", .bool s.live),
-          ("location", .str "orb-core")
-        ])
-      | some (node, job) =>
-        -- A short probe: an offline node marks its own source unavailable, the others still list.
-        let probe ← nodeFileBrowser managedStore? relayHub? node job
-          (.obj (if borrows s then #[("action", .str "roots"), ("workspace_owner", .str s.owner)] else #[("action", .str "roots")])) 5000
-        let (reachable, nodeRoot) := match probe with
-          | .ok jv => (true, (jv.fieldStr? "path").getD "")
-          | .error _ => (false, "")
-        let fields : Array (String × JVal) := #[
-          ("id", .str s.id),
-          ("label", .str s.label),
-          ("kind", .str s.kind),
-          ("machine", .str node),
-          ("available", .bool reachable),
-          ("live", .bool s.live),
-          ("location", .str node)
-        ]
-        -- The node's root lets clients turn an absolute reference into a workspace-relative one.
-        arr := arr.push (.obj (if nodeRoot.isEmpty then fields else fields.push ("path", .str nodeRoot)))
-    let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
-    return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
-
-  let reqSource : String ← match reqJv.field? "source" with
-    | none | some .null => pure ""
-    | some (.str value) => pure value
-    | _ => return jsonErr 400 "Invalid file source"
-  let some src := selectFileSource? sources reqSource
-    | if !reqSource.isEmpty then return jsonErr 404 "File source unavailable"
-      else return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
-
-  if let some (node, job) := src.node? then
-    return ← handleNodeFileOp managedStore? relayHub? node job (if src.owner.isEmpty then mid?.getD "" else src.owner) (borrows src) action reqJv
+private def handleLocalFileOp (src : FileSourceCandidate) (binding action : String)
+    (expected : Option String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+  let revision := fileRevision binding src.root
+  if let some pinned := expected then
+    if pinned != revision then return jsonErr 409 "File source changed"
+  let success := fileSuccess expected revision
 
   if action == "resolve" then
     let paths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
@@ -1183,19 +1277,21 @@ def handleFileResourcesPost
             found := #[.obj #[
               ("name", .str ((rel.splitOn "/").getLast?.getD rel)),
               ("path", .str rel),
+              -- Echo only the caller's reference, never the private workspace root.
+              ("exact_reference", .str rawP),
               ("kind", .str "file"),
               ("size", JVal.uint64 st.size),
               ("modified", JVal.uint64 st.mtime)
             ]]
       results := results.push (.obj #[("reference", .str rawP), ("matches", .arr found)])
-    return jsonResp 200 (.obj #[("results", .arr results)])
+    return success (.obj #[("results", .arr results)])
 
   if action == "list" then
     let some rel := workspaceRelPath? src.root "" ((reqJv.fieldStr? "path").getD "")
       | return jsonErr 400 "That folder is outside this workspace or protected"
     let target := if rel.isEmpty then System.FilePath.mk src.root else System.FilePath.mk src.root / rel
     if !(← target.pathExists) || !(← target.isDir) then
-      return jsonResp 200 (.obj #[("source", .str src.id), ("path", .str rel), ("entries", .arr #[]), ("truncated", .bool false)])
+      return success (.obj #[("source", .str src.id), ("path", .str rel), ("entries", .arr #[]), ("truncated", .bool false)])
     let mut entries : Array (Bool × String × JVal) := #[]
     if let .ok dirEntries ← target.readDir.toBaseIO then
       for de in (dirEntries.filter (!OrbNode.Transfer.isProtectedSegment ·.fileName)).extract 0 500 do
@@ -1210,7 +1306,7 @@ def handleFileResourcesPost
           ("modified_at", JVal.uint64 st.mtime)
         ])
     let sorted := (entries.qsort (fun a b => if a.1 != b.1 then a.1 else a.2.1 < b.2.1)).map (·.2.2)
-    return jsonResp 200 (.obj #[("source", .str src.id), ("path", .str rel), ("entries", .arr sorted), ("truncated", .bool false)])
+    return success (.obj #[("source", .str src.id), ("path", .str rel), ("entries", .arr sorted), ("truncated", .bool false)])
 
   if action == "search" then
     let q := ((reqJv.fieldStr? "query").getD "").trimAscii.toString.toLower
@@ -1228,7 +1324,7 @@ def handleFileResourcesPost
             ("size", JVal.uint64 st.size),
             ("modified_at", JVal.uint64 st.mtime)
           ])
-    return jsonResp 200 (.obj #[("entries", .arr hits), ("truncated", .bool false)])
+    return success (.obj #[("entries", .arr hits), ("truncated", .bool false)])
 
   if action == "read" then
     let some rel := workspaceRelPath? src.root "" ((reqJv.fieldStr? "path").getD "")
@@ -1249,7 +1345,7 @@ def handleFileResourcesPost
     let content := (String.fromUTF8? slice).getD ""
     let trunc := endIdx < bytes.size
     let st ← statIdentity full.toString false
-    return jsonResp 200 (.obj #[
+    return success (.obj #[
       ("source", .str src.id),
       ("path", .str rel),
       ("size", JVal.nat bytes.size),
@@ -1279,7 +1375,7 @@ def handleFileResourcesPost
       let bytes ← if len == 0 then pure ByteArray.empty else LeanSys.Posix.preadByteArray fd off len
       return .ok (size, off, bytes)) with
     | .ok (size, off, slice) =>
-      return jsonResp 200 (.obj #[
+      return success (.obj #[
         ("bytes", .arr (slice.data.map fun b => JVal.nat b.toNat)),
         ("next", JVal.uint64 (off + slice.size.toUInt64)),
         ("size", JVal.uint64 size)
@@ -1287,6 +1383,104 @@ def handleFileResourcesPost
     | .error _ => return jsonErr 404 "File not readable"
 
   return jsonErr 400 s!"Unsupported file-resources action `{action}`"
+
+def handleFileResourcesPost
+    (store : CoreStore)
+    (workingDir : String)
+    (callerUserId bootstrapAdminId : String)
+    (isLegacyUnscoped : Bool)
+    (managedStore? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+  let action := ((reqJv.fieldStr? "action").getD "roots").trimAscii.toString
+  let mid? := (reqJv.fieldStr? "mission_id").bind parseUuidCanonical?
+  if mid?.isNone then
+    match reqJv.field? "mission_id" with
+    | none | some .null => pure ()
+    | _ => return jsonErr 400 "Invalid mission id"
+  if let some mid := mid? then
+    let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped false
+    if !allowed then return jsonErr 404 "Mission not found"
+  let proj? := reqJv.fieldStr? "project"
+  -- A fork reads the workspace it borrows only if its caller may open that mission as well.
+  let borrows (s : FileSourceCandidate) : Bool := !s.owner.isEmpty && some s.owner != mid?
+  let accessibleSources : IO (Array FileSourceCandidate) := do
+    let mut sources : Array FileSourceCandidate := #[]
+    for s in (← collectFileSources store workingDir mid? proj?) do
+      if !borrows s || (← canAccessMission store s.owner callerUserId bootstrapAdminId isLegacyUnscoped false) then
+        sources := sources.push s
+    return sources
+  let sources ← accessibleSources
+
+  if action == "roots" then
+    let mut arr : Array JVal := #[]
+    for s in sources do
+      let binding := fileBinding (mid?.getD "") s
+      match s.node? with
+      | none =>
+        arr := arr.push (.obj #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("available", .bool true),
+          ("live", .bool s.live),
+          ("source_revision", .str (fileRevision binding s.root)),
+          ("location", .str "orb-core")
+        ])
+      | some (node, job) =>
+        -- A short probe: an offline node marks its own source unavailable, the others still list.
+        let probe ← nodeFileBrowser managedStore? relayHub? node job s.activation
+          (.obj (if borrows s then #[("action", .str "roots"), ("workspace_owner", .str s.owner)] else #[("action", .str "roots")])) 5000
+        let (reachable, nodeRoot) := match probe with
+          | .ok jv =>
+            let root := (jv.fieldStr? "path").getD ""
+            (!root.isEmpty, root)
+          | .error _ => (false, "")
+        let fields : Array (String × JVal) := #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("machine", .str node),
+          ("available", .bool reachable),
+          ("live", .bool s.live),
+          ("location", .str node)
+        ]
+        -- The node's root lets clients turn an absolute reference into a workspace-relative one.
+        arr := arr.push (.obj (if nodeRoot.isEmpty then fields else
+          fields ++ #[("path", .str nodeRoot), ("source_revision", .str (fileRevision binding nodeRoot))]))
+    let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
+    return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
+
+  let reqSource : String ← match reqJv.field? "source" with
+    | none | some .null => pure ""
+    | some (.str value) => pure value
+    | _ => return jsonErr 400 "Invalid file source"
+  let expected : Option String ← match reqJv.field? "source_revision" with
+    | none => pure none
+    | some (.str value) =>
+      if reqSource.isEmpty || value.isEmpty then return jsonErr 400 "Invalid file source revision"
+      pure (some value)
+    | _ => return jsonErr 400 "Invalid file source revision"
+  let some src := selectFileSource? sources reqSource
+    | if expected.isSome then return jsonErr 409 "File source changed"
+      else return jsonErr 404 "File source unavailable"
+
+  let binding := fileBinding (mid?.getD "") src
+  if let some revision := expected then
+    if !revision.startsWith binding then return jsonErr 409 "File source changed"
+  let result ← match src.node? with
+    | some (node, job) =>
+      handleNodeFileOp managedStore? relayHub? node job src.activation (if src.owner.isEmpty then mid?.getD "" else src.owner)
+        binding expected (borrows src) action reqJv
+    | none => handleLocalFileOp src binding action expected reqJv
+  -- Never hold a SQLite transaction across I/O. Revalidate at publication,
+  -- including first reads without a pin. Rotating a job alone is harmless.
+  if result.1 == 200 then
+    let some current := selectFileSource? (← accessibleSources) reqSource
+      | return jsonErr 409 "File source changed"
+    if fileBinding (mid?.getD "") current != binding || current.root != src.root then
+      return jsonErr 409 "File source changed"
+  return result
 
 private def resolveHostFsTarget
     (store : CoreStore)
@@ -2452,6 +2646,196 @@ def buildMissionStatsJson
     ("children", .arr children)
   ])
 
+/-- Allocate and publish a client receipt in a single writer transaction. The
+    mission's generation may already have advanced past all stored runs. -/
+private def beginClientReceipt (db : SqliteDb) (mid rid clientId nowIso : String)
+    (requested : Nat) : IO (Except String Nat) :=
+  withImmediateTx db do
+    let .ok rows ← execParamQueryUnlocked db
+        ("SELECT run_generation,(SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1),COALESCE(tags,'[]') " ++
+         "FROM missions WHERE id=?1 AND placement_kind='client' AND COALESCE(superseded_by_mission_id,'')='' " ++
+         "AND status!='acknowledged' AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE id=?2) " ++
+         "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND " ++
+         "(COALESCE(owner_actor_id,'')!='orb-client' OR COALESCE(scope_unit,'') NOT IN ('',?3)) " ++
+         "AND execution_state NOT IN ('terminal','completed','failed','aborted'));") #[mid, rid, s!"orb-client:{clientId}"]
+      | return .error "client_run_lookup_failed"
+    let some row := rows[1]? | return .error "stale_receipt"
+    if !missionBelongsToClientDevice (row[2]?.getD "[]") clientId #[] mid true then
+      return .error "stale_receipt"
+    let some floor := row[0]?.bind String.toNat? | return .error "client_generation_invalid"
+    let some previous := row[1]?.bind String.toNat? | return .error "client_generation_invalid"
+    let gen := max requested (max floor (previous + 1))
+    if gen > 0x7fffffffffffffff then return .error "client_generation_overflow"
+    if let .error e ← execParamQueryUnlocked db
+        ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
+         "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+        #[mid, nowIso] then return .error e
+    if let .error e ← insertMissionRunUnlocked db rid mid (toString gen) "running" "" "" nowIso false "orb-client" s!"orb-client:{clientId}" then
+      return .error e
+    let .ok updated ← execParamQueryUnlocked db
+        ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), " ++
+         "updated_at=?3, state_revision=state_revision+1 WHERE id=?1 RETURNING id;")
+        #[mid, toString gen, nowIso]
+      | return .error "client_run_write_failed"
+    if updated.size != 2 then return .error "client_run_write_failed"
+    return .ok gen
+
+/-- A receipt names one client turn. Only a transcript posted with that exact
+    receipt can become its answer. Legacy messages are display-only. -/
+private structure ClientEvidence where
+  status : String
+  seq? : Option String
+  body : String
+
+private def clientEvidence (query : String → Array String → IO (Except String (Array (Array String))))
+    (mid rid : String) (gen : Nat) : IO (Except String ClientEvidence) := do
+  let .ok rows ← query
+      ("SELECT m.status, a.seq, a.content FROM missions m JOIN mission_runs r " ++
+       "ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+       "LEFT JOIN mission_events a ON a.mission_id=m.id AND a.event_type='assistant_message' AND a.seq>0 " ++
+       "AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.metadata.answer_source')='client' " ++
+       "AND json_extract(a.payload,'$.metadata.answer_job')=?2 AND json_extract(a.payload,'$.metadata.answer_generation')=?3 " ++
+       "AND json_extract(a.payload,'$.content')=a.content AND a.content<>'' END " ++
+       "WHERE m.id=?1 AND r.id=?2 AND r.generation=CAST(?3 AS INTEGER) AND r.owner_actor_id='orb-client' " ++
+       "AND m.placement_kind='client' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
+       "AND ((m.status='active' AND r.execution_state='running') OR (m.terminal_reason='client_runner' " ++
+       "AND m.status IN ('completed','awaiting_user','failed','interrupted') " ++
+       "AND r.execution_state='terminal' AND r.terminal_reason='client_runner')) LIMIT 2;") #[mid, rid, toString gen]
+    | return .error "client_run_lookup_failed"
+  if rows.size != 2 then return .error "stale_receipt"
+  let row := rows[1]!
+  return .ok { status := row[0]!, seq? := row[1]?.filter (!·.isEmpty), body := row[2]?.getD "" }
+
+/-- Status can overtake its body. Only repair the latest incomplete notice
+    for this exact receipt. A replay of a complete notice is read-only. -/
+private def settleClientReceipt (store : CoreStore) (hub : Option BroadcastHub)
+    (mid rid : String) (gen : Nat) (status nowIso : String) (cancelled : Bool := false) :
+    IO (Except String Unit) := do
+  let query := execParamQueryUnlocked store.missionsDb
+  let prepare : IO (Except String (Option String × Unit)) := do
+    let current ← match ← clientEvidence query mid rid gen with
+      | .ok c => pure c
+      | .error e => return .error e
+    let outcome := if status == "failed" then "failed"
+      else if status == "interrupted" then (if cancelled then "cancelled" else "incomplete")
+      else if current.seq?.isSome then "text" else "incomplete"
+    if current.status != "active" then
+      if current.status != status then return .error "stale_receipt"
+      if outcome == "incomplete" then return .ok (none, ())
+      let .ok prior ← query
+          ("SELECT payload FROM mission_events WHERE mission_id=?1 AND event_type='mission_status_changed' " ++
+           "AND seq>0 ORDER BY seq DESC,id DESC LIMIT 1;") #[mid]
+        | return .error "client_status_lookup_failed"
+      let some payload := prior[1]?.bind (·[0]?) | return .ok (none, ())
+      let .ok prev := OrbBin.Json.parse payload | return .ok (none, ())
+      let some evidence := prev.field? "metadata" | return .ok (none, ())
+      unless prev.fieldStr? "status" == some status && evidence.fieldStr? "answer_source" == some "client" &&
+          evidence.fieldStr? "answer_outcome" == some "incomplete" && evidence.fieldStr? "answer_job" == some rid &&
+          evidence.fieldStr? "answer_generation" == some (toString gen) do return .ok (none, ())
+    else
+      let .ok run ← query
+          ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?4 " ++
+           "WHERE mission_id=?1 AND id=?2 AND generation=CAST(?3 AS INTEGER) RETURNING id;")
+          #[mid, rid, toString gen, nowIso]
+        | return .error "client_run_write_failed"
+      if run.size != 2 then return .error "client_run_write_failed"
+    let .ok mission ← query
+        ("UPDATE missions SET status=?2, terminal_reason='client_runner', updated_at=?3, state_revision=state_revision+1 " ++
+         "WHERE id=?1 AND status=?5 AND run_generation=CAST(?4 AS INTEGER) RETURNING id;")
+        #[mid, status, nowIso, toString gen, current.status]
+      | return .error "client_status_write_failed"
+    if mission.size != 2 then return .error "client_status_write_failed"
+    let mut evidence := #[("answer_generation", JVal.str (toString gen)), ("answer_job", .str rid),
+      ("answer_source", .str "client"), ("answer_outcome", .str outcome)]
+    if outcome == "text" then evidence := evidence.push ("answer_sequence", .str (current.seq?.getD ""))
+    let payload := renderCompact (.obj #[("type", .str "mission_status_changed"), ("mission_id", .str mid),
+      ("status", .str status), ("updated_at", .str nowIso), ("metadata", .obj evidence)])
+    return .ok (some payload, ())
+  match ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare with
+  | .error e => return .error e
+  | .ok (seq, payload, _) =>
+    if seq != 0 && !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub "mission_status_changed" payload (some mid) (some seq)
+    return .ok ()
+
+private def clientActivityEvents (activities : Array JVal) : Array (String × String) := Id.run do
+  let mut rows := #[]
+  for act in activities do
+    let kind := (act.fieldStr? "kind").getD "tool"
+    let aid := (act.fieldStr? "id").getD ""
+    if kind == "status" || aid == "antigravity:status" then
+      continue
+    if kind == "thinking" then
+      let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
+      if !detail.isEmpty then
+        let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
+        rows := rows.push ("thinking", p)
+    else
+      let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
+      let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
+      let argsV : JVal :=
+        match (act.field? "args").filter (!·.isNull) with
+        | some v => v
+        | none =>
+          match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
+          | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
+          | none => .obj #[]
+      let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
+      rows := rows.push ("tool_call", callPayload)
+      let failed := (act.fieldBool? "failed").getD false
+      let done_ := (act.fieldBool? "done").getD true
+      let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
+      if done_ || !resStr.isEmpty || failed then
+        let resPayload := renderCompact (.obj #[
+          ("tool_call_id", .str cid),
+          ("tool_name", .str tnm),
+          ("result", .str resStr),
+          ("done", .bool true),
+          ("success", .bool (!failed)),
+          ("status", .str (if failed then "failed" else "completed"))
+        ])
+        rows := rows.push ("tool_result", resPayload)
+  return rows
+
+/-- Never settle an active run from a transcript. Recheck ownership under
+    the event lock, then repair an already settled receipt if status won. -/
+private def saveClientAnswer (store : CoreStore) (hub : Option BroadcastHub)
+    (mid rid : String) (gen : Nat) (evId content nowIso : String)
+    (activities : Array (String × String)) : IO (Except String Unit) := do
+  let (eventType, preceding) := if content.isEmpty then
+      ((activities.back?.map Prod.fst).getD "", activities.pop)
+    else ("assistant_message", activities)
+  let prepare : IO (Except String (Option String × String)) := do
+    let query := execParamQueryUnlocked store.missionsDb
+    let current ← match ← clientEvidence query mid rid gen with
+      | .ok c => pure c
+      | .error e => return .error e
+    if current.seq?.isSome then
+      if !content.isEmpty && current.body != content then return .error "answer_conflict"
+      return .ok (none, current.status)
+    let .ok ids ← query "SELECT 1 FROM mission_events WHERE mission_id=?1 AND event_id=?2 LIMIT 1;" #[mid, evId]
+      | return .error "client_event_lookup_failed"
+    if content.isEmpty then
+      if ids.size > 1 then return .ok (none, current.status)
+      return .ok (activities.back?.map Prod.snd, current.status)
+    if ids.size > 1 then return .error "answer_conflict"
+    let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId),
+      ("metadata", .obj #[("answer_generation", .str (toString gen)), ("answer_job", .str rid),
+        ("answer_source", .str "client")])])
+    return .ok (some payload, current.status)
+  match ← appendPreparedMissionEvent store mid eventType nowIso prepare (some (evId, content)) preceding with
+  | .error e => return .error e
+  | .ok (seq, payload, status) =>
+    if seq != 0 && !(← isBroadcastHubBridged hub) then
+      let mut offset := seq - preceding.size.toUInt64
+      for (kind, body) in preceding do
+        publishControlEvent hub kind body (some mid) (some offset)
+        offset := offset + 1
+      publishControlEvent hub eventType payload (some mid) (some seq)
+    if status == "completed" || status == "awaiting_user" then
+      return ← settleClientReceipt store hub mid rid gen status nowIso
+    return .ok ()
+
 /-! ## Unified Dispatcher (`dispatchResourcesAndSystemRoute`) -/
 
 set_option maxHeartbeats 800000 in
@@ -3082,7 +3466,7 @@ def dispatchResourcesAndSystemRoute
 
       if let .error e ← insertMissionRun store.missionsDb
           runId mid "1" (if isTerm then "terminal" else "running")
-          (if isTerm then "client_runner" else "") "" nowIso true "orb-client" then
+          (if isTerm then "client_runner" else "") "" nowIso true "orb-client" s!"orb-client:{clientId}" then
         return some (jsonErr 500 s!"local run not stored: {e}")
 
       -- Seed Turn 1 into `mission_events` idempotently so Turn 2+ `client-transcript`
@@ -3326,58 +3710,42 @@ def dispatchResourcesAndSystemRoute
           | .error e => return some (jsonErr 500 e)
           | .ok _ => return some (jsonResp 200 (.obj #[("received", .str msgId)]))
         if op == "inspect" then
-          let missionStatus ← match ← execParamQuery store.missionsDb
-            "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
-            | .ok rows => pure ((rows[1]?.bind (·[0]?)).getD "").trimAscii.toString
-            | .error _ => pure ""
-          let missionSettled := missionStatus == "interrupted" || missionStatus == "completed" ||
-            missionStatus == "failed" || missionStatus == "acknowledged" ||
-            missionStatus == "awaiting_user" || missionStatus == "paused"
-          if missionSettled then
-            let nowIso := formatEpochIso8601Utc (← nowEpoch)
-            let _ ← execParamStmt store.missionsDb
+          -- Repair only this machine's already terminal mission. An active
+          -- generation is never closed by an inspection.
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          if let .error _ ← execParamStmt store.missionsDb
               ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner_reconciled', updated_at=?2 " ++
-               "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-              #[mid, nowIso]
+               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND scope_unit=?3 AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+               "AND generation=(SELECT run_generation FROM missions WHERE id=?1 AND placement_kind='client' " ++
+               "AND status IN ('interrupted','completed','failed','acknowledged','awaiting_user','paused'));")
+              #[mid, nowIso, s!"orb-client:{clientId}"] then return some (jsonErr 500 "client_run_reconcile_failed")
+          let .ok rows ← execParamQuery store.missionsDb
+              ("SELECT r.id,r.generation,COALESCE(m.tags,'[]') FROM mission_runs r JOIN missions m " ++
+               "ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+               "WHERE m.id=?1 AND m.placement_kind='client' AND m.status='active' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
+               "AND r.owner_actor_id='orb-client' AND r.scope_unit=?2 AND r.execution_state='running';")
+              #[mid, s!"orb-client:{clientId}"]
+            | return some (jsonErr 500 "client_run_lookup_failed")
+          if rows.size != 2 || !missionBelongsToClientDevice (rows[1]![2]?.getD "[]") clientId #[] mid true then
             return some (jsonErr 409 "No active run on this computer")
-          let activeRun? ← match ← execParamQuery store.missionsDb
-            ("SELECT id, generation FROM mission_runs " ++
-             "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
-             "ORDER BY generation DESC, rowid DESC LIMIT 1;") #[mid] with
-            | .ok rows =>
-              match rows[1]? with
-              | some row =>
-                let rid := (row[0]?.getD "").trimAscii.toString
-                let rgen := ((row[1]?.getD "1").trimAscii.toString.toNat?).getD 1
-                pure (if rid.isEmpty then none else some (rid, rgen))
-              | none => pure none
-            | .error _ => pure none
-          match activeRun? with
-          | some (activeRunId, activeGen) =>
-            return some (jsonResp 200 (.obj #[("run_id", .str activeRunId), ("generation", JVal.nat activeGen)]))
-          | none =>
-            return some (jsonErr 409 "No active run on this computer")
-        let runId ← match (reqJv.fieldStr? "run_id").bind parseUuidCanonical? with | some u => pure u | none => newUuidV4
+          let some rid := rows[1]![0]? | return some (jsonErr 500 "client_run_invalid")
+          let some gen := rows[1]![1]?.bind String.toNat? | return some (jsonErr 500 "client_generation_invalid")
+          return some (jsonResp 200 (.obj #[("run_id", .str rid), ("generation", JVal.nat gen),
+            ("generation_decimal", .str (toString gen))]))
+        let runId ← match reqJv.field? "run_id" with
+          | none => newUuidV4
+          | some v =>
+            let some rid := v.asStr?.bind parseUuidCanonical? | return some (jsonErr 400 "Invalid client run ID")
+            pure rid
         let reqGen := (reqJv.fieldNat? "generation").getD 0
-        let maxGen ← match ← execParamQuery store.missionsDb
-          "SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1;" #[mid] with
-          | .ok rows =>
-            match rows[1]? with
-            | some row => pure (((row[0]?.getD "0").trimAscii.toString.toNat?).getD 0)
-            | none => pure 0
-          | .error _ => pure 0
-        let gen := if reqGen > maxGen then reqGen else maxGen + 1
+        if (reqJv.field? "generation").isSome && (reqGen == 0 || reqGen > 0x7fffffffffffffff) then
+          return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
         if op == "begin" then
-          let _ ← execParamStmt store.missionsDb
-            ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
-             "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-            #[mid, nowIso]
-          let _ ← insertMissionRun store.missionsDb
-            runId mid (toString gen) "running" "" "" nowIso true "orb-client"
-          let _ ← execParamStmt store.missionsDb
-            "UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), updated_at=?3, state_revision=state_revision+1 WHERE id=?1;"
-            #[mid, toString gen, nowIso]
+          let gen ← match ← beginClientReceipt store.missionsDb mid runId clientId nowIso reqGen with
+            | .ok value => pure value
+            | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+            | .error _ => return some (jsonErr 500 "client_run_write_failed")
           publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
             ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str "active"), ("updated_at", .str nowIso)
           ])) (some mid)
@@ -3392,8 +3760,9 @@ def dispatchResourcesAndSystemRoute
           let prompt ← if freshSession && !sideQuestion && !rawPrompt.isEmpty then
               buildFreshSessionTranscriptHandoff store mid rawPrompt
             else pure rawPrompt
-          return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen), ("prompt", .str prompt)]))
-        return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen)]))
+          return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen),
+            ("generation_decimal", .str (toString gen)), ("prompt", .str prompt)]))
+        return some (jsonErr 400 "Unsupported client run operation")
 
       if method == "POST" && segs.length == 5 && sub == "client-status" then
         let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
@@ -3402,17 +3771,17 @@ def dispatchResourcesAndSystemRoute
         let stVal := ((reqJv.fieldStr? "status").getD "").trimAscii.toString
         if stVal != "completed" && stVal != "failed" && stVal != "interrupted" && stVal != "awaiting_user" then
           return some (jsonErr 400 "Unsupported client status")
+        let some rid := (reqJv.fieldStr? "run_id").bind parseUuidCanonical?
+          | return some (jsonErr 400 "Invalid client run ID")
+        let some gen := reqJv.fieldNat? "generation" | return some (jsonErr 400 "Invalid client generation")
+        if gen == 0 || gen > 0x7fffffffffffffff then return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
-        let _ ← execParamStmt store.missionsDb
-          "UPDATE missions SET status=?2, terminal_reason='client_runner', updated_at=?3, state_revision=state_revision+1 WHERE id=?1;"
-          #[mid, stVal, nowIso]
-        let _ ← execParamStmt store.missionsDb
-          "UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?2 WHERE mission_id=?1;"
-          #[mid, nowIso]
-        publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
-          ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str stVal), ("updated_at", .str nowIso)
-        ])) (some mid)
-        return some (jsonResp 200 (.obj #[("ok", .bool true)]))
+        let cancelled := reqJv.fieldBool? "cancelled" == some true
+        if cancelled && stVal != "interrupted" then return some (jsonErr 400 "Invalid cancellation status")
+        match ← settleClientReceipt store broadcastHub? mid rid gen stVal nowIso cancelled with
+        | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+        | .error _ => return some (jsonErr 500 "client_status_write_failed")
+        | .ok () => return some (jsonResp 200 (.obj #[("ok", .bool true)]))
 
       if method == "POST" && segs.length == 5 && sub == "client-transcript" then
         let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
@@ -3429,7 +3798,22 @@ def dispatchResourcesAndSystemRoute
         if (role != "user" && role != "assistant") || (content.isEmpty && activities.isEmpty) then
           return some (jsonErr 400 "Valid role and non-empty content required")
         let evId ← match (reqJv.fieldStr? "id").bind parseUuidCanonical? with | some u => pure u | none => newUuidV4
+        let mut receipt? : Option (String × Nat) := none
+        if role == "assistant" && ((reqJv.field? "run_id").isSome || (reqJv.field? "generation").isSome) then
+          let some rid := (reqJv.fieldStr? "run_id").bind parseUuidCanonical?
+            | return some (jsonErr 400 "Invalid client run ID")
+          let some gen := reqJv.fieldNat? "generation" | return some (jsonErr 400 "Invalid client generation")
+          if gen == 0 || gen > 0x7fffffffffffffff then return some (jsonErr 400 "Invalid client generation")
+          receipt? := some (rid, gen)
         let dedupResp? ← hub.transcriptMu.atomically do
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          let events := clientActivityEvents activities
+          if let some (rid, gen) := receipt? then
+            match ← saveClientAnswer store broadcastHub? mid rid gen evId content nowIso events with
+            | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+            | .error "answer_conflict" => return some (jsonErr 409 "answer_conflict")
+            | .error _ => return some (jsonErr 500 "client_answer_write_failed")
+            | .ok () => return none
           let alreadyExists ← match ← execParamQuery store.missionsDb
             "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_id=?2;" #[mid, evId] with
             | .ok rows =>
@@ -3456,53 +3840,14 @@ def dispatchResourcesAndSystemRoute
             else pure false
           if sameTurnAssistantDup then
             return some (jsonResp 200 (.obj #[("ok", .bool true), ("deduplicated", .bool true)]))
-          let nowIso := formatEpochIso8601Utc (← nowEpoch)
           let mut anchoredEvId := false
-          for act in activities do
-            let kind := (act.fieldStr? "kind").getD "tool"
-            let aid := (act.fieldStr? "id").getD ""
-            if kind == "status" || aid == "antigravity:status" then
-              continue
-            if kind == "thinking" then
-              let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
-              if !detail.isEmpty then
-                let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
-                if let .ok seq := ← appendMissionEvent store mid "thinking" p nowIso then
-                  if content.isEmpty && !anchoredEvId then
-                    anchoredEvId := true
-                    let _ ← execParamStmt store.missionsDb
-                      "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
-                      #[mid, toString seq, evId]
-            else
-              let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
-              let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
-              let argsV : JVal :=
-                match (act.field? "args").filter (!·.isNull) with
-                | some v => v
-                | none =>
-                  match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
-                  | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
-                  | none => .obj #[]
-              let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
-              if let .ok seq := ← appendMissionEvent store mid "tool_call" callPayload nowIso then
-                if content.isEmpty && !anchoredEvId then
-                  anchoredEvId := true
-                  let _ ← execParamStmt store.missionsDb
-                    "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
-                    #[mid, toString seq, evId]
-              let failed := (act.fieldBool? "failed").getD false
-              let done_ := (act.fieldBool? "done").getD true
-              let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
-              if done_ || !resStr.isEmpty || failed then
-                let resPayload := renderCompact (.obj #[
-                  ("tool_call_id", .str cid),
-                  ("tool_name", .str tnm),
-                  ("result", .str resStr),
-                  ("done", .bool true),
-                  ("success", .bool (!failed)),
-                  ("status", .str (if failed then "failed" else "completed"))
-                ])
-                discard <| appendMissionEvent store mid "tool_result" resPayload nowIso
+          for (kind, payload) in events do
+            if let .ok seq ← appendMissionEvent store mid kind payload nowIso then
+              if content.isEmpty && !anchoredEvId then
+                anchoredEvId := true
+                discard <| execParamStmt store.missionsDb
+                  "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
+                  #[mid, toString seq, evId]
           if !content.isEmpty then
             let evType := if role == "user" then "user_message" else "assistant_message"
             let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId)])

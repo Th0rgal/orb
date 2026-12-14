@@ -7,6 +7,10 @@ on:
         description: Candidate checked by the selected job
         value: ${{ jobs.build-debug-apk.outputs.verified_sha }}
 
+      release_sha:
+        description: Candidate checked by the independent unsigned R8 build
+        value: ${{ jobs.verify-release.outputs.verified_sha }}
+
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -39,22 +43,18 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Verify R8 release minification and resource shrinking (unsigned)
-        run: ./gradlew :app:assembleRelease --no-daemon
+      - name: Verify packaged Lean kernel
+        run: |
+          python3 TestsSupport/test_apk_kernel.py
+          python3 TestsSupport/check_apk_kernel.py app/build/outputs/apk/debug/app-debug.apk
 
-      # Report-only until the existing lint baseline is cleaned up.
-      - name: Lint (non-blocking)
-        continue-on-error: true
-        run: ./gradlew :app:lintDebug --no-daemon
-
-      - name: Upload test and lint reports
+      - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: android-reports
           path: |
             android_dashboard/app/build/reports/tests
-            android_dashboard/app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
       - name: Upload debug APK
@@ -63,5 +63,36 @@ jobs:
           name: sandboxed-dashboard-debug-apk
           path: android_dashboard/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - id: verified
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  verify-release:
+    name: Verify unsigned release
+    runs-on: ubuntu-latest
+    outputs:
+      verified_sha: ${{ steps.verified.outputs.sha }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: android_dashboard
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Verify R8 release minification and resource shrinking (unsigned)
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify packaged Lean kernel
+        run: python3 TestsSupport/check_apk_kernel.py app/build/outputs/apk/release/*.apk
+
       - id: verified
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

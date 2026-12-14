@@ -657,6 +657,40 @@ private def ensurePrivateSqliteHandle
       trimmed.push (dbPathStr, db)
     return .ok db
 
+/-- Replace only the supplied suffix. A missing prefix is legitimate for a
+    tail-only snapshot. Keep indices absolute and remove obsolete rows past
+    the new end. One prepared statement per batch, no updates to equal rows.
+    The caller holds the write transaction through the metadata update. -/
+private def replaceTranscriptSlice (h : UInt64) (key scope mission head : String)
+    (savedAt startIdx : Nat) (events : Array String) : IO (Except String Unit) := do
+  let query := OrbBin.Sqlite.sqliteQueryRowsRaw h
+  if let .error e ← query "DELETE FROM ui_transcript_raw WHERE record_key = ?1;" #[key] then
+    return .error e
+  let total := startIdx + events.size
+  if let .error e ← query "DELETE FROM ui_transcript_events WHERE record_key = ?1 AND idx >= ?2;"
+      #[key, toString total] then
+    return .error e
+  -- ?1 binds the common key. Each pair of anonymous parameters binds
+  -- one index and payload, at most 257 parameters even on older SQLite.
+  for offset in [0:events.size:128] do
+    let count := min 128 (events.size - offset)
+    let values := String.intercalate "," (List.replicate count "(?1,?,?)")
+    let mut params := #[key]
+    for i in [offset:offset + count] do
+      params := (params.push (toString (startIdx + i))).push events[i]!
+    if let .error e ← query
+        ("INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES " ++ values ++
+         " ON CONFLICT(record_key, idx) DO UPDATE SET event_json = excluded.event_json" ++
+         " WHERE ui_transcript_events.event_json <> excluded.event_json;") params then
+      return .error e
+  if let .error e ← query
+      ("INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) " ++
+       "VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, " ++
+       "mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;")
+      #[key, scope, mission, toString savedAt, toString total, head] then
+    return .error e
+  return .ok ()
+
 private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_raw WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
@@ -4239,6 +4273,8 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
     let msg := (jv?.bind (·.fieldStr? "message")).getD (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
     return .error s!"Core accounts: {msg}"
   let some grant := jv? | return .error "Core accounts: Core sent an unreadable plan sign-in."
+  unless OrbBin.GoogleAiPlan.matchesLocalGrant missionId harness model grant do
+    return .error "Core accounts: the plan grant does not match this mission, harness and model. Refresh the mission."
   let some lease := grant.fieldStr? "lease" | return .error "Core accounts: Core sent no plan lease."
   let decoded := (grant.fieldStr? "login_b64").bind fun b => OrbBin.PosixExt.base64Decode? b.trimAscii.toString
   let some file := decoded.bind String.fromUTF8?
@@ -4333,8 +4369,9 @@ private def settleCoreClientRunReceipt
     (status : String := "interrupted")
     (assistantText : String := "")
     (activities : Array OrbBin.ClaudeControl.LocalActivityItem := #[])
-    : IO (Except String Unit) := do
-  let hasRealRunId := !runId.trimAscii.toString.isEmpty && !runId.startsWith "reattach-"
+    (cancelled : Bool := false) : IO (Except String Unit) := do
+  if OrbBin.PosixExt.parseUuidCanonical? runId != some runId || gen == 0 || gen > 0x7fffffffffffffff then
+    return .error "Invalid local settlement receipt"
   let trimmedText := assistantText.trimAscii.toString
   let persistableActs := activities.filter fun act =>
     act.kind != "status" && act.id != "antigravity:status" &&
@@ -4346,7 +4383,7 @@ private def settleCoreClientRunReceipt
       ("content", .str assistantText),
       ("generation", JVal.uint64 gen)
     ]
-    if hasRealRunId then txFields := txFields.push ("run_id", .str runId)
+    txFields := txFields.push ("run_id", .str runId)
     if !persistableActs.isEmpty then
       txFields := txFields.push ("activities", .arr (persistableActs.map OrbBin.ClaudeControl.LocalActivityItem.toJVal))
     let txPayload : JVal := .obj txFields
@@ -4358,13 +4395,18 @@ private def settleCoreClientRunReceipt
         let det := ((String.fromUTF8? txBody).getD "").trimAscii.toString.take 240 |>.toString
         if !(trimmedText.isEmpty && txStatus == 400 && (det.splitOn "Valid role and non-empty content required").length > 1) then
           return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
-  let mut settleFields : Array (String × JVal) := #[
+  let settleFields : Array (String × JVal) := #[
+    ("run_id", .str runId),
     ("status", .str status),
     ("generation", JVal.uint64 gen)
   ]
-  if hasRealRunId then settleFields := settleFields.push ("run_id", .str runId)
-  let settlePayload : JVal := .obj settleFields
-  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}")]
+  -- An interrupted launch or dead process alone does not establish a user stop.
+  let stopped := cancelled && status == "interrupted"
+  let settlePayload : JVal := .obj (if stopped then
+    settleFields.push ("cancelled", .bool true) else settleFields)
+  -- A desktop interruption may have arrived without the stop evidence.
+  let suffix := if stopped then ":cancelled" else ""
+  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}{suffix}")]
   match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-status" settlePayload idemHdr with
   | .error e => return .error e
   | .ok (setStatus, setBody) =>
@@ -4390,28 +4432,15 @@ def installReattachedSettleHook : IO Unit := do
     if needsCoreSync then
       syncLocalOriginToCore stRef targetMissionId ep tok 2
     else
-      let resolvedRunId? ← match finalRs.receiptRunId? with
-        | some rid => pure (some rid)
-        | none =>
-          let clientUuid ← ensureMachineId stRef
-          let stInsp ← stRef.get
-          let inspectPayload : JVal := .obj #[("op", .str "inspect"), ("client_id", .str clientUuid)]
-          match ← postCoreJson stInsp ep tok s!"/api/control/missions/{targetMissionId}/client-run" inspectPayload with
-          | .ok (stCode, body) =>
-            if 200 ≤ stCode && stCode < 300 then
-              match parseBytes body with
-              | .ok jv => pure ((jv.fieldStr? "run_id").filter (!·.trimAscii.toString.isEmpty))
-              | .error _ => pure none
-            else
-              pure none
-          | .error _ => pure none
-      if let some runId := resolvedRunId? then
+      -- A receiptless legacy manifest may describe an entirely different
+      -- process. Inspecting the current run cannot recover its identity.
+      if let some runId := finalRs.receiptRunId? then
         let stNow ← stRef.get
-        discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities
+        discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities finalRs.stopping
 
 /-- Inspect and settle any orphaned Core `client-run` receipt on this machine.
     Returns `.ok (some true)` when a receipt was settled, `.ok (some false)` when Core confirmed
-    no active run on this machine, or `.ok none` when Core/mission does not use `client-run`. -/
+    no matching completed run on this machine, or `.ok none` when Core/mission does not use `client-run`. -/
 private def reconcileCoreClientRunIfSupported
     (stRef : IO.Ref LocaldState)
     (missionId : String)
@@ -4435,24 +4464,35 @@ private def reconcileCoreClientRunIfSupported
   | .error e => return .error e
   | .ok (inspStatus, inspBody) =>
     if inspStatus == 404 || inspStatus == 405 || inspStatus == 501 then
-      return .ok none
+      -- A missing or inaccessible mission is not an unsupported protocol.
+      let base := s!"/api/control/missions/{missionId}"
+      match ← getCoreJson st apiUrl tok (base ++ "?include_history=false") with
+      | .error e => return .error e
+      | .ok (code, body) =>
+        if !(200 ≤ code && code < 300) then return .error s!"Mission unavailable ({code})"
+        let .ok detail := parseBytes body | return .error "Invalid mission detail"
+        if detail.fieldStr? "id" != some missionId then return .error "Mismatched mission detail"
+      match ← getCoreJson st apiUrl tok (base ++ "/machine-transfer") with
+      | .error e => return .error e
+      | .ok (code, _) =>
+        if code == 404 || code == 405 || code == 501 then return .ok none
+        return .error "Core client-run permit unavailable"
     if 200 ≤ inspStatus && inspStatus < 300 then
       match parseBytes inspBody with
       | .error e => return .error s!"Invalid previous run receipt JSON: {e}"
       | .ok inspJv =>
-        let some prevRunId := inspJv.fieldStr? "run_id"
-          | return .error "Invalid previous run receipt"
-        let some prevGen := inspJv.fieldUInt64? "generation"
+        let some (prevRunId, prevGen) := OrbBin.ClaudeControl.clientRunPair? inspJv
           | return .error "Invalid previous run receipt"
         let mgr ← ensureWarmManager stRef
-        let (settleStatus, settleText, settleActs) ← match ← OrbBin.ClaudeControl.getRunState? mgr missionId with
-          | some rs =>
-            if rs.done && rs.generation == prevGen then
-              pure (terminalStatusForLocalRun rs, rs.text, rs.activities)
-            else
-              pure ("interrupted", "", #[])
-          | none => pure ("interrupted", "", #[])
-        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs with
+        let some rs ← OrbBin.ClaudeControl.getRunState? mgr missionId
+          | return .ok (some false)
+        if !rs.done then return .error "This mission is still running locally or waiting for your answer."
+        if rs.receiptRunId? != some prevRunId || rs.generation != prevGen then
+          return .ok (some false)
+        let settleStatus := terminalStatusForLocalRun rs
+        let settleText := rs.text
+        let settleActs := rs.activities
+        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs rs.stopping with
         | .error e => return .error e
         | .ok () =>
           let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
@@ -4519,8 +4559,7 @@ private def beginCoreClientRunIfSupported
     match ← postCoreJson st apiUrl tok runSubPath (.obj beginFields) with
     | .error e => return .error e
     | .ok (begStatus, begBody) =>
-      if begStatus == 404 || begStatus == 405 || begStatus == 501 then
-        return .ok none
+      -- Inspect already proved permit support. Never downgrade on a later error.
       let det := ((String.fromUTF8? begBody).getD "").trimAscii.toString.take 240 |>.toString
       if begStatus == 409 then
         return .error s!"Local launch rejected: 409: {det}"
@@ -4529,10 +4568,8 @@ private def beginCoreClientRunIfSupported
       match parseBytes begBody with
       | .error e => return .error s!"Invalid client-run receipt JSON: {e}"
       | .ok begJv =>
-        let some coreRunId := begJv.fieldStr? "run_id"
-          | return .error "Missing run identity in client-run receipt"
-        let some coreGen := begJv.fieldUInt64? "generation"
-          | return .error "Missing run generation in client-run receipt"
+        let some (coreRunId, coreGen) := OrbBin.ClaudeControl.clientRunPair? begJv
+          | return .error "Invalid client-run receipt"
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
 
@@ -5455,7 +5492,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           discard <| IO.asTask do
             discard <| settleCoreClientRunReceipt
               stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
-              settledRunId settledGen termStatus finalRs.text finalRs.activities
+              settledRunId settledGen termStatus finalRs.text finalRs.activities finalRs.stopping
             let hook ← postSettleInboxSyncHookRef.get
             hook stRef (.obj #[("connection", .obj #[("api_url", .str epRaw), ("token", .str tokRaw)])])
     }
@@ -5572,6 +5609,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     ("command", .str cmd),
     ("run_id", .str runReceiptId),
     ("generation", JVal.uint64 nextGen),
+    ("generation_decimal", .str (toString nextGen)),
+    ("legacy", .bool (!acquiredCoreReceipt)),
     ("cwd", .str effectiveWorkingDir),
     ("delivered_prompt", .str deliveredPrompt)
   ])
@@ -5921,64 +5960,19 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           | .error e => return .error e
         if let .error e ← OrbBin.Sqlite.sqliteExecRaw db.handle "BEGIN IMMEDIATE;" then
           return .error e
-        if let .ok mrows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-            "SELECT saved_at FROM ui_transcript_meta WHERE record_key = ?1;" #[recordKey] then
-          if mrows.size ≥ 2 && mrows[1]!.size ≥ 1 then
-            let curTs := mrows[1]![0]!.trimAscii.toString.toNat?.getD 0
-            if curTs > savedAt then
+        let stamps ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
+            ("SELECT saved_at FROM ui_transcript_meta WHERE record_key = ?1 UNION ALL " ++
+             "SELECT saved_at FROM ui_transcript_raw WHERE record_key = ?1;") #[recordKey]
+        match stamps with
+        | .error e =>
+          let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
+          return .error e
+        | .ok rows =>
+          for row in rows.extract 1 rows.size do
+            if (row[0]?.getD "").trimAscii.toString.toNat?.getD 0 > savedAt then
               let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
               return .ok .null
-        if let .ok rrows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-            "SELECT saved_at FROM ui_transcript_raw WHERE record_key = ?1;" #[recordKey] then
-          if rrows.size ≥ 2 && rrows[1]!.size ≥ 1 then
-            let curTs := rrows[1]![0]!.trimAscii.toString.toNat?.getD 0
-            if curTs > savedAt then
-              let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
-              return .ok .null
-        let txRes : Except String Unit ← do
-          let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "DELETE FROM ui_transcript_raw WHERE record_key = ?1;" #[recordKey]
-          let totalEvents := startIdx + eventsRaw.size
-          if startIdx == 0 then
-            if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                "DELETE FROM ui_transcript_events WHERE record_key = ?1;" #[recordKey] then
-              pure (.error e)
-            else
-              let mut err? : Option String := none
-              for i in [0:eventsRaw.size] do
-                if err?.isNone then
-                  if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                      "INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES (?1, ?2, ?3);"
-                      #[recordKey, s!"{i}", eventsRaw[i]!] then
-                    err? := some e
-              match err? with
-              | some e => pure (.error e)
-              | none =>
-                match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                    "INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;"
-                    #[recordKey, scopeKey, missionId, s!"{savedAt}", s!"{totalEvents}", headRaw] with
-                | .ok _ => pure (.ok ())
-                | .error e => pure (.error e)
-          else
-            if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                "DELETE FROM ui_transcript_events WHERE record_key = ?1 AND idx >= ?2;"
-                #[recordKey, s!"{startIdx}"] then
-              pure (.error e)
-            else
-              let mut err? : Option String := none
-              for i in [0:eventsRaw.size] do
-                if err?.isNone then
-                  if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                      "INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES (?1, ?2, ?3) ON CONFLICT(record_key, idx) DO UPDATE SET event_json = excluded.event_json;"
-                      #[recordKey, s!"{startIdx + i}", eventsRaw[i]!] then
-                    err? := some e
-              match err? with
-              | some e => pure (.error e)
-              | none =>
-                match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                    "INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;"
-                    #[recordKey, scopeKey, missionId, s!"{savedAt}", s!"{totalEvents}", headRaw] with
-                | .ok _ => pure (.ok ())
-                | .error e => pure (.error e)
+        let txRes ← replaceTranscriptSlice db.handle recordKey scopeKey missionId headRaw savedAt startIdx eventsRaw
         match txRes with
         | .error e =>
           let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"

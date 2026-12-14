@@ -11,7 +11,7 @@ the batch procedure (docs/ci/batch-merge.md):
       publishes its binaries for that tree (orb_release.py).
 
   batch_merge.py land <batch-pr>
-      When every check on the batch PR is green: rebase-merge it, so master gets
+      When all blocking checks on the batch PR are green: rebase-merge it, so master gets
       the same per-PR commits and the tree CI tested (when master did not move),
       then close each member PR with a link to its commit on master.
 
@@ -29,6 +29,11 @@ import time
 
 REMOTE = "origin"
 BASE = "master"
+# Match exact workflow and check names. Unknown jobs remain blocking.
+ADVISORY = {
+    ("CI", "Orb performance (advisory)"),
+    ("CI", "android-lint / Android lint (advisory)"),
+}
 
 
 def run(*cmd: str, capture: bool = True, check: bool = True) -> str:
@@ -44,17 +49,19 @@ def gh_json(*args: str):
 
 def pr_info(number: int) -> dict:
     return gh_json("pr", "view", str(number), "--json",
-                   "number,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,body")
+                   "number,title,state,isDraft,headRefOid,headRefName,baseRefName,mergeable,body,reviewDecision")
 
 
 def prepare(numbers: list[int]) -> None:
     if run("git", "status", "--porcelain"):
         raise SystemExit("working tree not clean")
+    if len(set(numbers)) != len(numbers):
+        raise SystemExit("duplicate batch member")
     prs = [pr_info(n) for n in numbers]
     for pr in prs:
         if pr["state"] != "OPEN" or pr["isDraft"] or pr["baseRefName"] != BASE:
             raise SystemExit(f"#{pr['number']} is not an open, ready PR against {BASE}")
-    run("git", "fetch", "--quiet", REMOTE, BASE, *[f"pull/{p['number']}/head" for p in prs])
+    run("git", "fetch", "--quiet", REMOTE, f"refs/heads/{BASE}:refs/remotes/{REMOTE}/{BASE}", *[f"pull/{p['number']}/head" for p in prs])
     base_sha = run("git", "rev-parse", f"{REMOTE}/{BASE}")
     branch = f"batch/{time.strftime('%Y%m%d-%H%M%S')}"
     start = run("git", "rev-parse", "--abbrev-ref", "HEAD")
@@ -66,7 +73,8 @@ def prepare(numbers: list[int]) -> None:
             if res.returncode != 0:
                 run("git", "reset", "--hard", "--quiet", check=False)
                 raise SystemExit(f"#{pr['number']} does not apply on the batch:\n{res.stdout}{res.stderr}")
-            run("git", "commit", "--quiet", "-m", f"{pr['title']} (#{pr['number']})")
+            run("git", "commit", "--quiet", "-m", f"{pr['title']} (#{pr['number']})",
+                "-m", f"Orb-Member: {pr['number']} {pr['headRefOid']}")
     except SystemExit:
         run("git", "switch", "--quiet", start, check=False)
         run("git", "branch", "-D", branch, check=False)
@@ -86,22 +94,91 @@ def prepare(numbers: list[int]) -> None:
     print(url)
 
 
+def verify_members(head: str, numbers: list[int]) -> dict[int, str]:
+    """Bind the reviewed members and each intermediate tree to the current base."""
+    run("git", "fetch", "--quiet", REMOTE, f"refs/heads/{BASE}:refs/remotes/{REMOTE}/{BASE}", *[f"pull/{n}/head" for n in numbers])
+    parent = run("git", "rev-parse", f"{REMOTE}/{BASE}")
+    commits = run("git", "rev-list", "--reverse", f"{parent}..{head}").splitlines()
+    if len(commits) != len(numbers) or len(set(numbers)) != len(numbers):
+        raise SystemExit("batch membership changed")
+    heads = {}
+    for number, commit in zip(numbers, commits):
+        member = pr_info(number)
+        sha = member["headRefOid"]
+        if (member["state"] != "OPEN" or member["isDraft"] or member["baseRefName"] != BASE
+                or member["reviewDecision"] in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")):
+            raise SystemExit(f"#{number} is no longer ready")
+        fields = run("git", "show", "-s",
+            "--format=%P%n%T%n%(trailers:key=Orb-Member,valueonly)", commit).split("\n", 2)
+        if len(fields) != 3:
+            raise SystemExit("missing member receipt, prepare a fresh batch")
+        prior, tree, receipt = fields
+        if prior != parent or receipt != f"{number} {sha}":
+            raise SystemExit(f"base or member #{number} changed, prepare a fresh batch")
+        if run("git", "merge-tree", "--write-tree", parent, sha) != tree:
+            raise SystemExit(f"unexpected changes in batch commit for #{number}")
+        heads[number] = sha
+        parent = commit
+    return heads
+
+
+def verify_gate_run(check: dict, batch: int, head: str) -> None:
+    link = re.fullmatch(r"https://github[.]com/Th0rgal/orb/actions/runs/([0-9]+)/job/[0-9]+",
+                        check.get("link") or "", re.IGNORECASE)
+    if not link:
+        raise SystemExit("unrecognized CI OK job link")
+    run_info = gh_json("api", f"repos/{{owner}}/{{repo}}/actions/runs/{link[1]}")
+    if (run_info["path"] != ".github/workflows/ci.yml" or run_info["event"] != "pull_request"
+            or run_info["head_sha"] != head
+            or not any(p["number"] == batch for p in run_info["pull_requests"])):
+        raise SystemExit("CI OK does not match the batch workflow and head")
+
+
 def land(batch: int) -> None:
-    pr = gh_json("pr", "view", str(batch), "--json", "number,title,state,headRefOid,body,commits,baseRefName")
-    if pr["state"] != "OPEN" or not pr["title"].startswith("Batch: "):
+    pr = pr_info(batch)
+    if (pr["state"] != "OPEN" or pr["isDraft"] or pr["baseRefName"] != BASE
+            or not re.fullmatch(r"Batch:( #\d+)+", pr["title"])):
         raise SystemExit(f"#{batch} is not an open batch PR")
-    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket")
-    pending = [c["name"] for c in checks if c["bucket"] not in ("pass", "skipping")]
-    if not checks or pending:
-        raise SystemExit(f"#{batch} is not green yet: {', '.join(pending) or 'no checks reported'}")
-    members = [int(n) for n in re.findall(r"#(\d+)", pr["title"])]
+    if pr["reviewDecision"] in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        raise SystemExit("batch review is outstanding")
+    checks = gh_json("pr", "checks", str(batch), "--json", "name,state,bucket,workflow,link")
+    pending = []
+    for c in checks:
+        if c["bucket"] in ("pass", "skipping"):
+            continue
+        if (c.get("workflow"), c["name"]) in ADVISORY:
+            print(f"Advisory: {c['name']} {c['state']}", file=sys.stderr)
+        else:
+            pending.append(c["name"])
+    gates = [c for c in checks if c.get("workflow") == "CI" and c["name"] == "CI OK"]
+    if pending or len(gates) != 1 or gates[0]["state"] != "SUCCESS":
+        raise SystemExit(f"#{batch} is not green yet: {', '.join(pending) or 'missing successful CI OK'}")
+    verify_gate_run(gates[0], batch, pr["headRefOid"])
+    run("git", "fetch", "--quiet", REMOTE, f"pull/{batch}/head")
+    members = verify_members(pr["headRefOid"], [int(n) for n in re.findall(r"#(\d+)", pr["title"])])
+    # Only GitHub can reject a base advance between the final read and merge.
+    rules = gh_json("api", f"repos/{{owner}}/{{repo}}/rules/branches/{BASE}")
+    if not any(r["type"] == "required_status_checks"
+               and r["parameters"].get("strict_required_status_checks_policy")
+               and any(c["context"] == "CI OK" and c.get("integration_id") == 15368
+                       for c in r["parameters"]["required_status_checks"]) for r in rules):
+        raise SystemExit("strict GitHub Actions CI OK rule missing")
     run("gh", "pr", "merge", str(batch), "--rebase", "--match-head-commit", pr["headRefOid"], capture=False)
-    run("git", "fetch", "--quiet", REMOTE, BASE)
-    log = run("git", "log", "--format=%H %s", f"-{len(members) + 20}", f"{REMOTE}/{BASE}")
-    for n in members:
-        sha = next((line.split()[0] for line in log.splitlines() if line.endswith(f"(#{n})")), None)
-        note = f"Landed on `{BASE}` as {sha} via batch #{batch}, tested together in one CI run." if sha \
-            else f"Landed on `{BASE}` via batch #{batch}."
+    run("git", "fetch", "--quiet", REMOTE, f"refs/heads/{BASE}:refs/remotes/{REMOTE}/{BASE}")
+    merged = gh_json("pr", "view", str(batch), "--json", "state,mergeCommit")
+    if merged["state"] != "MERGED" or not merged["mergeCommit"]:
+        raise SystemExit("batch merge not confirmed, leaving members open")
+    tip = merged["mergeCommit"]["oid"]
+    run("git", "merge-base", "--is-ancestor", tip, f"{REMOTE}/{BASE}")
+    landed = run("git", "log", "--first-parent", "--format=%H %T", f"-{len(members)}", tip).splitlines()
+    tested = run("git", "log", "--first-parent", "--format=%T", f"-{len(members)}", pr["headRefOid"]).splitlines()
+    if [line.split()[1] for line in landed] != tested:
+        raise SystemExit("landed trees differ from tested batch, leaving members open")
+    for (n, expected), line in zip(members.items(), reversed(landed)):
+        if pr_info(n)["headRefOid"] != expected:
+            print(f"#{n} changed during landing, leaving it open", file=sys.stderr)
+            continue
+        note = f"Landed on `{BASE}` as {line.split()[0]} via batch #{batch}, tested together in one CI run."
         run("gh", "pr", "close", str(n), "--comment", note, capture=False)
 
 

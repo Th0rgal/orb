@@ -86,7 +86,7 @@ def runner_for(expression: str, context: dict) -> str:
     if not expression.startswith("${{"):
         return expression
     source = expression[3:-2].strip()
-    source = re.sub(r"\b(?:vars|github|inputs)\.[\w.]+",
+    source = re.sub(r"\b(?:vars|github|inputs|env)\.[\w.]+",
                     lambda m: repr(context[m.group()]), source)
     source = source.replace("&&", " and ").replace("||", " or ")
     tree = ast.parse(source, mode="eval")
@@ -98,7 +98,7 @@ def runner_for(expression: str, context: dict) -> str:
         if isinstance(node, ast.Name) and node.id != "format":
             raise AssertionError(f"unsupported runner name: {node.id}")
     return eval(compile(tree, "<runs-on>", "eval"), {"__builtins__": {}},
-                {"format": lambda pattern, value: pattern.format(value)})
+                {"format": lambda pattern, *values: pattern.format(*values)})
 
 
 def script_docs_inputs() -> dict[str, list[str]]:
@@ -121,14 +121,14 @@ class RunnerSelectionTest(unittest.TestCase):
     # Linux job or an accidental ubuntu-24.04 -> ubuntu-latest change fails.
     FALLBACKS = {
         "ci.yml": {
-            "plan": "ubuntu-latest", "test": "ubuntu-latest", "publish-module-cache": "ubuntu-latest",
-            "fmt": "ubuntu-latest", "harness-contract": "ubuntu-latest",
-            "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-latest",
+            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "publish-module-cache": "ubuntu-latest",
+            "fmt": "ubuntu-latest", "harness-contract": "ubuntu-24.04",
+            "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-24.04",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
             "orb-performance": "ubuntu-24.04", "orb-performance-advisory": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
-            "docker": "ubuntu-latest", "ci-ok": "ubuntu-latest",
+            "docker": "ubuntu-24.04", "ci-ok": "ubuntu-latest",
         },
-        "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-latest"},
+        "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-24.04"},
     }
     # Jobs that need Docker (a `container:` image or `docker build`/`run`) stay
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
@@ -140,6 +140,132 @@ class RunnerSelectionTest(unittest.TestCase):
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
     HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
+
+    def test_native_cache_writers_and_readers_are_disjoint(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+
+        def condition(step, expected_action):
+            block = action.split(f"id: {step}\n      if: ", 1)[1]
+            self.assertEqual(block.splitlines()[1].strip(), f"uses: {expected_action}")
+            return block.splitlines()[0]
+
+        write_if = condition("cc-cache", "actions/cache@v5")
+        read_if = condition("cc-restore", "actions/cache/restore@v5")
+        for repo, ref, event, job, cold, enabled in itertools.product(
+            ("Th0rgal/orb", "someone/orb"),
+            ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
+            ("push", "pull_request", "pull_request_target", "workflow_dispatch", "schedule"),
+            ("test", "kernel-abi", "orb-desktop-shell", "harness-contract"),
+            ("", "0", "1"), ("", "/cache"),
+        ):
+            context = {"github.repository": repo, "github.ref": ref, "github.event_name": event,
+                       "github.job": job, "env.ORB_COLD_PROJECT": cold, "env.CCACHE_DIR": enabled}
+            writer = runner_for("${{ " + write_if + " }}", context)
+            outcome = "success" if writer else "skipped"
+            reader = runner_for("${{ " + read_if.replace(
+                "steps.cc-cache.outcome", repr(outcome)) + " }}", context)
+            allowed = bool(enabled) and cold != "1"
+            publish = allowed and ref == "refs/heads/master" and (
+                event == "push" or (repo == "Th0rgal/orb" and job == "test"
+                                    and event in {"schedule", "workflow_dispatch"}))
+            self.assertEqual((writer, reader), (publish, allowed and not publish), context)
+        self.assertLess(action.index("id: cc-cache"), action.index("id: cc-restore"))
+
+    def test_read_only_harness_prefers_core_objects_over_unrelated_jobs(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+        restore = action.split("id: cc-restore\n", 1)[1].split("restore-keys: |\n", 1)[1]
+        keys = list(itertools.takewhile(lambda line: line.startswith("          "), restore.splitlines()))
+        self.assertEqual(len(keys), 3)
+        own, optional, broad = [line.strip() for line in keys]
+        writer = action.split("id: cc-cache\n", 1)[1].split("key: ", 1)[1].splitlines()[0]
+        self.assertEqual(writer, own + "${{ github.sha }}")
+        self.assertEqual(own, broad + "${{ github.job }}-")
+        # Give each writer dimension a distinct value to detect swapped or missing guards.
+        for i, expr in enumerate(re.findall(r"\$\{\{ (.*?) \}\}", broad)):
+            broad = broad.replace("${{ " + expr + " }}", str(i))
+            optional = optional.replace(expr, repr(str(i)))
+        for job in ("harness-contract", "test", "kernel-abi", "parity", "orb-desktop-shell"):
+            expected = broad + "test-" if job == "harness-contract" else ""
+            self.assertEqual(runner_for(optional, {"github.job": job}), expected, job)
+
+    def test_desktop_package_cache_only_publishes_warm_master_pushes(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  orb-desktop-shell:")[1].split("\n  orb-macos-shell:")[0]
+        steps = [step for step in job.split("\n      - ") if "path: ~/orb-desktop-debs" in step]
+        self.assertEqual(len(steps), 2)
+        read, write = steps
+        self.assertIn("id: desktop-debs\n", read)
+        self.assertTrue(read.startswith("uses: actions/cache/restore@v5"))
+        self.assertTrue(write.startswith("uses: actions/cache/save@v5"))
+        self.assertIn("key: ${{ steps.desktop-debs.outputs.cache-primary-key }}", write)
+        install = './scripts/ci_harden_ubuntu_apt.sh -o Dir::Cache::archives="$HOME/orb-desktop-debs"'
+        self.assertEqual(job.count(install), 1)
+        self.assertLess(job.index(read), job.index(install))
+        self.assertLess(job.index(install), job.index(write))
+        for repo, ref, event, cold, selected, hit in itertools.product(
+            ("Th0rgal/orb", "someone/orb"),
+            ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
+            ("push", "pull_request", "workflow_dispatch", "schedule"),
+            ("0", "1"), ("true", "false"), ("true", "false", ""),
+        ):
+            ctx = {"github.repository": repo, "github.ref": ref, "github.event_name": event,
+                   "env.ORB_COLD_PROJECT": cold}
+
+            def enabled(step, outcome="skipped"):
+                expr = step.split("if: ", 1)[1].splitlines()[0]
+                expr = expr.replace("needs.plan.outputs.run_orb_desktop_shell", repr(selected))
+                expr = expr.replace("steps.desktop-debs.outcome", repr(outcome))
+                expr = expr.replace("steps.desktop-debs.outputs.cache-hit", repr(hit))
+                return runner_for("${{ " + expr + " }}", ctx)
+
+            warm = selected == "true" and cold == "0"
+            publish = (warm and repo == "Th0rgal/orb" and ref == "refs/heads/master"
+                       and event == "push" and hit != "true")
+            self.assertEqual(enabled(read), warm, ctx)
+            self.assertEqual(enabled(write, "success" if warm else "skipped"), publish, ctx)
+            self.assertFalse(enabled(write, "failure"), ctx)
+
+    def test_native_cache_timing_distinguishes_prefix_restores(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+        timing = action.split("end ccache-restore", 1)[1].split('--cache "', 1)[1].split('"', 1)[0]
+        for active in ("cc-cache", "cc-restore"):
+            for hit, expected in (("true", "hit"), ("false", "partial"), ("", "miss")):
+                # The combined action saves the matched key as private state.
+                outputs = {f"steps.{active}.outputs.cache-hit": hit}
+                if active == "cc-restore" and hit:
+                    outputs["steps.cc-restore.outputs.cache-matched-key"] = "restored"
+                expr = re.sub(r"steps\.cc-[a-z]+\.outputs\.[a-z-]+",
+                              lambda m: repr(outputs.get(m.group(), "")), timing)
+                self.assertEqual(runner_for(expr, {}), expected, (active, hit))
+
+    def test_one_cold_nightly_per_week_and_manual_override(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        schedules = re.findall(r"(?m)^    - cron: '([^']+)'", ci)
+        mode = re.search(r"(?m)^  ORB_COLD_PROJECT: (.+)$", ci).group(1)
+        docker = ci.split("\n  docker:\n", 1)[1].split("\n  ci-ok:\n", 1)[0]
+        flags = {key: re.search(rf"(?m)^          {key}: (.+)$", docker).group(1)
+                 for key in ("no-cache", "cache-from", "cache-to")}
+
+        def verify(event, schedule, manual, cold):
+            ctx = {"github.event_name": event, "github.event.schedule": schedule,
+                   "inputs.cold_project": manual}
+            value = runner_for(mode, ctx)
+            self.assertEqual(value, "1" if cold else "0")
+
+        days = []
+        for schedule in schedules:
+            minute, hour, dom, month, dow = schedule.split()
+            self.assertEqual((minute, hour, dom, month), ("0", "3", "*", "*"))
+            for day in (range(7) if dow == "*" else map(int, dow.split(","))):
+                days.append(day)
+                verify("schedule", schedule, False, day == 4)
+        self.assertCountEqual(days, range(7))
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            verify(event, "", False, False)
+        verify("workflow_dispatch", "", True, True)
+        for value, expected in (("1", [True, "", ""]), ("0", [False, "type=gha", "type=gha,mode=max"])):
+            ctx = {"env.ORB_COLD_PROJECT": value}
+            self.assertEqual([runner_for(expr, ctx) for expr in flags.values()], expected)
 
     def test_docker_jobs_are_hosted_only(self):
         for workflow, hosted in self.DOCKER_JOBS.items():
@@ -190,9 +316,12 @@ class RunnerSelectionTest(unittest.TestCase):
                     lean_label = {
                         "test": "lean-auto-max8c-max20g-ubuntu-2604",
                         "publish-module-cache": "lean-auto-max2c-max6g-ubuntu-2604",
-                        "harness-contract": "lean-auto-max4c-max10g-ubuntu-2604",
+                        "harness-contract": "lean-auto-max2c-max14g-ubuntu-2604",
+                        "policy-lint": "lean-auto-max2c-max7g-ubuntu-2604",
                     }.get(job, "lean-auto-max4c-max8g-ubuntu-2604")
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
+                    if event == "pull_request" and job in {"policy-lint", "kernel-abi"}:
+                        routed = False
                     expected = lean_label if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):
                         self.assertEqual(runner_for(runners[job], context), expected)
@@ -258,12 +387,19 @@ class PlanTest(unittest.TestCase):
     def test_parity_runs_only_for_leanui_desktop_and_kernel(self):
         for p in ("lean/OrbDesktop/LeanUI/Style.lean", "lean/OrbDesktop/OrbDesktop/Main.lean",
                   "lean/Orb/Kernel.lean", "scripts/leanui_parity.py",
+                  "lean/OrbDesktop/tests/test_wayland_u6_session.py",
+                  "lean/OrbDesktop/tests/test_vulkan_fallback_and_parity.py",
                   "docs/ui/crops/sidebar.png", "docs/ui/leanui-parity.md"):
             self.assertIn("wf:leanui-parity", jobs([p]), p)
         for p in ("lean/OrbCore/OrbCore/Managed.lean", "lean/OrbNode/OrbNode/Main.lean",
                   "orb/src/App.tsx", "docs/ui/mobile.md",
                   "shared/orb-spec/fixtures/stream-commit.json", "scripts/check_state_inventory.py"):
             self.assertNotIn("wf:leanui-parity", jobs([p]), p)
+
+    def test_nested_desktop_fixture_selects_parity_without_service_or_android(self):
+        selected = jobs(["lean/OrbDesktop/tests/fixtures/sidebar.json"])
+        self.assertIn("wf:leanui-parity", selected)
+        self.assertFalse({"test", "wf:android-apk"} & selected)
 
     def test_apk_builds_only_for_android_and_the_fixtures_it_reads(self):
         for p in ("android_dashboard/app/build.gradle.kts",
@@ -431,7 +567,7 @@ class PlanTest(unittest.TestCase):
             )
 
     def test_ci_inputs_force_full(self):
-        for p in (".github/workflows/ci.yml", "lean/lean-toolchain",
+        for p in (".github/workflows/ci.yml", "lean/lean-toolchain", "scripts/ci_native_time.sh",
                   "lean/turbo-lean-revision", "lean/turbo-lean-hash", "ci/domains.toml"):
             r = ci_plan.plan([p], DOMAINS)
             self.assertTrue(r["full"], p)
@@ -467,11 +603,21 @@ class PlanTest(unittest.TestCase):
             else:
                 self.assertRegex(ci, rf"(?m)^  {re.escape(j)}:$", j)
 
+    def test_superseded_builds_can_stop_without_skipping_the_required_gate(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        conditions = dict(re.findall(r"(?m)^  ([a-z0-9-]+):\n(?:    .*\n)*?    if: (.+)$", ci))
+        self.assertEqual(conditions["ci-ok"], "always()")
+        for job in ("harness-contract", "docker"):
+            key = job.replace("-", "_")
+            self.assertEqual(conditions[job],
+                f"always() && !cancelled() && (needs.plan.outputs.run_{key} == 'true') && "
+                "(needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')")
+
     def test_ci_jobs_are_gated_or_always(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
         known = {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
-        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory"})
+        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory", "android-lint"})
         self.assertEqual(sorted(set(ids) - known), [], "ci.yml job missing from domains")
 
     def test_public_module_cache_publication_is_separate_from_pr_builds(self):
@@ -565,6 +711,16 @@ class TreeInputsTest(unittest.TestCase):
             self.assertNotEqual(deleted["orb_build_hash"], mode["orb_build_hash"])
             (root / "ci/domains.toml").write_text("different workflow inputs\n")
             self.assertNotEqual(commit()["orb_build_hash"], deleted["orb_build_hash"])
+
+            timer = root / "scripts/ci_native_time.sh"
+            timer.parent.mkdir()
+            timer.write_text("first timer\n")
+            old = commit()
+            timer.write_text("new timer\n")
+            new = commit()
+            for key in ("orb_build_hash", "desktop_build_hash"):
+                self.assertNotEqual(old[key], new[key], key)
+            self.assertNotEqual(old["domain_hashes"]["ci"], new["domain_hashes"]["ci"])
 
     def test_native_only_domains_are_exact(self):
         for path in ("lean/OrbDesktop/OrbDesktop/Main.lean", "lean/OrbDesktop/LeanUI/Style.lean"):
@@ -914,6 +1070,7 @@ class MergeCandidateTest(unittest.TestCase):
         self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
         self.needs = {j.removeprefix("wf:"): {"result": "success", "outputs": {"verified_sha": self.sha}}
                       for j in self.plan["jobs"] + ["plan", "orb-build"]}
+        self.needs["android-apk"]["outputs"]["release_sha"] = self.sha
         self.needs["orb-browser"]["outputs"] = {f"shard_{i}": self.sha for i in ci_plan.BROWSER_SHARDS}
         self.needs["orb-performance"] = {"result": "skipped"}
 
@@ -950,6 +1107,24 @@ class MergeCandidateTest(unittest.TestCase):
                     self.verify()
                 outputs[key] = self.sha
 
+    def test_full_audits_require_all_overlays_and_performance(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event), mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="true"):
+                with self.assertRaisesRegex(ValueError, "performance"):
+                    self.verify(event)
+                with mock.patch.dict(self.needs, {"orb-performance": {"result": "success"}}):
+                    self.verify(event)
+                    for job in ("kernel-abi", "leanui-parity", "android-apk"):
+                        with mock.patch.dict(self.needs[job], result="skipped"), self.assertRaises(ValueError):
+                            self.verify(event)
+                        with mock.patch.dict(self.needs[job]["outputs"], verified_sha="stale"), self.assertRaises(ValueError):
+                            self.verify(event)
+                    with mock.patch.dict(self.needs["android-apk"]["outputs"], release_sha=""), self.assertRaises(ValueError):
+                        self.verify(event)
+                    for invalid in ({"jobs": ["fmt"]}, {"reused": ["fmt"]}, {"unaffected": ["fmt"]}):
+                        with mock.patch.dict(self.plan, invalid), self.assertRaises(ValueError):
+                            self.verify(event)
+
     def test_draft_then_ready_and_stale_base_or_head(self):
         self.pr["draft"] = True
         with self.assertRaises(ValueError):
@@ -963,6 +1138,52 @@ class MergeCandidateTest(unittest.TestCase):
                 self.verify()
             self.pr[ref] = old
 
+    def test_late_draft_event_checks_live_pr_before_checkout_and_at_receipt(self):
+        # Exercise the actual preflight shell with a fake gh, including jq and pipefail.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        plan, rest = ci.split("\n  kernel-abi:\n", 1)
+        self.assertNotIn("pull_request.draft", ci)
+        workflows = ROOT / ".github/workflows"
+        for called in ("kernel-abi", "leanui-parity", "android-debug"):
+            self.assertNotIn("pull_request.draft", (workflows / f"{called}.yml").read_text())
+        nix = (workflows / "nix.yml").read_text()
+        self.assertNotIn("pull_request.draft", nix)
+        self.assertIn("converted_to_draft", nix)
+        self.assertEqual(nix.split("      - name: Confirm this event")[1].split("      - uses: actions/checkout")[0],
+                         plan.split("      - name: Confirm this event")[1].split("      - uses: actions/checkout")[0])
+        self.assertIn("needs: plan", rest.split("\n  fmt:\n")[1].split("    steps:")[0])
+        self.assertIn("converted_to_draft", plan)
+        probe = plan.split("      - uses: actions/checkout")[0].split("if: github.event_name == 'pull_request'")[1]
+        script = probe.split("run: |\n")[1].replace("${{ github.event.number }}", "71")
+        event = {**self.pr, "number": 71, "draft": True}
+        ready = {**event, "state": "open", "draft": False}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "fixture"}):
+            path = Path(tmp, "event.json")
+            path.write_text(json.dumps({"pull_request": event}))
+            for changes in ({}, {"draft": True}, {"state": "closed"}, {"number": 72},
+                            {"head": {"sha": "4" * 40}}, {"base": {"sha": "5" * 40}}):
+                live = {**ready, **changes}
+                probe = subprocess.run(
+                    ["bash", "-c", 'gh() { cat; }\n' + script], input=json.dumps(live),
+                    text=True, capture_output=True, env={**os.environ, "GITHUB_EVENT_PATH": str(path)})
+                self.assertEqual(probe.returncode == 0, not changes, (changes, probe.stderr))
+                with mock.patch.object(ci_plan, "github_get", return_value=live) as api:
+                    if changes:
+                        with self.assertRaises(ValueError):
+                            ci_plan.ready_candidate(event)
+                    else:
+                        self.pr = ci_plan.ready_candidate(event)
+                        self.verify()
+                        self.needs["test"]["result"] = "skipped"
+                        with self.assertRaises(ValueError):
+                            self.verify()
+                    api.assert_called_once_with(REPOSITORY, "fixture", "pulls/71")
+            with mock.patch.object(ci_plan, "github_get", side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    ci_plan.ready_candidate(event)
+        self.assertTrue(event["draft"])
+
     def test_mismatched_tree_narrowed_plan_and_injected_reuse(self):
         for overrides in ({"tree_hash": "9" * 40}, {"jobs": ["fmt"]}, {"reused": ["test"]},
                           {"unaffected": ["orb-unit"]}):
@@ -971,6 +1192,7 @@ class MergeCandidateTest(unittest.TestCase):
 
     def test_advisory_failure_cannot_certify_master_performance(self):
         self.needs["orb-performance-advisory"] = {"result": "failure"}
+        self.needs["android-lint"] = {"result": "failure"}
         evidence = self.verify()
         self.assertNotIn("orb-performance", evidence["jobs"] + evidence["unaffected"])
         with self.assertRaises(ValueError):
@@ -986,6 +1208,28 @@ class MergeCandidateTest(unittest.TestCase):
         self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
         self.needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
         self.assertEqual(self.verify()["jobs"], ["fmt"])
+
+    def test_android_release_is_required_in_parallel_and_lint_is_advisory(self):
+        w = ROOT / ".github/workflows"
+        checks = (w / "android-debug.yml").read_text()
+        debug, release = checks.split("\n  verify-release:\n")
+        self.assertIn("jobs.verify-release.outputs.verified_sha", debug)
+        self.assertIn(":app:testDebugUnitTest", debug)
+        self.assertIn(":app:assembleDebug", debug)
+        self.assertIn(":app:assembleRelease", release)
+        self.assertNotIn("needs:", release)
+        self.assertNotIn("continue-on-error", checks)
+        self.assertNotIn(":app:lintDebug", checks)
+        advisory = (w / "android-lint.yml").read_text()
+        self.assertIn(":app:lintDebug", advisory)
+        self.assertIn("gradle-home-cache-excludes: caches/build-cache-1", advisory)
+        self.assertNotIn("gradle-home-cache-excludes", checks)
+        for caller in ["ci.yml", "android-apk.yml"]:
+            body = (w / caller).read_text()
+            lint = body.split("\n  android-lint:\n")[1].split("\n\n")[0]
+            self.assertIn("android-lint.yml", lint)
+            key = "run_wf_android_apk" if caller == "ci.yml" else "run"
+            self.assertIn(f"needs.plan.outputs.{key} == 'true'", lint)
 
     def test_triage_does_not_merge_before_review(self):
         triage = (ROOT / ".github/workflows/triage.yml").read_text()
@@ -1003,6 +1247,8 @@ class MergeCandidateTest(unittest.TestCase):
             callee = name if name != "android-apk" else "android-debug"
             body = ci.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
             key = "run_wf_" + name.replace("-", "_")
+            for event in ("pull_request", "schedule", "workflow_dispatch"):
+                self.assertIn(f"github.event_name == '{event}'", body)
             self.assertIn(f"needs.plan.outputs.{key} == 'true'", body)
             self.assertIn(f"uses: ./.github/workflows/{callee}.yml", body)
             called = (directory / f"{callee}.yml").read_text()
@@ -1105,6 +1351,46 @@ class PlannerCoverageTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn("if: steps.modules.outputs.cache-hit != 'true'", body)
                 self.assertIn("run: pnpm install --frozen-lockfile", body)
+
+    def test_ubuntu_packages_use_one_source_and_stop_on_update_failure(self):
+        script = (ROOT / "scripts/ci_harden_ubuntu_apt.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "ubuntu.sources"
+            # Exercise the actual shell entry point without touching host APT or DNS.
+            script = script.replace("/etc/apt/sources.list.d/ubuntu.sources", str(source))
+            stub = root / "sudo"
+            stub.write_text("""#!/usr/bin/env bash
+if [[ $1 == apt-get ]]; then
+    echo "$*" >> "$CALLS"
+    if [[ " $* " == *" update "* ]]; then exit "$UPDATE_STATUS"; fi
+else
+    cat >/dev/null
+fi
+""")
+            stub.chmod(0o755)
+            calls = root / "calls"
+            for present, status in [(True, 100), (True, 0), (False, 0)]:
+                with self.subTest(present=present, status=status):
+                    if present:
+                        source.write_text("Types: deb\\n")
+                    else:
+                        source.unlink(missing_ok=True)
+                    calls.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", script, "ci-apt", "wireguard-tools", "iproute2"],
+                        stdin=subprocess.DEVNULL,
+                        env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                                 CALLS=str(calls), UPDATE_STATUS=str(status)))
+                    self.assertEqual(result.returncode, status)
+                    commands = calls.read_text().splitlines()
+                    self.assertEqual(len(commands), 1 if status else 2)
+                    for command in commands:
+                        self.assertEqual(f"Dir::Etc::sourcelist={source}" in command, present)
+                        self.assertEqual("Dir::Etc::sourceparts=-" in command, present)
+                    self.assertIn(" update --error-on=any", commands[0])
+                    if not status:
+                        self.assertIn("install -y --no-install-recommends wireguard-tools iproute2", commands[1])
 
     def test_apt_hardening_uses_https_for_ubuntu_archives(self):
         script = (ROOT / "scripts/ci_harden_ubuntu_apt.sh").read_text()

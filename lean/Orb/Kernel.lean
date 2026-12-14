@@ -4414,4 +4414,108 @@ def privdUserExecStep
   else
     1
 
+/-- Resolve a terminal notification against an authoritative mission history page.
+
+The store must check mission, attempt, epoch and projection identity before setting
+`sameScope`. Pass the current cursor twice for a notice without a page. Otherwise
+`(after, through]` certifies coverage, even for sparse projections. Never substitute
+a maximum seen sequence. A body is an immutable materialized row, identified by
+event sequence and revision within that scope. Zero row sequence means absent.
+
+Terminal kind 0 pending, 1 answer, 2 explicit no-output, 3 failure, 4 cancellation.
+Low nibble 0 refuse, 1 pending, 2 fetch range, 3 fetch named body, 4 show answer,
+5 no-output, 6 failure, 7 cancelled, 8 offer Retry. Bit 4 instructs the adapter to
+commit the page rows and `through` atomically before showing the outcome. -/
+@[inline, export orb_recover_answer_step]
+def recoverAnswerStep
+    (version sameScope terminalKind exhausted : UInt8)
+    (covered after through terminalSeq messageSeq revision rowSeq rowRevision : UInt64) : UInt8 :=
+  let badRange := after > through || (through > covered && after != covered)
+  let badTerminal := if terminalKind == 1 then
+      messageSeq == 0 || messageSeq > terminalSeq
+    else
+      messageSeq != 0 || revision != 0 || ((terminalKind == 0) != (terminalSeq == 0))
+  if version != 1 || sameScope != 1 || terminalKind > 4 || exhausted > 1 ||
+      badRange || badTerminal || (rowSeq == 0 && rowRevision != 0) then 0
+  else
+    let advance := covered < through
+    let next := if advance then through else covered
+    let action : UInt8 :=
+      if terminalKind == 0 then 1
+      else if terminalKind == 2 then 5
+      else if terminalKind == 3 then 6
+      else if terminalKind == 4 then 7
+      else if next < terminalSeq then (if exhausted == 1 then 8 else 2)
+      else if rowSeq != messageSeq || rowRevision != revision then (if exhausted == 1 then 8 else 3)
+      else 4
+    if advance then action + 16 else action
+
+/-- Reconcile one journal entry and its current draft in the same transaction.
+Phase 0 pending, 1 uncertain, 2 rejected, 3 accepted. Evidence 0 unkeyed,
+1 confirmed, 2 refused, 3 uncertain. Compare complete opaque keys. A valid key
+has nonempty scope and message ID. Missing drafts set draftInScope to zero.
+Return the next phase plus bit 2 for a matching conditional delete, or 255 on
+invalid input. The caller must never commit a decision from a stale snapshot. -/
+@[inline, export orb_send_reconcile_step]
+def sendReconcileStep
+    (version phase evidence validKey sameKey draftInScope : UInt8)
+    (revision draftRevision : UInt64) : UInt8 :=
+  if version != 1 || phase > 3 || evidence > 3 || validKey > 1 ||
+      sameKey > 1 || draftInScope > 1 then 255
+  else if phase == 3 || validKey == 0 || sameKey == 0 then phase
+  else if evidence == 1 then
+    if draftInScope == 1 && revision == draftRevision then 7 else 3
+  else if evidence == 2 then 2
+  else if evidence == 3 && phase == 0 then 1
+  else phase
+
+/-- One foreground observation, using declaration order in Orb.AnswerMeasurement.
+  Flags: active 1, inView 2, attested 4, fullBody 8, deadline coverage 16.
+  Time slots use ms + 1 (zero = absent). Low byte: 1..3 retain pending + 1,
+  4..12 close with outcome + 4, 255 malformed. Bits 8..23 carry the first
+  result and 24..39 the confirmed body. A closed open has no further calls. -/
+@[inline, export orb_measure_answer_step]
+def measureAnswerStep
+    (version pending signal flags : UInt8)
+    (deadlineMs first scope navigation eventScope eventNavigation elapsedUs checked rendered : UInt64) : UInt64 :=
+  let badFlags := if signal == 0 then flags > 15
+    else if signal == 8 then (flags.toUInt32 &&& 236) != 0
+    else if signal >= 6 then flags != 0 else flags > 3
+  if version != 1 || pending > 2 || signal > 8 || badFlags ||
+      (signal != 0 && (checked != 0 || rendered != 0)) ||
+      scope == 0 || navigation == 0 || eventScope == 0 || eventNavigation == 0 ||
+      deadlineMs == 0 || deadlineMs > 60000 || first > deadlineMs + 1 ||
+      (pending == 0 && first != 0) || (pending == 1 && first == 0) then 255
+  else
+    let keep := pending.toUInt64 + 1 + first * 256
+    let visible := (flags.toUInt32 &&& 3) == 3
+    if scope != eventScope || navigation != eventNavigation then keep
+    else if signal == 7 then 12
+    else if signal == 8 then
+      if elapsedUs < deadlineMs * 1000 then keep
+      else if flags != 19 then 12
+      else if pending == 0 then 8 else pending.toUInt64 + 5 + first * 256
+    else if elapsedUs >= deadlineMs * 1000 then keep
+    else
+      let now := (elapsedUs + 999) / 1000 + 1
+      let result := (if visible && first == 0 then now else first) * 256
+      if signal == 0 then
+        if flags == 15 && checked != 0 && checked == rendered then 4 + result + now * 16777216
+        else keep
+      else if signal == 1 then (if visible then 2 + result else keep)
+      else if signal == 2 then 3 + result
+      else if signal == 3 then 5 + result
+      else if signal == 4 then 10 + result
+      else if signal == 5 then 11 + result
+      else 9
+
+/-- Each observation compares the incoming value to the cached value.
+    0 = equal or not comparable, 1 = older, 2 = newer. Invalid codes reject. -/
+@[inline, export orb_snapshot_admitted]
+def snapshotAdmitted (generation revision updated : UInt8) : UInt8 :=
+  if generation > 2 || revision > 2 || updated > 2 then 0
+  else if generation != 0 then if generation == 2 then 1 else 0
+  else if revision != 0 then if revision == 2 then 1 else 0
+  else if updated == 1 then 0 else 1
+
 end Orb.Kernel

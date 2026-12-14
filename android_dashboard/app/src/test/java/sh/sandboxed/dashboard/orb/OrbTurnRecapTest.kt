@@ -52,10 +52,26 @@ class OrbTurnRecapTest {
 
     @Test
     fun loadingRowOnlyBeforeFirstFetchSettles() {
-        assertTrue(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = false, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = true, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = false, historySettled = false, hasError = false))
-        assertFalse(OrbConversationLoadState.showLoading(turnsEmpty = true, historySettled = false, hasError = true))
+        fun row(turnsEmpty: Boolean, historySettled: Boolean, hasError: Boolean, live: Boolean = false) =
+            OrbConversationLoadState.row(turnsEmpty, historySettled, hasError, live, retry = false)
+        assertEquals(OrbConversationLoadState.LOADING, row(turnsEmpty = true, historySettled = false, hasError = false))
+        assertEquals(OrbConversationLoadState.EMPTY, row(turnsEmpty = true, historySettled = true, hasError = false))
+        assertNull(row(turnsEmpty = false, historySettled = false, hasError = false))
+        assertNull(row(turnsEmpty = true, historySettled = false, hasError = true))
+        assertNull(row(turnsEmpty = true, historySettled = true, hasError = false, live = true))
+    }
+
+    @Test
+    fun coldRefusalOffersRetryInsteadOfLoadingOrStartingANewConversation() {
+        var incomplete = false
+        assertNull(OrbAnswerRecovery.forPublication(OrbAnswerRecovery.rejected()) { incomplete = true })
+        for (settled in listOf(false, true)) {
+            for (empty in listOf(true, false)) {
+                assertEquals(OrbConversationLoadState.RETRY, OrbConversationLoadState.row(
+                    turnsEmpty = empty, historySettled = settled, hasError = false, live = false, retry = incomplete
+                ))
+            }
+        }
     }
 
     @Test
@@ -107,7 +123,7 @@ class OrbTurnRecapTest {
         assertEquals(listOf("Investigating first question…"), parsed.open?.narration)
         assertTrue("m1" in parsed.deliveredIds)
         assertFalse("q2" in parsed.deliveredIds)
-        assertEquals(listOf(OrbDeliveredMessage("m1", "First question?", 1L)), parsed.deliveredMessages)
+        assertEquals(listOf(OrbDeliveredMessage("m1", "First question?", 1L, hasSendIdentity = true)), parsed.deliveredMessages)
         assertEquals(4L, parsed.maxSequence)
 
         val wrapped = OrbSideAgent.prompt("User: hi", "Original question?") + "\nAttachment: /tmp/a.png"
@@ -186,7 +202,7 @@ class OrbTurnRecapTest {
         val wrapped = OrbSideAgent.prompt(
             context = "User: objective",
             question = "Next question?",
-            priorTurns = listOf(OrbSideAgent.Turn(id = "btw:m:1", question = "First?", answer = "Answer 1"))
+            priorTurns = listOf(OrbSideAgent.Turn(id = "btw:m:1", missionId = "m", question = "First?", answer = "Answer 1"))
         )
         assertTrue(wrapped.contains("Earlier side questions in this conversation"))
         assertTrue(wrapped.contains("Q: First?\nA: Answer 1"))

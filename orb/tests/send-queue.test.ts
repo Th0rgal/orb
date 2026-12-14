@@ -65,3 +65,29 @@ it("retry gives up after the last attempt", async () => {
   await expect(retry(run, { attempts: 3, delayMs: 0, retryable: stillStopping })).rejects.toThrow("stopping");
   expect(run).toHaveBeenCalledTimes(3);
 });
+
+it("reuses reserved IDs across dispatch attempts and forwarding to a replacement", async () => {
+  const reserved = rows.map(row => ({ ...row, dispatchId: "dispatch-" + row.id }));
+  const send = vi.fn()
+    .mockRejectedValueOnce(new Error("lost receipt"))
+    .mockResolvedValueOnce(receipt("dispatch-a", { replacement: { id: "replacement" } as Mission }))
+    .mockResolvedValueOnce(receipt("dispatch-b"))
+    .mockResolvedValueOnce(receipt("dispatch-c"));
+  const run = () => deliverInOrder({ mission: "m", rows: reserved, send, attempts: 1, attachments: () => [], stale: () => false, onDelivered: () => {} });
+  await expect(run()).rejects.toThrow("lost receipt");
+  expect((await run()).kind).toBe("replaced");
+  expect(send.mock.calls.map(([mission, , , id]) => [mission, id])).toEqual([
+    ["m", "dispatch-a"], ["m", "dispatch-a"], ["replacement", "dispatch-b"], ["replacement", "dispatch-c"],
+  ]);
+});
+
+it("forwards the remaining reservation to the most recent replacement", async () => {
+  const send = vi.fn()
+    .mockResolvedValueOnce(receipt("a", { replacement: { id: "next" } as Mission }))
+    .mockResolvedValueOnce(receipt("b", { replacement: { id: "last" } as Mission }))
+    .mockResolvedValueOnce(receipt("c"));
+  const result = await deliverInOrder({ mission: "m", rows: rows.map(row => ({ ...row, dispatchId: row.id })),
+    send, attempts: 1, attachments: () => [], stale: () => false, onDelivered: () => {} });
+  expect(result).toEqual({ kind: "replaced", replacement: { id: "last" }, undelivered: [] });
+  expect(send.mock.calls.map(([mission, , , id]) => [mission, id])).toEqual([["m", "a"], ["next", "b"], ["last", "c"]]);
+});

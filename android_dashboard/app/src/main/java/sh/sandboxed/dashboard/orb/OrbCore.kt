@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -251,7 +253,10 @@ data class OrbRow(
     val raw: OrbDict
 ) {
     constructor(raw: OrbDict, fallback: String = UUID.randomUUID().toString()) : this(
-        id = OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
+        // Persisted multiplex rows still need a distinct display key, but
+        // their sequence does not identify a database row.
+        id = (if (raw["id"] == null && raw["event_type"] is String) (raw["sequence"] as? Number)?.toString() else null)
+            ?: OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
         raw = raw
     )
 
@@ -1298,6 +1303,68 @@ object OrbMissionTree {
         }
     }
 
+    const val SNAPSHOT_ERROR = "Orb's native kernel is unavailable. Update Orb to resolve overlapping mission versions."
+
+    private fun observation(previous: Long?, incoming: Long?): Int = when {
+        previous == null || incoming == null || previous == incoming -> 0
+        incoming < previous -> 1
+        else -> 2
+    }
+
+    // Only repeated IDs need the kernel. A missing library or an older JNI
+    // surface invalidates the entire lookup, never just the second row.
+    internal class SnapshotAdmission(
+        private val loaded: () -> Boolean = { OrbKernel.nativeLoaded },
+        private val decide: (Int, Int, Int) -> Long = { generation, revision, updated ->
+            OrbKernel.orbSnapshotAdmitted(generation, revision, updated)
+        }
+    ) {
+        fun admitted(prev: OrbRow, next: OrbRow): Boolean? {
+            if (!loaded()) return null
+            val previousTime = prev.str("updated_at")
+            val incomingTime = next.str("updated_at")
+            return try {
+                decide(
+                    observation(versionNumber(prev.raw["run_generation"]), versionNumber(next.raw["run_generation"])),
+                    observation(versionNumber(prev.raw["state_revision"]), versionNumber(next.raw["state_revision"])),
+                    if (previousTime == incomingTime || previousTime == null || incomingTime == null) 0
+                    else observation(OrbJSON.dateEpochMs(previousTime), OrbJSON.dateEpochMs(incomingTime))
+                ) == 1L
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            }
+        }
+    }
+
+    private val nativeAdmission = SnapshotAdmission()
+
+    internal fun snapshotIndex(
+        rows: List<OrbRow>, known: List<OrbRow> = rows, admission: SnapshotAdmission = nativeAdmission
+    ): Map<String, OrbRow>? {
+        val byId = LinkedHashMap<String, OrbRow>()
+        fun add(page: List<OrbRow>): Boolean {
+            for (m in page) {
+                val prev = byId[m.id]
+                if (prev === m) continue
+                if (prev == null || (admission.admitted(prev, m) ?: return false)) byId[m.id] = m
+            }
+            return true
+        }
+        if (known !== rows && !add(known)) return null
+        return if (add(rows)) byId else null
+    }
+
+    // Resolve duplicates before projecting lineage. Re-indexing projected
+    // duplicates could compare partial snapshots twice with different winners.
+    internal fun linkedSnapshotIndex(
+        rows: List<OrbRow>, admission: SnapshotAdmission = nativeAdmission
+    ): Map<String, OrbRow>? {
+        val byId = snapshotIndex(rows, admission = admission) ?: return null
+        val admitted = if (byId.size == rows.size) rows else byId.values.toList()
+        val linked = linkRows(admitted, byId)
+        return if (linked === admitted) byId else linked.associateBy { it.id }
+    }
+
     /**
      * F3 (`orb/docs/specs/sidebar-hierarchy.md`, desktop `linkSupersedeChains`): a harness transfer
      * stores its destination X as a child of the source P and sets `P.superseded_by_mission_id = X`.
@@ -1306,31 +1373,23 @@ object OrbMissionTree {
      * successor that is a version of P (its child or `fork-of:P`) forms a chain.
      */
     fun linkSupersedeChains(rows: List<OrbRow>, known: List<OrbRow> = rows): List<OrbRow> {
-        val byId = LinkedHashMap<String, OrbRow>(known.size + rows.size)
-        for (m in known) byId[m.id] = m
-        for (m in rows) byId[m.id] = m
+        val byId = snapshotIndex(rows, known) ?: return rows
+        return linkRows(rows, byId)
+    }
+
+    private fun linkRows(rows: List<OrbRow>, byId: Map<String, OrbRow>): List<OrbRow> {
         fun versionSuccessor(p: OrbRow): String? {
             val next = p.supersededSuccessorId() ?: return null
             val x = byId[next] ?: return null
             return if (x.str("parent_mission_id")?.trim() == p.id || forkSource(x) == p.id) next else null
         }
-        if (byId.values.none { versionSuccessor(it) != null }) return rows
-        fun newest(id: String): String {
-            val seen = mutableSetOf(id)
-            var current = id
-            while (true) {
-                val row = byId[current] ?: break
-                if (isLive(row)) break
-                val next = versionSuccessor(row) ?: break
-                if (!seen.add(next)) break
-                current = next
-            }
-            return current
-        }
+        if (byId.values.none { it.supersededSuccessorId() != null }) return rows
+        val heads = mutableMapOf<String, String>()
+        fun newest(id: String): String = heads.getOrPut(id) { latestVersionId(id) { byId[it] } }
         return rows.map { m ->
             val parent = m.str("parent_mission_id")?.trim()?.takeIf { it.isNotEmpty() } ?: return@map m
             val p = byId[parent] ?: return@map m
-            if (versionSuccessor(p) == m.id) {
+            if (versionSuccessor(p) == m.id && newest(parent) != parent) {
                 if (forkSource(m) != null) m
                 else OrbRow(m.id, m.raw + ("tags" to OrbJSON.strList(m.raw, "tags") + "fork-of:$parent"))
             } else if (forkSource(m) == parent) {
@@ -1342,28 +1401,108 @@ object OrbMissionTree {
         }
     }
 
-    /** The newest version of a conversation: follows version successors (F3) through known, stopped,
-     * superseded rows. Entry points that name an old id (Inbox, notifications) open this. */
+    /** Core resolves the complete chain in one authorized snapshot. Validate
+     * only the projection against the local cache, never invent a partial head. */
     fun latestVersionId(id: String, lookup: (String) -> OrbRow?): String {
+        val source = lookup(id) ?: return id
+        if (!source.raw.containsKey("lineage")) return legacyVersion(id, lookup)
+        return projectedVersion(source, id, lookup, mutableSetOf(id))
+    }
+
+    private fun projectedVersion(source: OrbRow, id: String, lookup: (String) -> OrbRow?, seen: MutableSet<String>): String {
+        val decision = source.dict("lineage") ?: return id
+        val path = decision["path"] as? List<*> ?: return id
+        val version = versionNumber(decision["revision"]) ?: return id
+        if (source.id != id || !source.transferArchived() || decision["kind"] != "current" ||
+            version != versionNumber(source.raw["state_revision"]) || path.isEmpty() || seen.size + path.size > 16) return id
+        var head = id
+        for ((index, raw) in path.withIndex()) {
+            val hop = OrbJSON.dict(raw) ?: return id
+            val key = hop["id"] as? String ?: return id
+            val revision = versionNumber(hop["revision"]) ?: return id
+            val generation = versionNumber(hop["generation"]) ?: return id
+            if (key.isBlank() || !seen.add(key) || (index == 0 && key != source.supersededSuccessorId())) return id
+            val row = lookup(key)
+            if (row != null) {
+                if (row.raw.containsKey("lineage")) {
+                    val nested = row.dict("lineage") ?: return id
+                    if (nested["kind"] != "current" || versionNumber(nested["revision"]) != revision) return id
+                    val suffix = if ("path" in nested) nested["path"] as? List<*> ?: return id else emptyList<Any>()
+                    if (suffix.size != path.size - index - 1) return id
+                    for ((offset, entry) in suffix.withIndex()) {
+                        val cached = OrbJSON.dict(entry) ?: return id
+                        val expected = OrbJSON.dict(path[index + 1 + offset]) ?: return id
+                        if (cached["id"] != expected["id"] ||
+                            versionNumber(cached["revision"]) != versionNumber(expected["revision"]) ||
+                            versionNumber(cached["generation"]) != versionNumber(expected["generation"])) return id
+                    }
+                }
+                val next = OrbJSON.dict(path.getOrNull(index + 1))?.get("id")
+                if (row.id != key || versionNumber(row.raw["state_revision"]) != revision ||
+                    versionNumber(row.raw["run_generation"]) != generation ||
+                    (next != null && !row.transferArchived()) ||
+                    row.supersededSuccessorId() != next) return id
+            }
+            head = key
+        }
+        return head
+    }
+
+    private fun OrbRow.transferArchived() = str("status") == "acknowledged" || str("status") == "archived"
+
+    private fun versionNumber(value: Any?): Long? = when (value) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it in 0L..9_007_199_254_740_991L } // exact JSON integers on both clients
+
+    // Compatibility for unprojected older servers. Never stop at an intermediate ID.
+    private fun legacyVersion(id: String, lookup: (String) -> OrbRow?): String {
         val seen = mutableSetOf(id)
         var current = id
-        while (true) {
-            val row = lookup(current) ?: return current
-            if (isLive(row)) return current
-            val next = row.supersededSuccessorId() ?: return current
-            val successor = lookup(next) ?: return current
-            if (successor.str("parent_mission_id")?.trim() != current && forkSource(successor) != current) return current
-            if (!seen.add(next)) return current
+        repeat(16) {
+            val row = lookup(current) ?: return id
+            val next = row.supersededSuccessorId()
+            if (row.raw.containsKey("lineage")) {
+                if (next == null) {
+                    val d = row.dict("lineage") ?: return id
+                    val revision = versionNumber(d["revision"]) ?: return id
+                    return if (d["kind"] == "current" && revision == versionNumber(row.raw["state_revision"]) &&
+                        (!d.containsKey("path") || (d["path"] as? List<*>)?.isEmpty() == true)) current else id
+                }
+                val head = projectedVersion(row, current, lookup, seen)
+                return if (head == current) id else head
+            }
+            if (next == null) return current
+            if (isLive(row) || !seen.add(next)) return id
+            val successor = lookup(next) ?: return id
+            if (successor.str("parent_mission_id")?.trim() != current && forkSource(successor) != current) return id
             current = next
         }
+        return id
     }
 
     /** Resolve [mission] to the newest version row in [missions] (for Inbox, deep links, and notifications). */
     fun latestVersion(mission: OrbRow, missions: List<OrbRow>): OrbRow {
         if (mission.id.isBlank() || missions.isEmpty()) return mission
-        val byId = linkSupersedeChains(missions).associateBy { it.id }
-        val headId = latestVersionId(mission.id) { byId[it] }
-        return byId[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+        return latestFromIndex(mission, linkedSnapshotIndex(missions))
+    }
+
+    internal fun latestFromIndex(mission: OrbRow, byId: Map<String, OrbRow>?): OrbRow {
+        if (byId == null) return mission
+        return byId[latestVersionId(mission.id) { byId[it] }] ?: mission
+    }
+
+    /** Prefer the confirmed head even when the source sorts before it. Short
+     * links are usable only when their prefix names one distinct mission. */
+    internal fun focusId(target: String, visible: Collection<String>, byId: Map<String, OrbRow>?): String? {
+        if (target.isBlank()) return null
+        val known = byId?.keys ?: visible
+        val source = known.firstOrNull { it.equals(target, ignoreCase = true) }
+            ?: known.filter { it.startsWith(target, ignoreCase = true) }.distinct().singleOrNull()
+            ?: return null
+        val latest = latestVersionId(source) { byId?.get(it) }
+        return visible.firstOrNull { it == latest } ?: visible.firstOrNull { it == source }
     }
 
     fun nest(
@@ -1619,11 +1758,16 @@ object OrbDisk {
         return dir
     }
 
-    private fun file(key: String): File {
-        val scope = currentScope()
+    private fun file(key: String, scope: String = currentScope()): File {
         val safe = "${scope}_$key".replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(rootDir(), "$safe.json")
     }
+
+    /** A cold checkpoint may replace an absent file or an empty row array only. */
+    internal fun emptyRowFile(key: String, account: String): Boolean = runCatching {
+        val target = file(key, account)
+        !target.exists() || (target.length() == 2L && target.readText() == "[]")
+    }.getOrDefault(false)
 
     fun read(key: String): Any? {
         return try {
@@ -1658,19 +1802,39 @@ object OrbDisk {
 
     /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
-        try {
-            val f = file(key)
+        writeScoped(key, value, currentScope()) { rename -> rename() }
+    }
+
+    // Prepare bytes off-lock. The owner fences and installs under its own
+    // lock. Never copy over a good file if atomic replacement is unavailable.
+    internal fun writeScoped(
+        key: String, value: Any?, account: String, install: (() -> Boolean) -> Boolean
+    ): Boolean {
+        return try {
+            val f = file(key, account)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
-            tmp.writeText(OrbJSON.stringify(OrbPersistable.persistablePayload(value)))
-            if (!tmp.renameTo(f)) {
-                tmp.copyTo(f, overwrite = true)
+            try {
+                val encoded = OrbJSON.stringify(OrbPersistable.persistablePayload(value))
+                if (encoded == "{}" && value is List<*>) throw java.io.IOException("cache serialization failed")
+                tmp.writeText(encoded)
+                val installed = install {
+                    synchronized(this) {
+                        if (account != accountScope) return@synchronized false
+                        if (!tmp.renameTo(f)) throw java.io.IOException("atomic rename failed")
+                        true
+                    }
+                }
+                if (!installed) return false
+            } finally {
                 tmp.delete()
             }
             if (isPrunableReadCacheKey(key) && (writesSincePrune.incrementAndGet() and 63) == 0) {
                 pruneReadCacheFiles(maxFiles = 550)
             }
+            true
         } catch (t: Throwable) {
             OrbLog.w(OrbLog.Category.Cache, "disk write $key failed", t)
+            false
         }
     }
 
@@ -1720,7 +1884,10 @@ object OrbReadCache {
     private val missionMutationGens = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeJobs = ConcurrentHashMap<String, Job>()
-    private val pendingRowPayloads = ConcurrentHashMap<String, Pair<String, List<OrbRow>>>()
+    // Guarded by rowsByKey. A write owns its slot until superseded or settled,
+    // even if its memory entry is evicted. A flush wakes that same writer.
+    private class RowWrite(val account: String, val rows: List<OrbRow>, val flush: CompletableDeferred<Unit>?)
+    private val rowWrites = mutableMapOf<String, RowWrite>()
     private val writeLocks = ConcurrentHashMap<String, Any>()
 
     fun clearEpoch(): Long = clearEpochCounter.get()
@@ -1740,35 +1907,22 @@ object OrbReadCache {
     }
 
     fun clearMemory() {
-        clearEpochCounter.incrementAndGet()
+        synchronized(rowsByKey) {
+            clearEpochCounter.incrementAndGet()
+            rowsByKey.clear()
+            rowWrites.clear()
+            writeJobs.values.forEach { it.cancel() }
+            writeJobs.clear()
+        }
         missionMutationGens.clear()
         OrbWarmSyncCoordinator.resetCaches()
-        synchronized(rowsByKey) { rowsByKey.clear() }
         dictByKey.clear()
         cachedProjectSlugs.clear()
-        pendingRowPayloads.clear()
-        writeJobs.values.forEach { it.cancel() }
-        writeJobs.clear()
     }
 
     fun flushPendingWrites() {
-        val entries = ArrayList(pendingRowPayloads.entries.map { it.key to it.value })
-        if (entries.isEmpty()) return
-        for ((key, pair) in entries) {
-            pendingRowPayloads.remove(key)
-            writeJobs.remove(key)?.cancel()
-            val (account, kept) = pair
-            writeJobs[key] = ioScope.launch {
-                if (account != OrbDisk.currentScope()) return@launch
-                val raw = kept.map { it.raw }
-                val lock = writeLocks.getOrPut(key) { Any() }
-                synchronized(lock) {
-                    if (account == OrbDisk.currentScope()) {
-                        OrbDisk.write(key, raw)
-                    }
-                }
-            }
-        }
+        val signals = synchronized(rowsByKey) { rowWrites.values.mapNotNull { it.flush } }
+        signals.forEach { it.complete(Unit) }
     }
 
     /** Event rows as the client keeps them: long tool results cut to their head. */
@@ -1783,14 +1937,27 @@ object OrbReadCache {
     fun loadRows(key: String): List<OrbRow> {
         trackProjectKey(key)
         val account = OrbDisk.currentScope()
-        synchronized(rowsByKey) { rowsByKey[key] }?.let { return it }
-        val raw = OrbDisk.read(key)
-        val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
-        return synchronized(rowsByKey) {
-            if (account != OrbDisk.currentScope()) return@synchronized emptyList()
-            rowsByKey[key]?.let { return@synchronized it }
-            if (rows.isNotEmpty()) rowsByKey[key] = rows
-            rows
+        val epoch = clearEpoch()
+        // An evicted snapshot may still be newer than the file on disk.
+        fun resident() = rowsByKey[key] ?: rowWrites[key]?.takeIf { it.account == account }?.rows?.also {
+            rowsByKey[key] = it
+        }
+        synchronized(rowsByKey) { resident() }?.let { return it }
+        // Keep the key lock through admission. Otherwise a newer file could
+        // replace this snapshot and leave the LRU before we publish it.
+        synchronized(writeLocks.getOrPut(key) { Any() }) {
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+            }
+            val raw = OrbDisk.read(key)
+            val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+                if (rows.isNotEmpty()) rowsByKey[key] = rows
+                return rows
+            }
         }
     }
 
@@ -1823,35 +1990,108 @@ object OrbReadCache {
 
     fun saveRowsMemoryOnly(key: String, rows: List<OrbRow>) {
         trackProjectKey(key)
-        synchronized(rowsByKey) { rowsByKey[key] = bounded(key, rows) }
+        synchronized(rowsByKey) {
+            if (key.startsWith("mission_events_")) cancelRowWrite(key)
+            rowsByKey[key] = bounded(key, rows)
+        }
     }
 
-    private fun scheduleRowDiskWrite(key: String, kept: List<OrbRow>, account: String, debounceMs: Long = 0L) {
-        writeJobs.remove(key)?.cancel()
-        if (debounceMs > 0L) {
-            pendingRowPayloads[key] = account to kept
-        } else {
-            pendingRowPayloads.remove(key)
+    private fun cancelRowWrite(key: String) {
+        if (rowWrites.remove(key) != null) writeJobs.remove(key)?.cancel()
+    }
+
+    /** Capture the actual cache object for compare-and-set, including
+     * an evicted pending write or a cold disk load. Never filter this list. */
+    internal suspend fun answerBase(id: String): List<OrbRow> = loadRowsAsync("mission_events_$id")
+
+    /** A delayed save or flush must not overwrite a newer accepted page. */
+    internal fun commitAnswer(
+        account: String, id: String, expected: List<OrbRow>, rows: List<OrbRow>,
+        delivery: OrbAnswerRecovery.Delivery, allowRowsOnly: Boolean = false, current: () -> Boolean,
+    ): Boolean {
+        val key = "mission_events_$id"
+        val kept = compactEvents(rows)
+        val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery, allowRowsOnly) ?: return false
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            // The LRU may have lost a completed writer since the original
+            // empty read. Check disk under the key lock, outside the LRU lock.
+            val cold = expected.isEmpty() && OrbDisk.emptyRowFile(key, account)
+            OrbDisk.writeScoped(key, payload, account) { rename ->
+                synchronized(rowsByKey) {
+                    // An empty disk load returns an unseeded list. Once a key
+                    // exists even a replacement with equal rows is a new writer.
+                    val cached = rowsByKey[key] ?: rowWrites[key]?.rows
+                    val unchanged = if (cached == null) cold else cached === expected
+                    if (!unchanged || !current() || !rename()) false
+                    else {
+                        cancelRowWrite(key)
+                        rowsByKey[key] = kept
+                        true
+                    }
+                }
+            }
         }
+    }
+
+    // Called in the same critical section as publication to memory.
+    private fun scheduleRowDiskWrite(key: String, kept: List<OrbRow>, account: String, debounceMs: Long = 0L) {
+        cancelRowWrite(key)
+        val write = RowWrite(account, kept, if (debounceMs > 0) CompletableDeferred() else null)
+        rowWrites[key] = write
         writeJobs[key] = ioScope.launch {
-            if (debounceMs > 0L) delay(debounceMs)
-            pendingRowPayloads.remove(key)
-            if (account != OrbDisk.currentScope()) return@launch
-            val raw = kept.map { it.raw }
-            val lock = writeLocks.getOrPut(key) { Any() }
-            synchronized(lock) {
-                if (account == OrbDisk.currentScope()) {
-                    OrbDisk.write(key, raw)
+            try {
+                write.flush?.let { withTimeoutOrNull(debounceMs) { it.await() } }
+                if (account != OrbDisk.currentScope()) return@launch
+                synchronized(writeLocks.getOrPut(key) { Any() }) {
+                    OrbDisk.writeScoped(key, kept.map { it.raw }, account) { rename ->
+                        synchronized(rowsByKey) { rowWrites[key] === write && rename() }
+                    }
+                }
+            } finally {
+                synchronized(rowsByKey) {
+                    if (rowWrites[key] === write) {
+                        rowWrites.remove(key)
+                        writeJobs.remove(key)
+                    }
                 }
             }
         }
     }
 
     fun saveRows(key: String, rows: List<OrbRow>, debounceMs: Long = 0L) {
+        val account = OrbDisk.currentScope()
+        val epoch = clearEpoch()
         trackProjectKey(key)
         val kept = bounded(key, rows)
-        synchronized(rowsByKey) { rowsByKey[key] = kept }
-        scheduleRowDiskWrite(key, kept, OrbDisk.currentScope(), debounceMs)
+        synchronized(rowsByKey) {
+            if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return
+            rowsByKey[key] = kept
+            scheduleRowDiskWrite(key, kept, account, debounceMs)
+        }
+    }
+
+    // Hold the writer lock from admission through publication. A newer save
+    // can still enter the LRU and be evicted, but its pending slot cannot be
+    // retired by a completed disk write until we have checked both sources.
+    private inline fun reconcileRows(
+        key: String, expectedAccount: String, expectedClearEpoch: Long,
+        prepare: () -> List<OrbRow>,
+        merge: (List<OrbRow>, List<OrbRow>) -> List<OrbRow>,
+    ): List<OrbRow> {
+        if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            val loaded = loadRows(key)
+            val page = prepare()
+            if (page.isEmpty()) return emptyList()
+            synchronized(rowsByKey) {
+                if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+                val existing = rowsByKey[key] ?: rowWrites[key]?.takeIf { it.account == expectedAccount }?.rows ?: loaded
+                val merged = merge(existing, page)
+                rowsByKey[key] = merged
+                if (merged.isNotEmpty()) scheduleRowDiskWrite(key, merged, expectedAccount)
+                merged
+            }
+        }
     }
 
     /** Atomically reconciles background-prefetched events against any newer live/warm-sync rows. */
@@ -1861,30 +2101,12 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        if (incoming.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
+        if (incoming.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming) }
+        ) { existing, page ->
+            bounded(key, if (existing.isEmpty()) page else OrbLiveEventReducer.mergeMissionEvents(page, existing))
         }
-        val normalizedIncoming = OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming)
-        if (normalizedIncoming.isEmpty()) return emptyList()
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty()
-            val merged = bounded(
-                key,
-                if (existing.isEmpty()) normalizedIncoming
-                else OrbLiveEventReducer.mergeMissionEvents(normalizedIncoming, existing)
-            )
-            rowsByKey[key] = merged
-            merged
-        }
-        if (kept.isNotEmpty()) {
-            scheduleRowDiskWrite(key, kept, expectedAccount)
-        }
-        return kept
     }
 
     /** Atomically reconciles complete background-prefetched conversation history without dropping newer live rows. */
@@ -1894,30 +2116,18 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        val incomingHist = OrbConversationHistory.merge(emptyList(), incomingEvents)
-        if (incomingHist.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
-        }
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty().filter { it.raw["inbox_preview"] != true }
-            val merged = when {
+        if (incomingEvents.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbConversationHistory.merge(emptyList(), incomingEvents) }
+        ) { rows, incomingHist ->
+            val existing = rows.filter { it.raw["inbox_preview"] != true }
+            when {
                 existing.isEmpty() -> incomingHist
                 existing.all { it.int("sequence") != null } && incomingHist.all { it.int("sequence") != null } ->
                     (incomingHist + existing).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
                 else -> OrbConversationHistory.merge(existing, incomingEvents)
             }
-            rowsByKey[key] = merged
-            merged
         }
-        if (kept.isNotEmpty()) {
-            scheduleRowDiskWrite(key, kept, expectedAccount)
-        }
-        return kept
     }
 
     fun prewarmRecentConversations(rows: List<OrbRow>, maxCount: Int = 8) {
@@ -2512,8 +2722,8 @@ class OrbCore private constructor(context: Context) {
             OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
             prefs.edit().remove("$TOKEN_FALLBACK_KEY.$cleanBase").apply()
         }
-        OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
+        OrbDisk.clearCurrentScope()
         _token.value = null
         OrbDisk.setAccountScope(cleanBase, null)
         resetInMemoryAccountState()
@@ -3043,8 +3253,8 @@ class OrbCore private constructor(context: Context) {
         if (base.isEmpty()) return null
         val scopeKey = "$base|${transportEpoch.serverBuild.orEmpty()}"
         if (openBundleUnsupportedScopes.contains(scopeKey)) return null
-        val sinceParam = if (sinceSeq != null && sinceSeq > 0L) "&since_seq=$sinceSeq" else ""
-        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit$sinceParam"
+        val sinceParam = if (sinceSeq != null && sinceSeq >= 0L) "&since_seq=$sinceSeq" else ""
+        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit&recovery=1$sinceParam"
         return try {
             val raw = request(path)
             val dict = OrbJSON.dict(raw) ?: return null
@@ -3158,8 +3368,14 @@ class OrbCore private constructor(context: Context) {
         explicitBaseURL: String? = null,
         explicitToken: String? = null,
         /** Re-post a follow-up while Core restarts (`OrbSendRetry`); off for the inner attempts. */
-        retryWhileRestarting: Boolean = true
+        retryWhileRestarting: Boolean = true,
+        /** Optional owner check, also applied to renewal and transport retries on IO threads. */
+        stillCurrent: (() -> Boolean)? = null
     ): Any? = withContext(Dispatchers.IO) {
+        fun checkOwner() {
+            if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
+        }
+        checkOwner()
         val upperMethod = method.uppercase()
         val effectiveHeaders = LinkedHashMap<String, String>(headers)
         if (effectiveHeaders.keys.none { it.equals("Idempotency-Key", ignoreCase = true) } &&
@@ -3171,7 +3387,7 @@ class OrbCore private constructor(context: Context) {
         if (retryWhileRestarting && upperMethod == "POST" && path == "/api/control/message") {
             return@withContext OrbSendRetry.untilCoreAnswers(onRestarting = { _coreRestarting.value = it }) {
                 request(path, method, body, effectiveHeaders, allowAuthRetry, rawBody, explicitBaseURL, explicitToken,
-                    retryWhileRestarting = false)
+                    retryWhileRestarting = false, stillCurrent = stillCurrent)
             }
         }
         val hasIdemKey = effectiveHeaders.entries.any {
@@ -3201,6 +3417,13 @@ class OrbCore private constructor(context: Context) {
             else -> null
         }
 
+        // A 503 with Retry-After: 0 can be retried inside one OkHttp Call.
+        // Check the owner at the network boundary, not just once per Call.
+        val client = if (stillCurrent == null) httpClient else httpClient.newBuilder()
+            .addNetworkInterceptor { chain ->
+                checkOwner()
+                chain.proceed(chain.request())
+            }.build()
         var code = 599
         var bytes = ByteArray(0)
         var lastIoError: IOException? = null
@@ -3208,6 +3431,7 @@ class OrbCore private constructor(context: Context) {
             val isLastCandidate = idx + 1 == candidates.size
             val maxAttempts = if (idempotent) 2 else 1
             for (attempt in 0 until maxAttempts) {
+                checkOwner()
                 val url = makeURL(path, explicitBase = base)
                 val reqBuilder = Request.Builder().url(url).header("Accept", "application/json")
                 if (cleanToken != null) {
@@ -3219,7 +3443,7 @@ class OrbCore private constructor(context: Context) {
                 reqBuilder.method(upperMethod, requestBody)
                 val startedNs = System.nanoTime()
                 try {
-                    val response = httpClient.newCall(reqBuilder.build()).execute()
+                    val response = client.newCall(reqBuilder.build()).execute()
                     code = response.code
                     bytes = response.body?.bytes() ?: ByteArray(0)
                     response.close()
@@ -3228,6 +3452,9 @@ class OrbCore private constructor(context: Context) {
                         OrbPerfMonitor.recordSlowRequest(upperMethod, path, elapsedMs, bytes.size)
                     }
                     lastIoError = null
+                    // A completed mutation must still reach its original journal.
+                    // A stale read or refusal must not advance it or renew a session.
+                    if (code !in 200..299 || upperMethod == "GET" || upperMethod == "HEAD") checkOwner()
                     if (idempotent && OrbConnection.isFastRetryableStatus(code)) {
                         if (attempt + 1 < maxAttempts) {
                             delay(250L)
@@ -3241,6 +3468,8 @@ class OrbCore private constructor(context: Context) {
                     if (code < 500) endpointCooldownUntilMs.remove(base)
                     break@outer
                 } catch (io: IOException) {
+                    if (io is OrbRequestSuperseded) throw io
+                    checkOwner()
                     lastIoError = io
                     if (!idempotent) throw io
                     if (attempt + 1 < maxAttempts) {
@@ -3268,7 +3497,8 @@ class OrbCore private constructor(context: Context) {
                     allowAuthRetry = false,
                     rawBody = rawBody,
                     explicitBaseURL = explicitBaseURL,
-                    retryWhileRestarting = false
+                    retryWhileRestarting = false,
+                    stillCurrent = stillCurrent
                 )
             }
         }

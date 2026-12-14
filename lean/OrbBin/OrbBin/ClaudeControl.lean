@@ -959,6 +959,8 @@ def scanInstalledHarnesses (overrides : JVal := .obj #[]) (homeOverride? : Optio
 
 /-- Callbacks fired asynchronously as a live harness session emits text deltas, activities, interactive requests, or turn completion. -/
 structure HarnessCallbacks where
+  -- One-shot launchers may only abandon their grant before process creation.
+  oneShotSpawned?    : Option (IO.Ref Bool) := none
   onOutputEvent      : JVal → IO Unit := fun _ => pure ()
   onControlRequest   : PendingControlRequest → IO Unit := fun _ => pure ()
   onStructuredEvent  : String → JVal → IO Unit := fun _ _ => pure () -- `(eventType, payload)` for Core `mission_events`
@@ -1029,6 +1031,9 @@ def sanitizeSpoolId? (id : String) : Option String :=
   else none
 
 structure HarnessProcessGroup extends SpawnedPgrp where
+  -- Captured by the registered child, never resolved through the mission's
+  -- latest callbacks. Concurrent Stop waiters may repeat this idempotent action.
+  afterReap : IO Unit := pure ()
   lock : Std.Mutex Unit
   state : IO.Ref HarnessGroupState
   isDirectChild : Bool := true
@@ -1258,9 +1263,23 @@ def setSessionPermissionMode
     let reqId ← newUuidV4
     writeWarmStdinLine entry (encodeSetPermissionModeRequest s!"orb-mode-{reqId}" mode)
 
+-- A failing finalizer must not strand this group in the stopping set or
+-- prevent the remaining groups from being reaped.
+private def finalizeReapedGroup (g : HarnessProcessGroup) : IO Unit := do
+  if let .error _ ← g.afterReap.toBaseIO then
+    discard <| (IO.eprintln "[orb] harness cleanup failed after process exit").toBaseIO
+
 /-- Stop any active run or warm Claude process for `id`, signalling the entire process group (`SIGTERM` then `SIGKILL`). -/
-def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit := do
-  let (groups, stateRef?) ← mgr.registration.atomically <| mgr.mu.atomically do
+def stopHarnessRunThrough (mgr : WarmHarnessManager) (id : String)
+    (through? : Option Nat) : IO Unit := do
+  -- Core publishes launch generations under registration before committing
+  -- the new run. A delayed stop may never claim a replacement's group.
+  let replaced : IO Bool := do
+    let some gen := through? | return false
+    if ((← mgr.launchGenerations.get).getD id 0).toNat > gen then return true
+    return (← getRunState? mgr id).any (fun st => st.generation.toNat > gen)
+  let result ← mgr.registration.atomically <| mgr.mu.atomically do
+    if ← replaced then return none
     mgr.stopEpochs.modify fun epochs => epochs.insert id (epochs.getD id 0 + 1)
     let ws ← mgr.warmProcsRef.get
     let w? := (ws.find? (fun (k, _) => k == id)).map Prod.snd
@@ -1275,29 +1294,44 @@ def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit := do
     for g in claimed do g.claimStop
     let pending ← mgr.stoppingGroupsRef.get
     mgr.stoppingGroupsRef.set (pending ++ (claimed.map fun g => (id, g)).toArray)
-    pure (claimed ++ (pending.filterMap fun (k, g) => if k == id then some g else none).toList, r?)
-  if let some stRef := stateRef? then
-    stRef.modify fun s =>
-      if s.done then s else { s with stopping := true, done := true, exitCode? := some 143 }
+    let output? ← match r? with
+      | none => pure none
+      | some stRef => do
+        stRef.modify fun s =>
+          if s.done then s else { s with stopping := true, done := true, exitCode? := some 143 }
+        pure (some (← stRef.get, ← getCallbacksFor mgr id))
+    return some (claimed ++ (pending.filterMap fun (k, g) => if k == id then some g else none).toList, output?)
+  let some (groups, output?) := result | return ()
   -- The warm reader owns both pipe descriptors; Stop only signals and waits.
   for g in groups do
     g.finishStop
+    -- The reader no longer owns this group and will skip finishTurn.
+    -- Release only after waiting for the child, outside the manager locks.
+    finalizeReapedGroup g
     mgr.registration.atomically do
       let pending ← mgr.stoppingGroupsRef.get
       mgr.stoppingGroupsRef.set (← pending.filterM fun (_, h) => return !(← g.state.ptrEq h.state))
-  removePersistedRunManifest mgr id
-  if let some stRef := stateRef? then
-    let finalSt ← stRef.get
-    let cb ← getCallbacksFor mgr id
+  mgr.registration.atomically do
+    unless ← replaced do removePersistedRunManifest mgr id
+  if let some (finalSt, cb) := output? then
     cb.onOutputEvent (.obj #[
       ("text", .str finalSt.text),
       ("reset", .bool false),
       ("state", finalSt.toPollJVal)
     ])
 
+/-- The stop receipt carries the generation after the interrupted turn.
+    Convert before subtraction so a zero receipt cannot wrap to UInt64.max. -/
+def stopHarnessBefore (mgr : WarmHarnessManager) (id : String) (stopGen : UInt64) : IO Unit :=
+  stopHarnessRunThrough mgr id (some (stopGen.toNat - 1))
+
+def stopHarnessRun (mgr : WarmHarnessManager) (id : String) : IO Unit :=
+  stopHarnessRunThrough mgr id none
+
 /-- Gracefully stop all active one-shot and warm local harness process groups during Core shutdown (`RUN-01`).
     Returns `(missionId, generation)` for runs that were still active (non-done) when drained. -/
-def drainAllHarnessRuns (mgr : WarmHarnessManager) : IO (Array (String × UInt64)) := do
+def drainAllHarnessRuns (mgr : WarmHarnessManager)
+    (beforeStop : String → UInt64 → IO Unit := fun _ _ => pure ()) : IO (Array (String × UInt64)) := do
   let runs ← mgr.runsRef.get
   let ws ← mgr.warmProcsRef.get
   let ag ← mgr.activeGroupsRef.get
@@ -1306,6 +1340,7 @@ def drainAllHarnessRuns (mgr : WarmHarnessManager) : IO (Array (String × UInt64
   for (mid, ref) in runs do
     let st ← ref.get
     if !st.done && !st.stopping then
+      beforeStop mid st.generation
       activeInterrupted := activeInterrupted.push (mid, st.generation)
     if !ids.contains mid then ids := ids.push mid
   for (mid, _) in ws do
@@ -2370,6 +2405,12 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
   if ty == "agent_end" then return parsePiAgentEnd jv
   return {}
 
+/-- agy emits conversation snapshots. Other adapters deliver additive events. -/
+def accumulateUsageCounter (harness : String) (prior sample : Option UInt64) : Option UInt64 :=
+  match prior, sample with
+  | some a, some b => some (if harness == "antigravity" || harness == "agy" then max a b else a + b)
+  | _, _ => sample.orElse fun _ => prior
+
 /-- Extract session ID, assistant text, tool activities, thinking, and structured JSON errors from a single stdout line. -/
 def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLineParsed := Id.run do
   let trimmed := rawLine.trimAscii.toString
@@ -2554,13 +2595,24 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
         (usageObj.fieldUInt64? "output_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "output")
           |>.orElse (fun _ => usageObj.fieldUInt64? "completion_tokens")
+      -- Codex's JSONL turn.completed and Responses usage include cached
+      -- tokens in the prompt count. Separate them once, before accumulation.
+      -- A standalone cache_read_tokens field instead names an additive bucket.
+      let included? :=
+        (usageObj.fieldUInt64? "cached_input_tokens")
+          |>.orElse (fun _ => (usageObj.fieldOrNull "input_tokens_details").fieldUInt64? "cached_tokens")
+          |>.orElse (fun _ => (usageObj.fieldOrNull "prompt_tokens_details").fieldUInt64? "cached_tokens")
       let crTok? :=
         (usageObj.fieldUInt64? "cache_read_input_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "cache_read_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "cached_input_tokens")
           |>.orElse (fun _ => (usageObj.fieldOrNull "cache").fieldUInt64? "read")
-          |>.orElse (fun _ => (usageObj.fieldOrNull "input_tokens_details").fieldUInt64? "cached_tokens")
-          |>.orElse (fun _ => (usageObj.fieldOrNull "prompt_tokens_details").fieldUInt64? "cached_tokens")
+          |>.orElse (fun _ => included?)
+      let (inTok?, crTok?) := match harness, inTok?, included? with
+        | "codex", some total, some cached =>
+          let read := min total cached
+          (some (total - read), some read)
+        | _, _, _ => (inTok?, crTok?)
       let mdl? :=
         (jv.fieldStr? "model")
           |>.orElse (fun _ => part.fieldStr? "model")
@@ -2929,6 +2981,17 @@ def PersistedOneShotRun.toJVal (m : PersistedOneShotRun) : JVal :=
   let base := match m.receiptRunId? with | some rid => base.push ("receipt_run_id", .str rid) | none => base
   .obj base
 
+/-- Decode SQLite's positive signed range before any UInt64 narrowing,
+    including when restoring a one-shot manifest. -/
+def clientRunPair? (jv : JVal) (key : String := "run_id") : Option (String × UInt64) := do
+  let rid ← jv.fieldStr? key
+  guard (parseUuidCanonical? rid == some rid)
+  let gen ← jv.fieldNat? "generation"
+  guard (gen > 0 && gen ≤ 0x7fffffffffffffff)
+  if let some exact := jv.field? "generation_decimal" then
+    guard (exact.asStr? == some (toString gen))
+  return (rid, gen.toUInt64)
+
 def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
   let id ← jv.fieldStr? "id"
   let harness ← jv.fieldStr? "harness"
@@ -2937,12 +3000,14 @@ def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
   if pidInt <= 0 then none
   let spoolPath ← jv.fieldStr? "spool_path"
   let exitPath ← jv.fieldStr? "exit_path"
+  -- Keep supervising the process even if its settlement authority is absent.
+  let pair? := clientRunPair? jv "receipt_run_id"
   some {
     id := id
     harness := harness
     cwd := cwd
     pid := Int64.ofInt pidInt
-    generation := (jv.fieldUInt64? "generation").getD 1
+    generation := ((jv.fieldNat? "generation").filter (fun n => n > 0 && n ≤ 0x7fffffffffffffff)).getD 1 |>.toUInt64
     startTicks? := jv.fieldUInt64? "start_ticks"
     bootId? := (jv.fieldStr? "boot_id").filter (!·.trimAscii.toString.isEmpty)
     model? := (jv.fieldStr? "model").filter (!·.trimAscii.toString.isEmpty)
@@ -2952,7 +3017,7 @@ def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
     startedAt := (jv.fieldUInt64? "started_at").getD 0
     spoolPath := spoolPath
     exitPath := exitPath
-    receiptRunId? := (jv.fieldStr? "receipt_run_id").filter (!·.trimAscii.toString.isEmpty)
+    receiptRunId? := pair?.map Prod.fst
   }
 
 private def writePersistedRunManifest (dir : System.FilePath) (safe : String) (m : PersistedOneShotRun) : IO Unit := do
@@ -3019,21 +3084,9 @@ private def makeOneShotLineHandler
     stRef.modify fun s => {
       s with
       model? := parsed.model?.orElse (fun _ => s.model?)
-      inputTokens? := match s.inputTokens?, parsed.inputTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
-      outputTokens? := match s.outputTokens?, parsed.outputTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
-      cacheReadTokens? := match s.cacheReadTokens?, parsed.cacheReadTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
+      inputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.inputTokens? parsed.inputTokens?
+      outputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.outputTokens? parsed.outputTokens?
+      cacheReadTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.cacheReadTokens? parsed.cacheReadTokens?
     }
   if let some errMsg := parsed.errorMsg? then
     stRef.modify fun s => { s with error? := some errMsg }
@@ -3211,7 +3264,8 @@ def startHarnessTurn
     -- `OrbBin.HarnessProxy.harnessProxySetup`. The model is then used as given.
     (extraEnv : Array (String × String) := #[])
     (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true)
-    (receiptRunId? : Option String := none) (freshSession : Bool := false) : IO (Except String LocalRunState) := do
+    (receiptRunId? : Option String := none) (freshSession : Bool := false)
+    (afterOneShotReap : IO Unit := pure ()) : IO (Except String LocalRunState) := do
   let effort? := resolveModelEffort harness effort?
   let resolvedBin? ←
     if !binPath.trimAscii.toString.isEmpty && (← System.FilePath.pathExists binPath.trimAscii.toString) then
@@ -3363,18 +3417,13 @@ def startHarnessTurn
       mgr.activeGroupsRef.set ((pids.filter (fun (k, _) => k != id)).push (id, g))
     let spawnRegistered : IO SpawnedPgrp → IO HarnessProcessGroup := fun spawn => mgr.registration.atomically do
       if !(← launchAllowed) then throw <| IO.userError "launch_fenced"
-      let sp ← ownGroup (← spawn)
+      let child ← spawn
+      if let some flag := callbacks.oneShotSpawned? then flag.set true
+      let sp := { (← ownGroup child) with afterReap := afterOneShotReap }
       registerGroup sp
       return sp
     let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef trackRef true
-    let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
-      let owned ← mgr.mu.atomically do
-        let pids ← mgr.activeGroupsRef.get
-        let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
-        if live.size == pids.size then return false
-        mgr.activeGroupsRef.set live
-        return true
-      if !owned then return
+    let publishTurn := fun (code : UInt32) (errPath? : Option String) => do
       let postTurnIdx := prevTurns + 1
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
@@ -3402,6 +3451,17 @@ def startHarnessTurn
         ("state", finalSnap.toPollJVal)
       ])
       cb.onTurnFinished finalSnap
+    let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
+      let owned ← mgr.mu.atomically do
+        let pids ← mgr.activeGroupsRef.get
+        let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
+        if live.size == pids.size then return false
+        mgr.activeGroupsRef.set live
+        return true
+      if !owned then return
+      -- A stop between claiming completion and publishing it can fence the
+      -- callback. Run the same generation-bound finalizer in either case.
+      try publishTurn code errPath? finally finalizeReapedGroup g
 
     if harness == "opencode" && imagePaths.isEmpty && !OrbBin.GoogleAiPlan.isPlanModel (resolvedModel?.getD "") then
       let trimmedPrompt := prompt.trimAscii.toString

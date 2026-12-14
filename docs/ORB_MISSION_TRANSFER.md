@@ -128,9 +128,38 @@ in the destination menu.
 SQLite's `machine_transfers` action journal and mission placement commit in one
 transaction. An activation reserves a terminal generation in `mission_runs`.
 Run acquisition rejects pending transfers and obsolete machine owners. Local
-runs use `/client-run` permits, verified by Tauri before starting a CLI; normal
-completion carries the same run ID/generation. Only a confirmed missing legacy
-backend capability permits the old local launch path.
+runs use `/client-run` permits, verified by orb-locald before starting a CLI. Normal
+completion carries the same run ID/generation. Core checks both against the
+current active client run and commits its terminal state and mission status
+together. A missing pair is invalid. A stale pair or conflicting final status
+returns `409 stale_receipt`. Replaying an identical settlement while it is
+still current succeeds without incrementing the revision or broadcasting
+another update. A transcript-only notification cannot finish a run.
+
+For client placement, the answer reference uses the run UUID as its job
+identity. Core records text evidence only for a saved assistant row with
+that UUID and generation plus a matching completed or awaiting-user receipt.
+A status that arrives first remains incomplete until the matching body
+arrives. Replaying a receipt can repair an interrupted write. An empty
+transcript, tool results alone and older transcripts without receipts never
+prove a successful answer. An interruption only proves cancellation when
+the client explicitly reports a stop.
+
+Core records the launching machine as `orb-client:<machine UUID>` in
+`mission_runs.scope_unit`. Inspection requires this scope and the current
+device tags. A pre-upgrade unscoped run may still settle with its original
+pair. Reattachment without the pair never borrows the current run. An
+explicit new launch may replace an old unscoped client run. Scheduled IDs
+identify wakeups and do not authorize settlement.
+
+Core and orb-locald return `generation_decimal` alongside numeric `generation`.
+The desktop requires canonical decimal digits consistent with the number
+outside JavaScript's safe integer range. It sends those digits as a JSON
+integer so the full positive SQLite range survives reload and replay.
+
+The legacy launch path requires an accessible matching mission and missing
+client-run and machine-transfer capabilities. Once inspection confirms
+support, a rejected begin never falls back to launching without a permit.
 
 Orb first prepares an inventory (**Stop and prepare** for active turns), then
 asks for **Move to <machine>**. No model call starts at activation. The next

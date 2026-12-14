@@ -33,6 +33,7 @@ API = 'https://boat.dev/api/v1'
 REPO = Path(__file__).resolve().parent.parent
 IMAGES = REPO / 'deploy' / 'managed-images'
 RECIPE = IMAGES / 'orb-node-base.recipe.sh'
+PROVISION = REPO / 'scripts' / 'orb-node-provision.sh'
 SMOKE = IMAGES / 'smoke-test.sh'
 BOAT_DIR = Path.home() / 'work' / 'paloma' / 'boat'
 ARTIFACTS = BOAT_DIR / 'artifacts'
@@ -479,7 +480,7 @@ def cmd_build(args):
             raise RuntimeError(f'{cs_tar} does not match the pinned CERTIFIED_SEARCH_SHA256')
         info = {'node_version': version, 'node_commit': sha, 'node_sha256': sha256_file(binary),
                 'mcp_sha256': sha256_file(mcp_path(binary)),
-                'recipe_sha': recipe_sha(), 'tools': tools}
+                'recipe_sha': recipe_sha(), 'provision_sha256': sha256_file(PROVISION), 'tools': tools}
         sid = create_sandbox('image', 'small', ttl=7200)
         created.append(sid)
         with tempfile.TemporaryDirectory() as tmp:
@@ -487,7 +488,7 @@ def cmd_build(args):
             bi.write_text(json.dumps(info))
             for local, name in [(binary, 'sandboxed-node'), (mcp_path(binary), 'sandboxed-mcp'), (tools_tar, 'fleet-tools-x86_64.tar.gz'),
                                 (cs_tar, 'certified-search.tar.gz'), (bi, 'build-info.json'),
-                                (RECIPE, 'recipe.sh')]:
+                                (PROVISION, 'orb-node-provision.sh'), (RECIPE, 'recipe.sh')]:
                 upload(sid, local, f'{STAGE}/{name}')
         code = run_long(sid, f'cp {STAGE}/recipe.sh /tmp/orb-recipe.sh && bash /tmp/orb-recipe.sh; rc=$?; rm -f /tmp/orb-recipe.sh; exit $rc',
                         limit=3600, label='recipe')

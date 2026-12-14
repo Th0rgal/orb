@@ -6,6 +6,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OrbSideAgentTest {
+    @Test fun sideQueueUsesExplicitIdentityBeforeText() {
+        val queue = OrbFollowUpQueue().enqueue("mine", "yes", lastSequence = 20)
+        fun remaining(extra: OrbDict): List<String> {
+            val event = OrbRow("event", mapOf("sequence" to 21L, "event_type" to "user_message",
+                "content" to "Context\n\nCurrent request:\nyes") + extra)
+            val parsed = OrbSideAgent.parseTurns("child", listOf(event), active = false, subject = "me")
+            return queue.reconciled(parsed.deliveredMessages).rows.map { it.id }
+        }
+        val mine = listOf("mine")
+        val own = mapOf("client_message_id" to "mine")
+        assertEquals(mine, remaining(mapOf("client_message_id" to "other")))
+        for (invalid in listOf("", " ", 123, true, emptyMap<String, Any>())) {
+            assertEquals(mine, remaining(mapOf("client_message_id" to invalid, "event_id" to "mine")))
+        }
+        assertEquals(mine, remaining(mapOf("data" to mapOf("metadata" to mapOf("client_message_id" to "other")))))
+        assertEquals(mine, remaining(own + ("metadata" to mapOf("client_message_id" to "other"))))
+        assertEquals(mine, remaining(own + ("mission_id" to "parent")))
+        assertEquals(mine, remaining(mapOf("sender_user_id" to "other")))
+        assertEquals(mine, remaining(own + ("sender_user_id" to "other")))
+        assertEquals(emptyList<String>(), remaining(own + ("sender_user_id" to "me")))
+        assertEquals(mine, remaining(own + ("success" to false)))
+        assertEquals(mine, remaining(own + ("queued" to true)))
+        assertEquals(mine, remaining(own + ("metadata" to mapOf("success" to "false"))))
+        assertEquals(mine, remaining(own + ("data" to mapOf("optimistic_local" to true))))
+        assertEquals(emptyList<String>(), remaining(own))
+        assertEquals(emptyList<String>(), remaining(emptyMap()))
+    }
+
     @Test
     fun btwDefaultsToPiAndThePlanModelWhileCoreOffersIt() {
         assertEquals("pi", OrbSideAgent.DEFAULT_HARNESS)
@@ -31,6 +59,7 @@ class OrbSideAgentTest {
                 val stamp = "2026-11-05T%02d:%02d:%02dZ".format((globalIdx / 60) % 24, globalIdx % 60, turnIdx % 60)
                 OrbSideAgent.Turn(
                     id = "btw:t$threadIdx:$seq",
+                    missionId = "t$threadIdx",
                     question = "Q$globalIdx?",
                     answer = "Checked `<file>` cleanly!```mermaid\nflowchart LR\n  A --> B\n```",
                     narration = listOf("Step $turnIdx"),

@@ -36,3 +36,12 @@ it("marks failures and retains failed entries after a batch settles", () => {
   l.setFailed("b", false);
   expect(l.inFlightOtherThan("x")).toBe(true);
 });
+
+it("preserves unrelated failed and concurrent entries through Send now", () => {
+  const entries = list();
+  const prior = [{ id: "failed", text: "A", waiting: false, failed: true }, { id: "pending", text: "B", waiting: true }];
+  prior.forEach(entries.upsert);
+  entries.replaceAll([{ id: "queue", text: "C", waiting: false }]);
+  entries.retain(item => item.id !== "queue");
+  expect(entries.items()).toEqual(prior);
+});

@@ -14,7 +14,7 @@ import { applyRemoteGoalEvent, remoteGoalPhase, remoteGoalStatusLabel, type Remo
 import {NextReminder} from "../AutomaticReminder";
 import { LazyCloudConversation, peekCloudAgentsModule } from "../cloudAgentsLoader";
 import {QueuedMessages} from "../QueuedMessages";
-import {enqueueLocalMessage,queuedLocalMessages,acceptedLocalMessages,forgetAcceptedLocalMessages,sendQueuedNow,resumePrompt} from "../localMessageQueue";
+import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages,acceptedLocalMessages,forgetAcceptedLocalMessages,sendQueuedNow,resumePrompt} from "../localMessageQueue";
 import {createQueuedEdit} from "../queuedEdit";
 import {messagePresentation} from "../messagePresentation";
 import {createPlanProgress, type PlanProgressData} from "../PlanProgress";
@@ -33,7 +33,7 @@ import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
 import { Portal } from "solid-js/web";
 import * as Ic from "../icons";
-import { observeTransferDestination, stopSource, transferForDestination, transferForSource } from "../forkTransfer";
+import { transferAccess } from "../transferAccess";
 const ForkMission = lazy(() => import("../ForkMission").then(module => ({ default: module.ForkMission })));
 import { forkSource, latestVersionId, versionLabel } from "../missionTree";
 import { lookupMissionById } from "../missionLookup";
@@ -100,9 +100,7 @@ import {
   setClientMissionStatus,
   sendMissionMessage,
   resumeRemoteGoal,
-  ApiError,
   isTransientNetworkError,
-  MessageRejectedError,
   connectionVersion,
   updateMissionSettings,
   type Mission,
@@ -114,15 +112,15 @@ import { Composer, floatingDock } from "../composer/Composer";
 import { createPinnedScroll } from "./pinnedScroll";
 import { JumpToLatest } from "./JumpToLatest";
 import { deliverInOrder } from "./sendQueue";
-import { missionActivity, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
+import { missionActivity, statusEventPatch, beginHandoff, endHandoff, missionHandoff } from "../missionStatus";
 import { createHandoffTracker } from "./handoff";
+import { copyText } from "../clipboard";
+import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
 import { createOptimisticList } from "./optimisticList";
 import { followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
-  normalizeFollowupPrompt,
   stepFollowupEnqueueOptimistic,
   stepFollowupPollReconcile,
-  stepFollowupTurnReconcile,
 } from "../followupQueueState";
 import { notify } from "../toast";
 import { usageTelemetry } from "../usageTelemetry";
@@ -316,12 +314,16 @@ function MissionDock(p: {
   const newerVersion = createMemo(() => {
     const source = p.mission;
     if (!source || isWorking(source.status)) return;
-    const transfer = transferForSource(source.id);
     const lookup = (id: string) => id === source.id ? source : lookupMissionById(id);
     const latest = latestVersionId(source.id, lookup);
     if (latest !== source.id) return lookup(latest);
-    if (!source.superseded_by_mission_id && transfer?.destination) return transfer.destination;
   });
+  const failedPreview = () => {
+    const source = p.mission;
+    if (!source || source.superseded_by_mission_id || isWorking(source.status)) return;
+    const transfer = transferAccess()?.transferForSource(source.id);
+    if (transfer?.stage === "failed") return transfer.destination;
+  };
   const [forkOpen, setForkOpen] = createSignal(false);
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
   const windowSize = () => contextWindow(p.mission?.backend);
@@ -478,6 +480,12 @@ function MissionDock(p: {
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
       </div>
+      <Show when={failedPreview()}>{preview =>
+        <button type="button" class="under-loc fork-trigger" title="Inspect the failed fork. The original conversation remains current."
+          onClick={() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${preview().id}` }))}>
+          Open {versionLabel(preview())} preview
+        </button>
+      }</Show>
       <Show when={newerVersion()}>{next =>
         <button type="button" class="under-loc fork-trigger"
           title="Viewing an earlier version. Open the transferred conversation."
@@ -794,49 +802,45 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setRevertingCheckpoint(false);
     }
   };
-  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];waiting:boolean;postedAfterSeq:number;postedAt:number;failed?:boolean;retry?:()=>void}>();
+  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];waiting:boolean;postedAt:number;failed?:boolean;staged?:string;journal?:string;stored?:()=>Promise<boolean>;detached?:boolean;retry?:()=>void}>();
   const optimisticList = drafts.items;
-  const optimistic = drafts.first;
-  let sendingIds:ReturnType<typeof crypto.randomUUID>[]=[];
+  const failedDraft = () => optimisticList().find(item => item.failed);
+  const composerOwned = new Set<string>();
+  // Only an observed identity can override an ambiguous HTTP failure.
+  // Removing a projection (including explicit cancellation) proves nothing.
+  const activeSends = new Map<string, { confirmed: boolean }>();
   let sendChain: Promise<void> = Promise.resolve();
   const countDeliveredUserTurns = () => {
     let count = 0;
     for (const item of items()) if (item.kind === "user" && !item.queued) count++;
     return count;
   };
-  let pendingBeforeSendId: ReturnType<typeof crypto.randomUUID> | null = null;
-  const beginSend = (draft:{text:string;images:DraftImage[];retry?:()=>void}|null) => {
+  const beginSend = (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; replaces?:ReturnType<typeof crypto.randomUUID>} | null, id?: ReturnType<typeof crypto.randomUUID>) => {
+    if (!id) return;
     if (!draft) {
-      if (pendingBeforeSendId) {
-        const cancelledId = pendingBeforeSendId;
-        pendingBeforeSendId = null;
-        sendingIds = sendingIds.filter(id => id !== cancelledId);
-        drafts.remove(cancelledId);
-        if (p.id) endHandoff(p.id, cancelledId);
+      if (composerOwned.delete(id) && !drafts.find(id)?.journal) {
+        drafts.remove(id);
+        if (p.id) endHandoff(p.id, id);
       }
       return;
     }
-    const prevErr = sendError();
-    const firstOpt = optimistic();
-    const reused = Boolean(prevErr && firstOpt?.text === draft.text);
-    const nextId = reused ? firstOpt!.id : crypto.randomUUID();
-    const postedAfterSeq = reused ? firstOpt!.postedAfterSeq : countDeliveredUserTurns();
-    const postedAt = reused ? firstOpt!.postedAt : Date.parse(mission()?.updated_at ?? "");
+    if (editingQueued()) return;
+    const postedAfterSeq = countDeliveredUserTurns();
+    const postedAt = Date.parse(mission()?.updated_at ?? "");
     const enqueueStep = stepFollowupEnqueueOptimistic({
       serverRev: 1,
-      clientMsgId: nextId,
-      trackedMsgId: reused ? undefined : firstOpt?.id,
+      clientMsgId: id,
       postedAfterSeq,
-      alreadyDelivered: items().some(i => i.kind === "user" && !i.queued && i.messageId === nextId),
+      alreadyDelivered: items().some(i => i.kind === "user" && !i.queued && i.messageId === id),
     });
-    if (!enqueueStep.admitted && !reused) return;
-    pendingBeforeSendId = nextId;
-    sendingIds.push(nextId);
+    if (!enqueueStep.admitted) return;
+    if (draft.replaces) drafts.remove(draft.replaces);
+    composerOwned.add(id);
     setSendError(null);
-    const waiting = busy() || drafts.inFlightOtherThan(nextId);
-    drafts.upsert({ ...draft, id: nextId, waiting, postedAfterSeq, postedAt });
+    const waiting = busy() || drafts.inFlightOtherThan(id);
+    drafts.upsert({ ...draft, id, waiting, postedAt });
     if (!waiting) {
-      if (p.id && !clientPlaced() && !editingQueued()) beginHandoff(p.id, nextId);
+      if (p.id && !clientPlaced() && !editingQueued()) beginHandoff(p.id, id);
       pin.pin();
     }
   };
@@ -853,26 +857,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       ...queuedLocalMessages(p.id).map(row=>row.id),
       ...acceptedLocalMessages(p.id).map(row=>row.id),
     ]);
-    let turnSeq = 0;
-    for (const u of userItems) {
-      if (u.queued) continue;
-      turnSeq++;
-      const normalizedTurn = normalizeFollowupPrompt(u.text);
-      for (const opt of optimisticList()) {
-        if (ids.has(opt.id)) continue;
-        const step = stepFollowupTurnReconcile({
-          clientMsgId: opt.id,
-          deliveredMsgId: u.messageId ?? null,
-          postedAfterSeq: opt.postedAfterSeq,
-          turnSeq,
-          contentMatched: normalizeFollowupPrompt(opt.text) === normalizedTurn,
-        });
-        if (step.retiredNow) ids.add(opt.id);
+    for (const [id, attempt] of activeSends) {
+      if (ids.has(id)) attempt.confirmed = true;
+    }
+    for (const draft of optimisticList()) {
+      if (draft.journal && ids.has(draft.id)) {
+        void retireRemoteSend(draft.journal, draft.id, draft.id).catch(swallow("mission.confirmEcho"));
       }
     }
     // Remove the projection only after its canonical identity is visible.
     if (drafts.reconcile(ids) && !optimisticList().some(item => item.failed)) {
-      if (retryMessage && ids.has(retryMessage.id)) retryMessage = null;
       setSendError(null);
     }
     // Only retire accepted local outbox rows once the canonical transcript
@@ -979,7 +973,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   let replaying = false;
   let syncStale = false;
   const [syncing, setSyncing] = createSignal(false);
-  let refreshAgain = false;
+  let refreshAgain: false | "fresh" | "full" = false;
   const [refreshing, setRefreshing] = createSignal(false);
   let held: StreamEvent[] = [];
   let liveEvents:StreamEvent[]=[];
@@ -1005,7 +999,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const applyLive = (ev: StreamEvent) => applyLiveBatch([ev]);
   const resync = async (fresh = false, forceFull = false) => {
     if(disposed||!p.id)return;
-    if (replaying) { refreshAgain ||= fresh; return; }
+    if (replaying) {
+      if (forceFull) refreshAgain = "full";
+      else if (fresh && !refreshAgain) refreshAgain = "fresh";
+      return;
+    }
     replaying = true;
     setSyncing(true);
     held = [];
@@ -1051,7 +1049,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setItems(next);
       putTranscript(p.id, { ...snap, items: next });
       setQueueError(snap.queueError ?? null);
-      setError(null);
+      setError(snap.answerIncomplete ? "The final answer is still missing. Retry to reload the saved conversation." : null);
       syncStale = false;
     } catch (e) {
       const local=(await import("../localOrigins").then(m=>m.localOrigins()).catch(()=>[])).find(m=>m.id===p.id);
@@ -1074,7 +1072,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       const queued = held;
       held = [];
       applyLiveBatch(heldAfterHistory(history, queued));
-      if (refreshAgain) { refreshAgain = false; void resync(true); }
+      if (refreshAgain) { const full = refreshAgain === "full"; refreshAgain = false; void resync(true, full); }
     }
   };
 
@@ -1215,8 +1213,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               }
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
-              setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}), status,
-                ...(isLive(status) && old?.remote_job && remoteJobEnded(old.remote_job) ? { remote_job: null, terminal_reason: null } : {}),
+              setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}),
+                ...statusEventPatch(status, ev.data.reason, old?.remote_job),
                 status_message: typeof ev.data.summary === "string" ? ev.data.summary : old?.status_message }));
               if (isArchived(status)) {
                 const snap = mission();
@@ -1444,7 +1442,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const remoteGoal = createMemo(() => {
     const m = mission();
     if (!m?.goal_mode || clientPlaced() || !missionNode(m)) return;
-    const phase = remoteGoalPhase(m.status, m.terminal_reason);
+    const phase = remoteGoalPhase(m.status, m.terminal_reason ?? m.execution?.terminal_reason);
     const live = liveGoal();
     const replaced = Boolean(live?.objective && m.goal_objective && live.objective !== m.goal_objective);
     const objective = replaced ? live!.objective : (m.goal_objective ?? live?.objective ?? "");
@@ -1492,12 +1490,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if (!m || clientPlaced() || !isTerminalMission()) return;
     const listedIds = new Set(remoteQueuedIds());
     const terminalAt = Date.parse(m.updated_at ?? "");
-    const users = items().filter((i): i is Extract<StreamItem, { kind: "user" }> => i.kind === "user" && !i.queued);
+    const delivered = items().flatMap(i => i.kind === "user" && !i.queued
+      ? [{ id: i.messageId, content: i.text, at: terminalAt }] : []);
     let unsent = false;
     for (const draft of untrack(optimisticList)) {
       if (draft.failed) continue;
-      const delivered = users.slice(draft.postedAfterSeq).map(u => ({ content: u.text, at: draft.postedAt }));
-      const fate = followupAfterTerminal({ content: draft.text, postedAt: draft.postedAt, acknowledged: listedIds.has(draft.id) }, terminalAt, delivered);
+      const fate = followupAfterTerminal({ id: draft.id, content: draft.text, postedAt: draft.postedAt, acknowledged: listedIds.has(draft.id) }, terminalAt, delivered);
       if (fate === "discard") drafts.remove(draft.id);
       else if (fate === "not_sent") { drafts.setFailed(draft.id, true); endHandoff(m.id, draft.id); unsent = true; }
     }
@@ -1505,9 +1503,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   });
   // Unified execution-derived phase label (`missionStatus.ts`): starting/transferred
   // missions say "Starting <Harness>" until execution or first output is confirmed.
-  const transferStarting = () => Boolean(p.id && transferForDestination(p.id)?.stage === "destination_starting");
+  const transferStarting = () => Boolean(p.id && transferAccess()?.transferForDestination(p.id)?.stage === "destination_starting");
   createEffect(() => {
-    observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
+    transferAccess()?.observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
   });
   const phaseLabel = () => executionPhaseLabel(mission(), {
     activity: activity(),
@@ -1536,31 +1534,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const projected: StreamItem[] = [];
     if (outbox.length || drafts.length) {
       const known = new Set<string | undefined>();
-      let lastCanonicalUserNorm = "";
-      for (const i of canonical) {
-        if (i.kind === 'user') {
-          known.add(i.messageId);
-          if (!i.queued) lastCanonicalUserNorm = normalizeFollowupPrompt(i.text);
-        } else if (i.kind === 'text' && !i.live && i.text.trim()) {
-          lastCanonicalUserNorm = "";
-        }
-      }
-      const projectedTexts = new Set<string>();
+      for (const i of canonical) if (i.kind === "user") known.add(i.messageId);
       for (const row of outbox) {
-        const norm = normalizeFollowupPrompt(row.text);
-        if (!known.has(row.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
-          known.add(row.id);
-          if (norm) projectedTexts.add(norm);
-          projected.push({kind:'user',key:`user:${row.id}`,messageId:row.id,text:row.text});
-        }
+        if (known.has(row.id)) continue;
+        known.add(row.id);
+        projected.push({kind:'user',key:`user:${row.id}`,messageId:row.id,text:row.text});
       }
       for (const draft of drafts) {
-        const norm = normalizeFollowupPrompt(draft.text);
-        if ((!draft.waiting||draft.failed||sendError())&&!known.has(draft.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
-          known.add(draft.id);
-          if (norm) projectedTexts.add(norm);
-          projected.push({kind:'user',key:`user:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
-        }
+        if ((draft.waiting && !draft.failed && !sendError()) || known.has(draft.id)) continue;
+        known.add(draft.id);
+        projected.push({kind:'user',key:`user:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
       }
     }
     return mergeProjectedViewItems({
@@ -1652,9 +1635,6 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     });
   });
 
-  // Retrying an uncertain network result reuses the original message identity.
-  // A different draft/selection, or a definitive rejection, starts a new attempt.
-  let retryMessage: { key: string; id: string } | null = null;
   const goalUnavailable = () => {
     const m = mission();
     const node = missionAssignedNode(m);
@@ -1666,15 +1646,22 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       return supported ? undefined : REMOTE_GOAL_UNSUPPORTED;
     }
   };
-  const sendMsgOnce = async (text: string, images: DraftImage[], chips: AttachChip[], attemptId: ReturnType<typeof crypto.randomUUID>, explicitId?: ReturnType<typeof crypto.randomUUID>, replace = false) => {
+  const sendMsgOnce = async (text: string, images: DraftImage[], chips: AttachChip[], attemptId: ReturnType<typeof crypto.randomUUID>, replace: LocalQueueEdit | false = false) => {
     const targetMissionId = boundMissionId || p.id;
     if (!targetMissionId || staleMission()) return false;
+    const version = connectionVersion();
+    const optEntry = drafts.find(attemptId);
+    if (replace && (!replace.current() || !clientPlaced())) return false;
+    if (optEntry?.journal && clientPlaced()) {
+      setSendError("This unconfirmed remote send cannot be retried on a local mission.");
+      return false;
+    }
     const pendingSettings = inflightSettings.get(targetMissionId);
     if (pendingSettings) await pendingSettings;
-    if (staleMission() || p.id !== targetMissionId) return false;
-    const optEntry = drafts.find(attemptId);
+    if (staleMission() || p.id !== targetMissionId || connectionVersion() !== version) return false;
+    if (optEntry && !drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+    if (replace && !clientPlaced()) return false;
     setSendError(null);
-    if(explicitId&&optimisticList().length&&!drafts.has(explicitId))drafts.clear();
     if (clientPlaced()) {
       const sendVersion=connectionVersion(),sendMission=targetMissionId;
       const active = mission();
@@ -1695,8 +1682,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         if (current?.id !== sendMission) throw new Error("Conversation changed. Your draft is kept.");
         const { binding, model, sent, imagePaths, seed } = await prepareLocalFollowup(current, text, chips, images);
         if(connectionVersion()!==sendVersion||staleMission()||p.id!==sendMission)throw new Error("Conversation changed. Your draft is kept.");
-        if (optEntry && !drafts.has(attemptId)) return true;
-        await enqueueLocalMessage({id:sendMission,harness:binding.harness,bin:binding.bin,cwd:binding.cwd,prompt:sent,model,effort:normalizeEffort(current.model_effort,binding.harness) ?? undefined,service_tier:binding.harness === "codex" ? missionSpeed(current) : undefined,imagePaths},imagePrompt(text,imagePaths,images),{id:attemptId,replace,waiting:explicitId ? busy() : optEntry?.waiting??busy()});
+        if (optEntry && !drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+        await enqueueLocalMessage({id:sendMission,harness:binding.harness,bin:binding.bin,cwd:binding.cwd,prompt:sent,model,effort:normalizeEffort(current.model_effort,binding.harness) ?? undefined,service_tier:binding.harness === "codex" ? missionSpeed(current) : undefined,imagePaths},imagePrompt(text,imagePaths,images),{id:attemptId,replace,waiting:optEntry?.waiting ?? busy()});
         if (seed) seedDelivered(sendMission);
         drafts.remove(attemptId);
         if (chips === followAttach()) setFollowAttach([]);
@@ -1709,13 +1696,33 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
     }
     const attachments = chips.map(chipToAttachment);
-    const key = JSON.stringify([connectionVersion(), targetMissionId, text, attachments, images.map(image => image.id)]);
-    if (retryMessage?.key !== key) retryMessage = { key, id: attemptId };
     try {
-      const sent = imagePrompt(text, await stageRemoteImages(images, mission()), images);
+      const sent = optEntry?.staged ?? imagePrompt(text, await stageRemoteImages(images, mission()), images);
       if (staleMission() || p.id !== targetMissionId) throw new Error("Conversation changed. Your draft is kept.");
-      const result = await sendMissionMessage(targetMissionId, sent, attachments, explicitId ?? retryMessage.id, mission(), setCoreRestarting);
-      retryMessage = null;
+      if (version !== connectionVersion()) throw new Error("Connection changed. Your draft is kept.");
+      if (optEntry && !drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+      const scope = optEntry && !replace ? remoteSendScope(targetMissionId) : undefined;
+      if (optEntry && !replace) {
+        if (!scope || (optEntry.journal && optEntry.journal !== scope)) throw new Error("Wait for the original account before sending.");
+        const reserved = await reserveRemoteSend(scope, { id: attemptId, text, staged: sent, chips }, !!optEntry.journal);
+        if (!reserved) {
+          drafts.remove(attemptId);
+          return false;
+        }
+        if (!drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+        if (await optEntry.stored?.() === false) {
+          // No dispatch was possible. The old composer retained its own backup.
+          await retireRemoteSend(scope, attemptId, null);
+          return false;
+        }
+        if (!drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+        drafts.upsert({ ...optEntry, staged: sent, journal: scope, stored: undefined });
+        if (staleMission() || p.id !== targetMissionId || version !== connectionVersion() ||
+            scope !== remoteSendScope(targetMissionId)) return false;
+        if (!drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
+      }
+      const result = await sendMissionMessage(targetMissionId, sent, attachments, attemptId, mission(), setCoreRestarting);
+      if (scope) await retireRemoteSend(scope, attemptId, result.id).catch(swallow("mission.confirmReceipt"));
       if (staleMission()) return true;
       if (result.replacement) {
         endHandoff(targetMissionId, attemptId);
@@ -1750,17 +1757,17 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     }
     catch (e) {
       endHandoff(targetMissionId, attemptId);
-      if (explicitId) endHandoff(targetMissionId, explicitId);
-      if (retryMessage?.id) endHandoff(targetMissionId, retryMessage.id);
-      log.warn("mission.send", errorText(e), { mission: targetMissionId, message: explicitId ?? retryMessage?.id });
-      if (e instanceof MessageRejectedError || (e instanceof ApiError && e.status < 500 && e.status !== 408)) retryMessage = null;
+      // A keyed echo or queue receipt may have arrived while HTTP was pending.
+      if (activeSends.get(attemptId)?.confirmed) return true;
+      log.warn("mission.send", errorText(e), { mission: targetMissionId, message: attemptId });
       if (isLocalBusyRefusal(e)) {
+        const scope = drafts.find(attemptId)?.journal;
+        if (scope) await retireRemoteSend(scope, attemptId, null).catch(swallow("mission.busyRefusal"));
         // Core refused this local turn with a replayable 409/503 busy refusal
         // (`message_accepted: false, queued: false`). Drop the optimistic entry so it
         // never lingers as a ghost accepted turn, and let Composer restore the draft
         // so a subsequent send gets a fresh client_message_id.
         drafts.remove(attemptId);
-        setRejectedSend(true);
       }
       if (!staleMission()) setSendError(launchError(e));
       return false;
@@ -1787,27 +1794,98 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const snap = sentOverStop();
     if (snap && m && `${m.status}|${m.updated_at}` !== snap) setSentOverStop(null);
   });
-  const [rejectedSend, setRejectedSend] = createSignal(false);
-  const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace = false) => {
+  const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace: LocalQueueEdit | false = false) => {
     setSentOverStop(mission() ? `${mission()!.status}|${mission()!.updated_at}` : null);
     if (!replace && working()) usageTelemetry.action("queue", "composer");
-    const attemptId = explicitId ?? sendingIds.shift() ?? crypto.randomUUID();
-    if (pendingBeforeSendId === attemptId) pendingBeforeSendId = null;
+    const attemptId = explicitId ?? crypto.randomUUID();
+    const draft = drafts.find(attemptId);
+    const version = connectionVersion();
+    const attempt = { confirmed: false };
+    activeSends.set(attemptId, attempt);
+    if (draft) {
+      drafts.upsert({ ...draft, retry: () => {
+        const current = drafts.find(attemptId);
+        if (!current?.failed || staleMission()) return;
+        if (current.journal ? current.journal !== remoteSendScope(p.id) : version !== connectionVersion()) return;
+        drafts.setFailed(attemptId, false);
+        void sendMsg(text, images, chips, attemptId, replace);
+      } });
+    }
     if (p.id && !clientPlaced() && !replace && !busy() && !drafts.inFlightOtherThan(attemptId)) {
       beginHandoff(p.id, attemptId);
     }
     const run = sendChain.then(async () => {
-      setRejectedSend(false);
+      if (version !== connectionVersion()) {
+        if (draft?.journal && draft.journal === remoteSendScope(p.id)) drafts.setFailed(attemptId, true);
+        else drafts.remove(attemptId);
+        if (p.id) endHandoff(p.id, attemptId);
+        return false;
+      }
+      if (attempt.confirmed || (draft && !drafts.has(attemptId))) return attempt.confirmed;
       drafts.setFailed(attemptId, false);
-      const accepted = await sendMsgOnce(text, images, chips, attemptId, explicitId, replace);
+      const accepted = await sendMsgOnce(text, images, chips, attemptId, replace);
       if (!accepted) {
         if (p.id) endHandoff(p.id, attemptId);
-        if (drafts.has(attemptId)) drafts.setFailed(attemptId, true);
+        if (version !== connectionVersion() && drafts.find(attemptId)?.journal !== remoteSendScope(p.id)) drafts.remove(attemptId);
+        else if (drafts.has(attemptId)) drafts.setFailed(attemptId, true);
       }
       return accepted;
+    }).finally(() => {
+      if (activeSends.get(attemptId) === attempt) activeSends.delete(attemptId);
     });
     sendChain = run.then(() => undefined, () => undefined);
     return run;
+  };
+
+  // Reloads cannot distinguish a lost receipt from a request that never
+  // left this machine. Restore retry controls, never automatically post.
+  const [unresolved, setUnresolved] = createSignal<RemoteSend[]>([]);
+  const [claims, setClaims] = createSignal<string[]>();
+  const unresolvedTransfer = () => claims() && unresolved().find(row => row.sourceId && !remoteQueuedIds().includes(row.sourceId));
+  const [recoveryTick, reloadTransfers] = createSignal(0);
+  createEffect(on([createMemo(() => remoteSendScope(p.id)), recoveryTick], ([scope]) => {
+    drafts.retain(row => !row.journal || row.journal === scope);
+    setUnresolved([]);
+    if (!scope) return;
+    onCleanup(observeQueueSettlement(scope, id => {
+      if (id) drafts.retain(row => row.journal !== scope || row.id !== id || !row.failed);
+      reloadTransfers(n => n + 1);
+    }));
+    let live = true;
+    onCleanup(() => { live = false; });
+    void recoverRemoteSends(scope).then(rows => {
+      if (!live || staleMission() || scope !== remoteSendScope(p.id)) return;
+      setUnresolved(rows.filter(row => row.awaitingRemoval));
+      for (const row of rows) {
+        if (row.awaitingRemoval || drafts.has(row.id)) continue;
+        drafts.upsert({ id: row.id, text: row.text, staged: row.staged, images: [], waiting: false,
+          postedAt: 0, journal: scope, failed: true, retry: () => {
+            if (staleMission() || scope !== remoteSendScope(p.id) || !drafts.find(row.id)?.failed) return;
+            drafts.setFailed(row.id, false);
+            void sendMsg(row.text, [], row.chips, row.id);
+          } });
+      }
+    }).catch(swallow("mission.recoverSends"));
+  }));
+  createEffect(() => {
+    // Absence from the queue cannot prove what happened to a lost DELETE.
+    // The optimistic Send now injection also carries a local receipt.
+    const claimed = claims() ?? [];
+    const scope = remoteSendScope(p.id);
+    if (!scope) return;
+    for (const { sourceId, id } of unresolved()) {
+      if (sourceId && (claimed.includes(sourceId) || items().some(item =>
+        item.kind === "user" && !item.queued && !item.receipt && item.messageId === sourceId))) {
+        void retireQueueTransferBySource(scope, sourceId, id).catch(swallow("mission.retireQueueTransfer"));
+      }
+    }
+  });
+  const discardFailed = async (id: string) => {
+    const row = drafts.find(id);
+    if (!row?.failed) return;
+    if (row.journal) await retireRemoteSend(row.journal, row.id, null);
+    drafts.remove(row.id);
+    setSendError(null);
   };
 
   const [resend, setResend] = createSignal<{id:ReturnType<typeof crypto.randomUUID>;text:string;waiting:boolean;state:"sending"|"accepted"|"error";error?:string}>();
@@ -1847,7 +1925,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   const replaceFrom = async (source: Mission, messageId: string, text: string) => {
     try {
-      const { forkEditedMessage } = await import("../localFork");
+      const [{ forkEditedMessage }, { stopSource }] = await Promise.all([import("../localFork"), import("../forkTransfer")]);
       const next = await forkEditedMessage(source, messageId, text);
       p.onFork?.(next);
       void stopSource(source.id).catch(() => undefined);
@@ -1901,6 +1979,19 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   };
   const forceSlotHandler = () => canForceSlot(mission()) ? () => void forceStartSlot() : undefined;
 
+  const prepareImmediate = async (row: { id: string; content: string; attached?: boolean }) => {
+    const scope = remoteSendScope(p.id);
+    if (!scope || staleMission()) throw new Error("Wait for the original account before sending.");
+    const project = mission()?.project;
+    const chips = project && row.content.includes("@") ? mentionedChips(row.content, await loadAttachItems(project)) : [];
+    if (row.attached && !chips.length) throw new Error("Cannot reconstruct the attached context. The message stays queued.");
+    if (scope !== remoteSendScope(p.id)) throw new Error("Conversation changed.");
+    const { release, retire } = await prepareQueueTransfer(scope, row.id, row.content, chips);
+    return { retire, release: async () => {
+      const transfer = await release();
+      return { ...row, id: transfer.id };
+    } };
+  };
   const sendRemoteImmediate = async (
     ordered: { id: string; content: string; attached?: boolean }[],
     liveInjected?: { id: string; content: string; attached?: boolean }[],
@@ -1929,6 +2020,15 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
     }
     if (!ordered.length) return;
+    const scope = remoteSendScope(targetMissionId);
+    if (!scope) throw new Error("Wait for the original account before sending.");
+    const version = connectionVersion();
+    const stale = () => staleMission() || p.id !== targetMissionId || version !== connectionVersion() || scope !== remoteSendScope(targetMissionId);
+    const prepared = new Map((await recoverRemoteSends(scope)).map(row => [row.id as string, row]));
+    if (stale()) return;
+    if (ordered.some(row => !prepared.get(row.id)?.sourceId || prepared.get(row.id)?.awaitingRemoval)) {
+      throw new Error("Queue transfer no longer pending.");
+    }
     const wasBusy = busy();
     beginHandoff(targetMissionId, ordered[0].id, Date.now(), true);
     setSendingImmediate(true);
@@ -1936,17 +2036,24 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     // Show the messages as sent right away: stopping a remote turn can take
     // several seconds, and the queue row has already disappeared.
     const projected = ordered.map(row => row.id as ReturnType<typeof crypto.randomUUID>);
-    const basePostedAfterSeq = countDeliveredUserTurns();
-    drafts.replaceAll(ordered.map(row => ({ id: row.id as ReturnType<typeof crypto.randomUUID>, text: messagePresentation(row.content).text, images: [], waiting: false, postedAfterSeq: basePostedAfterSeq, postedAt: Date.parse(mission()?.updated_at ?? "") })));
+    drafts.replaceAll(ordered.map(({ id }) => {
+      const row = prepared.get(id)!;
+      return { id: row.id, text: row.text, staged: row.staged, journal: scope, images: [], waiting: false,
+        postedAt: Date.parse(mission()?.updated_at ?? ""), retry: () => {
+          if (!drafts.find(id)?.failed || staleMission() || scope !== remoteSendScope(p.id)) return;
+          drafts.setFailed(id, false);
+          void sendMsg(row.text, [], row.chips, row.id);
+        } };
+    }));
     pin.pin();
     try {
       if (wasBusy) {
         await cancelMission(targetMissionId).catch(swallow("mission.sendNow.cancel", { mission: targetMissionId }));
         for (let poll = 0; poll < 75; poll++) {
-          if (staleMission() || p.id !== targetMissionId) return;
+          if (stale()) return;
           try {
             const current = await getMission(targetMissionId, { includeHistory: false });
-            if (staleMission() || p.id !== targetMissionId) return;
+            if (stale()) return;
             setMission(current);
             const stillStopping =
               isRunning(current.status) ||
@@ -1959,17 +2066,31 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           await new Promise(r => setTimeout(r, 200));
         }
       }
-      if (staleMission() || p.id !== targetMissionId) return;
-      const project = mission()?.project;
-      const attachItems = project ? await loadAttachItems(project).catch(() => []) : [];
-      if (staleMission() || p.id !== targetMissionId) return;
-      const stale = () => staleMission() || p.id !== targetMissionId;
+      if (stale()) return;
       const outcome = await deliverInOrder({
         mission: targetMissionId,
-        rows: ordered,
+        rows: ordered.map(row => ({ ...row, dispatchId: row.id })),
         attempts: wasBusy ? 30 : 1,
-        send: sendMissionMessage,
-        attachments: text => (project ? mentionedChips(text, attachItems) : []).map(chipToAttachment),
+        send: async (target, _text, _attachments, id) => {
+          const row = prepared.get(id)!;
+          const destination = remoteSendScope(target);
+          if (!destination || stale()) throw new Error("Conversation changed.");
+          if (!await reserveRemoteSend(destination, row, true)) throw new Error("Transfer no longer pending.");
+          if (stale()) throw new Error("Conversation changed.");
+          const result = await sendMissionMessage(target, row.staged, row.chips.map(chipToAttachment), row.id);
+          await retireRemoteSend(destination, row.id, result.id).catch(swallow("mission.confirmTransfer"));
+          if (result.replacement) {
+            const next = remoteSendScope(result.replacement.id);
+            if (!next || stale()) throw new Error("Conversation changed.");
+            for (const remaining of ordered.slice(ordered.findIndex(item => item.id === id) + 1)) {
+              const intent = prepared.get(remaining.id)!;
+              await reserveRemoteSend(next, intent, false);
+              await retireRemoteSend(destination, intent.id, null);
+            }
+          }
+          return result;
+        },
+        attachments: () => [],
         stale,
         onReplacement: (replacement, text) => {
           const nodeId = missionNode(replacement) ?? missionNode(mission()) ?? "";
@@ -2002,6 +2123,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       throw e;
     } finally {
       setSendingImmediate(false);
+      if (stale()) endHandoff(targetMissionId, ordered[0].id);
       { const sent = new Set<string>(projected); drafts.retain(item => !sent.has(item.id) || !!item.failed); }
     }
   };
@@ -2081,11 +2203,29 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         <JumpToLatest pinned={pin.pinned} onJump={pin.pin} />
         <div class="col">
           <Show when={p.id}><SideQuestions mission={p.id} active={p.active !== false} items={viewItems()} ref={handle=>sideQuestions=handle} onTransfer={text=>setSideRevision({text,append:true})}/></Show>
+          <Show keyed when={unresolvedTransfer()}>{row =>
+            <div class="resend-status" role="status">Queue removal unconfirmed · {row.text.slice(0, 100)}
+              <button type="button" onClick={() => void copyText(row.text).catch(e => setSendError(errorText(e)))}>Copy message</button>
+              <button type="button" onClick={() => {
+                const scope = remoteSendScope(p.id);
+                if (scope && unresolved().includes(row)) void retireRemoteSend(scope, row.id, null)
+                  .then(() => reloadTransfers(n => n + 1)).catch(e => setSendError(errorText(e)));
+              }}>Discard copy</button>
+            </div>}
+          </Show>
+          <Show keyed when={!sendError() && (!!failedDraft()?.journal || failedDraft()?.detached) && failedDraft()}>{row =>
+            <div class="resend-status" role="status">Send unconfirmed · {row.text.slice(0, 100)}
+              <button type="button" onClick={() => row.retry?.()}>Retry</button>
+              <button type="button" onClick={() => void discardFailed(row.id).catch(e => setSendError(errorText(e)))}>Discard</button>
+            </div>}
+          </Show>
           <RemoteQueue mission={p.id} active={p.active !== false}
             terminal={isTerminalMission()}
             ref={handle => remoteQueue = handle}
-            editing={editingQueued()}
+            editing={editingQueued()} editDisabled={queuedEdit.sendBusy()}
             onEdit={row => void queuedEdit.start(row)}
+            prepareImmediate={prepareImmediate}
+            transferScope={remoteSendScope(p.id)}
             onSendImmediate={sendRemoteImmediate}
             pending={!clientPlaced() && !sendError() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,content:item.text})) : undefined}
             confirmed={confirmedRemote()}
@@ -2102,11 +2242,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               setItems(previous=>mapUsers(previous,item=>item.queued&&item.messageId===id?{...item,text:content}:item));
               liveEvents=liveEvents.map(event=>event.type==="user_message"&&event.data?.queued&&event.data?.id===id?{...event,data:{...event.data,content}}:event);
             }}
-            onRows={reconcileRemoteQueue} onCancel={id=>{
+            onPoll={setClaims} onRows={reconcileRemoteQueue} onCancel={id=>{
             setItems(previous=>removeUsers(previous,item=>!!item.queued&&item.messageId===id));
             liveEvents=liveEvents.filter(event=>event.type!=="user_message"||!event.data?.queued||event.data?.id!==id);
           }}/>
-          <QueuedMessages mission={p.id} editing={editingQueued()} delivered={activeTranscriptUserIds()} deliveredTexts={activeTranscriptUserTexts()} pending={clientPlaced() && !sendError() && !editingQueued() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,text:item.text})) : undefined} onCancelPending={id => drafts.remove(id)} onEdit={row=>void queuedEdit.start(row)}/>
+          <QueuedMessages mission={p.id} editing={editingQueued()} editDisabled={queuedEdit.sendBusy()} delivered={activeTranscriptUserIds()} deliveredTexts={activeTranscriptUserTexts()} pending={clientPlaced() && !sendError() && !editingQueued() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,text:item.text})) : undefined} onCancelPending={id => drafts.remove(id)} onEdit={row=>void queuedEdit.start(row)}/>
           <Show when={mission()?.local_sync_pending && mission()?.local_sync_error}>
             {(syncError) => (
               <div class="dock-sync-note is-error" role="status">
@@ -2135,24 +2275,30 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             picker={false}
             busy={busy()}
             onPending={beginSend}
-             retainFailedMessage={!editingQueued() && !rejectedSend()}
+            onDetachedFailure={(id, text, images, retry) => {
+              if (!composerOwned.delete(id)) return;
+              if (drafts.find(id)?.journal) { drafts.setFailed(id, true); return; }
+              endHandoff(p.id, id);
+              drafts.upsert({ id, text, images, retry, detached: true, failed: true, waiting: false, postedAt: Date.now() });
+            }}
             onSendError={setSendError}
-            onSend={async (text,images)=>{
+            onSend={async (text,images,_files,attemptId)=>{
               const id=editingQueued();
-              if(!id)return sendMsg(text,images);
+              if (!id) {
+                if (attemptId && !drafts.has(attemptId)) {
+                  composerOwned.delete(attemptId);
+                  return false;
+                }
+                const accepted = await sendMsg(text, images, followAttach(), attemptId);
+                const retained = !accepted && attemptId && drafts.has(attemptId);
+                if (attemptId && (accepted || retained)) composerOwned.delete(attemptId);
+                return retained ? "retained" as const : accepted;
+              }
               usageTelemetry.action("message_edit","queue");
               if(queuedEdit.editingRemote()&&remoteQueue){
                 // Edit in place: the row updates now and keeps its id and place;
                 // the chip clears at once and a refusal reverts with a toast.
                 const queue=remoteQueue;
-                // The composer projected this text as a new outgoing message;
-                // an edit is not one.
-                const projected=sendingIds.shift();
-                if (projected) {
-                  if (pendingBeforeSendId === projected) pendingBeforeSendId = null;
-                  drafts.remove(projected);
-                  if (p.id) endHandoff(p.id, projected);
-                }
                 if(images.length){
                   const saved=await queue.replaceEdited(
                     id,
@@ -2170,14 +2316,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                   if(saved)queuedEdit.finish(false);
                   return saved;
                 }
+                const version=connectionVersion(), target=p.id;
                 const revertFinish=queuedEdit.finish(false);
                 const result=await queue.editInPlace(id,text);
+                if(staleMission()||p.id!==target||version!==connectionVersion())return false;
                 if(result==="failed"){
-                  revertFinish();
+                  revertFinish(text);
                   return false;
                 }
                 if(result!=="unsupported")return true;
-                revertFinish();
+                revertFinish(text);
                 const saved=await queue.replaceEdited(
                   id,
                   ()=>sendMsg(text,images,followAttach()),
@@ -2194,12 +2342,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 if(saved)queuedEdit.finish(false);
                 return saved;
               }
-              const saved=await sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,true);
-              if(saved)queuedEdit.finish(false);
-              return saved;
+              return queuedEdit.saveLocal(edit=>sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,edit));
             }}
             onDraft={queuedEdit.trackDraft}
-            editingQueued={editingQueued()?{onCancel:()=>queuedEdit.finish(true)}:undefined}
+            onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
             onEmptySubmit={sendQueueFromComposer}
             onEditFirstQueued={editFirstQueued}
             onStop={stopM}
@@ -2216,8 +2362,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <ErrorToast title="Couldn’t send your message" error={p.launchError} actions={[...(p.onRetryLaunch ? [{ label: "Retry", run: p.onRetryLaunch, primary: true }] : []), ...(p.onDiscardLaunch ? [{ label: "Discard", run: p.onDiscardLaunch }] : [])]} />
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
-            action={optimistic() ? { label: "Retry", run: () => { const draft = optimistic(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
-          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => { setError(null); setQueueError(null); return Promise.all([refresh(true), resync(true)]); } }} onDismiss={() => { setError(null); setQueueError(null); }} />
+            action={failedDraft() ? { label: "Retry", dismiss: false, run: () => { const draft = failedDraft(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
+          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
+            setError(null);
+            setQueueError(null);
+            const snap = p.id ? peekTranscript(p.id) : undefined;
+            const resume = snap?.answerObservation?.action === "retry" && snap.cursor === snap.answerObservation.through;
+            return Promise.all([refresh(true), resync(true, !!snap?.answerIncomplete && !resume)]);
+          } }} onDismiss={() => { setError(null); setQueueError(null); }} />
           <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setError} onFork={p.onFork} />
         </div>
       </div>

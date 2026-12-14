@@ -290,7 +290,7 @@ class Harness(unittest.TestCase):
             self.assertEqual(records[-1]["exit_code"], -9)
 
     def test_domain_mutant_inventory_and_witness_qualification(self):
-        self.assertEqual(len(conformance.DOMAIN_MUTANTS), 38)
+        self.assertEqual(len(conformance.DOMAIN_MUTANTS), 39)
         self.assertEqual(conformance.MUTATION_MINIMUMS["scheduling_resources"], 2)
         by_family = {}
         for _, _, fam, _, _, _ in conformance.DOMAIN_MUTANTS:
@@ -307,20 +307,26 @@ class Harness(unittest.TestCase):
             with self.assertRaises(conformance.QualificationFailure):
                 conformance.qualify_mutant(baseline, baseline, bad, cases, "target", [1])
 
-    def test_pass_requires_all_six_engines_adapters_lar_and_21_mutants(self):
+    def test_pass_requires_all_six_engines_adapters_lar_and_all_mutants(self):
         values = {eng: self.reference for eng in conformance.REQUIRED_ENGINES}
         base_report = {
             "engines": {},
             "blockers": [],
             "host_adapters": {k: {"status": "PASS"} for k in conformance.REQUIRED_ADAPTERS},
             "loop_alias_rc": {"status": "PASS", "live_objects": 0},
-            "mutation_families": {f: {"status": "PASS", "killed": 3, "total": 3} for f in conformance.MUTATION_FAMILIES},
-            "mutation_checks": {"m01_native": {"status": "KILLED"}},
-            "total_domain_mutants_killed": 38,
+            "mutation_families": {f: {"status": "PASS", "killed": n, "total": n}
+                                  for f, n in conformance.MUTATION_MINIMUMS.items()},
+            "mutation_checks": {f"{mid}_{engine}": {"status": "KILLED"}
+                                for mid, *_ in conformance.DOMAIN_MUTANTS for engine in ("native", "wasm")},
+            "total_domain_mutants_killed": 39,
         }
         report = copy.deepcopy(base_report)
         self.assertEqual(conformance.summarize(report, values, {}, self.cases), 0)
         self.assertEqual(report["status"], "PASS")
+        for engine in ("native", "wasm"):
+            missing = copy.deepcopy(base_report)
+            del missing["mutation_checks"][f"m46_{engine}"]
+            self.assertEqual(conformance.summarize(missing, values, {}, self.cases), 2)
         # The board gate is retired; both remaining scheduling mutants must die.
         r_scheduling = copy.deepcopy(base_report)
         r_scheduling["mutation_families"]["scheduling_resources"].update(killed=2, total=2)
@@ -347,8 +353,11 @@ class Harness(unittest.TestCase):
     def test_public_export_inventory_matches_current_manifest_and_rejects_drift(self):
         manifest = conformance.load_manifest(conformance.ORB / "shared/orb-spec/kernel_abi.json")
         functions = conformance.public_export_functions(manifest)
-        self.assertEqual(len(manifest["functions"]), 190)
-        self.assertEqual(len(functions), 189)
+        self.assertEqual(len(manifest["functions"]), 194)
+        self.assertEqual(len(functions), 193)
+        self.assertIn("orb_measure_answer_step", {f["name"] for f in functions})
+        self.assertIn("orb_send_reconcile_step", {f["name"] for f in functions})
+        self.assertIn("orb_recover_answer_step", {f["name"] for f in functions})
         self.assertIn("orb_slot_bypass_step", {f["name"] for f in functions})
         self.assertIn("orb_node_resize_step", {f["name"] for f in functions})
         self.assertIn("orb_node_lane_step", {f["name"] for f in functions})
@@ -401,9 +410,19 @@ class Harness(unittest.TestCase):
         with self.assertRaises(ValueError):
             conformance.public_export_functions(shrunk)
         cases, witness_cases = conformance.build_corpus(functions)
-        self.assertEqual(len(functions) * 8, 1512)
-        self.assertEqual(len(cases), 1547)
-        self.assertEqual(len(witness_cases), 38)
+        self.assertEqual(len(functions) * 8, 1544)
+        self.assertEqual(len(cases), 1718)
+        fixtures = conformance.ORB / "shared/orb-spec/fixtures/answer-recovery.json"
+        recovery = json.loads(fixtures.read_text())["cases"]
+        self.assertEqual(len(recovery), 30)
+        self.assertEqual({row["code"] for row in recovery}, {*range(9), *range(17, 25)})
+        vectors = [case["args"] for case in cases if case["symbol"] == "orb_recover_answer_step"]
+        # The first eight inputs are the common boundary and seeded random cases.
+        self.assertCountEqual(vectors[8:], [row["tags"] + list(map(int, row["words"])) for row in recovery])
+        self.assertEqual(len(witness_cases), 39)
+        snapshot = [c["args"] for c in cases if c["symbol"] == "orb_snapshot_admitted"]
+        self.assertCountEqual(snapshot[8:], [[g, r, t] for g in range(4) for r in range(4) for t in range(4)])
+        self.assertEqual([cases[i]["args"] for i in witness_cases["m46"]], [[1, 2, 2]])
 
 
 if __name__ == "__main__":

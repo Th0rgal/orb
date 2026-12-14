@@ -4,6 +4,19 @@ import {createSignal} from 'solid-js';
 import {NativeMissionView} from '../src/mission/MissionView';
 import type {Mission} from '../src/api';
 beforeEach(()=>{Object.defineProperty(HTMLElement.prototype,'scrollTo',{configurable:true,value:vi.fn()});});
+// jsdom has no IndexedDB. Exercise the real journal through the locald draft
+// boundary, including the read before retry and retirement after a receipt.
+function installDraftStore(){
+ const records=new Map<string,string>();
+ vi.stubGlobal('__ORB_DESKTOP__',{core:{invoke:async(cmd:string,args?:Record<string,unknown>)=>{
+  const key=String(args?.key);
+  if(cmd==='ui_draft_get')return records.get(key)??null;
+  if(cmd==='ui_draft_put'){records.set(key,String(args?.raw));return null;}
+  if(cmd==='ui_draft_delete'){records.delete(key);return null;}
+  throw new Error('Unexpected native command: '+cmd);
+ }}});
+ return records;
+}
 const state=vi.hoisted(()=>({event:undefined as undefined|((event:any)=>void),starts:0,stops:0}));
 vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:(_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};}}));
 vi.mock('../src/api',async()=>({...await vi.importActual('../src/api'),sendMissionMessage:vi.fn(),getMission:vi.fn(async()=>({id:'accepted',status:'active',history:[],created_at:'',updated_at:''}))}));
@@ -31,6 +44,7 @@ it('keeps the failed launch bubble in place and offers retry',()=>{
 });
 
 it('keeps a follow-up visible through a failed request and retries with the same identity',async()=>{
+ const records=installDraftStore();
  const {sendMissionMessage,getMission}=await import('../src/api');
  vi.mocked(getMission).mockResolvedValue({id:'followup',status:'awaiting_user',history:[],created_at:'',updated_at:''});
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
@@ -43,6 +57,8 @@ it('keeps a follow-up visible through a failed request and retries with the same
  fireEvent.input(input,{target:{value:'Keep my follow-up'}});fireEvent.keyDown(input,{key:'Enter'});
  const node=view.container.querySelector('.user');expect(node?.textContent).toContain('Keep my follow-up');
  await waitFor(()=>expect(reject).toBeTypeOf('function'));
+ const journal=()=>JSON.parse([...records.entries()].find(([key])=>key.startsWith('thread:remote-sends:'))![1]);
+ expect(journal()).toEqual([expect.objectContaining({id:vi.mocked(sendMissionMessage).mock.calls[0][3],text:'Keep my follow-up'})]);
  reject(new Error('Network unavailable'));
  await waitFor(()=>expect(screen.getByRole('button',{name:'Retry'})).toBeDefined());
  expect(view.container.querySelector('.user')).toBe(node);expect(input.value).toBe('');
@@ -52,6 +68,7 @@ it('keeps a follow-up visible through a failed request and retries with the same
  expect(vi.mocked(sendMissionMessage).mock.calls[1][3]).toBe(vi.mocked(sendMissionMessage).mock.calls[0][3]);
  expect(view.container.querySelector('.user')).toBe(node);
  expect(screen.getAllByText('Keep my follow-up')).toHaveLength(1);
+ await waitFor(()=>expect(journal()).toEqual([]));
 });
 
 it('shows a remote queued follow-up once and removes it without reopening the conversation',async()=>{
@@ -136,10 +153,17 @@ it.each(['job end', 'mission status'] as const)('clears startup progress on %s w
  } finally {pollSpy.mockRestore();}
 });
 
-it.each([['edits in place on a current Core',false],['preserves the original queue when an older Core rejects atomic editing',true]] as const)('%s, without leaving a duplicate Sending… row',async(_name,oldCore)=>{
+it.each([
+ ['edits in place on a current Core',false,'',undefined],
+ ['preserves the original queue when an older Core rejects atomic editing',true,'',undefined],
+ ['keeps the previous draft behind the rejected edit',true,'Previous draft',undefined],
+ ['keeps a newer draft on late queue refusal',true,'Previous draft','New draft'],
+ ['keeps an intentional clear on late queue refusal',true,'Previous draft',''],
+] as const)('%s, without leaving a duplicate Sending… row',async(_name,oldCore,previous,newer)=>{
  const {getMission,sendMissionMessage}=await import('../src/api');
  vi.mocked(sendMissionMessage).mockClear();
  vi.mocked(getMission).mockResolvedValue({id:'edit-remote-queued',status:'active',history:[],created_at:'',updated_at:''});
+ let refuse!:()=>void;
  let rows=[{id:'orig-msg',mission_id:'edit-remote-queued',content:'Original queued text',source:'remote-queue'}];
  vi.mocked(sendMissionMessage).mockImplementation(async(_id,text,_attachments,clientMessageId)=>{
   const id=clientMessageId??'generated-id';
@@ -149,7 +173,7 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  vi.stubGlobal('fetch',vi.fn(async(url,options)=>{
   const u=String(url);
   if(options?.method==='PATCH'){
-   if(oldCore)return new Response('Method Not Allowed',{status:405});
+   if(oldCore)return new Promise<Response>(resolve=>{refuse=()=>resolve(new Response('Method Not Allowed',{status:405}));});
    const editedId=decodeURIComponent(u.split('/').pop()??'');
    const {content}=JSON.parse(String(options.body));
    rows=rows.map(r=>r.id===editedId?{...r,content}:r);
@@ -167,8 +191,9 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  await waitFor(()=>expect(view.container.querySelector('.scroll .col')).not.toBeNull());
  await waitFor(()=>expect(screen.getAllByText('Original queued text')).toHaveLength(1));
  const {fireEvent}=await import('@solidjs/testing-library');
- await fireEvent.click(screen.getByRole('button',{name:'Edit queued message: Original queued text'}));
  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+ fireEvent.input(input,{target:{value:previous}});
+ await fireEvent.click(screen.getByRole('button',{name:'Edit queued message: Original queued text'}));
  expect(input.value).toBe('Original queued text');
  fireEvent.input(input,{target:{value:'Edited queued text'}});
  fireEvent.keyDown(input,{key:'Enter'});
@@ -176,8 +201,15 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  expect(screen.queryByText('Sending…')).toBeNull();
  expect(screen.getByText('1 Queued')).toBeTruthy();
   if(oldCore){
+   expect(input.value).toBe(previous);
+   if(newer!==undefined)fireEvent.input(input,{target:{value:newer}});
+   refuse();
    await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('405'));
-   await waitFor(()=>expect(input.value).toBe('Edited queued text'));
+   await waitFor(()=>expect(input.value).toBe(newer??'Edited queued text'));
+   if(newer===undefined){
+    fireEvent.keyDown(input,{key:'Escape'});
+    expect(input.value).toBe(previous);
+   }
    expect(screen.getAllByText('Original queued text')).toHaveLength(1);
    expect(rows).toEqual([{id:'orig-msg',mission_id:'edit-remote-queued',content:'Original queued text',source:'remote-queue'}]);
   }else{
@@ -208,6 +240,7 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  });
 
 it('allows rapidly stacking multiple follow-up messages while earlier sends are still in flight',async()=>{
+ installDraftStore();
  const {getMission,sendMissionMessage}=await import('../src/api');
  vi.mocked(getMission).mockResolvedValue({id:'stack-busy',status:'active',history:[],created_at:'',updated_at:''});
  const resolvers:Array<(val:{id:string;queued:boolean})=>void>=[];
@@ -365,6 +398,7 @@ it('shows one Working on This computer… line for local Antigravity runs withou
 });
 
 it('starts sidebar/folder handoff immediately on follow-up keypress and clears cleanly on failure',async()=>{
+ installDraftStore();
  const {sendMissionMessage,getMission}=await import('../src/api');
  const {missionActivity,missionHandoff,presentedStatus,endHandoff}=await import('../src/missionStatus');
  const {folderActivity}=await import('../src/FolderActivity');
@@ -427,7 +461,7 @@ it('mounts MissionView immediately without skeleton wait when initial mission re
 
 it('reconciles missing final output on mount and status poll when reopening a settled mission from a stale recovery snapshot',async()=>{
  const {getMission}=await import('../src/api');
- const {putTranscript,isMissionDirtyWhileUnfocused}=await import('../src/missionCache');
+ const {putTranscript,isMissionDirtyWhileUnfocused,hasFreshNetworkTranscript}=await import('../src/missionCache');
  const {cacheReset}=await import('../src/pageCache');
  const {setMultiplexSyncEnabledForTest}=await import('../src/stream');
  const {buildTranscript}=await import('../src/transcriptModel');
@@ -522,8 +556,9 @@ it('reconciles missing final output on mount and status poll when reopening a se
        'Content-Type':'application/json',
        'X-Orb-Events-Protocol':'1',
        'X-Has-More':'false',
-       'X-Next-Cursor':allowReply?'134':'79',
-       'X-Page-Max-Sequence':allowReply?'134':'79',
+       // Core omits both page cursors on an empty tail. Echoing 79 here
+       // would test invalid-page recovery instead of the normal status poll.
+       ...(rows.length?{'X-Next-Cursor':'134','X-Page-Max-Sequence':'134'}:{}),
        'X-Max-Sequence':allowReply?'134':'79',
       },
      });
@@ -531,12 +566,27 @@ it('reconciles missing final output on mount and status poll when reopening a se
     return Response.json([]);
    }));
    const pollView=render(()=><NativeMissionView id={pollId} initial={{...completedMission,id:pollId}}/>);
-   await vi.advanceTimersByTimeAsync(50);
+   // Separate the empty mount replay from the first status poll. Advancing
+   // the clock fires the interval but does not await its async status read.
+   const fetchedTail=()=>pollFetched.some(u=>u.includes(`/missions/${pollId}/events?`)&&u.includes('since_seq=79'));
+   await vi.waitFor(()=>{
+    expect(fetchedTail()).toBe(true);
+    expect(hasFreshNetworkTranscript(pollId)).toBe(true);
+   });
+   expect(pollView.container.textContent).not.toContain('Recovered synthesis from poll.');
    pollFetched.length=0;
    allowReply=true;
-   await vi.advanceTimersByTimeAsync(10_100);
-   expect(pollFetched.some(u=>u.includes(`/missions/${pollId}/events?`))).toBe(true);
-   expect(pollView.container.textContent).toContain('Recovered synthesis from poll.');
+   const statusRead=vi.fn(async()=>{
+    await new Promise(resolve=>setTimeout(resolve,250));
+    return {...completedMission,id:pollId};
+   });
+   vi.mocked(getMission).mockImplementationOnce(statusRead);
+   await vi.advanceTimersByTimeAsync(10_000);
+   await vi.waitFor(()=>{
+    expect(statusRead).toHaveBeenCalledOnce();
+    expect(fetchedTail()).toBe(true);
+    expect(pollView.container.textContent).toContain('Recovered synthesis from poll.');
+   });
    pollView.unmount();
   }finally{
    vi.useRealTimers();
@@ -750,6 +800,7 @@ it('734c3bb7 view-level sequence: feeding Core-emitted snapshots clears the Star
 });
 
 it('does not show a rejected 409 local_run_busy queued message as sent, restores draft, and uses a fresh id on resend',async()=>{
+ installDraftStore();
  const {ApiError,sendMissionMessage,getMission}=await import('../src/api');
  vi.mocked(sendMissionMessage).mockClear();
  const activeMission:Mission={id:'busy-local',backend:'opencode',status:'active',placement_kind:'managed',history:[],created_at:'',updated_at:''};
@@ -776,4 +827,96 @@ it('does not show a rejected 409 local_run_busy queued message as sent, restores
  await waitFor(()=>expect(sendMissionMessage).toHaveBeenCalledTimes(2));
  expect(vi.mocked(sendMissionMessage).mock.calls[1][3]).not.toBe(vi.mocked(sendMissionMessage).mock.calls[0][3]);
  view.unmount();
+});
+
+it('keeps an ordinary send and its original key while a queued edit is requested during preparation',async()=>{
+ const {getMission,sendMissionMessage}=await import('../src/api');
+ const uploads=await import('../src/uploads');
+ const {fireEvent}=await import('@solidjs/testing-library');
+ installDraftStore();
+ const mission:Mission={id:'slow-preparation',status:'active',history:[],created_at:'',updated_at:''};
+ vi.mocked(getMission).mockResolvedValue(mission);
+ const prepared=Promise.withResolvers<Awaited<ReturnType<typeof uploads.prepareUploads>>>();
+ const prepare=vi.spyOn(uploads,'prepareUploads').mockReturnValueOnce(prepared.promise);
+ const send=vi.mocked(sendMissionMessage).mockReset().mockImplementation(async(_mission,_text,_attachments,id)=>({id:id!,queued:true}));
+ const row={id:'queued-b',mission_id:mission.id,content:'Existing B',source:'remote-queue'};
+ vi.stubGlobal('fetch',vi.fn(async url=>Response.json(String(url).includes('/queue?')?[row]:[],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ try{
+  render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+  const edit=await screen.findByRole('button',{name:'Edit queued message: Existing B'}) as HTMLButtonElement;
+  fireEvent.input(input,{target:{value:'Ordinary A'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(edit.disabled).toBe(true);
+  expect(input.value).toBe('');
+  edit.click();
+  fireEvent.dblClick(screen.getByText('Existing B'));
+  fireEvent.keyDown(input,{key:'ArrowRight'});
+  prepared.resolve({text:'Ordinary A',files:[],unavailable:[]});
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0][1]).toBe('Ordinary A');
+  expect(send.mock.calls[0][3]).toBeTruthy();
+  expect(send.mock.calls[0][3]).not.toBe(row.id);
+  await waitFor(()=>expect(edit.disabled).toBe(false));
+  edit.click();
+  expect(input.value).toBe('Existing B');
+  fireEvent.keyDown(input,{key:'Escape'});
+  expect(input.value).toBe('');
+  expect(vi.mocked(fetch).mock.calls.filter(([,options])=>options?.method&&options.method!=='GET')).toEqual([]);
+  expect(send).toHaveBeenCalledOnce();
+ }finally{prepare.mockRestore();}
+});
+
+it.each(["busy","preparation"])("retains a detached %s failure and retries without replacing newer typing",async failure=>{
+ installDraftStore();
+ const {ApiError,sendMissionMessage,getMission}=await import('../src/api');
+ const uploads=await import('../src/uploads');
+ const {fireEvent}=await import('@solidjs/testing-library');
+ const mission:Mission={id:'detached-'+failure,status:'active',history:[],created_at:'',updated_at:''};
+ vi.mocked(getMission).mockResolvedValue(mission);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ const gate=Promise.withResolvers<never>();
+ const prepare=vi.spyOn(uploads,'prepareUploads');
+ const send=vi.mocked(sendMissionMessage).mockReset().mockImplementation(async(_mission,_text,_attachments,id)=>({id:id!,queued:true}));
+ if(failure==="busy") send.mockReturnValueOnce(gate.promise);
+ else prepare.mockReturnValueOnce(gate.promise);
+ try {
+  render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+  fireEvent.input(input,{target:{value:'Original question'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await waitFor(()=>expect(failure==="busy"?send:prepare).toHaveBeenCalledOnce());
+  fireEvent.input(input,{target:{value:'Keep typing'}});
+  gate.reject(failure==="busy"?new ApiError(409,JSON.stringify({error:'local_run_busy',message_accepted:false,queued:false})):new Error('Preparation failed'));
+  await fireEvent.click(await screen.findByRole('button',{name:'Retry'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(failure==="busy"?2:1));
+  expect(send.mock.calls.at(-1)?.[1]).toBe('Original question');
+  if(failure==="busy")expect(send.mock.calls[0][3]).not.toBe(send.mock.calls[1][3]);
+  expect(input.value).toBe('Keep typing');
+ } finally { prepare.mockRestore(); }
+});
+
+it.each(["claimed","delivered","unknown"])("waits for the initial poll and settles blocked transfers only on evidence (%s)",async outcome=>{
+ installDraftStore();
+ const {getMission}=await import('../src/api');
+ const journal=await import('../src/mission/remoteSendJournal');
+ const mission:Mission={id:'blocked-'+outcome,status:'active',history:[],created_at:'',updated_at:''};
+ const scope=journal.remoteSendScope(mission.id)!;
+ await journal.prepareQueueTransfer(scope,"source","Original",[]);
+ vi.mocked(getMission).mockResolvedValue(mission);
+ const poll=Promise.withResolvers<Response>();
+ vi.stubGlobal('fetch',vi.fn(async url=>String(url).includes('/queue?')?poll.promise:Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ render(()=><NativeMissionView id={mission.id} initial={mission}/>);
+ await waitFor(()=>expect(state.event).toBeDefined());
+ expect(screen.queryByText(/Queue removal unconfirmed/)).toBeNull();
+ poll.resolve(Response.json(outcome==="claimed"?[{id:"source",mission_id:mission.id,source:"remote-queue",content:"Original",inflight:true}]:[]));
+ if(outcome!=="claimed")await screen.findByText(/Queue removal unconfirmed/);
+ if(outcome==="unknown"){
+  expect(await journal.recoverRemoteSends(scope)).toHaveLength(1);
+  return;
+ }
+ if(outcome==="delivered")state.event!({type:"user_message",sequence:1,eventId:"source",data:{id:"source",content:"Original"}});
+ await waitFor(async()=>expect(await journal.recoverRemoteSends(scope)).toEqual([]));
+ await waitFor(()=>expect(screen.queryByText(/Queue removal unconfirmed/)).toBeNull());
 });
