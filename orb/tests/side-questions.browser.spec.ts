@@ -509,3 +509,32 @@ test('side Send now delivers the released prefix and retires a concurrently clai
  await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
  expect(posts).toEqual(['First queued']);
 });
+
+test('/btw keeps downward scrolling while new content arrives before the scroll event',async({page})=>{
+ await mockAgent(page,Array.from({length:100},(_,i)=>'Paragraph '+i+' with some text.').join('\n\n'));
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw long');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ const thread=page.locator('.btw-thread');
+ await expect(thread).toContainText('Paragraph 99');
+ await thread.hover();
+ const top=()=>thread.evaluate(el=>el.scrollTop);
+ await expect.poll(top).toBeGreaterThan(900);
+ const end=await top();
+ await page.mouse.wheel(0,-800);
+ await expect.poll(top).toBeLessThan(end-500);
+ const start=await top();
+ await page.mouse.wheel(0,120);
+ await expect.poll(top).toBeGreaterThan(start+80);
+ const before=await thread.evaluate(el=>{
+  const y=el.scrollTop;
+  el.dispatchEvent(new WheelEvent('wheel',{deltaY:100}));
+  el.scrollTop+=100;
+  const line=document.createElement('p');
+  line.textContent='Next reply';
+  el.append(line);
+  return y;
+ });
+ await thread.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+ expect(await top()).toBeGreaterThan(before+90);
+});
