@@ -130,3 +130,23 @@ transaction. Its acknowledgement means cancellation was requested. Wait
 for stopped detail before using its version. Ordinary operator stops without
 a version pair retain their prior semantics. Use `/transfer-archive` for the handoff and never retry these routes through ordinary `/status` or `/cancel`
 because older servers can ignore the version fields.
+
+### Overlapping pages
+
+Desktop and Android compare two observations of the same mission with
+`orb_snapshot_admitted`. Each adapter compares the incoming generation,
+revision and timestamp with the stored field. Equal or unavailable fields
+encode 0, older fields 1 and newer fields 2. The Lean kernel uses the first
+ordered field in that priority order. A tie admits the incoming observation.
+Missing fields make this a pairwise decision, unsuitable for sorting.
+Neither the proof nor the ABI authenticates a timestamp or reconstructs
+missing revisions.
+
+The web client requires the checked WASM at startup. Android delegates to
+lean-native through JNI when different rows share an ID. If that entry
+point is unavailable, the client retains the original navigation target
+and shows the unresolved rows with an error. The fixture
+`shared/orb-spec/fixtures/snapshot-admission.json` covers both raw adapter
+inputs and the scalar decision. `Orb.SnapshotAdmissionSpec` proves the
+priority rule and rejects invalid codes. Mutant m46 swaps the first two
+priorities.

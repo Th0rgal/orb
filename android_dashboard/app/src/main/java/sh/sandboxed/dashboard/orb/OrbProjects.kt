@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -317,9 +318,9 @@ fun OrbAppRoot(
 
     LaunchedEffect(pendingMission, projects, missions) {
         val targetId = pendingMission ?: return@LaunchedEffect
-        val rawMatched = missions.firstOrNull { it.id == targetId || it.id.startsWith(targetId) }
-            ?: OrbRow(targetId, mapOf("id" to targetId))
-        val matchedMission = OrbMissionTree.latestVersion(rawMatched, missions)
+        val byId = OrbMissionTree.linkedSnapshotIndex(missions)
+        val resolved = OrbMissionTree.focusId(targetId, byId?.keys ?: missions.map { it.id }, byId) ?: targetId
+        val matchedMission = byId?.get(resolved) ?: OrbRow(resolved, mapOf("id" to resolved))
         val proj = OrbInboxModel.resolveProject(matchedMission, projects)
         core.consumeMissionFocus()
         showSettingsSheet = false
@@ -628,7 +629,9 @@ fun OrbHomeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val projects by core.projects.collectAsState()
-    val missions by core.missions.collectAsState()
+    val rawMissions by core.missions.collectAsState()
+    val homeIndex = remember(rawMissions) { OrbMissionTree.linkedSnapshotIndex(rawMissions) }
+    val missions = remember(rawMissions, homeIndex) { homeIndex?.values?.toList() ?: rawMissions }
     val placementVersion by core.placementVersion.collectAsState()
     val isLoading by core.isLoading.collectAsState()
     val lastError by core.lastError.collectAsState()
@@ -829,6 +832,8 @@ fun OrbHomeScreen(
             if (selectedTab == OrbTopTab.Inbox && OrbInboxSettings.inboxEnabled) {
                 OrbInboxView(
                     core = core,
+                    inboxRows = missions,
+                    chainedMissionsById = homeIndex,
                     onSelectMission = onSelectMission,
                     onSelectProject = onSelectProject,
                     modifier = Modifier.weight(1f)
@@ -880,6 +885,11 @@ fun OrbHomeScreen(
                             }
                         }
 
+                        if (homeIndex == null) {
+                            item(key = "home_snapshot_error") {
+                                OrbNotice(title = OrbMissionTree.SNAPSHOT_ERROR, log = null, modifier = Modifier.padding(vertical = 6.dp))
+                            }
+                        }
                         if (isLoading && visibleProjects.isEmpty() && sharedMissions.isEmpty()) {
                             items(5) {
                                 OrbSkeletonRow()
@@ -896,7 +906,9 @@ fun OrbHomeScreen(
                                         modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
                                     )
                                 }
-                                items(sharedMissions, key = { "shared-${it.id}" }) { m ->
+                                itemsIndexed(sharedMissions, key = { i, m ->
+                                    if (homeIndex == null) "unresolved-shared-$i-${m.id}" else "shared-${m.id}"
+                                }) { _, m ->
                                     val mTitle = OrbMissionTree.forkTitle(OrbInboxModel.missionHeadline(m))
                                     val mLive = OrbMissionTree.isLive(m)
                                     val backendRaw = m.str("backend", "harness", "backend_id") ?: "claudecode"
@@ -1626,17 +1638,18 @@ fun OrbProjectPage(
         }
     }
 
-    val chainedMissions = remember(projectMissions) { OrbMissionTree.linkSupersedeChains(projectMissions) }
+    val linkedIndex = remember(projectMissions) { OrbMissionTree.linkedSnapshotIndex(projectMissions) }
+    val chainedMissions = remember(linkedIndex, projectMissions) { linkedIndex?.values?.toList() ?: projectMissions }
 
-    val filteredMissions = remember(chainedMissions, filter, searchQuery) {
+    val filteredMissions = remember(chainedMissions, linkedIndex, filter, searchQuery) {
         val projectMissions = chainedMissions
-        val byId = projectMissions.associateBy { it.id }
+        fun superseded(m: OrbRow) = linkedIndex != null && OrbMissionTree.isSupersededInTree(m, linkedIndex)
         val matchesFilter: (OrbRow) -> Boolean = { m ->
             val archived = OrbMissionTree.isArchived(m)
             val passState = when (filter) {
-                OrbProjectFilter.All -> !archived && !OrbMissionTree.isSupersededInTree(m, byId)
-                OrbProjectFilter.Working -> !archived && !OrbMissionTree.isSupersededInTree(m, byId) && OrbMissionTree.isLive(m)
-                OrbProjectFilter.NeedsAttention -> !archived && !OrbMissionTree.isSupersededInTree(m, byId) && isNeedsAttention(m)
+                OrbProjectFilter.All -> !archived && !superseded(m)
+                OrbProjectFilter.Working -> !archived && !superseded(m) && OrbMissionTree.isLive(m)
+                OrbProjectFilter.NeedsAttention -> !archived && !superseded(m) && isNeedsAttention(m)
                 OrbProjectFilter.Archived -> archived
             }
             if (!passState) {
@@ -1655,8 +1668,8 @@ fun OrbProjectPage(
         }
     }
 
-    val nestedRoots = remember(filteredMissions, chainedMissions, searchQuery, projectSlug) {
-        if (searchQuery.trim().isNotEmpty()) {
+    val nestedRoots = remember(filteredMissions, chainedMissions, linkedIndex, searchQuery, projectSlug) {
+        if (linkedIndex == null || searchQuery.trim().isNotEmpty()) {
             filteredMissions.map { OrbNestedMission(it, emptyList(), 0) }
         } else {
             OrbMissionTree.nest(filteredMissions, placeholder = OrbMissionTree.placeholderParent(projectSlug), known = chainedMissions)
@@ -2151,6 +2164,11 @@ fun OrbProjectPage(
                     if (OrbMoveClipboard.mission != null) {
                         item(key = "move_banner") { OrbMoveBanner(modifier = Modifier.padding(vertical = 6.dp)) }
                     }
+                    if (linkedIndex == null) {
+                        item(key = "snapshot_kernel_error") {
+                            OrbNotice(title = OrbMissionTree.SNAPSHOT_ERROR, log = null, modifier = Modifier.padding(vertical = 6.dp))
+                        }
+                    }
                     folderActionError?.let { err ->
                         item(key = "folder_action_error") {
                             OrbNotice(
@@ -2166,7 +2184,9 @@ fun OrbProjectPage(
                         unfiledRoots,
                         expandedParents.filterValues { it }.keys
                     )
-                    items(flatUnfiled, key = { "u-${it.id}" }) { node ->
+                    itemsIndexed(flatUnfiled, key = { i, node ->
+                        if (linkedIndex == null) "unresolved-u-$i-${node.id}" else "u-${node.id}"
+                    }) { _, node ->
                         OrbMissionListItem(
                             node = node,
                             isExpanded = expandedParents[node.id] == true,
@@ -2383,7 +2403,9 @@ fun OrbProjectPage(
                                 rootsInFolder,
                                 expandedParents.filterValues { it }.keys
                             )
-                            items(flatFolderNodes, key = { "f-${folderPath}-${it.id}" }) { node ->
+                            itemsIndexed(flatFolderNodes, key = { i, node ->
+                                if (linkedIndex == null) "unresolved-f-$i-$folderPath-${node.id}" else "f-$folderPath-${node.id}"
+                            }) { _, node ->
                                 OrbMissionListItem(
                                     node = node,
                                     isExpanded = expandedParents[node.id] == true,

@@ -4509,4 +4509,13 @@ def measureAnswerStep
       else if signal == 5 then 11 + result
       else 9
 
+/-- Each observation compares the incoming value to the cached value.
+    0 = equal or not comparable, 1 = older, 2 = newer. Invalid codes reject. -/
+@[inline, export orb_snapshot_admitted]
+def snapshotAdmitted (generation revision updated : UInt8) : UInt8 :=
+  if generation > 2 || revision > 2 || updated > 2 then 0
+  else if generation != 0 then if generation == 2 then 1 else 0
+  else if revision != 0 then if revision == 2 then 1 else 0
+  else if updated == 1 then 0 else 1
+
 end Orb.Kernel

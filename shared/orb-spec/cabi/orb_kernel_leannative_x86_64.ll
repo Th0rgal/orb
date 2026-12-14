@@ -8708,6 +8708,42 @@ probe_orb_measure_answer_step.exit:               ; preds = %entry, %b14.i, %b20
   ret i64 %common.ret.op.i
 }
 
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define dso_local zeroext i8 @orb_snapshot_admitted(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
+entry:
+  %t4.i = icmp ult i8 %a0, 3
+  %t8.i = icmp ult i8 %a1, 3
+  %or.cond.i = select i1 %t4.i, i1 %t8.i, i1 false
+  %t12.i = icmp ult i8 %a2, 3
+  %or.cond7.i = select i1 %or.cond.i, i1 %t12.i, i1 false
+  br i1 %or.cond7.i, label %b4.i, label %probe_orb_snapshot_admitted.exit
+
+b4.i:                                             ; preds = %entry
+  %t15.not.i = icmp eq i8 %a0, 0
+  br i1 %t15.not.i, label %b12.i, label %b6.i
+
+b6.i:                                             ; preds = %b4.i
+  %t18.not.i = icmp eq i8 %a0, 2
+  br label %probe_orb_snapshot_admitted.exit
+
+b12.i:                                            ; preds = %b4.i
+  %t23.not.i = icmp eq i8 %a1, 0
+  br i1 %t23.not.i, label %b20.i, label %b14.i
+
+b14.i:                                            ; preds = %b12.i
+  %t26.not.i = icmp eq i8 %a1, 2
+  br label %probe_orb_snapshot_admitted.exit
+
+b20.i:                                            ; preds = %b12.i
+  %t31.not.i = icmp ne i8 %a2, 1
+  br label %probe_orb_snapshot_admitted.exit
+
+probe_orb_snapshot_admitted.exit:                 ; preds = %entry, %b6.i, %b14.i, %b20.i
+  %common.ret.op.shrunk.i = phi i1 [ false, %entry ], [ %t18.not.i, %b6.i ], [ %t26.not.i, %b14.i ], [ %t31.not.i, %b20.i ]
+  %res = zext i1 %common.ret.op.shrunk.i to i8
+  ret i8 %res
+}
+
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.fshl.i64(i64, i64, i64) #1
 
