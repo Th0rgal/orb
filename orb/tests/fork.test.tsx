@@ -721,24 +721,29 @@ it("does not start a transfer when no cross-window lock can be obtained", async 
   expect(fork).not.toHaveBeenCalled();
 });
 
-it("a disposed menu cannot start a transfer when its pending lock arrives", async () => {
+it.each(["dispose", "switch back"])("a late lock cannot start a previous picker action after %s", async change => {
   let resume!: () => Promise<void>;
   vi.mocked(transfer.withTransferLock).mockImplementationOnce(run => new Promise(resolve => {
     resume = async () => { await run(); resolve(); };
   }));
-  const read = vi.spyOn(api, "getMission");
-  const fork = vi.spyOn(forkApi, "forkMission");
-  const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  const read = vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "interrupted" });
+  const fork = vi.spyOn(forkApi, "forkMission").mockRejectedValue(new Error("unexpected dispatch"));
+  const [selected, setSelected] = createSignal(mission);
+  const ui = render(() => <ForkMission mission={selected()} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
   fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
-  ui.unmount();
+  if (change === "dispose") ui.unmount();
+  else {
+    setSelected({ ...mission, id: "other" });
+    setSelected(mission);
+  }
   await resume();
-  expect(read).not.toHaveBeenCalled();
+  expect.soft(read).not.toHaveBeenCalled();
   expect(fork).not.toHaveBeenCalled();
   expect(transferForSource(mission.id)).toBeUndefined();
 });
 
-it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing during %s keeps only acknowledged effects for the original source", async phase => {
+it.each(["read", "stop", "fork", "replay", "reconnect", "switch", "switch back"])("closing during %s keeps only acknowledged effects for the original source", async phase => {
   const key = transfer.transferScope(mission.id);
   const stopped = { ...mission, status: "interrupted", state_revision: 22, run_generation: 5 };
   let release!: () => void;
@@ -771,11 +776,13 @@ it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing duri
     fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
   }
-  const created = phase === "fork" || phase === "reconnect" || phase === "switch";
+  const created = phase === "fork" || phase === "reconnect" || phase.startsWith("switch");
   await waitFor(() => expect(created ? fork : phase === "stop" ? cancel : read).toHaveBeenCalledOnce());
   const previous = localStorage.getItem(key);
-  if (phase === "switch") setSelected({ ...mission, id: "other" });
-  else ui.unmount();
+  if (phase.startsWith("switch")) {
+    setSelected({ ...mission, id: "other" });
+    if (phase === "switch back") setSelected(mission);
+  } else ui.unmount();
   if (phase === "reconnect") vi.spyOn(api, "connectionVersion").mockReturnValue(api.connectionVersion() + 1);
   release();
   await vi.mocked(transfer.withTransferLock).mock.results[0].value;
@@ -791,8 +798,8 @@ it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing duri
   }
   const receipt = JSON.parse(localStorage.getItem(key)!);
   expect(receipt).toMatchObject({ started: false, fence: api.transferFence(stopped) });
-  expect(receipt.destinationId).toBe(phase === "fork" || phase === "switch" ? child.id : undefined);
-  if (phase === "switch") {
+  expect(receipt.destinationId).toBe(phase === "fork" || phase.startsWith("switch") ? child.id : undefined);
+  if (phase.startsWith("switch")) {
     expect(localStorage.getItem(transfer.transferScope("other"))).toBeNull();
     ui.unmount();
     setSelected(mission);
@@ -807,7 +814,7 @@ it.each(["read", "stop", "fork", "replay", "reconnect", "switch"])("closing duri
   expect(cancel).toHaveBeenCalledTimes(phase === "replay" ? 0 : 1);
 });
 
-it.each(["preview", "dismiss"])("a delayed %s cannot act after leaving the picker scope", async action => {
+it.each(["preview", "dismiss", "replace receipt"])("reject stale picker actions after a delay (%s)", async action => {
   const attempt = transfer.putTransfer({ sourceId: mission.id, targetSignature: "sig", fence: api.transferFence(mission),
     payload: { id: "child", idempotency_key: "child", backend: "grok", model_override: "grok-4.6", model_effort: "" },
     stage: "source_stopped", archiveState: "idle", conflict: true, destinationId: "child" });
@@ -821,15 +828,20 @@ it.each(["preview", "dismiss"])("a delayed %s cannot act after leaving the picke
   });
   const opened = vi.fn();
   const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
-  fireEvent.click(await screen.findByText(action === "preview" ? "Open destination preview" : "Dismiss this transfer"));
+  fireEvent.click(await screen.findByText(action === "dismiss" ? "Dismiss this transfer" : "Open destination preview"));
   expect(read).toHaveBeenCalledOnce();
+  let expected = original;
   if (action === "preview") localStorage.setItem("orb.apiUrl", "https://other.invalid");
-  else ui.unmount();
+  else if (action === "replace receipt") {
+    const next = { ...JSON.parse(original!), destinationId: "newer" };
+    expected = JSON.stringify(next);
+    localStorage.setItem(key, expected);
+  } else ui.unmount();
   release();
   await read.mock.results[0].value;
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(opened).not.toHaveBeenCalled();
-  expect(localStorage.getItem(key)).toBe(original);
+  expect(localStorage.getItem(key)).toBe(expected);
   if (action === "dismiss") expect(transferForSource(mission.id)).toBe(attempt);
 });
 
