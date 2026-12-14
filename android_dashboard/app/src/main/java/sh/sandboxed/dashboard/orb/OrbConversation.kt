@@ -5737,9 +5737,16 @@ private fun OrbConversationAgentSheetHost(
     onPersistMissionModel: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val transferKey = remember(missionId) { UUID.randomUUID().toString() }
-    var transferRequest by remember(missionId) { mutableStateOf<Map<String, Any?>?>(null) }
-    var transferredMission by remember(missionId) { mutableStateOf<OrbRow?>(null) }
+    val endpoint by core.baseURLFlow.collectAsState()
+    val bearer by core.accountTokenFlow.collectAsState()
+    val account = remember(endpoint, bearer) { inboxAccountScope(endpoint.trim(), bearer) }
+    val root = LocalContext.current.noBackupFilesDir
+    val journal = remember(missionId, account) { missionId?.let { OrbTransferJournal(root, account, it) } }
+    val activeJournal by androidx.compose.runtime.rememberUpdatedState(journal)
+    val transferKey = remember(journal) { UUID.randomUUID().toString() }
+    // Cloud continuations do not archive the original or claim supersession.
+    var transferRequest by remember(journal) { mutableStateOf<OrbDict?>(null) }
+    var receipt by remember(journal) { mutableStateOf<OrbTransferReceipt?>(null) }
     if (!showAgentPicker) return
 
     val activeCloudProvider = OrbAdminFormatting.normalizeCloudProvider(
@@ -5747,14 +5754,42 @@ private fun OrbConversationAgentSheetHost(
         currentMission?.dict("cloud")
     )
     val isCloudHandoffSheet = activeCloudProvider != null
-    // Keep handoff target selection local to the sheet on existing cloud missions so inspecting a
-    // native harness and dismissing without transferring never corrupts Hermes model/effort state.
-    var handoffBackend by remember(missionId, activeCloudProvider, initialHandoffBackend) {
-        mutableStateOf(initialHandoffBackend ?: activeCloudProvider ?: selectedBackend)
+    var loading by remember(journal) { mutableStateOf(journal != null && !isCloudHandoffSheet) }
+    var loadFailed by remember(journal) { mutableStateOf(false) }
+    LaunchedEffect(journal, isCloudHandoffSheet) {
+        if (journal != null && !isCloudHandoffSheet) {
+            try {
+                receipt = journal.load()
+                loadFailed = false
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                loadFailed = true
+                onErrorMessageChanged("Could not read the pending transfer. Reopen this conversation.")
+            } finally { loading = false }
+        }
     }
-    var handoffModel by remember(missionId, activeCloudProvider, initialHandoffBackend) { mutableStateOf("") }
-    val effectiveBackend = if (isCloudHandoffSheet) handoffBackend else selectedBackend
-    val effectiveModel = if (isCloudHandoffSheet && handoffBackend != activeCloudProvider) handoffModel else selectedModel
+    // Inspecting a target must not change the original conversation's harness.
+    val original = activeCloudProvider ?: selectedBackend
+    var handoffBackend by remember(journal, original, initialHandoffBackend) {
+        mutableStateOf(initialHandoffBackend ?: original)
+    }
+    var handoffModel by remember(journal, original, initialHandoffBackend) { mutableStateOf("") }
+    val pending = receipt?.takeIf { it.retry }
+    val effectiveBackend = pending?.backend ?: if (currentMission != null) handoffBackend else selectedBackend
+    val effectiveModel = pending?.model ?: if (currentMission != null && handoffBackend != original) handoffModel else selectedModel
+    val obsolete = receipt?.takeUnless { it.retry || isCloudHandoffSheet }
+    val preview = receipt?.let {
+        when (it.stage) {
+            OrbTransferReceipt.Stage.Stopping -> "Stopping the original agent before transfer…"
+            OrbTransferReceipt.Stage.WaitingForExit -> "Waiting for the original job to finish stopping…"
+            OrbTransferReceipt.Stage.Prepared -> "Checking the fork for ${it.backend}…"
+            OrbTransferReceipt.Stage.Starting -> "Starting ${it.backend} · ${it.id}. The original is still open."
+            OrbTransferReceipt.Stage.Archiving -> "${it.backend} is ready · ${it.id}. Waiting for transfer confirmation."
+            OrbTransferReceipt.Stage.Failed -> "Startup failed · ${it.id}. Review the existing fork before choosing another target."
+            OrbTransferReceipt.Stage.Refused -> "Core refused this transfer. Check the original and fork ID ${it.id} before dismissing."
+            OrbTransferReceipt.Stage.Changed -> "The source changed. Check fork ${it.id} before continuing."
+        }
+    }
     val canCloudHandoff = isCloudHandoffSheet && OrbKernel.cloudHandoffStep(
         sourceIsCloud = true,
         isSideQuestion = false,
@@ -5773,10 +5808,10 @@ private fun OrbConversationAgentSheetHost(
         repositories = repositories,
         selectedBackend = effectiveBackend,
         onSelectBackend = { picked ->
-            if (isCloudHandoffSheet) {
+            if (currentMission != null) {
                 if (picked != handoffBackend) {
                     handoffBackend = picked
-                    if (picked != activeCloudProvider) handoffModel = ""
+                    handoffModel = ""
                 }
             } else {
                 onUserExplicitlyPickedAgent()
@@ -5789,7 +5824,7 @@ private fun OrbConversationAgentSheetHost(
         },
         selectedModel = effectiveModel,
         onSelectModel = { picked ->
-            if (isCloudHandoffSheet && handoffBackend != activeCloudProvider) {
+            if (currentMission != null && handoffBackend != original) {
                 handoffModel = picked
             } else {
                 onSelectModel(picked)
@@ -5876,9 +5911,11 @@ private fun OrbConversationAgentSheetHost(
         activeCloudBackend = activeCloudProvider,
         isAdmin = isAdmin,
         cloudHandoff = isCloudHandoffSheet,
-        locked = isSending || transferRequest != null,
-        busy = isSending,
-        transferError = errorMessage,
+        locked = isSending || transferRequest != null || receipt != null || loading || loadFailed,
+        dismissTransfer = obsolete != null,
+        transferUnavailable = loadFailed,
+        busy = isSending || loading,
+        transferError = listOfNotNull(preview, errorMessage).joinToString("\n"),
         onTransfer = if (currentMission != null && (!isCloudHandoffSheet || canCloudHandoff)) ({
             val targetBackend = if (effectiveBackend in setOf("cursor_cloud", "grok_bot", "hermes") || effectiveBackend.startsWith("cloud_")) {
                 backends.firstOrNull()?.str("id", "slug") ?: "claudecode"
@@ -5886,46 +5923,61 @@ private fun OrbConversationAgentSheetHost(
                 effectiveBackend
             }
             val targetModel = effectiveModel
-            if (!isSending && targetBackend.isNotEmpty()) {
+            if (!isSending && !loading && !loadFailed && targetBackend.isNotEmpty()) {
                 onIsSendingChanged(true)
                 onErrorMessageChanged(null)
+                val source = currentMission.id
+                val server = endpoint
+                val token = bearer
+                fun active() = activeJournal === journal && account == core.accountKey
                 scope.launch {
                     try {
-                        val source = currentMission ?: throw OrbError("Conversation unavailable.")
-                        OrbCyberAccess.requireInherited(core, source.id, targetBackend, targetModel, "")
-                        val base = "/api/control/missions/${core.encodeComponent(source.id)}"
-                        var next = transferredMission
-                        if (next == null) {
-                            if (!isCloudHandoffSheet) {
-                                OrbHarnessTransfer.stopSource(core, base)
+                        if (!active() || journal == null || missionId != source) throw OrbError("Conversation changed.")
+                        val request: TransferRequest = { id, suffix, body ->
+                            if (!active()) throw OrbError("Conversation changed.")
+                            val headers = (body?.get("idempotency_key") as? String)
+                                ?.let { mapOf("Idempotency-Key" to it) }.orEmpty()
+                            val result = core.request("/api/control/missions/${core.encodeComponent(id)}$suffix",
+                                method = if (body == null) "GET" else "POST", body = body, headers = headers,
+                                explicitBaseURL = server, explicitToken = token)
+                            OrbJSON.dict(result) ?: throw OrbError("Transfer response unavailable. Retry to recover it.")
+                        }
+                        if (obsolete != null) {
+                            journal.dismiss(obsolete, request)
+                            if (active()) {
+                                receipt = null
+                                onDismiss()
+                                core.refreshMissionsQuietly()
                             }
+                            return@launch
+                        }
+                        OrbCyberAccess.requireInherited(core, source, targetBackend, targetModel, "")
+                        val next = if (isCloudHandoffSheet) {
                             if (transferRequest == null) {
-                                val req = mutableMapOf<String, Any?>(
-                                    "backend" to targetBackend,
-                                    "model_override" to targetModel,
-                                    "idempotency_key" to transferKey
-                                )
-                                if (isCloudHandoffSheet && selectedNodeId.isNotEmpty() && selectedNodeId != "core") {
-                                    req["remote_node_id"] = selectedNodeId
+                                transferRequest = buildMap {
+                                    put("backend", targetBackend)
+                                    put("model_override", targetModel)
+                                    put("idempotency_key", transferKey)
+                                    if (selectedNodeId.isNotEmpty() && selectedNodeId != "core") put("remote_node_id", selectedNodeId)
+                                    if (selectedWorkspaceId.isNotEmpty()) put("workspace_id", selectedWorkspaceId)
                                 }
-                                if (isCloudHandoffSheet && selectedWorkspaceId.isNotEmpty()) {
-                                    req["workspace_id"] = selectedWorkspaceId
-                                }
-                                transferRequest = req
                             }
-                            val value = OrbJSON.dict(core.request("$base/fork", method = "POST", body = transferRequest)) ?: throw OrbError("Transfer response unavailable. Retry to recover it.")
-                            next = OrbRow(value)
-                            transferredMission = next
-                        }
-                        if (!isCloudHandoffSheet) {
-                            OrbHarnessTransfer.archiveReplacedSource(core, base, next.id)
-                        }
+                            val fork = request(source, "/fork", transferRequest)
+                            val id = fork["id"] as? String
+                            if (id.isNullOrBlank() || id == source || fork["forked_from"] != source)
+                                throw OrbError("Cloud continuation not confirmed.")
+                            OrbRow(id, fork)
+                        } else journal.transfer(targetBackend, targetModel, request) { receipt = it }
+                        if (!active()) return@launch
                         onDismiss()
                         onMissionChanged(next)
                         core.refreshMissionsQuietly()
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (!active()) return@launch
                         val refusal = (e as? OrbError)?.let { OrbHarnessTransfer.transferArchiveRefusal(it.status, it.body) }
-                        onErrorMessageChanged((if (transferredMission != null) "The new agent is ready, but the original could not be archived. " else "") + (refusal ?: e.message ?: "Transfer failed. Retry."))
+                        onErrorMessageChanged(refusal ?: e.message ?: "Transfer failed. Retry.")
+                        core.refreshMissionsQuietly()
                     } finally { onIsSendingChanged(false) }
                 }
             }
@@ -5933,7 +5985,7 @@ private fun OrbConversationAgentSheetHost(
         onDismiss = {
             if (!isSending) {
                 onDismiss()
-                currentMission?.id?.let { onPersistMissionModel(it) }
+                if (receipt == null && handoffBackend == original) currentMission?.id?.let { onPersistMissionModel(it) }
             }
         }
     )
@@ -6153,6 +6205,8 @@ fun OrbAgentPickerSheet(
     locked: Boolean = false,
     busy: Boolean = false,
     transferError: String? = null,
+    dismissTransfer: Boolean = false,
+    transferUnavailable: Boolean = false,
     onTransfer: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -6870,9 +6924,10 @@ fun OrbAgentPickerSheet(
                     else "Continues with the selected agent and history in the same workspace, then archives the original.",
                     color = OrbStyle.textMuted
                 )
-                androidx.compose.material3.Button(onClick = onTransfer, enabled = !busy && selectedBackend.isNotEmpty() && (!cloudHandoff || !isCloudService)) {
+                androidx.compose.material3.Button(onClick = onTransfer, enabled = !busy && !transferUnavailable && selectedBackend.isNotEmpty() && (!cloudHandoff || !isCloudService)) {
                     Text(
                         if (busy) (if (cloudHandoff) "Handing off…" else "Transferring…")
+                        else if (dismissTransfer) "Dismiss this transfer"
                         else if (locked) (if (cloudHandoff) "Retry handoff" else "Retry transfer")
                         else if (cloudHandoff) "Continue in workspace"
                         else "Transfer conversation"
