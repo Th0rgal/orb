@@ -853,6 +853,22 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
   let scale := rt.wayland.scale120
   let viewport := rt.viewportDeviceRect
   fun st ev => Id.run do
+    let st := match ev with
+      | .pointerButton x y 0x110 true =>
+        if st.modal == .none && st.missionMenu.isNone && st.writeRequest.isNone && st.screen == .machinesFleet then
+          match hitTest rt.hitRegions x y with
+          | some hid =>
+            if hid >= liveMachineWidgetId 0 && hid < 600000 then
+              let idx := hid - liveMachineWidgetId 0
+              let paintedId? :=
+                if !st.paintedFleetMachineIds.isEmpty then st.paintedFleetMachineIds[idx]?
+                else (st.fleetMachines[idx]?).map (·.machineId)
+              { st with pressedFleetMachine := paintedId?.map (idx, ·) }
+            else { st with pressedFleetMachine := none }
+          | none => { st with pressedFleetMachine := none }
+        else st
+      | .pointerLeave | .windowFocus false => { st with pressedFleetMachine := none }
+      | _ => st
     let cloud := st.screen == .cloud
     let canEdit := st.modal == .none && st.missionMenu.isNone && st.writeRequest.isNone &&
       (!st.liveData || st.hasLiveConnection) && (!cloud || st.cloudCanCreate || st.cloudAllows "send")
@@ -1559,7 +1575,8 @@ def liveViewportRegression : Bool := Id.run do
     let box := layoutNode 120 none 0 0 0 w h widget.toLayoutNode
     let scene := buildSceneFromLayout 120 {} st.theme widget box (recordNodes := false)
     let rt : Runtime.RuntimeState DesktopState :=
-      { app := st, scrollRegions := scrollRegionsOf widget box, hitRegions := scene.hitRegionsSub }
+      { app := st, scrollRegions := scrollRegionsOf widget box, hitRegions := scene.hitRegionsSub
+        focusableOrder := scene.focusableOrder }
     return (rt, scene.prims)
   let wheel (rt : Runtime.RuntimeState DesktopState) (id : Nat) (dy : Int) : Option DesktopState := do
     let r ← rt.scrollRegions.find? (fun (r : Runtime.ScrollRegion) => r.id == id)
@@ -1588,6 +1605,18 @@ def liveViewportRegression : Bool := Id.run do
   let visible (p : Prim) := match p with
     | .glyph src dst .. => src == marker && (roundRectOut 120 pane.bounds).contains dst.x dst.y
     | _ => false
+  let mOld : FleetMachineCard := { (default : FleetMachineCard) with widgetId := liveMachineWidgetId 0, machineId := "m-old", name := "Old" }
+  let mRep : FleetMachineCard := { (default : FleetMachineCard) with widgetId := liveMachineWidgetId 0, machineId := "replacement", name := "Replacement" }
+  let fleetSt0 := { initial with screen := .machinesFleet, fleetMachines := [mOld], paintedFleetMachineIds := #["m-old"] }
+  let rtFleet0 : Runtime.RuntimeState DesktopState :=
+    { app := fleetSt0, hitRegions := [(liveMachineWidgetId 0, ⟨0, 0, 6400, 3200⟩)], focusableOrder := [liveMachineWidgetId 0] }
+  let rtFleetDown := rtFleet0.stepEvent (desktopReducer rtFleet0) (.pointerButton 640 640 0x110 true)
+  let rtFleetSwapped := { rtFleetDown with app := { rtFleetDown.app with fleetMachines := [mRep] } }
+  let rtFleetUp := rtFleetSwapped.stepEvent (desktopReducer rtFleetSwapped) (.pointerButton 640 640 0x110 false)
+  let rtFleetClean0 := { rtFleet0 with app := { fleetSt0 with fleetMachines := [mRep], paintedFleetMachineIds := #["replacement"] } }
+  let rtFleetCleanDown := rtFleetClean0.stepEvent (desktopReducer rtFleetClean0) (.pointerButton 640 640 0x110 true)
+  let rtFleetCleanUp := rtFleetCleanDown.stepEvent (desktopReducer rtFleetCleanDown) (.pointerButton 640 640 0x110 false)
+  if rtFleetUp.app.selectedMachineId != "" || rtFleetCleanUp.app.selectedMachineId != "replacement" then return false
   return !before.any visible && after.any visible && bottom.rosterTopSub == down.rosterTopSub &&
     atBottom.hitRegions.any (·.1 == 2)
 
@@ -2155,11 +2184,11 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let rowY := r.bounds.y + pxToSub 8
     -- A two-scalar ligature at a soft wrap has an interior stop and a
     -- painted trailing edge, even though its end caret belongs to row two.
-    let glyph := fun (cluster width : Nat) =>
-      ({ glyph := { glyphId := 1, cluster, xAdvance := width }, relX := 0, relY := 0, color := 0 } : PositionedGlyph)
+    let glyph := fun (cluster width : Nat) (innerStops : List Nat) =>
+      ({ glyph := { glyphId := 1, cluster, xAdvance := width, innerStops }, relX := 0, relY := 0, color := 0 } : PositionedGlyph)
     let wrapped := editorRows [
-      { glyphs := [glyph 0 (pxToSub 12)], widthSub := pxToSub 12, heightSub := pxToSub 18 },
-      { glyphs := [glyph 2 (pxToSub 8)], widthSub := pxToSub 8, heightSub := pxToSub 18, ySub := pxToSub 18 }] 3
+      { glyphs := [glyph 0 (pxToSub 12) [1]], widthSub := pxToSub 12, heightSub := pxToSub 18 },
+      { glyphs := [glyph 2 (pxToSub 8) []], widthSub := pxToSub 8, heightSub := pxToSub 18, ySub := pxToSub 18 }] 3
     let ligature : ComposerBuffer := { text := "fiX" }
     let drag := (ligature.clickAt wrapped (pxToSub 6) 0).dragTo wrapped (pxToSub 8) (pxToSub 20)
     let [tailRect, nextRect] := selectionRectsForRows wrapped 1 3 | return false
@@ -2334,6 +2363,7 @@ def main (args : List String) : IO UInt32 := do
     let capability ← IO.mkRef ({} : VoiceCapability)
     let voiceSlot ← IO.mkRef (none : Option VoiceSession)
     let slot ← IO.mkRef (none : Option LiveSubscription)
+    let paintedFleetRef ← IO.mkRef ((initSt.fleetMachines.map (·.machineId)).toArray)
     let traceInbox := (← IO.getEnv "ORB_TRACE_INBOX_IDS") == some "1"
     let rt ← Runtime.withProducerWake fun wakeFd notify => do
       withLiveSources rcfg.darkTheme notify fun readSources => do
@@ -2341,10 +2371,14 @@ def main (args : List String) : IO UInt32 := do
           capability.set (← probeVoice)
           notify
         try
-          Runtime.runWindow { rt0 with focus := initSt.initialFocusState } desktopReducer renderDesktopView
+          Runtime.runWindow { rt0 with focus := initSt.initialFocusState } desktopReducer
+            (fun rt => do
+              paintedFleetRef.set ((rt.app.fleetMachines.map (·.machineId)).toArray)
+              renderDesktopView rt)
             (fun rt => do
               let vp := rt.viewportDeviceRect
-              let (st, damage) ← readLiveFrame slot rt.wayland.scale120 vp rt.app notify
+              let appWithPainted := { rt.app with paintedFleetMachineIds := (← paintedFleetRef.get) }
+              let (st, damage) ← readLiveFrame slot rt.wayland.scale120 vp appWithPainted notify
                 (logicalSubSize? := some rt.wayland.logicalSubSize)
               if traceInbox && st.inboxAvailable &&
                   (!rt.app.inboxAvailable || st.inboxItems != rt.app.inboxItems || st.inboxEnabled != rt.app.inboxEnabled) then

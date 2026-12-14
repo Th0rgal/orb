@@ -726,6 +726,8 @@ structure DesktopState where
   diffRefreshCount : Nat := 0
   diffSelectedFile : Nat := 0
   selectedMachineId : String := ""
+  paintedFleetMachineIds : Array String := #[]
+  pressedFleetMachine : Option (Nat × String) := none
   copiedPalomaKey : Bool := false
   settingsTab : String := "Account"
   settingsSection : String := ""
@@ -1167,11 +1169,12 @@ def DesktopState.forScreen (scr : ScreenId) (isDark : Bool := true) (scale120 : 
     composer := comp1
     sidePanelOpen := scr == .missionSplitDiff }
 
-/-- All focusable widget IDs trapped inside the Search Dialog modal overlay. -/
+/-- Widget IDs admitted by the Search Dialog trap, including its pointer-only backdrop. -/
 def searchModalTrapIds (spec : SearchDialogSpec) : List EntityId :=
   [ spec.inputWidgetId
   , searchClearId
   , searchEscId
+  , searchBackdropId
   , searchTabAllId
   , searchTabUserId
   , searchTabAssistantId
@@ -2262,14 +2265,26 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
       if state == .pressed && (key == 0xff1b || key == 0x1b) && st.missionMenu.isNone && st.sidePanelOpen && st.screen == .missionTranscript then
         return ({ st with sidePanelOpen := false }, some viewport)
     if let .windowFocus false := ev then
-      return ({ st with missionMenu := none, heldSelectionKeys := [], imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone }, if st.missionMenu.isSome then some viewport else none)
+      return ({ st with missionMenu := none, heldSelectionKeys := [], pressedFleetMachine := none,
+                imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone },
+        if st.missionMenu.isSome then some viewport else none)
     if let some menu := st.missionMenu then return stepMissionMenu st menu ev viewport
     if let .activate id := ev then
       if let some next := stepSharedControls st id then
         return (next, some viewport)
       if st.screen == .machinesFleet && id >= liveMachineWidgetId 0 && id < 600000 then
-        if let some m := st.fleetMachines[id - liveMachineWidgetId 0]? then
-          return ({ st with selectedMachineId := m.machineId }, some viewport)
+        let idx := id - liveMachineWidgetId 0
+        let pressed := st.pressedFleetMachine
+        let st := { st with pressedFleetMachine := none }
+        if let some m := st.fleetMachines[idx]? then
+          let ok := match pressed with
+            | some (pIdx, pMid) => pIdx == idx && pMid == m.machineId
+            | none =>
+              st.paintedFleetMachineIds.isEmpty || st.paintedFleetMachineIds[idx]? == some m.machineId
+          if ok then
+            return ({ st with selectedMachineId := m.machineId }, some viewport)
+          else
+            return (st, none)
     if st.cloudCanCreate || st.cloudAllows "send" then
       let draft := match ev with
         | .composerReturn true => editComposition st.cloudDraft (.text "\n")
