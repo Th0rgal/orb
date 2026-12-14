@@ -1010,14 +1010,16 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
          if(saved)queuedEdit.finish(false);
          return saved;
         }
+        const version=connectionVersion(), parent=p.mission, target=sideSessionId();
         const revertFinish=queuedEdit.finish(false);
         const result=await queueRef.editInPlace(id,text);
+        if(disposed||p.mission!==parent||sideSessionId()!==target||version!==connectionVersion())return false;
         if(result==='failed'){
-         revertFinish();
+         revertFinish(text);
          return false;
         }
         if(result!=='unsupported')return true;
-        revertFinish();
+        revertFinish(text);
         const saved=await queueRef.replaceEdited(
          id,
          ()=>submitQueuedFollowUp(text,images,files??[],undefined),

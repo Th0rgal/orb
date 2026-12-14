@@ -4,6 +4,19 @@ import {createSignal} from 'solid-js';
 import {NativeMissionView} from '../src/mission/MissionView';
 import type {Mission} from '../src/api';
 beforeEach(()=>{Object.defineProperty(HTMLElement.prototype,'scrollTo',{configurable:true,value:vi.fn()});});
+// jsdom has no IndexedDB. Exercise the real journal through the locald draft
+// boundary, including the read before retry and retirement after a receipt.
+function installDraftStore(){
+ const records=new Map<string,string>();
+ vi.stubGlobal('__ORB_DESKTOP__',{core:{invoke:async(cmd:string,args?:Record<string,unknown>)=>{
+  const key=String(args?.key);
+  if(cmd==='ui_draft_get')return records.get(key)??null;
+  if(cmd==='ui_draft_put'){records.set(key,String(args?.raw));return null;}
+  if(cmd==='ui_draft_delete'){records.delete(key);return null;}
+  throw new Error('Unexpected native command: '+cmd);
+ }}});
+ return records;
+}
 const state=vi.hoisted(()=>({event:undefined as undefined|((event:any)=>void),starts:0,stops:0}));
 vi.mock('../src/stream',async()=>({...await vi.importActual('../src/stream'),streamMission:(_id:string,receive:(event:any)=>void)=>{state.starts++;state.event=receive;return ()=>{state.stops++;};}}));
 vi.mock('../src/api',async()=>({...await vi.importActual('../src/api'),sendMissionMessage:vi.fn(),getMission:vi.fn(async()=>({id:'accepted',status:'active',history:[],created_at:'',updated_at:''}))}));
@@ -31,6 +44,7 @@ it('keeps the failed launch bubble in place and offers retry',()=>{
 });
 
 it('keeps a follow-up visible through a failed request and retries with the same identity',async()=>{
+ const records=installDraftStore();
  const {sendMissionMessage,getMission}=await import('../src/api');
  vi.mocked(getMission).mockResolvedValue({id:'followup',status:'awaiting_user',history:[],created_at:'',updated_at:''});
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
@@ -43,6 +57,8 @@ it('keeps a follow-up visible through a failed request and retries with the same
  fireEvent.input(input,{target:{value:'Keep my follow-up'}});fireEvent.keyDown(input,{key:'Enter'});
  const node=view.container.querySelector('.user');expect(node?.textContent).toContain('Keep my follow-up');
  await waitFor(()=>expect(reject).toBeTypeOf('function'));
+ const journal=()=>JSON.parse([...records.entries()].find(([key])=>key.startsWith('thread:remote-sends:'))![1]);
+ expect(journal()).toEqual([expect.objectContaining({id:vi.mocked(sendMissionMessage).mock.calls[0][3],text:'Keep my follow-up'})]);
  reject(new Error('Network unavailable'));
  await waitFor(()=>expect(screen.getByRole('button',{name:'Retry'})).toBeDefined());
  expect(view.container.querySelector('.user')).toBe(node);expect(input.value).toBe('');
@@ -52,6 +68,7 @@ it('keeps a follow-up visible through a failed request and retries with the same
  expect(vi.mocked(sendMissionMessage).mock.calls[1][3]).toBe(vi.mocked(sendMissionMessage).mock.calls[0][3]);
  expect(view.container.querySelector('.user')).toBe(node);
  expect(screen.getAllByText('Keep my follow-up')).toHaveLength(1);
+ await waitFor(()=>expect(journal()).toEqual([]));
 });
 
 it('shows a remote queued follow-up once and removes it without reopening the conversation',async()=>{
@@ -136,10 +153,17 @@ it.each(['job end', 'mission status'] as const)('clears startup progress on %s w
  } finally {pollSpy.mockRestore();}
 });
 
-it.each([['edits in place on a current Core',false],['preserves the original queue when an older Core rejects atomic editing',true]] as const)('%s, without leaving a duplicate Sending… row',async(_name,oldCore)=>{
+it.each([
+ ['edits in place on a current Core',false,'',undefined],
+ ['preserves the original queue when an older Core rejects atomic editing',true,'',undefined],
+ ['keeps the previous draft behind the rejected edit',true,'Previous draft',undefined],
+ ['keeps a newer draft on late queue refusal',true,'Previous draft','New draft'],
+ ['keeps an intentional clear on late queue refusal',true,'Previous draft',''],
+] as const)('%s, without leaving a duplicate Sending… row',async(_name,oldCore,previous,newer)=>{
  const {getMission,sendMissionMessage}=await import('../src/api');
  vi.mocked(sendMissionMessage).mockClear();
  vi.mocked(getMission).mockResolvedValue({id:'edit-remote-queued',status:'active',history:[],created_at:'',updated_at:''});
+ let refuse!:()=>void;
  let rows=[{id:'orig-msg',mission_id:'edit-remote-queued',content:'Original queued text',source:'remote-queue'}];
  vi.mocked(sendMissionMessage).mockImplementation(async(_id,text,_attachments,clientMessageId)=>{
   const id=clientMessageId??'generated-id';
@@ -149,7 +173,7 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  vi.stubGlobal('fetch',vi.fn(async(url,options)=>{
   const u=String(url);
   if(options?.method==='PATCH'){
-   if(oldCore)return new Response('Method Not Allowed',{status:405});
+   if(oldCore)return new Promise<Response>(resolve=>{refuse=()=>resolve(new Response('Method Not Allowed',{status:405}));});
    const editedId=decodeURIComponent(u.split('/').pop()??'');
    const {content}=JSON.parse(String(options.body));
    rows=rows.map(r=>r.id===editedId?{...r,content}:r);
@@ -167,8 +191,9 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  await waitFor(()=>expect(view.container.querySelector('.scroll .col')).not.toBeNull());
  await waitFor(()=>expect(screen.getAllByText('Original queued text')).toHaveLength(1));
  const {fireEvent}=await import('@solidjs/testing-library');
- await fireEvent.click(screen.getByRole('button',{name:'Edit queued message: Original queued text'}));
  const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+ fireEvent.input(input,{target:{value:previous}});
+ await fireEvent.click(screen.getByRole('button',{name:'Edit queued message: Original queued text'}));
  expect(input.value).toBe('Original queued text');
  fireEvent.input(input,{target:{value:'Edited queued text'}});
  fireEvent.keyDown(input,{key:'Enter'});
@@ -176,8 +201,15 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  expect(screen.queryByText('Sending…')).toBeNull();
  expect(screen.getByText('1 Queued')).toBeTruthy();
   if(oldCore){
+   expect(input.value).toBe(previous);
+   if(newer!==undefined)fireEvent.input(input,{target:{value:newer}});
+   refuse();
    await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('405'));
-   await waitFor(()=>expect(input.value).toBe('Edited queued text'));
+   await waitFor(()=>expect(input.value).toBe(newer??'Edited queued text'));
+   if(newer===undefined){
+    fireEvent.keyDown(input,{key:'Escape'});
+    expect(input.value).toBe(previous);
+   }
    expect(screen.getAllByText('Original queued text')).toHaveLength(1);
    expect(rows).toEqual([{id:'orig-msg',mission_id:'edit-remote-queued',content:'Original queued text',source:'remote-queue'}]);
   }else{
@@ -208,6 +240,7 @@ it.each([['edits in place on a current Core',false],['preserves the original que
  });
 
 it('allows rapidly stacking multiple follow-up messages while earlier sends are still in flight',async()=>{
+ installDraftStore();
  const {getMission,sendMissionMessage}=await import('../src/api');
  vi.mocked(getMission).mockResolvedValue({id:'stack-busy',status:'active',history:[],created_at:'',updated_at:''});
  const resolvers:Array<(val:{id:string;queued:boolean})=>void>=[];
@@ -365,6 +398,7 @@ it('shows one Working on This computer… line for local Antigravity runs withou
 });
 
 it('starts sidebar/folder handoff immediately on follow-up keypress and clears cleanly on failure',async()=>{
+ installDraftStore();
  const {sendMissionMessage,getMission}=await import('../src/api');
  const {missionActivity,missionHandoff,presentedStatus,endHandoff}=await import('../src/missionStatus');
  const {folderActivity}=await import('../src/FolderActivity');
@@ -750,6 +784,7 @@ it('734c3bb7 view-level sequence: feeding Core-emitted snapshots clears the Star
 });
 
 it('does not show a rejected 409 local_run_busy queued message as sent, restores draft, and uses a fresh id on resend',async()=>{
+ installDraftStore();
  const {ApiError,sendMissionMessage,getMission}=await import('../src/api');
  vi.mocked(sendMissionMessage).mockClear();
  const activeMission:Mission={id:'busy-local',backend:'opencode',status:'active',placement_kind:'managed',history:[],created_at:'',updated_at:''};

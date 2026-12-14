@@ -2275,14 +2275,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                   if(saved)queuedEdit.finish(false);
                   return saved;
                 }
+                const version=connectionVersion(), target=p.id;
                 const revertFinish=queuedEdit.finish(false);
                 const result=await queue.editInPlace(id,text);
+                if(staleMission()||p.id!==target||version!==connectionVersion())return false;
                 if(result==="failed"){
-                  revertFinish();
+                  revertFinish(text);
                   return false;
                 }
                 if(result!=="unsupported")return true;
-                revertFinish();
+                revertFinish(text);
                 const saved=await queue.replaceEdited(
                   id,
                   ()=>sendMsg(text,images,followAttach()),
