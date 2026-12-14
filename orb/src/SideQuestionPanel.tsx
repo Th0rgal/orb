@@ -1,6 +1,6 @@
 import { swallow } from "./log";
 import { copyText } from "./clipboard";
-import { prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
+import { prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
 import {createStore, reconcile} from "solid-js/store";
 import {NativeInteraction} from "./NativeInteraction";
 import * as btwMod from "./btwAgent";
@@ -828,11 +828,24 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
    if(live)setPendingTransfers(rows);
   }).catch(swallow("btw.recoverTransfers"));
  }));
- const pendingTransfer=()=>pendingTransfers().find(row=>!row.awaitingRemoval||!remoteQueuedIds().includes(row.sourceId!));
+ const [claimedSources,setClaimedSources]=createSignal<string[]>();
+ const pendingTransfer=()=>pendingTransfers().find(row=>!row.awaitingRemoval||
+  (claimedSources()&&!remoteQueuedIds().includes(row.sourceId!)));
+ const settleSource=(id:string)=>{
+  const scope=sideScope();
+  if(!scope)return;
+  void retireQueueTransferBySource(scope,id).then(retired=>{
+   if(retired&&!disposed&&scope===sideScope())refreshTransfers();
+  }).catch(swallow("btw.retireQueueTransfer"));
+ };
  createEffect(()=>{
   const scope=sideScope();
   if(!scope)return;
-  const known=new Set([...remoteQueuedIds(),...deliveredQueuedIds(),...history().flatMap(turn=>turn.userEventId?[turn.userEventId]:[])]);
+  const delivered=new Set([...deliveredQueuedIds(),...history().flatMap(turn=>turn.userEventId?[turn.userEventId]:[])]);
+  for(const row of pendingTransfers()){
+   if(row.awaitingRemoval&&row.sourceId&&(delivered.has(row.sourceId)||claimedSources()?.includes(row.sourceId)))settleSource(row.sourceId);
+  }
+  const known=new Set([...remoteQueuedIds(),...delivered]);
   const confirmed=pendingTransfers().filter(row=>!row.awaitingRemoval&&known.has(row.id));
   if(!confirmed.length)return;
   setPendingTransfers(rows=>rows.filter(row=>!confirmed.includes(row)));
@@ -1061,9 +1074,11 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
        onRetract={id=>{if(handoffId()===id)setHandoffId(undefined);}}
        onSendNowAccepted={(id,live)=>{if(live&&handoffId()===id)setHandoffId(undefined);}}
        onEdited={(id,content)=>setConfirmedQueued(rows=>rows.map(r=>r.id===id?{...r,content}:r))}
+       onPoll={setClaimedSources}
        onRows={setRemoteQueuedIds}
        onRemove={id=>dropBtwQueuedCursor(p.mission,id)}
        onCancel={id=>{
+        settleSource(id);
         setConfirmedQueued(rows=>rows.filter(r=>r.id!==id));
         setPendingQueued(rows=>rows.filter(r=>r.id!==id));
        }}
