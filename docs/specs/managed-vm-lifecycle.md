@@ -776,6 +776,18 @@ it as root; Core serves the installed copy
 (`/usr/local/lib/orb/orb-node-provision.sh`, or `ORB_NODE_PROVISION_SCRIPT`, which
 lets a dev instance use its own copy without touching the one prod serves).
 
+The guest binary and guest script share one production rollout. A dev-only
+deploy leaves both in place. During promotion, the previous script must work
+with the new guest binary because a guest can fetch its script before the
+binary changes. Publish the script only after verifying the guest binary,
+checking production health and completing any requested fleet rollout. This
+prevents an older node from receiving a script that requires a newer probe.
+Stage the copy before fleet upgrades. If its final rename fails, the local
+rollback cannot revert nodes that already upgraded. Verify remote versions
+before retrying or rolling those nodes back.
+For a manual downgrade across incompatible probe versions, drain enrollments
+and restore the older script before restoring its corresponding guest binary.
+
 In order, the script:
 
 - creates the `orbnode` user and its work directory, and installs `enroll.env` as
