@@ -4520,6 +4520,24 @@ private def maybeSpawnWarmHarnessTurn
       discard <| appendMissionEvent st.store missionId "error" errPl ts
     return none
 
+/-- The caller has authorized the mission. Read only the terminal reference
+    for this exact revision. An empty page cannot advance prior coverage.
+    On a first tail query, start at the actual tail boundary, never at zero
+    when older pages were omitted. The spine is a different projection. -/
+def answerRecoveryJson (store : CoreStore) (mid detail : String)
+    (since? : Option UInt64) (pg : MissionEventsPage) : IO String := do
+  let .ok doc := OrbBin.Json.parse detail | return "null"
+  let some generation := doc.fieldNat? "run_generation" | return "null"
+  let some revision := doc.fieldNat? "state_revision" | return "null"
+  if since?.isNone && pg.hasMore && pg.nextCursor.getD 0 == 0 then return "null"
+  let after := since?.getD (if pg.hasMore then (pg.nextCursor.getD 1) - 1 else 0)
+  let through := pg.pageMaxSeq.getD after
+  if through < after || after > pg.maxSeq then return "null"
+  let .ok rows ← execParamQuery store.missionsDb (include_str "answer_recovery.sql")
+      #[mid, toString generation, toString revision, toString through, toString after]
+    | return "null"
+  return ((rows[1]?).bind (·[0]?)).getD "null"
+
 /-- Handle warm harness control, events, checkpoints, worktree, and permission routes. -/
 private def dispatchMissionControlAndGitRoutes?
     (st : CoreAppState)
@@ -4635,11 +4653,16 @@ private def dispatchMissionControlAndGitRoutes?
             match sinceSeq? with
             | some s => if s > pg.maxSeq then "true" else "false"
             | none => "false"
+          let recovery ←
+            if qParams.any (fun p => p.1 == "recovery" && p.2 == "1") then do
+              let evidence ← answerRecoveryJson st.store mid mJson sinceSeq? pg
+              pure (",\"recovery\":" ++ evidence)
+            else pure ""
           let bundle :=
             s!"\{\"protocol\":1,\"mission\":{mJson},\"events\":{pg.eventsJson},\"spine\":{spineJson}," ++
             s!"\"queue\":{queueJson},\"max_seq\":{pg.maxSeq},\"has_more\":{hmJson}," ++
             s!"\"spine_has_more\":{shmJson},\"spine_next_cursor\":{sncJson}," ++
-            s!"\"next_cursor\":{ncJson},\"page_max_seq\":{pmJson},\"reset\":{resetJson}}"
+            s!"\"next_cursor\":{ncJson},\"page_max_seq\":{pmJson},\"reset\":{resetJson}{recovery}}"
           return some (.ok (mkJson 200 bundle))
 
   if let some params := matchRoutePattern? "/api/control/missions/:id/tool-calls/:callId" rawTarget then

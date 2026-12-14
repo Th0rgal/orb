@@ -210,6 +210,218 @@ private def verifyPollResumeUsage (store : CoreStore) : IO Unit := do
   check ((← remotePollResume store "other" "j-proxy").2.isNone)
     "a different mission cannot recover this job's proxy reference"
 
+private def usageFixtureSql (store : CoreStore) (sql : String) : IO Unit := do
+  let .ok _ ← execParamQuery store.missionsDb sql #[] | throw (IO.userError s!"usage fixture: {sql}")
+
+private def checkUsageTotals (store : CoreStore) (expected : String) : IO Unit := do
+  let actual ← cellOf store.missionsDb
+    ("SELECT (SELECT COUNT(*) FROM remote_usage_receipts)||':'||COUNT(*)||':'||" ++
+     "COALESCE(SUM(input_tokens),0)||':'||COALESCE(SUM(output_tokens),0)||':'||COALESCE(SUM(cache_read_tokens),0) " ++
+     "FROM proxy_usage;")
+  check (actual == expected) s!"remote receipts:rows:input:output:cached expected {expected}, got {actual}"
+
+private def expectUsageFence (attempt : IO (Except String Unit)) : IO Unit := do
+  let .error "event_generation_fenced" ← attempt | throw (IO.userError "stale usage was not fenced")
+
+private def verifyRemoteUsageOwnership (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id) " ++
+       "VALUES('usage','active','grok','alice',2,'first');")
+  sql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+       "SELECT value,'usage','node','succeeded',json_object('proxy_token_sha256',NULL) " ++
+       "FROM json_each('[\"first\",\"second\",\"cancel\",\"agy\",\"next\"]');")
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r1','usage',2,'running','first');")
+  let charge := fun (gen : UInt64) (owner : String) =>
+    recordRemoteNativeUsage store "first" gen false 100 "grok" "model" "usage" "" "" 100 10 20 owner ""
+  expectUsageFence <| charge 1 "alice"
+  expectUsageFence <| charge 2 "bob"
+  sql "UPDATE missions SET placement_job_id='second';"
+  expectUsageFence <| charge 2 "alice"
+  sql "UPDATE missions SET placement_job_id='first';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r2','usage',2,'running','second');")
+  expectUsageFence <| charge 2 "alice"
+  sql "DELETE FROM mission_runs WHERE id='r2';"
+  let .ok () ← recordRemoteNativeUsage store "first" 2 false 99 "grok" "model" "usage" "" "" 0 0 0 "alice" ""
+    | throw (IO.userError "empty usage must not consume the receipt")
+  checkUsageTotals store "0:0:0:0:0"
+  let .ok () ← charge 2 "alice" | throw (IO.userError "owned direct usage failed")
+  checkUsageTotals store "1:1:100:10:20"
+
+private def verifyRemoteUsageReplay (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  let charge := fun (job : String) (cancelled : Bool) =>
+    recordRemoteNativeUsage store job 2 cancelled 101 "grok" "model" "usage" "" "" 100 10 20 "alice" ""
+  -- A crash after usage but before settlement leaves the first run active.
+  let .ok () ← charge "first" false | throw (IO.userError "usage replay blocked settlement")
+  checkUsageTotals store "1:1:100:10:20"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='r1';"
+  sql "UPDATE missions SET placement_job_id='second';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('r2','usage',2,'running','second');")
+  let .ok () ← charge "second" false | throw (IO.userError "distinct job lost its usage")
+  checkUsageTotals store "2:2:200:20:40"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='r2';"
+  sql "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='cancel';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,terminal_reason,remote_job_id) " ++
+       "VALUES('rc','usage',2,'terminal','cancelled','cancel');")
+  sql "UPDATE missions SET status='cancelled', terminal_reason='cancelled';"
+  expectUsageFence <| charge "cancel" true
+  sql "UPDATE missions SET placement_job_id='cancel';"
+  expectUsageFence <| charge "cancel" false
+  checkUsageTotals store "2:2:200:20:40"
+  let .ok () ← charge "cancel" true | throw (IO.userError "cancelled owner lost usage")
+  let .ok () ← charge "cancel" true | throw (IO.userError "cancelled usage replay failed")
+  checkUsageTotals store "3:3:300:30:60"
+
+private def verifyRemoteUsageRollback (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql "UPDATE missions SET run_generation=3,placement_job_id='agy',status='active',terminal_reason='',backend='antigravity';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('ra','usage',3,'running','agy');")
+  let charge := fun (job : String) (gen : UInt64) (cached : Nat) =>
+    recordRemoteNativeUsage store job gen false 102 "antigravity" "model" "usage" "" "" 40 4 cached "alice" "conversation"
+  sql "CREATE TRIGGER reject_usage BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(ABORT,'usage failure'); END;"
+  let .error _ ← charge "agy" 3 80 | throw (IO.userError "ledger failure acknowledged")
+  checkUsageTotals store "3:3:300:30:60"
+  check ((← cellOf store.missionsDb "SELECT COUNT(*) FROM agy_usage_cursor;") == "0")
+    "failed ledger write advanced the conversation cursor"
+  sql "DROP TRIGGER reject_usage;"
+  let .ok () ← charge "agy" 3 80 | throw (IO.userError "usage retry lost its receipt")
+  checkUsageTotals store "4:4:340:34:140"
+  sql "UPDATE mission_runs SET execution_state='terminal' WHERE id='ra';"
+  sql "UPDATE missions SET run_generation=4,placement_job_id='next';"
+  sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+       "VALUES('rn','usage',4,'running','next');")
+  let .ok () ← charge "next" 4 90 | throw (IO.userError "resumed usage failed")
+  checkUsageTotals store "5:5:340:34:150"
+
+private def verifyRemoteUsageReceipts (root : String) : IO Unit := do
+  let data := s!"{root}/usage-receipts"
+  let .ok initial ← openCoreStore data | throw (IO.userError "usage fixture open failed")
+  try
+    verifyRemoteUsageOwnership initial
+  finally closeCoreStore initial
+  let .ok resumed ← openCoreStore data | throw (IO.userError "usage fixture restart failed")
+  try
+    verifyRemoteUsageReplay resumed
+    verifyRemoteUsageRollback resumed
+  finally closeCoreStore resumed
+
+private def verifyAtomicCancelUsage (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='progress';"
+  sql ("INSERT INTO remote_log_offsets(job_id,published_offset,answer_checkpoint) " ++
+       "VALUES('progress',72,json_object('mission','partial','generation','3','job','progress','offset','72'));")
+  let cancel := applyLateRemoteCancelFence store none "partial" "progress" "cancelled" "cancelled" "" "t1" 3
+    (recordUsage := recordRemoteNativeUsageUnlocked store "progress" 3 true 123 "grok" "model" "partial" "" "" 17 3 2 "alice" "")
+  let state := cellOf store.missionsDb
+    ("SELECT m.status||':'||r.execution_state||':'||(o.answer_checkpoint<>'')||':'||" ++
+     "(SELECT COUNT(*) FROM mission_events WHERE mission_id='partial' AND event_type='mission_status_changed') " ++
+     "FROM missions m JOIN mission_runs r ON r.mission_id=m.id JOIN remote_log_offsets o ON o.job_id=r.remote_job_id " ++
+     "WHERE m.id='partial';")
+  sql "CREATE TRIGGER ignore_usage BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(IGNORE); END;"
+  let .error _ ← cancel | throw (IO.userError "ignored ledger insertion acknowledged cancellation")
+  check ((← state) == "active:running:1:0") "usage failure committed cancellation or lost checkpoint"
+  checkUsageTotals store "1:2:14:0:0"
+  sql "DROP TRIGGER ignore_usage;"
+  let .ok true ← cancel | throw (IO.userError "atomic cancellation retry failed")
+  check ((← state) == "cancelled:terminal:0:1") "cancellation did not settle run and clear checkpoint"
+  checkUsageTotals store "1:3:17:3:2"
+  let .ok false ← cancel | throw (IO.userError "cancellation applied twice")
+  check ((← state) == "cancelled:terminal:0:1") "duplicate cancellation notice"
+  checkUsageTotals store "1:3:17:3:2"
+
+private def verifyRemoteUsageProgress (root : String) : IO Unit := do
+  let data := s!"{root}/usage-progress"
+  let sample := fun (store : CoreStore) (n : Nat) =>
+    recordRemoteNativeUsage store "progress" 3 false 101 "grok" "model" "partial" "" "" n 0 0 "alice" ""
+  let .ok initial ← openCoreStore data | throw (IO.userError "progress fixture open failed")
+  try
+    let sql := usageFixtureSql initial
+    sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id) " ++
+         "VALUES('partial','active','grok','alice',3,'progress');")
+    sql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+         "VALUES('progress','partial','node','running',json_object('proxy_token_sha256',NULL));")
+    sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+         "VALUES('rp','partial',3,'running','progress');")
+    let .ok () ← sample initial 4 | throw (IO.userError "partial usage failed")
+    checkUsageTotals initial "1:1:4:0:0"
+  finally closeCoreStore initial
+  let .ok resumed ← openCoreStore data | throw (IO.userError "progress fixture restart failed")
+  try
+    for n in [14, 4, 14] do
+      let .ok () ← sample resumed n | throw (IO.userError "usage replay failed")
+      checkUsageTotals resumed "1:2:14:0:0"
+    verifyAtomicCancelUsage resumed
+  finally closeCoreStore resumed
+
+private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
+  let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
+    | throw (IO.userError "remote poller run fixture")
+
+private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
+    (root : String) : IO Unit := do
+  let mid := "m-usage-restart"
+  let db := store.missionsDb
+  let jid := "job-" ++ mid
+  let .ok _ ← execParamQuery db
+    "UPDATE missions SET backend='codex',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
+    #[mid, jid] | throw (IO.userError "usage restart fixture")
+  seedPollerRun store mid jid
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) VALUES(?1,?2,'mockgoalchecks','running',?3);"
+    #[jid, mid, renderCompact (.obj #[("proxy_token_sha256", .null)])]
+    | throw (IO.userError "direct submission fixture")
+  let chunk := "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"done\"}}\n" ++
+    "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}\n"
+  let len := chunk.utf8ByteSize
+  let slice := fun (offset : Nat) (data : String) => renderCompact (.obj #[
+    ("offset", .nat offset), ("next_offset", .nat len), ("log_len", .nat len), ("data", .str data)])
+  let poll := fun (off : Nat) => do
+    let sup ← newRemoteJobSupervisor "turn-outcome-fixture-secret" false
+    let responder ← IO.asTask do
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "poller resumes at durable offset"
+        mockNodeReply conn "200 OK" (slice off (if off == 0 then chunk else ""))
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (slice len "")
+    let (resumeOff, ref?) ← remotePollResume store mid jid
+    check (resumeOff == off && ref? == some "") "durable direct job restores native route and offset"
+    let shutdown ← IO.mkRef false
+    spawnRemoteJobPoller { store with closedRef := shutdown } none none none sup root mid "codex" "mockgoalchecks" jid
+      (ref?.getD "") resumeOff 1 (usageRouteKnown := ref?.isSome)
+    IO.ofExcept responder.get
+    let idle := sup.mu.atomically do return (← get).isEmpty
+    if off == 0 then
+      -- Exceed the 2.1 s fast retry budget, then signal this poller's shutdown.
+      IO.sleep 3300
+      check (!(← idle)) "ledger outage keeps a poller attached beyond fast retries"
+      shutdown.set true
+    let deadline := (← IO.monoMsNow) + 10000
+    while !(← idle) && (← IO.monoMsNow) < deadline do
+      IO.sleep 20
+    check (← idle) "usage poller released its claim"
+  let .ok _ ← execParamQuery db
+    "CREATE TRIGGER deny_poll_usage BEFORE INSERT ON proxy_usage WHEN NEW.mission_id='m-usage-restart' BEGIN SELECT RAISE(ABORT,'usage down'); END;" #[]
+    | throw (IO.userError "usage failure trigger")
+  poll 0
+  let .ok _ ← execParamQuery db "DROP TRIGGER deny_poll_usage;" #[]
+    | throw (IO.userError "remove usage failure trigger")
+  check ((← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "active" &&
+    (← cellOf db "SELECT execution_state FROM mission_runs WHERE remote_job_id=?1;" #[jid]) == "running" &&
+    (← cellOf db "SELECT published_offset FROM remote_log_offsets WHERE job_id=?1 AND answer_checkpoint<>'';" #[jid]) == toString len &&
+    (← cellOf db "SELECT count(*) FROM remote_usage_receipts WHERE job_id=?1;" #[jid]) == "0")
+    "exhausted ledger retries preserve the live run and checkpoint without consuming the receipt"
+  poll len
+  check ((← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "completed" &&
+    (← cellOf db "SELECT execution_state FROM mission_runs WHERE remote_job_id=?1;" #[jid]) == "terminal" &&
+    (← cellOf db "SELECT count(*) FROM remote_usage_receipts WHERE job_id=?1;" #[jid]) == "1" &&
+    (← cellOf db "SELECT count(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]) == "1" &&
+    (← cellOf db "SELECT count(*)||':'||sum(input_tokens)||':'||sum(output_tokens)||':'||sum(cache_read_tokens) FROM proxy_usage WHERE mission_id=?1;" #[mid]) == "1:20:7:80")
+    "fresh poller restores the answer and charges the checkpoint once without replaying log bytes"
+
 private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let jid := "job-" ++ mid
@@ -217,6 +429,7 @@ private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
   let .ok _ ← execParamQuery db
     "UPDATE missions SET backend='codex',goal_mode=1,goal_objective='Count',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "Codex echo fixture")
+  seedPollerRun store mid jid
   let finalText := "23\n<!-- GOAL_COMPLETE -->"
   let raw := "23\n\n" ++ finalText
   let line := fun (id text : String) => renderCompact (.obj #[("type", .str "item.completed"),
@@ -240,6 +453,8 @@ private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
   check (deltas.size == 3 && cell deltas[1]! 0 == "23" && cell deltas[2]! 0 == raw &&
     cell deltas[1]! 1 == "item_0" && cell deltas[2]! 1 == "item_1")
     "both original Codex events retain their cumulative content and item IDs"
+  check ((← codexGoalFinalText store mid jid raw) == finalText)
+    "recovery after a committed answer applies the same Codex echo rule"
   check ((← cellOf db "SELECT json_extract(payload,'$.content') FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]) == finalText &&
     (← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "completed")
     "the Goal is completed and its final message contains a single answer and the marker"
@@ -251,6 +466,7 @@ private def verifyPiOutputLimit (store : CoreStore) (sup : RemoteJobSupervisor)
   let .ok _ ← execParamQuery db
     "UPDATE missions SET backend='pi',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;" #[mid, jid]
     | throw (IO.userError "Pi output limit fixture")
+  seedPollerRun store mid jid
   let .ok _ ← execParamQuery db
     "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES(?1,?2,'mockgoalchecks','running');" #[jid, mid]
     | throw (IO.userError "Pi job fixture")
@@ -314,12 +530,51 @@ private def verifyCodexGoalEchoBoundaries (store : CoreStore) (mid : String) : I
   let (actual, _) ← replay prefixText para (para ++ "\r\n" ++ marker) jid "b" false
   check (actual == prefixText ++ para ++ "\r\n" ++ marker) "retain earlier commentary, internal paragraphs and CRLF"
 
+private def verifyRemoteAnswerRestart (store : CoreStore) (sup : RemoteJobSupervisor)
+    (fd : LeanSys.Posix.Fd) (root mid : String) (valid : Bool) : IO Unit := do
+  let jid := "job-" ++ mid
+  let db := store.missionsDb
+  let .ok _ ← execParamQuery db
+    "UPDATE missions SET backend='codex',status='pending',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
+    #[mid, jid] | throw (IO.userError "restart fixture setup")
+  seedPollerRun store mid jid
+  let checkpoint := renderCompact (.obj #[("mission", .str mid), ("job", .str jid),
+    ("generation", .str (if valid then "1" else "2")), ("offset", .str "91"),
+    ("text", .str "recovered"), ("partial", .bool false), ("tool", .bool false), ("last_id", .str "id")])
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_log_offsets(job_id,published_offset,answer_checkpoint) VALUES(?1,91,?2);"
+    #[jid,checkpoint] | throw (IO.userError "restart checkpoint")
+  let eof := "{\"offset\":91,\"next_offset\":91,\"log_len\":91,\"data\":\"\"}"
+  let responder ← IO.asTask do
+    withMockNodeRequest fd fun conn req => do
+      check (req.path.contains "/log?offset=91") "restart resumes at saved offset"
+      mockNodeReply conn "200 OK" eof
+    withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+    withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" eof
+  spawnRemoteJobPoller store none none none sup root mid "codex" "mockgoalchecks" jid "" 91
+  IO.ofExcept responder.get
+  for _ in [:100] do
+    if (← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) != "pending" then break
+    IO.sleep 20
+  let status ← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]
+  let bodies ← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]
+  if valid then
+    let body ← cellOf db
+      ("SELECT json_extract(a.payload,'$.content') FROM mission_events a JOIN mission_events s " ++
+       "ON a.mission_id=s.mission_id AND CAST(a.seq AS TEXT)=json_extract(s.payload,'$.metadata.answer_sequence') " ++
+       "WHERE a.mission_id=?1 AND s.event_type='mission_status_changed' AND json_extract(s.payload,'$.metadata.answer_job')=?2;")
+      #[mid,jid]
+    check (status == "completed" && bodies == "1" && body == "recovered") "pending restart links its saved answer once"
+  else
+    check (status == "interrupted" && bodies == "0") "foreign generation checkpoint cannot prove an answer"
+
 private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) (capped : Bool) : IO Unit := do
   let jid := s!"job-{mid}"
   let .ok _ ← execParamQuery store.missionsDb
     "UPDATE missions SET backend='opencode',goal_mode=1,goal_objective='Ship it',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
     #[mid, jid] | throw (IO.userError "Goal drain fixture setup failed")
+  seedPollerRun store mid jid
   let line := if capped then "Still working" else "<!-- GOAL_COMPLETE -->"
   let chunk := s!"\{\"type\":\"text\",\"sessionID\":\"ses_goal_drain\",\"part\":\{\"type\":\"text\",\"text\":{jsonEscape line}}}\n"
   let slice := fun (offset next len : Nat) (data : String) =>
@@ -344,6 +599,22 @@ private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSuperv
       withMockNodeRequest fd fun conn _ => stall conn
     else
       withMockNodeRequest fd fun conn _ => mockNodeReply conn "503 Service Unavailable" "{}"
+    -- After the first failed terminal read the poller permits three more
+    -- ticks, each with a log read, an ownership/status check and an EOF probe.
+    let off := chunk.utf8ByteSize + (if capped then 8 else 0)
+    let unavailable := fun conn => if capped then
+        mockNodeReply conn "200 OK" (slice off off (off + 1) "")
+      else mockNodeReply conn "503 Service Unavailable" "{}"
+    for _ in [:3] do
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "retry preserves unpublished offset"
+        unavailable conn
+      withMockNodeRequest fd fun conn req => do
+        check (req.path == s!"/jobs/{jid}") "retry verifies terminal state again"
+        mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "retry checks final EOF at same offset"
+        unavailable conn
   spawnRemoteJobPoller store none none none sup root mid "opencode" "mockgoalchecks" jid ""
   IO.ofExcept responder.get
   for _ in [:100] do
@@ -351,6 +622,7 @@ private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSuperv
     IO.sleep 20
   check ((← cellOf store.missionsDb "SELECT status || ':' || terminal_reason FROM missions WHERE id=?1;" #[mid]) ==
     "awaiting_user:remote_goal_evidence_incomplete" &&
+    (← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]) == "0" &&
     (← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1;" #[mid]) == "0")
     "a failed or stalled final read cannot complete or continue a Goal"
 
@@ -823,23 +1095,29 @@ def r24_same_key_retry_returns_stored_receipt (store : CoreStore) (root : String
     "replay does not insert another note"
 
 def r24_failed_remote_cancel_survives_ledger_rewrite (store : CoreStore) (root : String) (claims : McpSessionClaims) : IO Unit := do
-  let .ok _ ← execParamQuery store.missionsDb
-      "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" #[]
-    | throw (IO.userError "cancel table fixture failed")
-  let .ok _ ← execParamQuery store.missionsDb
-      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-cancel-job','m-tools','','running');" #[]
-    | throw (IO.userError "cancel job fixture failed")
-  let args := JVal.obj #[("mission_id", .str "m-tools"), ("idempotency_key", .str "r24-cancel-failed")]
+  -- Keep the local write-failure case independent. A job without a current
+  -- run or a node ID is fenced before delivery and cannot test missing transport.
+  let claims := { claims with missionId := "r24-remote" }
+  let setup (sql : String) : IO Unit := do
+    let .ok _ ← execParamQuery store.missionsDb sql #[] | throw (IO.userError sql)
+  setup "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('r24-remote','active',1,'r24-cancel-job');"
+  setup "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('r24-run','r24-remote',1,'running','r24-cancel-job');"
+  setup "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-cancel-job','r24-remote','r24-missing-node','running');"
+  setup "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('r24-unowned','r24-remote','r24-missing-node','running');"
+  let args := JVal.obj #[("mission_id", .str claims.missionId), ("idempotency_key", .str "r24-cancel-failed")]
   discard <| OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
   check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-cancel-job';") == "cancel_requested")
-    "helper records cancellation intent despite missing node; only the node's receipt settles it"
+    "missing node leaves the owned stop pending until a receipt arrives"
+  check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-unowned';") == "running")
+    "a newer unowned job is not a cancellation target"
   check ((← cellOf store.projectsDb "SELECT state FROM mcp_actions_v1 WHERE retry_key='r24-cancel-failed';") == "uncertain")
     "failed cancellation remains uncertain after ledger rewrite"
   let replay ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
   let receipt := ((OrbBin.Json.parse replay).toOption.getD .null).fieldOrNull "result"
-  check (receipt.fieldStr? "state" == some "uncertain" && receipt.fieldStr? "accepted" == some "unknown")
-    "retry preserves unknown remote cancellation outcome"
-  check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id='m-tools';") != "cancelled")
+  check (receipt.fieldStr? "state" == some "uncertain" && receipt.fieldStr? "accepted" == some "unknown" &&
+    receipt.fieldStr? "message" == some "remote cancellation not confirmed for this job")
+    "retry preserves the unconfirmed delivery outcome for the owned job"
+  check ((← cellOf store.missionsDb "SELECT status FROM missions WHERE id='r24-remote';") == "active")
     "failed remote cancellation does not claim mission termination"
 
 def r24_invalid_send_settles (store : CoreStore) (root : String) (claims : McpSessionClaims) : IO Unit := do
@@ -915,8 +1193,10 @@ def r24_cancel_write_failure (store : CoreStore) (root : String) (claims : McpSe
   try
     let args := JVal.obj #[("mission_id", .str "m-tools"), ("idempotency_key", .str "r24-cancel-write")]
     let raw ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
-    check (((OrbBin.Json.parse raw).toOption.getD .null |>.fieldOrNull "result").fieldStr? "state" == some "uncertain")
-      "failed mission cancellation write is not success"
+    let receipt := ((OrbBin.Json.parse raw).toOption.getD .null).fieldOrNull "result"
+    check (receipt.fieldStr? "state" == some "uncertain" &&
+      receipt.fieldStr? "message" == some "mission cancellation write failed")
+      "the local cancellation reached the failing write and did not report success"
   finally
     let .ok _ ← execParamQuery store.missionsDb "DROP TRIGGER r24_deny_cancel;" #[]
       | throw (IO.userError "cancel trigger cleanup failed")
@@ -1613,6 +1893,8 @@ def run : IO Unit := do
     verifyNativeOAuthRotation root
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
+    verifyRemoteUsageReceipts root
+    verifyRemoteUsageProgress root
     startupRecovery root
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh" | throw (IO.userError "turn outcome store open failed")
     let sup ← newRemoteJobSupervisor "turn-outcome-fixture-secret" false
@@ -1667,6 +1949,110 @@ def run : IO Unit := do
         cellOf db "SELECT COALESCE(group_concat(reason || '/' || phase, ','),'') FROM (SELECT reason,phase FROM mission_continuations WHERE mission_id=?1 ORDER BY rowid);" #[mid]
       let emptyErrors := fun (mid : String) =>
         cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='error' AND payload LIKE '%empty_turn%';" #[mid]
+
+      -- Force a crash between the body and the terminal. Retrying the
+      -- settlement must reuse the committed body and never publish twice.
+      let answerMid := "m-answer-reference"
+      newMission answerMid "[]"
+      let .ok _ ← execParamQuery db
+          "UPDATE missions SET status='pending',placement_job_id='job-a' WHERE id=?1;" #[answerMid]
+        | throw (IO.userError "pending remote fixture")
+      let .ok _ ← execParamQuery db
+          "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('answer-run',?1,1,'running','job-a');" #[answerMid]
+        | throw (IO.userError "remote run fixture")
+      let setupAnswer (sql : String) : IO Unit := do
+        let .ok _ ← execParamQuery db sql #[] | throw (IO.userError sql)
+      setupAnswer "UPDATE missions SET placement_job_id='' WHERE id='m-answer-reference';"
+      setupAnswer "UPDATE mission_runs SET execution_state='terminal' WHERE id='answer-run';"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t1" 1
+        | throw (IO.userError "terminal history supplied unplaced ownership")
+      setupAnswer "UPDATE mission_runs SET execution_state='running' WHERE id='answer-run';"
+      setupAnswer "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('ambiguous-run','m-answer-reference',1,'running','job-b');"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t1" 1
+        | throw (IO.userError "ambiguous unplaced ownership admitted")
+      setupAnswer "DELETE FROM mission_runs WHERE id='ambiguous-run';"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "wrong-job" "late" "t1" 1
+        | throw (IO.userError "different job in the same generation not fenced")
+      let .ok seq ← saveRemoteAnswer store none answerMid "job-a" "saved" "t1" 1
+        | throw (IO.userError "pending job's answer rejected")
+      let finishAnswer := settleRemoteAnswer store none answerMid "job-a" 1 20
+        "completed" "completed" "saved" (some seq) true false
+      let .ok _ ← execParamQuery db
+          ("CREATE TRIGGER reject_terminal BEFORE INSERT ON mission_events WHEN NEW.mission_id='m-answer-reference' " ++
+           "AND NEW.event_type='mission_status_changed' BEGIN SELECT RAISE(ABORT,'injected'); END;") #[]
+        | throw (IO.userError "terminal fault fixture")
+      let .error _ ← finishAnswer | throw (IO.userError "failed terminal write reported success")
+      check ((← statusOf answerMid) == "pending" &&
+        (← cellOf db "SELECT execution_state FROM mission_runs WHERE id='answer-run';" #[]) == "running")
+        "failed terminal insert rolls back both status and run closure"
+      let .ok _ ← execParamQuery db "DROP TRIGGER reject_terminal;" #[]
+        | throw (IO.userError "terminal fault cleanup")
+      let .ok replay ← saveRemoteAnswer store none answerMid "job-a" "saved" "t2" 1
+        | throw (IO.userError "could not retry answer")
+      let .error "answer_conflict" ← saveRemoteAnswer store none answerMid "job-a" "different" "t2" 1
+        | throw (IO.userError "replay allowed a conflicting second answer")
+      check (replay == seq) "retry preserves the original answer sequence"
+      let .error "answer_reference_missing" ← settleRemoteAnswer store none answerMid "job-a" 1 20
+          "completed" "completed" "saved" (some (seq + 1)) true false
+        | throw (IO.userError "accepted a nonexistent answer")
+      let .ok _ ← finishAnswer | throw (IO.userError "answer settlement failed")
+      check ((← cellOf db "SELECT placement_job_id FROM missions WHERE id=?1;" #[answerMid]) == "job-a")
+        "legacy owner backfilled for recovery"
+      let .error "event_generation_fenced" ← finishAnswer
+        | throw (IO.userError "second terminal accepted")
+      let reference ← cellOf db
+        ("SELECT json_extract(s.payload,'$.metadata.answer_sequence') FROM mission_events s " ++
+         "JOIN mission_events a ON a.mission_id=s.mission_id AND a.sequence=?2 " ++
+         "WHERE s.mission_id=?1 AND s.event_type='mission_status_changed' AND a.event_type='assistant_message' " ++
+         "AND json_extract(a.payload,'$.metadata.answer_generation')='1' " ++
+         "AND json_extract(s.payload,'$.metadata.answer_outcome')='text' " ++
+         "AND json_extract(s.payload,'$.metadata.answer_job')='job-a' " ++
+         "AND json_extract(s.payload,'$.metadata.answer_generation')='1';") #[answerMid, toString seq]
+      check (reference == toString seq) "terminal names the committed answer in the same generation"
+      let .ok (some detail) ← missionDetailJson store answerMid
+        | throw (IO.userError "missing settled mission detail")
+      let .ok firstPage ← queryMissionEventsPage store answerMid (some 0) none 1
+        | throw (IO.userError "missing first covered page")
+      for cursor in #[none, some (0 : UInt64)] do
+        let invalid := { firstPage with hasMore := true, nextCursor := cursor }
+        check ((← answerRecoveryJson store answerMid detail none invalid) == "null")
+          "missing tail boundary cannot certify a prefix"
+      let .ok evidence := OrbBin.Json.parse (← answerRecoveryJson store answerMid detail (some 0) firstPage)
+        | throw (IO.userError "invalid recovery response")
+      check (evidence.fieldStr? "through" == some "1" &&
+          evidence.fieldStr? "message" == some (toString seq) &&
+          evidence.fieldStr? "terminal" == some (toString (seq + 1)))
+        "the terminal is visible but its page is not covered yet"
+      let .ok _ ← execParamQuery db
+          "UPDATE missions SET run_generation=2,status='active' WHERE id=?1;" #[answerMid]
+        | throw (IO.userError "takeover fixture")
+      check ((← answerRecoveryJson store answerMid detail (some 0) firstPage) == "null")
+        "an old mission detail cannot certify a newer generation"
+      let .error "event_generation_fenced" ← saveRemoteAnswer store none answerMid "job-a" "late" "t3" 1
+        | throw (IO.userError "stale answer not fenced")
+      let .error "event_generation_fenced" ← finishAnswer
+        | throw (IO.userError "stale terminal not fenced")
+      let .error "event_generation_fenced" ← settleRemoteAnswer store none answerMid "job-a" 2 21
+          "completed" "completed" "" none true true
+        | throw (IO.userError "placement alone cannot certify missing run")
+      setupAnswer "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('answer-run-2','m-answer-reference',2,'running','job-a');"
+      setupAnswer "CREATE TRIGGER skip_run_close BEFORE UPDATE ON mission_runs WHEN OLD.id='answer-run-2' BEGIN SELECT RAISE(IGNORE); END;"
+      let .error "remote_run_closure_failed" ← settleRemoteAnswer store none answerMid "job-a" 2 21
+          "completed" "completed" "" none true true
+        | throw (IO.userError "zero-row run closure was accepted")
+      setupAnswer "DROP TRIGGER skip_run_close;"
+      check ((← statusOf answerMid) == "active") "failed run closure rolls back status"
+      let .error "answer_incomplete" ← settleRemoteAnswer store none answerMid "job-a" 2 21
+          "completed" "completed" "partial" none false true
+        | throw (IO.userError "unconfirmed EOF cannot complete a turn")
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1;" #[answerMid]) == "3")
+        "stale job and incomplete evidence leave the user, answer and terminal rows intact"
+      let .ok _ ← settleRemoteAnswer store none answerMid "job-a" 2 22
+          "completed" "completed" "" none true true
+        | throw (IO.userError "tool-only success rejected")
+      check ((← cellOf db
+        "SELECT json_extract(payload,'$.metadata.answer_outcome') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;"
+        #[answerMid]) == "no_output") "tool-only success needs no invented answer"
 
       newMission "m-empty" "[]"
       finishEmpty "m-empty"
@@ -1815,12 +2201,17 @@ def run : IO Unit := do
            verifyTerminalGoalFollowupRecovery store checksFd root mid replaced stopped
          newMission "m-explicit-goal-resume" "[\"remote-node:mockgoalchecks\"]"
          verifyRemoteGoalResume store "m-explicit-goal-resume"
+         newMission "m-usage-restart" "[\"remote-node:mockgoalchecks\"]"
+         verifyUsagePollerRestart store checksFd root
          newMission "m-codex-goal-echo" "[\"remote-node:mockgoalchecks\"]"
          verifyCodexGoalEcho store sup checksFd root "m-codex-goal-echo"
          verifyCodexGoalEchoBoundaries store "m-codex-goal-echo"
          for (mid, reattach) in #[("m-pi-length", false), ("m-pi-length-restart", true)] do
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyPiOutputLimit store sup checksFd root mid reattach
+         for (mid, valid) in #[("m-answer-restart", true), ("m-answer-foreign", false)] do
+           newMission mid "[\"remote-node:mockgoalchecks\"]"
+           verifyRemoteAnswerRestart store sup checksFd root mid valid
          for (mid, capped) in #[("m-goal-log-failed", false), ("m-goal-log-capped", true)] do
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyIncompleteGoalDrain store sup checksFd root mid capped
