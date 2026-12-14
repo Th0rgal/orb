@@ -20,6 +20,17 @@ class CoverageRegistryTests(unittest.TestCase):
         self.assertEqual(self.value["counts_by_status"], {"partial": 127, "unconnected": 65})
         self.assertTrue(all(e["blockers"] for e in self.value["entries"]))
 
+    def test_consumer_references_are_checked_but_do_not_certify_coverage(self):
+        symbol = "orb_send_reconcile_step"
+        entry = next(e for e in self.value["entries"] if e["export"] == symbol)
+        self.assertIn("orb/src/sendReconciliation.ts", entry["consumer_sources"])
+        self.assertEqual(entry["status"], "unconnected")
+        self.assertEqual(entry["authoritative_callers"], [])
+        self.assertEqual(entry["adapter_tests"], [])
+        with patch.dict(registry.CONSUMER_SOURCES[symbol], {"orb/src/api.ts": "invented_symbol("}):
+            with self.assertRaisesRegex(ValueError, "stale consumer reference"):
+                registry.build_registry()
+
     def test_reject_unsupported_links_and_claims(self):
         for field, value in {
             "theorems": ["LeanSys.Spec.invented_sound"],

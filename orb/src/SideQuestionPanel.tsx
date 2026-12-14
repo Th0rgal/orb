@@ -17,7 +17,7 @@ import { createEffect, createMemo, createSignal, For, getOwner, on, onCleanup, o
 import { connectionVersion, isTransientNetworkError, sendMissionMessage, type QueuedMessage } from './api';
 import { consumeSideQuestionOpenHint, peekSavedSideQuestion, readSideQuestion, peekSideQuestionOpen, rememberSideQuestionOpen, writeSideQuestion, sideQuestionKey, BTW_HISTORY_LIMIT, type QueuedSideQuestion, type SavedSideQuestion } from './sideQuestionStorage';
 import { RemoteQueue, type PendingRemoteQueueItem, type RemoteQueueHandle } from './RemoteQueue';
-import { stepFollowupEnqueueOptimistic, stepFollowupTurnReconcile } from './followupQueueState';
+import { stepFollowupEnqueueOptimistic } from './followupQueueState';
 import { QueuedMessages } from './QueuedMessages';
 import { createQueuedEdit } from './queuedEdit';
 import { queuedLocalMessages, sendQueuedNow } from './localMessageQueue';
@@ -232,14 +232,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
    if(!id)return;
    setDeliveredQueuedIds(prev=>{
     if(prev.includes(id))return prev;
-    const step=stepFollowupTurnReconcile({
-     clientMsgId:id,
-     deliveredMsgId:id,
-     postedAfterSeq:0,
-     turnSeq:1,
-     contentMatched:true,
-    });
-    return step.retiredNow?[...prev,id]:prev;
+    return [...prev,id];
    });
    setPendingQueued(prev=>prev.filter(item=>item.id!==id));
    if(handoffId()===id)setHandoffId(undefined);
@@ -782,14 +775,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
      const deliveredId=event.messageId;
      setDeliveredQueuedIds(prev=>{
       if(prev.includes(deliveredId))return prev;
-      const step=stepFollowupTurnReconcile({
-       clientMsgId:deliveredId,
-       deliveredMsgId:deliveredId,
-       postedAfterSeq:0,
-       turnSeq:1,
-       contentMatched:true,
-      });
-      return step.retiredNow?[...prev,deliveredId]:prev;
+      return [...prev,deliveredId];
      });
      setPendingQueued(prev=>prev.filter(item=>item.id!==deliveredId));
      if(handoffId()===deliveredId)setHandoffId(undefined);

@@ -125,6 +125,22 @@ def resolve_export_models(manifest: dict[str, Any]) -> dict[str, str]:
     return export_map
 
 
+# Review navigation only. These source references do not certify execution,
+# complete call-graph coverage or authority and cannot promote an entry.
+CONSUMER_SOURCES = {
+    "orb_send_reconcile_step": {
+        "orb/src/sendReconciliation.ts": "kernelAbi.orb_send_reconcile_step(",
+        "orb/src/api.ts": "confirmsSend(",
+        "orb/src/CloudAgents.tsx": "confirmsSend(",
+        "orb/src/composer/Composer.tsx": "reconcileSend(",
+        "orb/src/mission/MissionView.tsx": "sendMissionMessage(",
+        "orb/tests/send-reconciliation.test.ts": "reconcileSend(",
+        "orb/tests/composer-draft-lifecycle.test.tsx": "keeps the second identical send pending",
+        "orb/tests/tree-queue-tasks.browser.spec.ts": "explicit retry keeps its ID",
+    }
+}
+
+
 def build_registry(manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     """Inventory declarations only. Source occurrence does not certify a proof or caller."""
     if manifest is None:
@@ -153,6 +169,13 @@ def build_registry(manifest: dict[str, Any] | None = None) -> dict[str, Any]:
                 "Proof-to-export, authoritative caller and executed adapter-test links require explicit review.",
             ] + ([] if model else ["Source model unresolved (including pinned LeanSys or compiler helper)."]),
         }
+        if sym in CONSUMER_SOURCES:
+            refs = CONSUMER_SOURCES[sym]
+            for path, anchor in refs.items():
+                source = ROOT / path
+                if not source.resolve().is_relative_to(ROOT) or anchor not in source.read_text():
+                    raise ValueError(f"stale consumer reference: {path} ({anchor})")
+            entry["consumer_sources"] = dict(refs)
         if sym in evidence:
             entry["status"] = "partial"
             entry["evidence"] = evidence[sym]

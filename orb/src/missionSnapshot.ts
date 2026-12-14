@@ -34,17 +34,22 @@ export type FollowupFate = "keep" | "not_sent" | "discard";
 
 /**
  * A follow-up Core has not acknowledged, seen against a terminal snapshot:
- * delivered after posting (same normalized content) is superseded; otherwise a
+ * match the exact ID for keyed sends. Only legacy unkeyed projections
+ * use the after-posting display heuristic. Otherwise a
  * terminal snapshot newer than the send makes it "not sent". An acknowledged
  * one belongs to the queue.
  */
 export function followupAfterTerminal(
-  draft: { content: string; postedAt: number; acknowledged: boolean },
+  draft: { id?: string; content: string; postedAt: number; acknowledged: boolean },
   terminalAt: number,
-  delivered: readonly { content: string; at: number }[],
+  delivered: readonly { id?: string; content: string; at: number }[],
 ): FollowupFate {
   if (draft.acknowledged) return "keep";
-  const text = normalizeFollowupPrompt(draft.content);
-  if (delivered.some(entry => entry.at >= draft.postedAt && normalizeFollowupPrompt(entry.content) === text)) return "discard";
+  if (draft.id !== undefined) {
+    if (draft.id && delivered.some(entry => entry.id === draft.id)) return "discard";
+  } else {
+    const text = normalizeFollowupPrompt(draft.content);
+    if (delivered.some(entry => entry.at >= draft.postedAt && normalizeFollowupPrompt(entry.content) === text)) return "discard";
+  }
   return Number.isFinite(terminalAt) && terminalAt > draft.postedAt ? "not_sent" : "keep";
 }

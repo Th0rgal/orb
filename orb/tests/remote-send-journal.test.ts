@@ -1,0 +1,61 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { prepareQueueTransfer, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "../src/mission/remoteSendJournal";
+
+const fixture = vi.hoisted(() => ({ account: "one", endpoint: "https://one.test", records: new Map<string, RemoteSend[]>() }));
+vi.mock("../src/api", () => ({
+  authModeState: () => "multi_user",
+  connectionVersion: () => 1,
+  currentUser: () => ({ id: fixture.account }),
+  getApiUrl: () => fixture.endpoint,
+}));
+vi.mock("../src/composerDrafts", () => ({
+  readSideThread: async (scope: string) => fixture.records.get(scope),
+  updateSideThread: async (scope: string, change: (rows?: RemoteSend[]) => RemoteSend[] | undefined) => {
+    const next = change(fixture.records.get(scope));
+    if (next) fixture.records.set(scope, structuredClone(next));
+  },
+}));
+const row: RemoteSend = { id: crypto.randomUUID(), text: "same", staged: "same with an image", chips: [] };
+beforeEach(() => {
+  fixture.account = "one";
+  fixture.endpoint = "https://one.test";
+  fixture.records.clear();
+});
+it("never loads another endpoint, user, or mission's journal", async () => {
+  const scope = remoteSendScope("m")!;
+  await reserveRemoteSend(scope, row, false);
+  expect(await recoverRemoteSends(remoteSendScope("different")!)).toEqual([]);
+  fixture.account = "";
+  expect(remoteSendScope("m")).toBeUndefined();
+  fixture.account = "two";
+  expect(await recoverRemoteSends(remoteSendScope("m")!)).toEqual([]);
+  fixture.account = "one";
+  fixture.endpoint = "https://two.test";
+  expect(await recoverRemoteSends(remoteSendScope("m")!)).toEqual([]);
+});
+it("rejects changed payloads and stale retries even after an identical later send", async () => {
+  const scope = remoteSendScope("m")!;
+  const second = { ...row, id: crypto.randomUUID() };
+  await reserveRemoteSend(scope, row, false);
+  await reserveRemoteSend(scope, second, false);
+  await expect(reserveRemoteSend(scope, { ...row, staged: "different" }, true)).rejects.toThrow("reuse");
+  await retireRemoteSend(scope, row.id, second.id);
+  expect(await recoverRemoteSends(scope)).toEqual([row, second]);
+  await retireRemoteSend(scope, row.id, row.id);
+  expect(await reserveRemoteSend(scope, row, true)).toBeUndefined();
+  expect(await recoverRemoteSends(scope)).toEqual([second]);
+  await retireRemoteSend(scope, second.id, null);
+  expect(await recoverRemoteSends(scope)).toEqual([]);
+});
+it("keeps a Send now reservation blocked until removal and reuses its separate ID", async () => {
+  const scope = remoteSendScope("m")!;
+  const release = await prepareQueueTransfer(scope, "queued-id", "original", []);
+  const [reservation] = await recoverRemoteSends(scope);
+  expect(reservation.id).not.toBe("queued-id");
+  await expect(reserveRemoteSend(scope, reservation, true)).rejects.toThrow("queue still owns");
+  const releaseAgain = await prepareQueueTransfer(scope, "queued-id", "original", []);
+  expect((await release()).id).toBe(reservation.id);
+  await expect(releaseAgain()).rejects.toThrow("changed");
+  await expect(prepareQueueTransfer(scope, "queued-id", "original", [])).rejects.toThrow("already removed");
+  expect((await reserveRemoteSend(scope, reservation, true))?.id).toBe(reservation.id);
+});

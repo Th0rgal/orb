@@ -11,7 +11,7 @@ async function mockCloud(page: Page, state: { streaming: boolean; chunks: number
  await page.route('**/api/**', async route => {
   const request = route.request(), path = new URL(request.url()).pathname;
   if (path === '/api/control/stream') return route.fulfill({contentType: 'text/event-stream', body: ''});
-  if (path === '/api/control/message') return route.fulfill({json: {message_accepted: true, queued: true, mission_id: id}});
+  if (path === '/api/control/message') return route.fulfill({json: {id: request.postDataJSON().client_message_id, message_accepted: true, queued: true, mission_id: id}});
   let json: unknown = {};
   if (path === '/api/projects') json = {projects: [{slug: 'demo', title: 'Demo'}]};
   else if (path === '/api/control/missions') json = [mission];
