@@ -14,7 +14,7 @@ const FORK_ENVELOPE = `Continue the work from this conversation in a fresh nativ
 })}\n</fork_context>`;
 
 test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows single launch error card without WAITING or Resume, and preserves receipt", async ({ page }) => {
-  const source: any = {
+  const source: any = { state_revision: 20, run_generation: 4,
     id: "86d91cc3",
     title: "Audit proof pipeline",
     status: "active",
@@ -100,24 +100,32 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
         return route.fulfill({ json: {} });
       }
       mutations.push({ path, body: req.postDataJSON() });
-      if (path === "/api/control/missions/86d91cc3/cancel") {
+      if (path === "/api/control/missions/86d91cc3/transfer-stop") {
         await new Promise(r => setTimeout(r, 40));
-        source.status = "interrupted";
-        return route.fulfill({ json: {} });
+        source.status = "interrupted"; source.state_revision = 22; source.run_generation = 5;
+        return route.fulfill({ json: {ok:true, mission_id:source.id, state_revision:22, run_generation:5} });
       }
       if (path === "/api/control/missions/86d91cc3/fork") {
+        destination.id = req.postDataJSON().id;
+        await page.evaluate(id => {
+          const key = "orb.inbox.digests.v7";
+          const entry = JSON.parse(localStorage.getItem(key)!).d65744b9;
+          localStorage.setItem(key, JSON.stringify({[id]:{...entry,missionId:id}}));
+        }, destination.id);
         forked = true;
         return route.fulfill({ json: destination });
       }
-      if (path === "/api/control/missions/86d91cc3/status") {
+      if (path === "/api/control/missions/86d91cc3/transfer-archive") {
         source.status = req.postDataJSON().status;
-        return route.fulfill({ json: source });
+        source.state_revision++; source.run_generation++;
+        source.superseded_by_mission_id = req.postDataJSON().successor_mission_id;
+        return route.fulfill({ json: {ok:true, mission_id:source.id, status:source.status} });
       }
       return route.fulfill({ status: 400 });
     }
     if (path === "/api/control/stream") {
       const missionId = url.searchParams.get("mission_id");
-      if (missionId === "d65744b9" && launchFailed) {
+      if (missionId === destination.id && launchFailed) {
         const sse = [
           `event: mission_status_changed\ndata: ${JSON.stringify({ status: "failed", summary: "Model error" })}\n\n`,
           `event: assistant_message\ndata: ${JSON.stringify({ id: "a-fail", content: OPENCODE_E2BIG, success: false })}\n\n`,
@@ -142,9 +150,9 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
       : path === "/api/providers/backend-models" ? { backends: { codex: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }], opencode: [] } }
       : path === "/api/control/missions" || path.endsWith("/missions") ? (forked ? [source, destination] : [source]).filter(m => m.status !== "acknowledged")
       : path === "/api/control/missions/86d91cc3" ? source
-      : path === "/api/control/missions/d65744b9" ? destination
+      : path === `/api/control/missions/${destination.id}` ? destination
       : path === "/api/control/missions/86d91cc3/events" ? sourceEvents
-      : path === "/api/control/missions/d65744b9/events" ? destEvents
+      : path === `/api/control/missions/${destination.id}/events` ? destEvents
       : path.endsWith("/queue") ? []
       : path.endsWith("/crons") ? { jobs: [] }
       : path.endsWith("/files") ? { entries: [] }
@@ -153,13 +161,23 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
     return route.fulfill(path.endsWith("/events") ? eventPage(route, Array.isArray(json) ? json : []) : { json });
   });
 
+  // The dialog loads the transfer machinery. A foreground mission can
+  // subscribe before that module exists and must still see its first receipt.
+  const imports = new Set<string>();
+  page.on("request", r => imports.add(new URL(r.url()).pathname));
   await page.goto("/");
   await page.locator(".row.project .row-main", { hasText: "Test" }).click();
   await page.getByRole("button", { name: /Audit proof pipeline/ }).click();
 
-  await page.getByRole("button", { name: "Transfer to another agent", exact: true }).click();
+  const transfer = page.getByRole("button", { name: "Transfer to another agent", exact: true });
+  await expect(transfer).toBeVisible();
+  expect(imports.has("/src/forkTransfer.ts")).toBe(false);
+  expect(imports.has("/src/forkApi.ts")).toBe(false);
+  await transfer.click();
   const menu = page.getByRole("menu", { name: "Transfer to another agent", exact: true });
   await menu.getByRole("menuitem", { name: "OpenCode" }).click();
+  expect(imports.has("/src/forkTransfer.ts")).toBe(true);
+  expect(imports.has("/src/forkApi.ts")).toBe(true);
   await page.getByRole("menu", { name: "Choose a model" }).getByRole("menuitem", { name: "Smart (Default)" }).click();
 
   // Destination opens with Starting OpenCode on host… and folded carried history; source is NOT archived.
@@ -167,7 +185,7 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
   await expect(activeMission.locator(".under-harness")).toHaveText("OpenCode");
   await expect(activeMission.locator('.scroll [role="status"]').first()).toContainText("Starting OpenCode on host…");
   await expect(activeMission.locator(".fork-context summary")).toContainText("2 messages");
-  expect(mutations.filter(m => m.path.endsWith("/status"))).toHaveLength(0);
+  expect(mutations.filter(m => m.path.endsWith("/status") || m.path.endsWith("/transfer-archive"))).toHaveLength(0);
 
   // Now replay the immediate process-launch failure (`Model error` + `opencode: Argument list too long`).
   launchFailed = true;
@@ -188,7 +206,7 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
 
   // Source was NEVER archived.
   expect(mutations.map(m => m.path)).toEqual([
-    "/api/control/missions/86d91cc3/cancel",
+    "/api/control/missions/86d91cc3/transfer-stop",
     "/api/control/missions/86d91cc3/fork",
   ]);
 
@@ -198,6 +216,8 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
   await expect(page.locator(".row.agent", { hasText: /earlier/i })).toBeVisible();
 
   await expect(activeMission.getByRole("button", { name: /Open OpenCode/ })).toBeVisible();
+  await expect(activeMission.getByRole("button", { name: "Open OpenCode · builtin/smart preview", exact: true })).toBeVisible();
+  await expect(activeMission.getByTitle("Viewing an earlier version. Open the transferred conversation.")).toHaveCount(0);
 
   // Re-selecting the identical broken OpenCode target reuses the idempotent receipt rather than spawning a duplicate writer.
   await page.getByRole("button", { name: "Transfer to another agent", exact: true }).click();
@@ -205,7 +225,7 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
   await page.getByRole("menu", { name: "Choose a model" }).getByRole("menuitem", { name: "Smart (Default)" }).click();
   await expect(activeMission.locator(".under-harness")).toHaveText("OpenCode");
   expect(mutations.filter(m => m.path.endsWith("/fork"))).toHaveLength(1);
-  expect(mutations.filter(m => m.path.endsWith("/status"))).toHaveLength(0);
+  expect(mutations.filter(m => m.path.endsWith("/status") || m.path.endsWith("/transfer-archive"))).toHaveLength(0);
 
   const perf = await page.evaluate(() => (window as any).__transferPerf);
   console.log("TRANSFER_UX_TRACE", JSON.stringify(perf));
@@ -216,8 +236,10 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
   expect(maxLongTask).toBeLessThan(200);
 });
 
-test("delayed out-of-order poll and SSE events transition Starting -> Working -> output and archive source once", async ({ page }) => {
-  const source: any = {
+for (const stale of [false, true]) test(stale
+  ? "a stale archive keeps the original mission, sends no cancellation and never advertises a committed link"
+  : "delayed out-of-order poll and SSE events transition Starting -> Working -> output and archive source once", async ({ page }) => {
+  const source: any = { state_revision: 20, run_generation: 4,
     id: "src-healthy",
     title: "Healthy transfer",
     status: "interrupted",
@@ -241,6 +263,8 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
   let forked = false;
   let phase: "starting" | "thinking" | "done" = "starting";
   const archiveCalls: any[] = [];
+  const guardedActions: string[] = [];
+  let readsAfterConflict = 0;
 
   await page.addInitScript(() => {
     localStorage.setItem("orb.apiUrl", location.origin);
@@ -252,16 +276,25 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
     const req = route.request(), url = new URL(req.url()), path = url.pathname;
     if (path === "/api/model-routing/chains") return route.fulfill({ json: [{ id: "builtin/smart", name: "Smart (Default)" }] });
     if (req.method() !== "GET") {
-      if (path === "/api/control/missions/src-healthy/fork") { forked = true; return route.fulfill({ json: destination }); }
-      if (path === "/api/control/missions/src-healthy/status") {
+      if (path.endsWith("/cancel") || path.endsWith("/transfer-stop") || path.endsWith("/message")) guardedActions.push(path);
+      if (path === "/api/control/missions/src-healthy/fork") { destination.id = req.postDataJSON().id; forked = true; return route.fulfill({ json: destination }); }
+      if (path === "/api/control/missions/src-healthy/transfer-archive") {
         archiveCalls.push(req.postDataJSON());
-        source.superseded_by_mission_id = req.postDataJSON().successor_mission_id;
+        if (stale) {
+          source.state_revision++;
+          source.run_generation++;
+          source.status = "active";
+          return route.fulfill({ status: 409, json: { error: "transfer_source_changed" } });
+        }
         source.status = req.postDataJSON().status;
-        return route.fulfill({ json: source });
+        source.state_revision++; source.run_generation++;
+        source.superseded_by_mission_id = req.postDataJSON().successor_mission_id;
+        return route.fulfill({ json: {ok:true, mission_id:source.id, status:source.status} });
       }
       return route.fulfill({ json: {} });
     }
     if (path === "/api/control/stream") return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path === "/api/control/missions/src-healthy" && stale && archiveCalls.length) readsAfterConflict++;
     const dstEvents = phase === "starting"
       ? [{ id: 1, event_id: "u1", sequence: 1, event_type: "user_message", content: FORK_ENVELOPE, timestamp: "" }]
       : phase === "thinking"
@@ -280,8 +313,8 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
       : path === "/api/providers/backend-models" ? { backends: { codex: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }], opencode: [] } }
       : path === "/api/control/missions" || path.endsWith("/missions") ? (forked ? [source, destination] : [source]).filter(m => m.status !== "acknowledged")
       : path === "/api/control/missions/src-healthy" ? source
-      : path === "/api/control/missions/dst-healthy" ? destination
-      : path === "/api/control/missions/dst-healthy/events" ? dstEvents
+      : path === `/api/control/missions/${destination.id}` ? destination
+      : path === `/api/control/missions/${destination.id}/events` ? dstEvents
       : path.endsWith("/events") || path.endsWith("/queue") ? []
       : path.endsWith("/crons") ? { jobs: [] }
       : path.endsWith("/files") ? { entries: [] }
@@ -305,8 +338,27 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
   phase = "thinking";
   await page.evaluate(() => window.dispatchEvent(new Event("orb:refresh")));
   await expect.poll(() => archiveCalls.length).toBe(1);
-  expect(archiveCalls[0]).toEqual({ status: "acknowledged", successor_mission_id: "dst-healthy" });
+  expect(archiveCalls[0]).toEqual({ status: "acknowledged", successor_mission_id: destination.id, expected_state_revision: 20, expected_run_generation: 4, expected_successor_backend: "opencode", expected_successor_model: "builtin/smart" });
 
+  if (stale) {
+    await expect.poll(() => readsAfterConflict).toBeGreaterThan(0);
+    await expect(page.getByRole("button", { name: "Retry archiving" })).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: "m:src-healthy" })));
+    await expect(activeMission.locator(".under-harness")).toHaveText("Codex");
+    await expect(activeMission.getByRole("button", { name: /Open OpenCode/ })).toHaveCount(0);
+    await page.getByRole("button", { name: "Retry archiving" }).click();
+    await expect.poll(() => readsAfterConflict).toBeGreaterThan(1);
+    await activeMission.getByRole("button", { name: "Transfer to another agent", exact: true }).click();
+    const picker = page.getByRole("menu", { name: "Transfer to another agent", exact: true });
+    const target = picker.getByRole("menuitem", { name: "OpenCode" });
+    await expect(target).toBeDisabled();
+    await picker.getByRole("menuitem", { name: "Dismiss this transfer" }).press("Enter");
+    await expect(target).toBeEnabled();
+    await expect(activeMission.locator(".under-harness")).toHaveText("Codex");
+    expect(guardedActions).toEqual([]);
+    expect(archiveCalls).toHaveLength(1);
+    return;
+  }
   // Later status + completion updates do not trigger duplicate archive calls.
   phase = "done";
   destination.status = "awaiting_user";
