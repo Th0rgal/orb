@@ -14,6 +14,35 @@ open OrbCore.Proxy
 open Orb.LaunchAdmission
 open OrbCore.LaunchAdmission
 
+private def ready? {α : Type} : AccountChoice α → Option α
+  | .ready a => some a
+  | _ => none
+
+private theorem scan_first {α : Type} (login usable blocked : α → Bool)
+    (xs : List α) (fallback : AccountChoice α) (h : ready? fallback = none) :
+    ready? (scanAccounts (m := Id) login usable blocked xs fallback) =
+      xs.find? (fun a => login a && usable a && !blocked a) := by
+  induction xs generalizing fallback with
+  | nil => exact h
+  | cons a rest ih =>
+    cases hl : login a <;> cases hu : usable a <;> cases hb : blocked a <;>
+      simp [scanAccounts, List.find?, hl, hu, hb, ready?, pure, bind] <;>
+      apply ih <;> cases fallback <;> simp_all [ready?]
+
+/-- With fixed observations the actual effectful selector, specialized to Id,
+    admits exactly the first eligible candidate. The right side independently
+    specifies priority, availability, login and routing over the full list. -/
+theorem first_eligible {α : Type} (xs : Array α) (login usable blocked : α → Bool) :
+    ready? (chooseAccountDetailed (m := Id) xs login usable blocked) =
+      xs.toList.find? (fun a => login a && usable a && !blocked a) :=
+  scan_first login usable blocked xs.toList .noAccount rfl
+
+theorem grant_progress {α : Type} (xs : Array α) (login usable blocked : α → Bool) :
+    (ready? (chooseAccountDetailed (m := Id) xs login usable blocked)).isSome = true ↔
+      ∃ a ∈ xs.toList, login a = true ∧ usable a = true ∧ blocked a = false := by
+  rw [first_eligible]
+  simp [and_assoc]
+
 structure Cell where
   harness : String
   placement : String

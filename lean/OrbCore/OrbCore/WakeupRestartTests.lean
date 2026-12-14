@@ -215,7 +215,7 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id) " ++
     "VALUES('c-run-write','m-run-write',1,2,'run-write');")
   let some mr ← getMission? store "m-run-write" | throw (IO.userError "missing run-write mission")
-  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1⟩
+  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1,#[]⟩
   sql db ("CREATE TRIGGER ignore_local_run BEFORE INSERT ON mission_runs " ++
     "WHEN NEW.mission_id='m-run-write' BEGIN SELECT RAISE(IGNORE); END;")
   check (!(← attempt)) "an ignored run insert rejects the launch"
@@ -648,6 +648,73 @@ private def verifyDecisionUpgrade : IO Unit := do
       finally closeCoreStore st
   finally IO.FS.removeDirAll root
 
+private def verifyCompletedRetry : IO Unit := do
+  let root := s!"/tmp/orb-completed-retry-{← newUuidV4}"
+  try
+    let .ok first ← openCoreStore root | throw (IO.userError "completed store")
+    try
+      let db := first.missionsDb
+      sql db ("INSERT INTO missions(id,status,run_generation,terminal_reason) VALUES " ++
+        "('m','completed',1,''),('goal','completed',1,'remote_goal_complete')," ++
+        "('stop','cancelled',1,''),('bad','failed',1,''),('ack','acknowledged',1,'')," ++
+        "('bound','failed',1,''),('advanced','failed',2,'');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id," ++
+        "scheduler_generation,scheduler_prompt_after,prompt,dispatch_job_id) " ++
+        "SELECT id,id,run_generation,2,1,id,1,0,'go',CASE WHEN id='bound' THEN 'job' ELSE '' END " ++
+        "FROM missions WHERE id IN ('m','goal','stop','bad','ack','bound','advanced');")
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,due_epoch,request_id,trigger_kind,prompt) " ++
+        "VALUES('child','m',1,2,'r','child_mission_terminal','notice');")
+      sql db "INSERT INTO missions(id,status,run_generation) VALUES('live','awaiting_user',1);"
+      sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id," ++
+        "scheduler_generation,reason,job_id) VALUES " ++
+        "('finished','goal',1,2,'finished',1,'remote_goal','')," ++
+        "('cancelled','stop',1,2,'cancelled',1,'remote_goal','')," ++
+        "('submitted','bad',1,2,'submitted',1,'remote_goal','job-B')," ++
+        "('current','live',1,2,'current',1,'remote_goal','');")
+    finally closeCoreStore first
+    let .ok st ← openCoreStore root | throw (IO.userError "completed reopen")
+    try
+      let db := st.missionsDb
+      for _ in [:2] do
+        let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "completed startup")
+        check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id='m';") == "1")
+          "ordinary completed owner recovers"
+        check ((← cellOf db ("SELECT COUNT(*) FROM mission_continuations WHERE phase=3 " ++
+          "AND id IN ('goal','stop','bad','ack');")) == "4") "terminal owners retire"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=2 AND id IN ('bound','advanced');") == "2")
+          "bound or advanced claims remain fenced"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=3 AND id IN ('finished','cancelled');") == "2")
+          "terminal unbound Goal claims retire"
+        check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE phase=2 AND id IN ('submitted','current');") == "2")
+          "submitted and live Goal claims stay with the Goal scheduler"
+      let sup ← newRemoteJobSupervisor "completed-test" false
+      let prompts ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ prompt _ _ => do
+        prompts.modify (·.push prompt)
+        return (← prompts.get).size > 1
+      let tick := fun t => tickContinuationScheduler st none none none sup none root (some launch) (some t)
+      discard <| tick 100
+      check ((← cellOf db "SELECT error FROM mission_continuations WHERE id='m';") == "launch_retry:1")
+        "primary backs off after refusal"
+      discard <| tick 101
+      discard <| tick 159
+      -- A second scan can see a retry after it is claimed but before
+      -- launch settlement. Its companion still belongs to the same turn.
+      let .ok (.ok _) ← actOnContinuation st "m" "resume" "t2" 160 (some ("m",1)) (scheduler := true)
+        | throw (IO.userError "claim primary retry")
+      discard <| tick 160
+      let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "recover primary retry")
+      check ((← prompts.get) == #["go\n\nnotice"]) "child must wait for primary retry"
+      discard <| tick 160
+      discard <| tick 161
+      check ((← prompts.get) == #["go\n\nnotice","go\n\nnotice"]) "retry delivers exactly the saved prompt"
+      check ((← cellOf db "SELECT phase||':'||error FROM mission_continuations WHERE id='child';") == "4:coalesced:m")
+        "retry consumes the recorded child"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m' AND event_type='user_message';") == "1")
+        "retry has one transcript entry"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
 private def verifyPlanRetrySlot : IO Unit := do
   let root := s!"/tmp/orb-retry-slot-{← newUuidV4}"
   let due : UInt64 := 1700003600
@@ -658,7 +725,10 @@ private def verifyPlanRetrySlot : IO Unit := do
       sql db "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('m','active',7,'job-A');"
       sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,due_epoch,request_id) " ++
         "VALUES('later','m',7,2000000000,'later');")
-      check (← armPlanFailover first "m" "retry original" "t0" due 7 "job-A") "arm plan retry"
+      sql db ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+        "VALUES('run-A','m',7,'running','job-A');")
+      check (← armPlanFailover first "m" "retry original" "t0" due ⟨7, "", "job-A"⟩) "arm plan retry"
+      sql db "UPDATE mission_runs SET execution_state='terminal' WHERE id='run-A';"
       sql db "UPDATE missions SET status='awaiting_user' WHERE id='m';"
       let id ← cellOf db "SELECT id FROM mission_continuations WHERE source='google-ai-plan-failover';"
       let .ok (.ok _) ← actOnContinuation first id "resume" "t1" due (some (id,7)) (scheduler := true)
@@ -799,6 +869,7 @@ def run : IO Unit := do
   verifyDecisionUpgrade
   verifyUnboundClaims
   verifyPlanRetrySlot
+  verifyCompletedRetry
   verifyBusyMissionDrain
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600

@@ -1204,7 +1204,7 @@ def planVersionGuardShell (harness bin nodeId : String) (cleanup : String := "")
     sign-in's file (`ORB_PLAN_LOGIN_B64`), the lease and where to write back; the command stages
     and removes them (`planWriteBackShell`, `planUnsetShell`). The harness talks to Google itself. -/
 def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir : String)
-    (spec : RemoteTurnSpec) (harness apiBase : String) (nowSec : UInt64) :
+    (spec : RemoteTurnSpec) (harness apiBase jobId : String) (nowSec : UInt64) :
     IO (Except String (Array (String × String))) := do
   if apiBase.isEmpty then
     return .error "SANDBOXED_PUBLIC_URL must be configured for Google AI Ultra plan turns on other machines"
@@ -1218,11 +1218,12 @@ def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir
   let vpnEnv ← match ← resolveAntigravityVpnProxyEnvs store sup (some account) apiBase (http := true) with
     | .ok e => pure e
     | .error e => return .error e
-  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend root spec.missionId account harness nowSec.toNat with
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend root spec.missionId account harness
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) (jobId := jobId) with
     | .ok r => pure r
     | .error e => return .error e
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
-    | OrbCore.GoogleAiPlanAccounts.release root spec.missionId; return .error "google_ai_plan_login_unreadable"
+    | OrbCore.GoogleAiPlanAccounts.release root spec.missionId token; return .error "google_ai_plan_login_unreadable"
   return .ok (vpnEnv ++ #[
     ("ORB_PLAN_LOGIN_B64", base64Encode file.toUTF8),
     ("ORB_PLAN_LEASE", token),
@@ -1237,6 +1238,84 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
   | .ok rs => return ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD 1 > 0
   | .error _ => return true
 
+/-- The caller captures these at launch or poller attachment, before callbacks.
+    An empty job means one specific Core run, never an arbitrary job. -/
+structure RetryTurn where
+  generation : UInt64
+  owner : String
+  job : String
+
+/-- All retry sources share the same ownership check, including the final
+    INSERT after asynchronous account discovery. Refuse ambiguous live runs. -/
+def retryTurnFromSql : String :=
+  " FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+  "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND COALESCE(m.owner_user_id,'')=?3 " ++
+  "AND r.execution_state='running' AND r.remote_job_id=?4 AND (" ++
+  "(?4='' AND m.status='active' AND COALESCE(m.placement_job_id,'')='' AND r.owner_actor_id='local-core' " ++
+  "AND r.id='local-'||m.id||'-'||m.run_generation) OR " ++
+  "(?4<>'' AND m.status IN ('active','pending') AND COALESCE(m.placement_job_id,'') IN ('',?4))) " ++
+  "AND NOT EXISTS (SELECT 1 FROM mission_runs other WHERE other.mission_id=m.id AND other.generation=r.generation " ++
+  "AND other.id<>r.id AND other.execution_state='running')"
+
+private structure TurnRetry where
+  id : String
+  source : String
+  reason : String
+  prompt : String
+  due : UInt64
+
+/-- The immediate transaction serializes competing observers. Read only a
+    receipt belonging to this live reservation. The request id also binds the
+    owner and placement, so neither can inherit the other’s retry. -/
+private def readRetryUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn) :
+    IO (Except String (Option (Array String))) := do
+  let rows ← execParamQueryUnlocked store.missionsDb
+    ("SELECT c.source,c.reason,c.prompt,c.phase FROM mission_continuations c " ++
+     "WHERE c.mission_id=?1 AND c.run_generation=CAST(?2 AS INTEGER) " ++
+     "AND c.request_id='orb-retry:'||json_array(?2,?3,?4) AND c.source IN (" ++ runRetrySourcesSql ++
+     ") AND EXISTS (SELECT 1" ++ retryTurnFromSql ++ ");")
+    #[missionId, toString turn.generation, turn.owner, turn.job]
+  return rows.map fun rs => rs[1]?
+
+/-- A callback can crash after arming a retry and before settling the turn.
+    The committed retry wins even if recovery has lost the provider's error. -/
+def committedRetryReasonUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn) :
+    IO (Except String (Option String)) := do
+  let receipt ← readRetryUnlocked store missionId turn
+  return receipt.map fun row? => row?.bind fun row =>
+    if cell row 3 != "1" then none else
+    match cell row 0 with
+    | "empty-turn-retry" => some "empty_turn_retry"
+    | "transient-turn-retry" => some "transient_turn_retry"
+    | "antigravity-quota-failover" => some "antigravity_quota_failover"
+    | "google-ai-plan-failover" => some "google_ai_plan_failover"
+    | _ => none
+
+/-- Some true inserts a retry. Some false reuses an existing receipt with
+    no further notice. None rejects stale, conflicting or ignored writes. -/
+private def insertRetryUnlocked (store : CoreStore) (missionId : String) (turn : RetryTurn)
+    (nowIso : String) (retry : TurnRetry) : IO (Except String (Option Bool)) := do
+  let .ok prior ← readRetryUnlocked store missionId turn | return .error "retry_read_failed"
+  if let some row := prior then
+    -- Treat only the same armed decision as a replay, never a conflicting
+    -- prompt, another source, or a request that has already been revoked.
+    return .ok (if cell row 0 == retry.source && cell row 1 == retry.reason &&
+        cell row 2 == retry.prompt && cell row 3 == "1" then some false else none)
+  let rows ← execParamQueryUnlocked store.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+     "SELECT ?5,m.id,m.run_generation,1,CAST(?6 AS INTEGER),'time',?7,?8,'orb-retry:'||json_array(?2,?3,?4),'',?9,'','',1,?10,?10" ++
+     retryTurnFromSql ++ " RETURNING id;")
+    #[missionId, toString turn.generation, turn.owner, turn.job, retry.id, toString retry.due,
+      retry.reason, retry.prompt, retry.source, nowIso]
+  return rows.map fun rs => if rs.size == 2 then some true else none
+
+def armPlanFailover (store : CoreStore) (missionId prompt nowIso : String) (nowSec : UInt64)
+    (turn : RetryTurn) : IO Bool := do
+  let cid ← newUuidV4
+  let .ok armed ← withImmediateTx store.missionsDb (insertRetryUnlocked store missionId turn nowIso
+    ⟨cid, "google-ai-plan-failover", "google_ai_plan_failover", prompt, nowSec⟩) | return false
+  return armed.isSome
+
 /-- A Google AI Ultra plan turn that Google refused on its sign-in (monthly allowance used, sign in
     again, not eligible: `GoogleAiPlan.switchesAccount`) before it produced anything runs again at
     once, with the same prompt, on the next usable account: `GoogleAiPlanAccounts.finish` already
@@ -1247,14 +1326,19 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
     `finish`. Returns the mission status to write and the error to show instead of the turn's own,
     or `none` when this is not such a turn. One rule for Core-host and node turns. -/
 def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
-    (err? : Option String) (produced : Bool) (wasPlanTurn : Bool := false) : IO (Option (String × Option String)) := do
-  if produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
-  let some mission ← getMission? store missionId | return none
-  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride
-  unless isExplicitPlan || wasPlanTurn do return none
-  let harness := mission.backend.trimAscii.toString.toLower
+    (err? : Option String) (produced wasPlanTurn : Bool) (turn : RetryTurn) : IO (Option (String × Option String)) := do
+  if !wasPlanTurn || produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
+  -- Read routing inputs and placement in one snapshot. MissionRecord omits
+  -- placement_job_id. The insert checks this ownership again after selection.
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT COALESCE(m.model_override,''),m.backend,COALESCE(m.owner_user_id,'')" ++ retryTurnFromSql)
+      #[missionId, toString turn.generation, turn.owner, turn.job]
+    | return none
+  if rows.size != 2 then return none
+  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel (cell rows[1]! 0)
+  let harness := (cell rows[1]! 1).trimAscii.toString.toLower
   let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
-  let candidates ← planCandidates store coreWorkDir mission.ownerUserId
+  let candidates ← planCandidates store coreWorkDir (cell rows[1]! 2)
   -- For explicit `google-ai-plan/*` picks, fail clearly when no usable plan account remains.
   -- For a promoted routing chain (e.g. `builtin/smart`), still arm the immediate continuation
   -- so the retry falls through to the next routed model in the chain once plan logins are parked.
@@ -1266,12 +1350,9 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     | .ok rs => (((rs[1]?.bind (·[0]?)).bind fun p => (OrbBin.Json.parse p).toOption).bind (·.fieldStr? "content")).getD ""
     | .error _ => ""
   if prompt.trimAscii.isEmpty then return none
-  let cid ← newUuidV4
-  let armed ← execParamQuery store.missionsDb
-    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','google_ai_plan_failover',?4,?1,'','google-ai-plan-failover','','',1,?5,?5 FROM missions WHERE id=?2;")
-    #[cid, missionId, s!"{nowSec}", prompt, nowIso]
-  return if armed.isOk then some ("awaiting_user", none) else none
+  if ← armPlanFailover store missionId prompt nowIso nowSec turn then
+    return some ("awaiting_user", none)
+  return none
 
 /-- The command of an OpenCode plan turn on a node. Nodes keep OpenCode 1.x as `opencode` for
     every other turn; the plan needs OpenCode >= 2.5.1, shipped beside it as `opencode-v2`, which
@@ -1429,12 +1510,6 @@ def prepareRemoteHarnessCommand
     let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
       | .ok t => pure t
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
-    -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
-    let mut planEnv : Array (String × String) := #[]
-    if planTurn then
-      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase nowSec with
-      | .ok e => planEnv := e
-      | .error e => return .error e
     let modelKey := if planTurn then "builtin/smart" else normalizePiModelKey spec.modelOverride
     let (piProvider, piModel) := if planTurn then ("google-ai-ultra", OrbBin.GoogleAiPlan.bareModel spec.modelOverride)
       else ("orb", modelKey)
@@ -1486,6 +1561,14 @@ def prepareRemoteHarnessCommand
           piStagePrelude ++ planUnsetShell ++ run ++
         "; orb_rc=$?; orb_plan_back \"$PI_CODING_AGENT_DIR/auth.json\"; rm -f \"$PI_CODING_AGENT_DIR/auth.json\"; exit $orb_rc"
       else wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++ run
+    -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
+    let mut planEnv : Array (String × String) := #[]
+    if planTurn then
+      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase jobId nowSec with
+      | .ok e => planEnv := e
+      | .error e =>
+        revokeSingleMissionProxyToken store pTok
+        return .error e
     let mut envs : Array (String × String) :=
       skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ planEnv ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
@@ -1501,7 +1584,7 @@ def prepareRemoteHarnessCommand
     return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
 
   else if harness == "opencode" && planTurn then
-    let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase nowSec with
+    let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase jobId nowSec with
       | .ok e => pure e
       | .error e => return .error e
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ openCodePlanCommand spec.modelOverride.trimAscii.toString isPlanPrompt effNodeId
@@ -1775,7 +1858,7 @@ private structure RemoteStreamAcc where
   cacheReadTokens? : Option UInt64 := none
 
 /-- Retry only the idempotent database work, never the harness or a queue effect. -/
-private def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
+def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
   for delay in #[(100 : UInt32), 500, 1500] do
     match ← action with
     | .error e =>
@@ -1955,19 +2038,54 @@ private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
     if requireOwner && rows.size != 2 then return .error "remote_run_closure_failed"
     return .ok ()
 
+/-- Close only the superseded run. A terminal receipt for this exact generation
+    and job permits releasing its loan without applying a provider outcome.
+    A failed write or a stale generation naming the current job cannot do so. -/
+def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
+    (gen : UInt64) (reason ts : String) : IO (Except String Unit) := do
+  let retire : IO (Except String Bool) := do
+    -- A provider-error winner commits the reason before it updates the loan.
+    -- A losing cancellation must not remove that loan in the intervening gap.
+    let .ok winner ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state='terminal' AND terminal_reason='provider_error' LIMIT 1;")
+        #[mid, job, toString gen] | return .error "remote_receipt_read_failed"
+    if winner.size > 1 then return .ok false
+    if let .error e ← closeRemoteRunUnlocked store mid job gen reason ts then return .error e
+    match ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') LIMIT 1;")
+        #[mid, job, toString gen] with
+    | .error e => return .error e
+    | .ok rows => return .ok (rows.size == 2)
+  match ← withImmediateTx store.missionsDb retire with
+  | .error e => return .error e
+  | .ok closed =>
+    if closed then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid job
+    return .ok ()
+
+private def errorMessage (payload : String) (fallback : String := "") : String :=
+  let parsed := (OrbBin.Json.parse payload).toOption
+  let msg := (parsed.bind (·.fieldStr? "message")).orElse fun _ => parsed.bind (·.fieldStr? "content")
+  (msg.getD fallback).trimAscii.toString
+
+private def latestEventSql : String :=
+  "SELECT event_type, COALESCE(payload,''), COALESCE(content,'') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;"
+
+private def repeatsError (rows : Array (Array String)) (msg : String) : Bool :=
+  match rows[1]? with
+  | none => false
+  | some r => cell r 0 == "error" && errorMessage (cell r 1) (cell r 2) == msg
+
 def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId evType payloadJson nowIso : String) : IO UInt64 := do
   if evType == "error" then
-    let msg := ((OrbBin.Json.parse payloadJson).toOption.bind (·.fieldStr? "message") |>.getD "").trimAscii.toString
+    let msg := errorMessage payloadJson
     if !msg.isEmpty then
-      if let .ok rows ← execParamQuery store.missionsDb
-          "SELECT event_type, COALESCE(payload,''), COALESCE(content,'') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;" #[missionId] then
-        if let some r := rows[1]? then
-          if cell r 0 == "error" then
-            let prevMsg := (((OrbBin.Json.parse (cell r 1)).toOption.bind (·.fieldStr? "message")).getD (cell r 2)).trimAscii.toString
-            if prevMsg == msg then return 0
+      if let .ok rows ← execParamQuery store.missionsDb latestEventSql #[missionId] then
+        if repeatsError rows msg then return 0
   match ← appendMissionEvent store missionId evType payloadJson nowIso with
   | .ok seq =>
     if !(← isBroadcastHubBridged broadcastHub?) then
@@ -2201,7 +2319,8 @@ def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : 
 def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     (mid job : String) (gen nowSec : UInt64) (status reason text : String)
     (answerSeq? : Option UInt64) (drained toolOnly : Bool)
-    (goal? : Option (String × Bool) := none) : IO (Except String (String × String × Nat)) := do
+    (goal? : Option (String × Bool) := none) (retryOwner? : Option String := none) :
+    IO (Except String (String × String × Nat)) := do
   let ts := formatEpochIso8601Utc nowSec
   let prepare : IO (Except String (Option String × (String × String × Nat))) := do
     if let .error e ← checkAnswerOwner store mid job gen then return .error e
@@ -2227,6 +2346,13 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
         | .ok none => return .error "event_generation_fenced"
         | .ok (some decision) => pure decision
       | none =>
+        let prior? ← match retryOwner? with
+          | none => pure none
+          | some owner => do
+            let .ok prior ← committedRetryReasonUnlocked store mid ⟨gen, owner, job⟩
+              | return .error "retry_read_failed"
+            pure prior
+        let (status, reason) := prior?.map (fun r => ("awaiting_user", r)) |>.getD (status, reason)
         if let .error e ← query
             ("UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 " ++
              "WHERE id=?1;") #[mid,status,reason,ts] then return .error e
@@ -2252,6 +2378,44 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
       publishControlEvent hub "mission_status_changed" payload (some mid) (some seq)
     return .ok decision
 
+/-- Commit the retry and its notice together. A stale completion must not
+    announce a retry or a terminal failure on the replacement turn. -/
+private def recordRetryEvent (store : CoreStore) (hub : Option BroadcastHub)
+    (missionId : String) (turn : RetryTurn) (retry? : Option TurnRetry)
+    (kind payload nowIso : String) : IO Bool := do
+  let prepare : IO (Except String (Option String × Bool)) := do
+    let owned ← match retry? with
+      | some retry => insertRetryUnlocked store missionId turn nowIso retry
+      | none => do
+        let .ok prior ← readRetryUnlocked store missionId turn | return .error "retry_read_failed"
+        if prior.isSome then return .ok (none, false)
+        let .ok rows ← execParamQueryUnlocked store.missionsDb ("SELECT 1" ++ retryTurnFromSql)
+          #[missionId, toString turn.generation, turn.owner, turn.job]
+          | return .error "diagnostic_owner_read_failed"
+        if rows.size != 2 then return .ok (none, false)
+        if kind == "error" then
+          let msg := errorMessage payload
+          if !msg.isEmpty then
+            let .ok prev ← execParamQueryUnlocked store.missionsDb latestEventSql #[missionId]
+              | return .error "diagnostic_read_failed"
+            if repeatsError prev msg then return .ok (none, true)
+        pure (.ok (some true))
+    return owned.map fun result => (if result == some true then some payload else none, result.isSome)
+  match ← retryAnswerWrite (appendPreparedMissionEvent store missionId kind nowIso prepare) with
+  | .error _ =>
+    IO.eprintln "[orb-core] retry transaction failed"
+    return false
+  | .ok (seq, _, applied) =>
+    if applied && seq != 0 && !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub kind payload (some missionId) (some seq)
+    return applied
+
+/-- A poller or host may resume after an ownership change or an already
+    committed retry. Check both inside the event write before publishing. -/
+def recordTurnDiagnostic (store : CoreStore) (hub : Option BroadcastHub)
+    (missionId : String) (turn : RetryTurn) (payload nowIso : String) : IO Unit :=
+  discard <| recordRetryEvent store hub missionId turn none "error" payload nowIso
+
 /-- Retries a turn gets after ending with no output before the mission is `failed`. -/
 def maxEmptyTurnRetries : Nat := 2
 
@@ -2262,7 +2426,7 @@ def maxEmptyTurnRetries : Nat := 2
     one-shot retry armed (at most `maxEmptyTurnRetries` per user message), else `failed`.
     The retry is a `mission_continuations` row, so it survives a Core restart. -/
 def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
-    (missionId nowIso : String) (nowSec : UInt64) (retryable : Bool := true) : IO (Option String) := do
+    (missionId nowIso : String) (nowSec : UInt64) (turn : RetryTurn) (retryable : Bool := true) : IO (Option String) := do
   let produced := match ← execParamQuery store.missionsDb
       ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type IN ('tool_call','tool_result','assistant_message') " ++
        "AND id > COALESCE((SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message'),0);") #[missionId] with
@@ -2277,19 +2441,19 @@ def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
     | .error _ => maxEmptyTurnRetries
   if retryable && prior < maxEmptyTurnRetries then
     let cid ← newUuidV4
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','empty-turn-retry','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + 20 * (prior.toUInt64 + 1)}", s!"empty_turn_retry:{prior + 1}",
-        "Your previous turn ended without any output or tool call. Continue the task from where you left off.", nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    let retry : TurnRetry := ⟨cid, "empty-turn-retry",
+      s!"empty_turn_retry:{prior + 1}",
+      "Your previous turn ended without any output or tool call. Continue the task from where you left off.", (nowSec + 20 * (prior.toUInt64 + 1))⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "error"
         (renderCompact (.obj #[("message", .str s!"The model returned no output. Retrying ({prior + 1} of {maxEmptyTurnRetries})."),
           ("code", .str "empty_turn"), ("retryable", .bool true)])) nowIso
+    if armed then
       return some "awaiting_user"
-  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    return none
+  let applied ← recordRetryEvent store broadcastHub? missionId turn none "error"
     (renderCompact (.obj #[("message", .str s!"The model returned no output after {prior + 1} attempt(s). The turn failed."),
       ("code", .str "empty_turn"), ("retryable", .bool false)])) nowIso
+  unless applied do return none
   return some "failed"
 
 /-- Retries a turn gets after a transient failure (stream cut, idle timeout, provider outage,
@@ -2329,7 +2493,7 @@ def settleTransientTurnFailure
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId nowIso : String)
-    (nowSec : UInt64)
+    (nowSec : UInt64) (turn : RetryTurn)
     (errText? : Option String := none)
     (retryable : Bool := true) : IO (Option (String × String)) := do
   let mut reason? := errText?.bind classifyTransientTurnFailureText?
@@ -2357,13 +2521,10 @@ def settleTransientTurnFailure
   if verifyTransientTurnRecovery reasonCode priorU8 retryFlag == 1 then
     let cid ← newUuidV4
     let backoffSec := 20 * (prior.toUInt64 + 1)
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','transient-turn-retry','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + backoffSec}", s!"transient_turn_retry:{prior + 1}:{reasonStr}",
-        s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
+    let retry : TurnRetry := ⟨cid, "transient-turn-retry",
+      s!"transient_turn_retry:{prior + 1}:{reasonStr}",
+      s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", (nowSec + backoffSec)⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
           ("message", .str s!"Transient upstream failure ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
           ("reason", .str reasonStr),
@@ -2374,14 +2535,17 @@ def settleTransientTurnFailure
           ("continuation_id", .str cid),
           ("retryable", .bool true)
         ])) nowIso
+    if armed then
       return some ("awaiting_user", "transient_turn_retry")
-  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+    return none
+  let applied ← recordRetryEvent store broadcastHub? missionId turn none "error"
     (renderCompact (.obj #[
       ("message", .str s!"Turn failed after {prior + 1} transient upstream failure(s) ({reasonStr})."),
       ("reason", .str reasonStr),
       ("code", .str reasonStr),
       ("retryable", .bool false)
     ])) nowIso
+  unless applied do return none
   return some ("failed", reasonStr)
 
 /-- How long Core parks an Antigravity account after relaying Google's answer to a Cloud Code
@@ -2435,17 +2599,18 @@ def settleAntigravityQuotaFailover
     (hub? : Option ProviderRuntimeHub)
     (broadcastHub? : Option BroadcastHub)
     (coreWorkDir missionId nowIso : String)
-    (nowSec : UInt64)
+    (nowSec : UInt64) (turn : RetryTurn)
     (errText? : Option String)
     (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
   let some errText := errText? | return none
   let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
-  let missionModel ← match ← execParamQuery store.missionsDb
-      "SELECT COALESCE(model_override,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId] with
-    | .ok rs => pure (((rs[1]?.bind (·[0]?)).getD "").trimAscii.toString)
-    | .error _ => pure ""
+  let .ok models ← execParamQuery store.missionsDb
+      ("SELECT COALESCE(m.model_override,'')" ++ retryTurnFromSql)
+      #[missionId, toString turn.generation, turn.owner, turn.job] | return none
+  if models.size != 2 then return none
+  let missionModel := (cell models[1]! 0).trimAscii.toString
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
     (model := if banned || needsVerification then "" else missionModel)
@@ -2463,23 +2628,20 @@ def settleAntigravityQuotaFailover
     return none
   let prior := match ← execParamQuery store.missionsDb
       ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 " ++
-       "AND source='antigravity-quota-failover' " ++
+       "AND source='antigravity-quota-failover' AND request_id<>('orb-retry:'||json_array(?2,?3,?4)) " ++
        "AND created_at >= COALESCE((SELECT timestamp FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1),'');")
-      #[missionId] with
+      #[missionId, toString turn.generation, turn.owner, turn.job] with
     | .ok rs => ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD maxAntigravityQuotaFailovers
     | .error _ => maxAntigravityQuotaFailovers
   if prior < maxAntigravityQuotaFailovers then
     let cid ← newUuidV4
     let backoffSec : UInt64 := 5
-    let armed ← execParamQuery store.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','antigravity-quota-failover','','',1,?6,?6 FROM missions WHERE id=?2;")
-      #[cid, missionId, s!"{nowSec + backoffSec}", s!"antigravity_quota_failover:{prior + 1}",
-        (if banned then "Your previous Antigravity turn used an account that Google has disabled and was switched to another Antigravity account. Continue the task from where you left off."
+    let retry : TurnRetry := ⟨cid, "antigravity-quota-failover",
+      s!"antigravity_quota_failover:{prior + 1}",
+      (if banned then "Your previous Antigravity turn used an account that Google has disabled and was switched to another Antigravity account. Continue the task from where you left off."
          else if needsVerification then "Your previous Antigravity turn used an account that Google wants verified and was switched to another Antigravity account. Continue the task from where you left off."
-         else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), nowIso]
-    if armed.isOk then
-      emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
+         else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), (nowSec + backoffSec)⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
           ("message", .str (if banned
             then s!"Google has disabled this Antigravity account (terms of service); failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."
@@ -2494,6 +2656,7 @@ def settleAntigravityQuotaFailover
           ("continuation_id", .str cid),
           ("retryable", .bool true)
         ])) nowIso
+    if armed then
       return some ("awaiting_user", "antigravity_quota_failover")
   return none
 
@@ -2834,27 +2997,28 @@ def applyLateRemoteCancelFence
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId cancelJobId nextStatus reason finalText nowIso : String)
-    (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ())) : IO (Except String Bool) := do
-  let prepare : IO (Except String (Option String × Bool)) := do
+    (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ()))
+    (planFailure? : Option (String × Nat) := none) : IO (Except String Bool) := do
+  let prepare : IO (Except String (Option String × Option String)) := do
     let row? ← match ← readMissionCancelFenceRowUnlocked store.missionsDb missionId with
       | .ok r => pure r
       | .error e => return .error e
-    let some (curStatus, curGen, curJobId) := row? | return .ok (none, false)
+    let some (curStatus, curGen, curJobId) := row? | return .ok (none, none)
     unless Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId do
-      return .ok (none, false)
+      return .ok (none, none)
     let .ok cause ← execParamQueryUnlocked store.missionsDb
         ("SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.core_stop_source') END " ++
          "FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2;")
         #[missionId, cancelJobId] | return .error "remote_stop_cause_failed"
     let source := if cause.size > 1 then cell cause[1]! 0 else ""
-    let nextStatus := if source == "watchdog" then "failed" else nextStatus
-    let reason := if source == "watchdog" then "harness_no_output" else reason
+    let nextStatus := if source == "watchdog" then "failed" else if source == "mcp" then "cancelled" else nextStatus
+    let reason := if source == "watchdog" then "harness_no_output" else if source == "mcp" then "cancelled" else reason
     let .ok updated ← execParamQueryUnlocked store.missionsDb
       ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4, placement_job_id=?6 " ++
        "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
       #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}", cancelJobId]
       | return .error "late_cancel_mission_write_failed"
-    if updated.size ≤ 1 then return .ok (none, false)
+    if updated.size ≤ 1 then return .ok (none, none)
     if source == "mcp" then
       if let .error e ← revokeContinuationsUnlocked store missionId nowIso true then return .error e
     if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso true then
@@ -2868,19 +3032,27 @@ def applyLateRemoteCancelFence
       ("answer_job", .str cancelJobId), ("answer_outcome", .str outcome)]
     let fields : Array (String × JVal) := #[("status", .str nextStatus), ("reason", .str reason), ("metadata", metadata)]
     let fields := if finalText.isEmpty then fields else fields.push ("content", .str finalText)
-    return .ok (some (renderCompact (.obj fields)), true)
+    return .ok (some (renderCompact (.obj fields)), some reason)
   match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
   | .error e => return .error e
-  | .ok (seq, payload, applied) =>
-    if !applied && !cancelJobId.isEmpty then
+  | .ok (_, _, none) =>
+    if !cancelJobId.isEmpty then
       -- A skipped notice rolls its transaction back. Close the observed
       -- cancelled run separately, without touching the current mission.
-      if let .error e ← withImmediateTx store.missionsDb
-          (closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso) then
+      if let .error e ← retireSupersededRemoteTurn store missionId cancelJobId cancelGen.toUInt64 reason nowIso then
         return .error e
-    if applied && !(← isBroadcastHubBridged broadcastHub?) then
+    return .ok false
+  | .ok (seq, payload, some committedReason) =>
+    -- The committed cause wins over a stale error in the poller's log tail.
+    -- Only a provider interruption may change a sign-in's eligibility.
+    if !cancelJobId.isEmpty then
+      match committedReason, planFailure? with
+      | "provider_error", some (err, now) =>
+        discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId (some err) now (jobId := cancelJobId)
+      | _, _ => OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir missionId cancelJobId
+    if !(← isBroadcastHubBridged broadcastHub?) then
       publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
-    return .ok applied
+    return .ok true
 
 /-- Proved-gate-backed archive fence for remote missions (caller already holds `store.missionsDb`
     write lock, e.g. as the `fenceArchiveFor` callback of `setMissionStatusFromClientCascade`).
@@ -3005,6 +3177,16 @@ def claimOwnedRemoteStop (store : CoreStore) (mid job : String) (gen : Nat)
     if rows.size != 2 then return .error "remote_stop_fenced"
     return .ok (cell rows[1]! 0)
 
+/-- A request acknowledgement alone is not proof that the child stopped. -/
+private def terminalStopReceipt? (st : Nat) (body job : String) (jv? : Option JVal) : Option String := do
+  guard (st == 404 || jv?.bind (·.fieldStr? "job_id") == some job)
+  match classifyOrbNodeCancelReply st body job jv? with
+  | .confirmedCancelled =>
+    guard (st == 404 || jv?.bind (·.fieldStr? "state") == some "cancelled")
+    return "cancelled"
+  | .alreadyTerminal term => return term
+  | .notConfirmed => none
+
 /-- Deliver a durable, exact stop. Only an observed receipt may retire the intent.
     A network failure leaves the row available for the next poll or restart. -/
 def deliverRemoteStop (store : CoreStore) (mc? : Option ManagedComputeStore)
@@ -3016,13 +3198,7 @@ def deliverRemoteStop (store : CoreStore) (mc? : Option ManagedComputeStore)
   let hdrs := #[("x-sandboxed-cancel-actor", "core"), ("x-sandboxed-cancel-reason", reason)]
   let .ok (st, body, jv?, _, _) ← callRemoteNodeHttpOpt hub? mc? node "POST"
       s!"/jobs/{job}/cancel" (some (.obj #[])) hdrs 8000 | return none
-  if st != 404 && jv?.bind (·.fieldStr? "job_id") != some job then return none
-  let outcome ← match classifyOrbNodeCancelReply st body job jv? with
-    | .confirmedCancelled =>
-      if st != 404 && jv?.bind (·.fieldStr? "state") != some "cancelled" then return none
-      pure "cancelled"
-    | .alreadyTerminal term => pure term
-    | .notConfirmed => return none
+  let some outcome := terminalStopReceipt? st body job jv? | return none
   let .ok rows ← execParamQuery store.missionsDb
       ("UPDATE remote_node_jobs SET state=?4, updated_at=?5 " ++
        "WHERE mission_id=?1 AND job_id=?2 AND node_id=?3 AND state IN ('cancel_requested',?4) RETURNING job_id;")
@@ -3255,18 +3431,67 @@ def claimNextQueuedFollowup?
       return none
   | _ => return none
 
+/-- A confirmed job loss has no provider outcome. Release only against the
+    durable job receipt and never across a reused handle or a live writer.
+    Rechecking the receipt also makes the post-commit cleanup restartable. -/
+private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Unit := do
+  if mid.isEmpty || jid.isEmpty then return
+  let .ok lost ← execParamQuery store.missionsDb
+      ("SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 AND j.state='lost' " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
+       "AND (r.execution_state<>'terminal' OR r.terminal_reason NOT IN ('managed_worker_lost','remote_job_missing_on_node')));")
+      #[mid,jid] | return
+  if lost.size != 2 then return
+  let .ok other ← execParamQuery store.projectsDb
+      "SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 AND state<>'lost' LIMIT 1;" #[mid,jid] | return
+  if other.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+
+/-- After a crash the mission may already be interrupted or have advanced.
+    Scan the small set of outstanding grants, not the historical job ledger. -/
+def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
+  for lease in (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases do
+    if lease.dir.isEmpty && !lease.jobId.isEmpty then
+      releaseLostPlanGrant store lease.mission lease.jobId
+
+-- A durable loss may outlive its placement. Retire only the observed run,
+-- never a handle now owned by a later generation or another active placement.
+private def historicalLossSql : String :=
+  " FROM mission_runs r JOIN remote_node_jobs j ON j.job_id=r.remote_job_id AND j.mission_id=r.mission_id " ++
+  "JOIN missions m ON m.id=r.mission_id WHERE j.state='lost' AND j.job_id<>'' " ++
+  "AND r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+  "AND r.generation<=m.run_generation AND (m.status NOT IN ('active','pending') OR " ++
+  "(COALESCE(m.placement_job_id,'')<>j.job_id AND (r.generation<m.run_generation OR COALESCE(m.placement_job_id,'')<>'')))"
+
 /-- Serialize generation and terminal-evidence checks with settlement. The projects
     ledger can be updated idempotently if the owning transaction has to retry. -/
 def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : String)
-    (generation : UInt64) : IO (Except String Bool) :=
-  withImmediateTx store.missionsDb do
+    (generation : UInt64) (recovering : Bool := false) : IO (Except String Bool) := do
+  let result ← withImmediateTx store.missionsDb do
     let args := #[missionId,jobId,s!"{generation}"]
+    let mut historical := false
+    if recovering then
+      -- Startup's scan can race a replacement. Recheck the observed lost
+      -- job and placement while holding the same transaction as settlement.
+      let .ok current ← execParamQueryUnlocked store.missionsDb
+          ("SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=m.placement_job_id " ++
+           "WHERE m.id=?1 AND j.job_id=?2 AND m.run_generation=CAST(?3 AS INTEGER) AND m.status IN ('active','pending') " ++
+           "AND j.state='lost' AND (EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND generation=m.run_generation) " ++
+           "OR NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2));") args
+          | return .error "remote_loss_read_failed"
+      if current.size != 2 then
+        let .ok old ← execParamQueryUnlocked store.missionsDb
+            ("SELECT 1" ++ historicalLossSql ++
+             " AND r.mission_id=?1 AND r.remote_job_id=?2 AND r.generation=CAST(?3 AS INTEGER) LIMIT 1;") args
+            | return .error "historical_loss_read_failed"
+        if old.size != 2 then return .ok false
+        historical := true
     let .ok newerOrSettled ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND (generation>CAST(?3 AS INTEGER) OR " ++
-         "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted'))) " ++
+         "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') " ++
+         "AND NOT (?4='1' AND execution_state='terminal' AND terminal_reason IN ('managed_worker_lost','remote_job_missing_on_node')))) " ++
          "UNION ALL SELECT 1 FROM remote_node_jobs WHERE job_id=?2 AND mission_id=?1 " ++
          "AND state IN ('succeeded','failed','cancelled','terminal','completed','aborted') LIMIT 1;")
-        args | return .error "remote_job_read_failed"
+        (args.push (if recovering then "1" else "0")) | return .error "remote_job_read_failed"
     if newerOrSettled.size > 1 then return .ok false
     let .ok settled ← withImmediateTx store.projectsDb do
       let .ok terminal ← execParamQueryUnlocked store.projectsDb
@@ -3288,6 +3513,7 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
     let .ok _ ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='lost',updated_at=?2 WHERE job_id=?1 AND mission_id=?3;"
         #[jobId,nowIso,missionId] | return .error "remote_job_write_failed"
+    if historical then return .ok false
     let .ok updates ← execParamQueryUnlocked store.missionsDb
         ("UPDATE missions SET status='interrupted',terminal_reason=?2,state_revision=state_revision+1,updated_at=?3 " ++
          "WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending') AND " ++
@@ -3295,6 +3521,16 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
          "(SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.generation=missions.run_generation AND r.remote_job_id=?5))) RETURNING id;")
         #[missionId,reason,nowIso,s!"{generation}",jobId] | return .error "remote_mission_write_failed"
     return .ok (updates.size > 1)
+  -- A superseded job can commit its own loss without changing the mission.
+  if result.isOk then releaseLostPlanGrant store missionId jobId
+  return result
+
+/-- Startup also scans lost runs that no longer appear as the mission's active job. -/
+def startupOrphansSql : String :=
+  "SELECT m.id,j.job_id,j.state,COALESCE(m.run_generation,1) FROM missions m " ++
+  "JOIN remote_node_jobs j ON j.job_id=m.placement_job_id AND j.mission_id=m.id " ++
+  "WHERE m.status IN ('active','pending') AND j.state IN ('cancelled','lost') " ++
+  "UNION SELECT r.mission_id,j.job_id,j.state,r.generation" ++ historicalLossSql ++ ";"
 
 /-- A transport error is conclusive only for a managed node whose provider
     confirmed permanent loss of the current boot and provider ID. -/
@@ -3339,6 +3575,53 @@ private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : 
 def firstOutputDeadline (previous : Option UInt64) (running : Bool) (now budget : UInt64) : Option UInt64 :=
   if running && budget > 0 then some (previous.getD (now + budget)) else none
 
+private def submissionLeaseSecs : UInt64 := 900
+
+/-- Only the winner of the pending receipt CAS owns the settlement effects.
+    An attached poller owns the outcome even if an old probe comes back later. -/
+private def retirePendingSubmission (store : CoreStore) (mid jid ts state proxySha : String)
+    (settle : IO (Except String Unit)) : IO Bool := do
+  let committed ← withImmediateTx store.missionsDb do
+    let .ok changed ← execParamQueryUnlocked store.missionsDb
+      ("UPDATE remote_node_jobs SET state=?3,updated_at=?2 " ++
+       "WHERE job_id=?1 AND mission_id=?4 AND state IN ('submitting','uncertain') " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?4 AND remote_job_id=?1) RETURNING job_id;")
+      #[jid, ts, state, mid] | return .error "remote_pending_write_failed"
+    if changed.size != 2 then return .ok false
+    if let .error e ← settle then return .error e
+    return .ok true
+  let .ok true := committed | return false
+  revokeMissionProxyTokenSha256 store proxySha
+  OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+  return true
+
+/-- A fenced launch cannot attach. Keep ambiguous cancellation probeable until
+    the exact job stops or the missing-job admission deadline passes. -/
+private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComputeStore)
+    (hub? : Option RelayHub) (mid jid node proxySha ts : String) (nowSec : UInt64)
+    (wakeup? : Option WakeupClaim) : IO Unit := do
+  let .ok pending ← execParamQuery store.missionsDb
+      "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2 AND state IN ('submitting','uncertain');"
+      #[mid, jid] | return
+  if pending.size != 2 then return
+  let result ← callRemoteNodeHttpOpt hub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000
+  if let .ok (code, body, jv?, _, _) := result then
+    -- A 404 can race the original POST. Only reconciliation owns negative evidence.
+    if code != 404 then
+      if let some state := terminalStopReceipt? code body jid jv? then
+        let retired ← retirePendingSubmission store mid jid ts state proxySha do
+          if let some claim := wakeup? then
+            return ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true)
+          return .ok ()
+        if retired then
+          discard <| execParamQuery store.projectsDb
+            "UPDATE remote_jobs SET state=?3, heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
+            #[jid, ts, state]
+          return
+  discard <| execParamQuery store.missionsDb
+    "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
+    #[jid, ts]
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -3371,6 +3654,8 @@ partial def spawnRemoteJobPoller
         "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[missionId] then
       if gRows.size > 1 then capturedGen := (cellNat gRows[1]! 0).toUInt64
   if capturedGen == 0 then capturedGen := 1
+  let initialMission? ← getMission? store missionId
+  let retryTurn : RetryTurn := ⟨capturedGen, (initialMission?.map (·.ownerUserId)).getD "", jobId⟩
   discard <| IO.asTask (prio := .dedicated) do
     let pollerOwnsGeneration : IO Bool := do
       let .ok gRows ← execParamQuery store.missionsDb
@@ -3380,7 +3665,7 @@ partial def spawnRemoteJobPoller
       if gRows.size ≤ 1 then return false
       return (cellNat gRows[1]! 0).toUInt64 == capturedGen
     let mut offset : Nat := initialOffset
-    let isGoal := (← getMission? store missionId).any (·.goalMode)
+    let isGoal := initialMission?.any (·.goalMode)
     let goalJobId? := if isGoal then some jobId else none
     let mut terminalReadFailures := 0
     let mut evidenceIntact := initialOffset == 0
@@ -3549,7 +3834,7 @@ partial def spawnRemoteJobPoller
                 pure ()
               else
                 unreachableNotified := true
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str s!"Lost contact with remote node `{effNodeId}`; the turn remains owned and will reconcile when the node is reachable: {netErr}")])) nowIso
             IO.sleep 2000
         else
@@ -3627,7 +3912,7 @@ partial def spawnRemoteJobPoller
               -- This is intent only. The ordinary poller retries transport until
               -- the node confirms cancellation or reports its actual terminal state.
               if let .ok _ ← claimOwnedRemoteStop store missionId jobId capturedGen.toNat nowIso true then
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str s!"{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
@@ -3656,8 +3941,11 @@ partial def spawnRemoteJobPoller
               if let some mr ← getMission? store missionId then
                 mRec? := some mr
                 curRunGen := mr.runGeneration
+              let retire := retryAnswerWrite
+                (retireSupersededRemoteTurn store missionId jobId capturedGen termReason nowIso)
+              if mRec?.isNone then break
               if curRunGen != capturedGen then
-                if mRec?.isSome then discard <| closeRun
+                discard <| retire
                 break
               let writeUsage : Bool → IO (Except String Unit) := fun cancelled => do
                 unless usageRouteKnown && proxyTok.isEmpty do return .ok ()
@@ -3697,7 +3985,7 @@ partial def spawnRemoteJobPoller
                     (checkAnswerOwner store missionId jobId capturedGen)) with
                 | .ok _ => if usageFenced then break
                 | .error "event_generation_fenced" =>
-                  discard <| retryAnswerWrite closeRun
+                  discard <| retire
                   break
                 | .error _ =>
                   IO.eprintln "[orb-core] remote ownership check failed, run retained for recovery"
@@ -3706,6 +3994,8 @@ partial def spawnRemoteJobPoller
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
+              let planErr? := if turnState == "succeeded" then none
+                else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
               -- Gate cancellation before mission-scoped lease and usage effects.
               -- A stale cancellation still retires its own row inside the fence.
               if turnState == "cancelled" then
@@ -3716,11 +4006,12 @@ partial def spawnRemoteJobPoller
                   nodeErr? == some "provider_error"
                 match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     (if provider then "interrupted" else "cancelled")
-                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)) with
+                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)
+                    (planFailure? := planErr?.map fun err => (err, nowSec.toNat))) with
                 | .ok true => pure ()
                 | .ok false =>
                   -- MCP or startup can have already settled this exact job.
-                  -- Only that receipt permits the remaining lease cleanup.
+                  -- Only that receipt permits the remaining usage effects.
                   let .ok settled ← execParamQuery store.missionsDb
                       settledCancellationSql
                       #[missionId, toString capturedGen, jobId] | break
@@ -3730,16 +4021,14 @@ partial def spawnRemoteJobPoller
                 | .error _ =>
                   IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
                   break
-              -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
-              let planErr? := if turnState == "succeeded" then none
-                else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
-              let endedPlanLease? ← OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
+              let endedPlanLease? ← if turnState == "cancelled" then pure none else
+                OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat (jobId := jobId)
               -- Refused on its sign-in before any output: rerun at once on the next account (or
               -- fall through to the next routed model for a promoted chain like `builtin/smart`).
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
@@ -3765,10 +4054,10 @@ partial def spawnRemoteJobPoller
                     |>.orElse (fun _ => nodeErr?)
                     |>.getD (if !logTail.trimAscii.toString.isEmpty then (logTail.trimAscii.toString.take 600).toString
                              else s!"Remote job `{jobId}` {turnState} (exit_code={exitCode})")
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
               if let some why := planVerdict?.bind (·.2) then
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str why), ("code", .str "google_ai_plan_unavailable")])) nowIso
               if curSid?.isNone then
                 if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[missionId] then
@@ -3920,7 +4209,7 @@ partial def spawnRemoteJobPoller
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
                   if turnState == "succeeded" && finalDrained && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
-                    settleEmptyTurn store broadcastHub? missionId nowIso nowSec
+                    settleEmptyTurn store broadcastHub? missionId nowIso nowSec retryTurn
                   else pure none
                 let transientErrHint? :=
                   match acc.lastError? with
@@ -3932,14 +4221,14 @@ partial def spawnRemoteJobPoller
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec transientErrHint? agyAcctId? agyOauthFile?
+                    settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
                   if let some (planStatus, _) := planVerdict? then
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec transientErrHint?
+                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn transientErrHint?
                   else pure none
                 let incomplete := turnState == "succeeded" &&
                   (!finalDrained || (finalText.isEmpty && !acc.sawTool && emptyVerdict?.isNone && !decisionArmed))
@@ -3961,7 +4250,7 @@ partial def spawnRemoteJobPoller
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
                 match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
                     nextMissionStatus nextTermReason finalText answerSeq? finalDrained
-                    (turnState == "succeeded" && acc.sawTool)) with
+                    (turnState == "succeeded" && acc.sawTool) (retryOwner? := some retryTurn.owner)) with
                 | .ok _ => pure ()
                 | .error "event_generation_fenced" => discard <| closeRun
                 | .error _ =>
@@ -4014,12 +4303,17 @@ partial def submitRemoteMissionTurn
     | .ok p => pure p
     | .error e => return .error e
 
+  -- Only definite refusals release the grant. An ambiguous POST can still be running.
+  let rejected : IO Unit := do
+    if prep.envPairs.any (·.1 == "ORB_PLAN_LEASE") then
+      OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir spec.missionId jobId
+    if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
   -- The original job identity is minted before the node can accept work so the
   -- lease and payload refer to one id. It is persisted durably immediately
   -- before the POST, after every local validation has passed.
   let ownerUser? ← if spec.ownerUserId.isEmpty then pure none else getUserById? store spec.ownerUserId
   unless spec.ownerUserId.isEmpty || (ownerUser?.map (fun u => !u.disabled)).getD false do
-    revokeSingleMissionProxyToken store prep.proxyToken
+    rejected
     return .error "remote_owner_unavailable"
   let callerRole :=
     match ownerUser? with
@@ -4028,7 +4322,7 @@ partial def submitRemoteMissionTurn
   let unixUser? :=
     ownerUser?.bind fun u =>
       (u.unixUsername?.map (·.trimAscii.toString)).filter (!·.isEmpty)
-  let leaseExpires := nowSec + 900
+  let leaseExpires := nowSec + submissionLeaseSecs
   let leaseTok := signRemoteNodeLeaseToken nodeSecret spec.missionId leaseNodeId "job:submit" leaseExpires (some jobId) spec.ownerUserId callerRole unixUser?
   let envObj : JVal := .obj (prep.envPairs.map fun (k, v) => (k, .str v))
   let authArr : JVal := .arr (prep.managedAuth.map JVal.str)
@@ -4185,7 +4479,7 @@ partial def submitRemoteMissionTurn
         #[jobId, spec.missionId, effTarget, preMeta, submitNowIso, s!"{leaseExpires}"]
   match intentRes with
   | .error e =>
-    if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
+    rejected
     if e.startsWith "existing_uncertain_job:" then
       return .error s!"remote_dispatch_uncertain:{e}"
     if e.startsWith "existing_active_job:" then
@@ -4218,18 +4512,15 @@ partial def submitRemoteMissionTurn
           "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
           #[jobId, formatEpochIso8601Utc (← nowEpoch)]
         return .error s!"remote_dispatch_uncertain:http_{status}"
-      let settled ← withImmediateTx store.missionsDb do
-        if let .error e ← execParamQueryUnlocked store.missionsDb
-            "UPDATE remote_node_jobs SET state='failed', updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain');"
-            #[jobId, submitNowIso] then return .error e
+      let retired ← retirePendingSubmission store spec.missionId jobId submitNowIso "failed" proxyTokSha do
         if let some claim := spec.wakeupClaim? then
-          settleWakeupClaimUnlocked store claim jobId false 0 nowSec
-        else pure (.ok ())
-      if let .error _ := settled then
+          return ← settleWakeupClaimUnlocked store claim jobId false 0 nowSec
+        return .ok ()
+      unless retired do
         discard <| execParamQuery store.missionsDb
           "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
           #[jobId, submitNowIso]
-      if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
+        return .error "remote_dispatch_uncertain:rejection_not_committed"
       return .error s!"remote_node_rejected_{status}:{respTxt}"
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
@@ -4268,28 +4559,13 @@ partial def submitRemoteMissionTurn
     | .ok g => pure g
     | .error dbErr =>
       if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" then
-        let stopped ← callRemoteNodeHttpOpt relayHub? mc? effTarget "POST" s!"/jobs/{jobId}/cancel" (some (.obj #[])) #[] 8000
-        let state := match stopped with
-          | .ok (code, _, _, _, _) => if 200 ≤ code && code < 300 then "cancelled" else "uncertain"
-          | .error _ => "uncertain"
-        discard <| withImmediateTx store.missionsDb do
-          if let .error e ← execParamQueryUnlocked store.missionsDb
-              "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1;" #[jobId, state, nowIso] then return .error e
-          if state == "cancelled" then
-            if let some claim := spec.wakeupClaim? then
-              return ← settleWakeupClaimUnlocked store claim jobId false 0 nowSec (fenced := true)
-          return .ok ()
-        if state == "cancelled" then
-          discard <| execParamQuery store.projectsDb
-            "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
-            #[jobId, nowIso]
-          if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
+        cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim?
         return .error dbErr
       -- The node accepted the work but Core could not activate its owner row.
       -- Preserve the accepted identity as uncertain and do not start a second
       -- writer; boot/periodic reconciliation will attach the same job.
       discard <| execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1;"
+        "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
         #[jobId, nowIso]
       return .error s!"remote_accept_persist_failed:{dbErr}"
     discard <| execParamQuery store.projectsDb
@@ -4451,72 +4727,37 @@ def reconcileUncertainRemoteSubmissions
           | none => none
     let settleState := if lostReason?.isSome then "lost" else "failed"
     let missingReason := lostReason?.getD "remote_dispatch_uncertain_missing"
-    let notFound := lostReason?.isSome || response.trimAscii.toString == "job not found"
-    let leaseOver := fun (key : String) => lostReason?.isSome || (metaJv.fieldUInt64? key).any (fun exp => nowSec > exp + 30)
     if lostReason?.isSome || status == 404 then
-      if let some claim := wakeup? then
-        -- A GET can overtake a delayed POST. Negative evidence is usable
-        -- only after the original submission's lease can no longer admit it.
-        -- The small grace period accommodates node clock skew.
-        if leaseOver "wakeup_lease_expires" && notFound then
-          let settled ← withImmediateTx store.missionsDb do
-            let .ok changed ← execParamQueryUnlocked store.missionsDb
-              "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;"
-              #[jid, nowIso, settleState] | return .error "remote_wakeup_missing_write_failed"
-            if changed.size ≤ 1 then return .ok false
-            match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec with
-            | .ok () => return .ok true
-            | .error e => return .error e
-          if let .ok true := settled then
-            revokeMissionProxyTokenSha256 store proxyTokSha
-            recordLostReceipt jid node lostReason?
-        continue
-      if completedGoal then
-        if leaseOver "completed_goal_lease_expires" && notFound then
-          let settled ← execParamQuery store.missionsDb
-            "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso, settleState]
-          if let .ok changed := settled then
-            if changed.size > 1 then
-              revokeMissionProxyTokenSha256 store proxyTokSha
-              recordLostReceipt jid node lostReason?
-        continue
-      if let some gen := goalGen? then
-        let settled ← withImmediateTx store.missionsDb do
-          if let .ok true ← remoteGoalDispatchOwned store mid jid gen initialGoal then
-            if let .error e ← execParamQueryUnlocked store.missionsDb
-              "UPDATE missions SET status='interrupted',terminal_reason=?3,state_revision=state_revision+1,updated_at=?2 WHERE id=?1;"
-              #[mid, nowIso, missingReason] then return .error e
-          execParamQueryUnlocked store.missionsDb
-            "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
-            #[jid, nowIso, settleState]
-        if let .ok changed := settled then
-          if changed.size > 1 then
-            revokeMissionProxyTokenSha256 store proxyTokSha
-            recordLostReceipt jid node lostReason?
-        continue
-      -- For ordinary uncertain turns with a recorded `submit_lease_expires`, require
-      -- authoritative `"job not found"` and lease expiry + grace before settling to `failed` (`FLT-05`).
-      let leaseOk :=
-        lostReason?.isSome ||
-        match metaJv.fieldUInt64? "submit_lease_expires" with
-        | some exp => nowSec > exp + 30 && notFound
-        | none => true
-      if !leaseOk then continue
-      let settled ← execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state=?3, updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
-        #[jid, nowIso, settleState]
-      if let .ok changed := settled then
-        if changed.size > 1 then
-          revokeMissionProxyTokenSha256 store proxyTokSha
-          recordLostReceipt jid node lostReason?
-      discard <| execParamQuery store.missionsDb
-        ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
-         "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status IN ('active','pending') " ++
-         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id<>?3 " ++
-         "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'));")
-        #[mid, nowIso, jid, missingReason]
+      if lostReason?.isNone then
+        -- A GET can overtake a delayed POST. Use the same lease and grace
+        -- for ordinary turns and goals. Older receipts may only have created_at.
+        unless isOrbNodeJobNotFound status response jid do continue
+        let key := if wakeup?.isSome then "wakeup_lease_expires" else
+          if completedGoal then "completed_goal_lease_expires" else "submit_lease_expires"
+        let expiry? := (metaJv.fieldUInt64? key).orElse fun _ =>
+          (metaJv.fieldUInt64? "submit_lease_expires").orElse fun _ =>
+            (parseIso8601EpochU64? (cell r 4).trimAscii.toString).map (· + submissionLeaseSecs)
+        unless expiry?.any (fun exp => nowSec.toNat > exp.toNat + 30) do continue
+      let retired ← retirePendingSubmission store mid jid nowIso settleState proxyTokSha do
+        if let some claim := wakeup? then
+          return ← settleWakeupClaimUnlocked store claim jid false 0 nowSec
+        if completedGoal then return .ok ()
+        if let some gen := goalGen? then
+          return (← execParamQueryUnlocked store.missionsDb
+            ("UPDATE missions AS m SET status='interrupted',terminal_reason=?4,state_revision=state_revision+1,updated_at=?5 " ++
+             "WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
+            #[mid, s!"{gen}", if initialGoal then "1" else "0", missingReason, nowIso]).map (fun _ => ())
+        return (← execParamQueryUnlocked store.missionsDb
+          ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
+           "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status IN ('active','pending') " ++
+           "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id<>?3 " ++
+           "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'));")
+          #[mid, nowIso, jid, missingReason]).map (fun _ => ())
+      if retired then recordLostReceipt jid node lostReason?
     else if 200 ≤ status && status < 300 then
-      if (wakeup?.isSome || completedGoal) && (view? >>= (·.fieldStr? "job_id")) != some jid then continue
+      -- A generic proxy 200 is not an attachment receipt.
+      if (view? >>= (·.fieldStr? "job_id")) != some jid then continue
+      if (view? >>= (·.fieldStr? "mission_id")).any (· != mid) then continue
       let runId ← newUuidV4
       let txRes ← withImmediateTx store.missionsDb do
         let .ok pending ← execParamQueryUnlocked store.missionsDb
@@ -4558,52 +4799,15 @@ def reconcileUncertainRemoteSubmissions
         return .ok nextGen.toUInt64
       match txRes with
       | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
-      | .error "remote_wakeup_dispatch_fenced" =>
-        if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
-          if 200 ≤ code && code < 300 then
-            let cancelled ← withImmediateTx store.missionsDb do
-              let .ok changed ← execParamQueryUnlocked store.missionsDb
-                "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso]
-                | return .error "remote_wakeup_cancel_write_failed"
-              if changed.size ≤ 1 then return .ok false
-              if let some claim := wakeup? then
-                match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
-                | .ok () => return .ok true
-                | .error e => return .error e
-              return .ok true
-            if let .ok true := cancelled then
-              discard <| execParamQuery store.projectsDb
-                "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
-                #[jid, nowIso]
-              revokeMissionProxyTokenSha256 store proxyTokSha
-      | .error "remote_goal_dispatch_fenced" =>
-        if let .ok pending ← execParamQuery store.missionsDb
-            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid] then
-          if pending.size > 1 then
-            if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
-              if 200 ≤ code && code < 300 then
-                let cancelled ← withImmediateTx store.missionsDb do
-                  let .ok changed ← execParamQueryUnlocked store.missionsDb
-                    "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;" #[jid, nowIso]
-                    | return .error "remote_goal_cancel_write_failed"
-                  if changed.size ≤ 1 then return .ok false
-                  if let some claim := wakeup? then
-                    match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
-                    | .ok () => return .ok true
-                    | .error e => return .error e
-                  return .ok true
-                if let .ok true := cancelled then
-                  discard <| execParamQuery store.projectsDb
-                    "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
-                    #[jid, nowIso]
-                  revokeMissionProxyTokenSha256 store proxyTokSha
+      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" =>
+        cancelFencedSubmission store mc? relayHub? mid jid node proxyTokSha nowIso nowSec wakeup?
       | .error _ =>
         -- The accepted job is still owned by Core; keep it probeable rather
         -- than leaving a `running` job without a local owner row.
         unless wakeup?.isSome do
           discard <| execParamQuery store.missionsDb
-            "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND (?3='' OR state='submitting');"
-            #[jid, nowIso, if goalGen?.isSome then "goal" else ""]
+            "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
+            #[jid, nowIso]
       | .ok attachedGen =>
         discard <| execParamQuery store.projectsDb
           ("INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,accepted_at,heartbeat_at,updated_at) " ++
@@ -4663,12 +4867,7 @@ def reattachActiveRemoteJobsOnStartup
            "finished_at=CASE WHEN ?2 IN ('cancelled','succeeded','failed','completed','aborted','terminal') THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
            "WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
           #[sjid, nextSt, nowIso]
-  -- Also reconcile missions still marked active/pending whose current placement_job_id
-  -- already reached 'cancelled' or 'lost' in remote_node_jobs (e.g. cancelled via the
-  -- durable-job cancel API before a restart).
-  if let .ok orphanRows ← execParamQuery store.missionsDb
-      ("SELECT m.id, j.job_id, j.state, COALESCE(m.run_generation,1) FROM missions m JOIN remote_node_jobs j ON j.job_id = m.placement_job_id " ++
-       "WHERE m.status IN ('active','pending') AND j.state IN ('cancelled','lost');") #[] then
+  if let .ok orphanRows ← execParamQuery store.missionsDb startupOrphansSql #[] then
     for i in [1:orphanRows.size] do
       let orow := orphanRows[i]!
       let omid := (cell orow 0).trimAscii.toString
@@ -4683,14 +4882,13 @@ def reattachActiveRemoteJobsOnStartup
           | .ok _ => pure ()
           | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
-          discard <| execParamQuery store.missionsDb
-            "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
-            #[omid, reason, nowIso, ojid, s!"{ogen}"]
-          discard <| execParamQuery store.missionsDb
-            "UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 WHERE id=?1 AND placement_job_id=?5 AND run_generation=CAST(?6 AS INTEGER) AND status IN ('active','pending');"
-            #[omid, nextStatus, reason, nowIso, ojid, s!"{ogen}"]
-          emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
-            (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
+          match ← retryAnswerWrite (settleLostRemoteJob store omid ojid reason nowIso ogen.toUInt64 true) with
+          | .ok true =>
+            emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
+              (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
+          | .ok false => pure ()
+          | .error _ => IO.eprintln "[orb-core] loss write failed, run retained for recovery"
+  recoverLostPlanGrants store
   let qRes ← execParamQuery store.missionsDb
     ("SELECT r.mission_id, COALESCE(NULLIF(r.remote_job_id,''), NULLIF(m.placement_job_id,''), ''), COALESCE(r.owner_actor_id,''), COALESCE(r.scope_unit,''), " ++
      "COALESCE(m.backend,'codex'), COALESCE(r.generation, COALESCE(m.run_generation,1)) " ++
@@ -5286,11 +5484,7 @@ def interruptHungRemoteTurns
       (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
   return interrupted
 
-/-- The global due page and the lookup of previously recorded children must
-    use the same columns and eligibility rules. -/
-private def schedulerColumnsSql : String :=
-  "SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
-  "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
+private def schedulerSavedPromptSql : String :=
   -- Only previously claimed rows can have a persisted wake-up prompt.
   "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN (" ++
   "SELECT e.payload FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' " ++
@@ -5298,7 +5492,25 @@ private def schedulerColumnsSql : String :=
   "json_extract(e.payload,'$.source')='wakeup' AND json_extract(e.payload,'$.continuation_id')=c.id AND " ++
   "(json_extract(e.payload,'$.wakeup_request_id')=c.request_id OR (c.source='user-decision' " ++
   "AND c.request_id=c.id AND json_type(e.payload,'$.wakeup_request_id') IS NULL)) END " ++
-  "ORDER BY e.seq DESC LIMIT 1) END AS saved_prompt "
+  "ORDER BY e.seq DESC LIMIT 1) END"
+
+/-- The global page must not dispatch a child independently during the primary's
+    retry delay or while a claimed launch is in flight. Its own replay lookup
+    still needs the original child. Match both
+    identities so replacement immediately releases a new occurrence. -/
+private def schedulerHeldSql : String :=
+  "WITH saved AS MATERIALIZED (SELECT c.mission_id,c.run_generation," ++ schedulerSavedPromptSql ++
+  " AS receipt FROM mission_continuations c WHERE c.phase IN (1,2) AND c.scheduler_prompt_after IS NOT NULL), " ++
+  "held AS MATERIALIZED (SELECT s.mission_id,s.run_generation,i.value AS id,r.value AS request_id " ++
+  "FROM saved s JOIN json_each(s.receipt,'$.coalesced_continuation_ids') i " ++
+  "JOIN json_each(s.receipt,'$.coalesced_request_ids') r ON r.key=i.key) "
+
+/-- The global due page and the lookup of previously recorded children must
+    use the same columns and eligibility rules. -/
+private def schedulerColumnsSql : String :=
+  "SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
+  "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
+  schedulerSavedPromptSql ++ " AS saved_prompt "
 
 private def dueChildSql : String :=
   "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
@@ -5408,7 +5620,7 @@ def tickContinuationScheduler
   -- whose generation still matches stay armed without consuming page slots, so even
   -- hundreds of blocked owners or non-terminal durable jobs cannot starve idle work (`RUN-11`).
   let dueRes ← execParamQuery store.missionsDb
-    (schedulerColumnsSql ++
+    (schedulerHeldSql ++ schedulerColumnsSql ++
      "FROM mission_continuations c LEFT JOIN missions m ON m.id=c.mission_id " ++
      "WHERE (c.phase = 1 AND (COALESCE(m.placement_kind,'') <> 'client' " ++
      "OR COALESCE(m.status,'') IN ('cancelled','failed','not_feasible','acknowledged') " ++
@@ -5422,6 +5634,8 @@ def tickContinuationScheduler
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
      "       OR (" ++ projTermClause ++ "))))) OR " ++
      dueChildSql ++
+     " AND NOT EXISTS(SELECT 1 FROM held h WHERE h.mission_id=c.mission_id AND h.run_generation=c.run_generation " ++
+     "AND h.id=c.id AND h.request_id=c.request_id)" ++
      ")) OR (c.phase=2 AND c.reason='remote_goal' AND COALESCE(c.job_id,'')='' " ++
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++

@@ -9,6 +9,7 @@ on:
       - 'scripts/audit_reducer_mutations.py'
       - 'lean/Orb/Kernel.lean'
       - 'lean/Orb/RecoverySpec.lean'
+      - 'lean/Orb/AnswerMeasurement*.lean'
       - 'lean/Orb/Send.lean'
       - 'lean/Orb/SendSpec.lean'
       - 'lean/Orb/Lineage.lean'

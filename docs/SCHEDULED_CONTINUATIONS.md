@@ -41,12 +41,15 @@ The scheduler can then retry at a new generation.
 The scheduler records its generation when claiming an occurrence. Once Core
 owns its listen socket, it can return an unbound claim to the schedule when
 the mission is idle and the original generation still owns the claim.
+An ordinary completed mission is idle. Terminal owners, including completed
+remote goals, retire unbound claims without replay.
 A newer timer supersedes the old one. Local launches advance the occurrence
 generation and remote submissions bind a dispatch job, so neither is replayed.
 Restart checks for a prompt by continuation and request ID after the event
 sequence captured at the first claim. Replacement clears that boundary so
 an earlier occurrence cannot suppress a new prompt. Merely opening the store never takes
-over a claim. Remote Goals retain their own recovery.
+over a claim. Remote Goals retain their own recovery except for unbound scheduler claims
+on finished or dead owners, which retire without replay.
 
 On upgrade, Core recognizes a resolved, non-client user decision by its
 original decision payload, resolution, source and one-shot request identity.
@@ -64,6 +67,8 @@ Core logs and ignores malformed child entries while reconciling the
 primary and all independently identified children.
 
 A restored turn uses its saved companion IDs, request identities and prompt.
+While the primary is claimed or waits to retry, those exact child occurrences stay off the
+global scheduler page until the primary settles or is superseded.
 A newly due child gets a separate turn. If the original prompt cannot be
 reconstructed, Core stops automatic retries and reports
 `wakeup_delivery_uncertain` in the mission list and details. For either

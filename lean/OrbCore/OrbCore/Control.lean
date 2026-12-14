@@ -2101,7 +2101,7 @@ private def interruptMissionTurn
     if ← stillAtStopGen then
       try
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
+          OrbBin.ClaudeControl.stopHarnessBefore mgr mid stopGen
       catch _ => pure ()
     if ← stillAtStopGen then
       try
@@ -2360,11 +2360,18 @@ private def issueLocalPlanGrant (st : CoreAppState) (caller : CallerPrincipal) (
       (if host.isEmpty then "" else s!"https://{host}") (http := true) with
     | .ok e => pure e
     | .error e => return refuse 503 "antigravity_vpn_unavailable" s!"The account's VPN exit is unavailable ({e}). Try again in a minute."
-  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness now.toNat with
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) with
     | .ok r => pure r
-    | .error e => return refuse 409 e "This Google AI Ultra plan sign-in is in use by another turn. Try again when it ends."
+    | .error e =>
+      let current ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+      let observed ← OrbBin.PosixExt.nowEpoch
+      let why := if OrbCore.GoogleAiPlanAccounts.usable current account harness observed.toNat then
+          "The Google AI Ultra plan sign-in could not be opened. Reconnect it in Inference."
+        else OrbCore.GoogleAiPlanAccounts.unavailableReason current #[account] harness observed.toNat
+      return refuse 409 e why
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
-    | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
+    | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid token; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
   return (201, renderCompact (.obj #[
     ("mission_id", .str mid), ("account_id", .str account), ("harness", .str harness), ("model", .str model),
     ("login_b64", .str (OrbBin.PosixExt.base64Encode file.toUTF8)), ("lease", .str token),
@@ -3140,6 +3147,36 @@ def localHarnessVerdict? (procDead : Bool) (nowSec lastProg stuckSecs : UInt64)
   else if lastProg > 0 && nowSec ≥ lastProg + stuckSecs then some "local_harness_stuck"
   else none
 
+/-- Shutdown owns the interrupted generation regardless of status. The
+    scope reaper also checks its observed status, or continued absence.
+    Revoke before waiting for a child or systemd. A later launch can then
+    mint tokens without a delayed callback revoking them. -/
+private def retireRunTokens (store : CoreStore) (mid : String)
+    (gen? : Option UInt64) (status : String := "") : IO Bool := do
+  let result ← OrbCore.RemoteDispatch.retryAnswerWrite <| withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let .ok rows ← query
+        ("SELECT 1 WHERE (?2='' AND NOT EXISTS (SELECT 1 FROM missions WHERE id=?1)) " ++
+         "OR (?2<>'' AND EXISTS (SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) " ++
+         "AND (?3='' OR status=?3)));")
+        #[mid, (gen?.map toString).getD "", status] | return .error "cleanup_owner_read_failed"
+    if rows.size != 2 then return .ok false
+    let .ok _ ← query
+        "UPDATE mission_proxy_tokens SET revoked=1 WHERE mission_id=?1 AND revoked=0;" #[mid]
+      | return .error "cleanup_revocation_failed"
+    return .ok true
+  match result with
+  | .ok current => return current
+  | .error e =>
+    IO.eprintln s!"[orb-core] run cleanup failed after retries: {e}"
+    return false
+
+private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.WarmHarnessManager)
+    (mid : String) (gen : UInt64) (status : String) : IO Unit := do
+  -- Always reap the exact child, even if the DB is unavailable.
+  discard <| retireRunTokens store mid (some gen) status
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some gen.toNat)
+
 /-- Observe local harness processes (both one-shot `activeGroupsRef` and warm Claude
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
@@ -3181,8 +3218,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     if claimRows.size <= 1 then continue
     runRef.modify fun r => { r with done := true, error? := some reason }
     -- Stop/reap the stuck or zombie process group, revoke its proxy token, and clear its manager entry.
-    OrbBin.ClaudeControl.stopHarnessRun mgr mid
-    revokeMissionProxyTokensForMission st.store mid
+    stopObservedRun st.store mgr mid run.generation "interrupted"
     discard <| execParamQuery st.store.missionsDb
       ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?4, updated_at=?2 " ++
        "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
@@ -3284,11 +3320,13 @@ def parseActiveEnterMonoToEpoch (monoUsecStr : String) (uptimeSecs : UInt64) (no
     else nowSec
 
 /-- Best-effort stop of Core-owned `orb-mission-<mid>.scope` / `sandboxed-mission-<mid>.scope` units. -/
-private def stopCoreMissionScopes (mid : String) : IO Unit := do
+private def stopCoreMissionScopes (store : CoreStore) (mid : String) (gen : UInt64) (status : String) : IO Unit := do
   let clean := mid.trimAscii.toString
   if clean.isEmpty then return ()
   if !(← (System.FilePath.mk "/usr/bin/systemctl").pathExists) then return ()
   for unit in #[s!"orb-mission-{clean}.scope", s!"sandboxed-mission-{clean}.scope"] do
+    let some mr ← getMission? store mid | return
+    unless mr.runGeneration == gen && mr.status == status do return
     discard <| (try IO.Process.output { cmd := "/usr/bin/systemctl", args := #["stop", "--no-block", unit] }
       catch _ => pure { exitCode := 1, stdout := "", stderr := "" })
 
@@ -3338,8 +3376,7 @@ def reapOrphanedCoreScopes
     for mid in mids do
       if let some mr ← getMission? st.store mid then
         if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-          OrbBin.ClaudeControl.stopHarnessRun mgr mid
-          revokeMissionProxyTokensForMission st.store mid
+          stopObservedRun st.store mgr mid mr.runGeneration mr.status
           reaped := reaped + 1
   -- 2. Verified systemd `.scope` backstop (honors `SCOPE_REAPER_ENABLED`, default true).
   let enabledStr := ((← IO.getEnv "SCOPE_REAPER_ENABLED").getD "1").trimAscii.toString.toLower
@@ -3384,10 +3421,10 @@ def reapOrphanedCoreScopes
   let scopes ← listScopes?.getD defaultListScopes
   let doStop := stopScope?.getD defaultStopScope
   for sc in scopes do
-    if sc.isNodeScope || sc.unitName.isEmpty then continue
+    if sc.isNodeScope || sc.unitName.isEmpty || sc.missionId.isEmpty then continue
+    let current ← getMission? st.store sc.missionId
     let shouldReap ←
-      if sc.missionId.isEmpty then pure false
-      else match ← getMission? st.store sc.missionId with
+      match current with
         | none => pure true -- Old-boot / deleted mission scope
         | some mr =>
           if #["active", "running", "pending", "waiting_background"].contains mr.status then
@@ -3395,9 +3432,9 @@ def reapOrphanedCoreScopes
           else
             pure true
     if shouldReap then
+      unless ← retireRunTokens st.store sc.missionId (current.map (·.runGeneration))
+          ((current.map (·.status)).getD "") do continue
       if ← doStop sc.unitName then
-        if !sc.missionId.isEmpty then
-          revokeMissionProxyTokensForMission st.store sc.missionId
         reaped := reaped + 1
   return reaped
 
@@ -3407,10 +3444,10 @@ def reapOrphanedCoreScopes
 def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
   let some mgr := st.warmMgr? | return 0
   let nowIso := formatEpochIso8601Utc (← coreEpochSec)
-  let interrupted ← OrbBin.ClaudeControl.drainAllHarnessRuns mgr
+  let interrupted ← OrbBin.ClaudeControl.drainAllHarnessRuns mgr fun mid gen => do
+    discard <| retireRunTokens st.store mid (some gen)
   let mut recorded : Nat := 0
   for (mid, gen) in interrupted do
-    revokeMissionProxyTokensForMission st.store mid
     let .ok changed ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason='core_shutdown', " ++
          "state_revision=state_revision+1, updated_at=?2 " ++
@@ -3430,10 +3467,76 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
       recorded := recorded + 1
   return recorded
 
+/-- Clear a historical placement only when its job is known to have ended.
+    The surrounding transaction also rejects live runs in reserveLocalRunUnlocked. -/
+def hostActivationSql : String :=
+  "UPDATE missions SET status='active', terminal_reason='', placement_job_id='', run_generation=CAST(?2 AS INTEGER), " ++
+  "state_revision=state_revision+1, updated_at=?3 WHERE id=?1 AND status!='acknowledged' " ++
+  "AND run_generation=CAST(?4 AS INTEGER) AND COALESCE(owner_user_id,'')=?5 AND (" ++
+  "COALESCE(placement_job_id,'')='' OR EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id " ++
+  "AND r.remote_job_id=missions.placement_job_id AND r.generation<=missions.run_generation " ++
+  "AND r.execution_state IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted')) " ++
+  "OR EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
+  "AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'))) " ++
+  "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
+  "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) RETURNING id;"
+
+/-- The host reserves a single local-core row before launching a harness.
+    Recheck it under the event transaction even after a successful preflight. -/
+private def hostTurnOwnerSql : String :=
+  "SELECT 1" ++ OrbCore.RemoteDispatch.retryTurnFromSql
+
+private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : MissionRecord)
+    (snap : OrbBin.ClaudeControl.LocalRunState) (nextStatus reason ts : String) (nowSec : UInt64)
+    (directCodex : Bool) : IO Bool := do
+  let gen := toString snap.generation
+  let rid := s!"local-{missionId}-{gen}"
+  let sid := (snap.sessionId?.getD "").trimAscii.toString
+  let prepare : IO (Except String (Option String × Bool)) := do
+    let query := execParamQueryUnlocked st.store.missionsDb
+    let .ok rows ← query hostTurnOwnerSql #[missionId, gen, owner.ownerUserId, ""]
+      | return .error "host_owner_read_failed"
+    if rows.size != 2 then return .ok (none, false)
+    let .ok retry? ← OrbCore.RemoteDispatch.committedRetryReasonUnlocked st.store missionId
+        ⟨snap.generation, owner.ownerUserId, ""⟩ | return .error "host_retry_read_failed"
+    let nextStatus := if retry?.isSome then "awaiting_user" else nextStatus
+    let reason := retry?.getD reason
+    let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str snap.text)])
+    let .ok changed ← query
+        ("UPDATE missions SET status=?3,terminal_reason=?4,state_revision=state_revision+1,updated_at=?5," ++
+         "session_id=CASE WHEN ?6='' THEN session_id ELSE ?6 END,resumable=CASE WHEN ?6='' THEN resumable ELSE 1 END " ++
+         "WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active' RETURNING id;")
+        #[missionId,gen,nextStatus,reason,ts,sid] | return .error "host_status_write_failed"
+    if changed.size != 2 then return .error "host_status_missing"
+    let .ok closed ← query
+        ("UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?4 " ++
+         "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND id=?5 AND execution_state='running' " ++
+         "AND owner_actor_id='local-core' AND remote_job_id='' RETURNING id;")
+        #[missionId,gen,nextStatus,ts,rid] | return .error "host_closure_failed"
+    if closed.size != 2 then return .error "host_run_missing"
+    let h := snap.harness.trimAscii.toString.toLower
+    if h == "antigravity" || h == "grok" || (h == "codex" && directCodex) then
+      if let .error e ← recordNativeHarnessUsageUnlocked st.store nowSec h
+          (snap.model?.getD owner.modelOverride) missionId owner.parentMissionId owner.modelOverride
+          (snap.inputTokens?.getD 0).toNat (snap.outputTokens?.getD 0).toNat (snap.cacheReadTokens?.getD 0).toNat
+          owner.ownerUserId sid then return .error e
+    if let .error e ← query "UPDATE mission_proxy_tokens SET revoked=1 WHERE mission_id=?1;" #[missionId] then
+      return .error e
+    return .ok (some payload, true)
+  match ← OrbCore.RemoteDispatch.retryAnswerWrite
+      (appendPreparedMissionEvent st.store missionId "mission_status_changed" ts prepare) with
+  | .error _ =>
+    IO.eprintln "[orb-core] host completion transaction failed"
+    return false
+  | .ok (seq, payload, applied) =>
+    if applied && !(← isBroadcastHubBridged st.broadcastHub?) then
+      publishControlEvent st.broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
+    return applied
+
 /-- Map structured `HarnessCallbacks` from `OrbBin.ClaudeControl` onto persisted `mission_events` rows
     and record pending `control_request` call IDs so `POST /api/control/tool_result` can route answers cleanly. -/
 def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generation? : Option UInt64 := none)
-    (directCodex : Bool := false) : OrbBin.ClaudeControl.HarnessCallbacks := {
+    (directCodex : Bool := false) (launchOwner? : Option String := none) : OrbBin.ClaudeControl.HarnessCallbacks := {
   onStructuredEvent := fun evType payload => do
     let nowSec ← coreEpochSec
     if let some mgr := st.warmMgr? then
@@ -3453,17 +3556,19 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
+    let some owner ← getMission? st.store missionId | return
+    if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
+    if generation?.any (· != finalSnap.generation) || launchOwner?.any (· != owner.ownerUserId) then return
+    let retryTurn : OrbCore.RemoteDispatch.RetryTurn := ⟨finalSnap.generation, owner.ownerUserId, ""⟩
+    let .ok rows ← execParamQuery st.store.missionsDb hostTurnOwnerSql
+        #[missionId,toString finalSnap.generation,owner.ownerUserId,""] | return
+    if rows.size != 2 then return
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
     let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
       (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
-      (← coreEpochSec).toNat
-    let some owner ← getMission? st.store missionId | return
-    if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
+      (← coreEpochSec).toNat finalSnap.generation
     let nowSec ← coreEpochSec
     let ts := formatEpochIso8601Utc nowSec
-    if let some sid := finalSnap.sessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET session_id=?2, resumable=1 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER);" #[missionId, sid, s!"{finalSnap.generation}"]
     let isErr := finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0
     let mut armedWakeups : Nat := 0
     let mut decisionArmed := false
@@ -3482,15 +3587,15 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- Exit 0 with no text and no tool call is not a finished turn: retry, then fail.
     let emptyVerdict? ←
       if !isErr && finalSnap.text.trimAscii.toString.isEmpty && !decisionArmed then
-        OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec (retryable := !isSideQ)
+        OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec retryTurn (retryable := !isSideQ)
       else pure none
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := !finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn
+      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
-      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
+      OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str why)])) ts
     -- An Antigravity turn out of quota (or refused on its account) parks that account and
     -- reruns on the next one, as a node turn does (`RemoteDispatch.settleAntigravityQuotaFailover`).
     let agyQuotaVerdict? ←
@@ -3504,14 +3609,14 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
         let oauth? := acct?.bind fun a => (hydrated.find? (·.id == a)).map (·.boundOauthFile)
         OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
-          st.cfg.workingDir missionId ts nowSec finalSnap.error? acct? oauth?
+          st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
       else pure none
     let transientVerdict? ←
       if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
       else if let some v := agyQuotaVerdict? then pure (some v)
       else if isErr then
-        OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec finalSnap.error? (retryable := !isSideQ)
+        OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec retryTurn finalSnap.error? (retryable := !isSideQ)
       else pure none
     let nextStatus :=
       if let some verdict := emptyVerdict? then verdict
@@ -3523,22 +3628,11 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A failed turn must say why: record the harness's own error text.
     if isErr && transientVerdict?.isNone then
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
-        discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str errText)])) ts generation?
-    if let some (_, tReason) := transientVerdict? then
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending');"
-        #[missionId, nextStatus, tReason, ts, s!"{finalSnap.generation}"]
-    else
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET status=?2,terminal_reason='',state_revision=state_revision+1,updated_at=?3 WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending');"
-        #[missionId, nextStatus, ts, s!"{finalSnap.generation}"]
-    discard <| execParamQuery st.store.missionsDb
-      ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?3, updated_at=?4 " ++
-       "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-      #[missionId, s!"{finalSnap.generation}", nextStatus, ts]
-    revokeMissionProxyTokensForMission st.store missionId
+        OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str errText)])) ts
+    let reason := (transientVerdict?.map (·.2)).getD ""
+    unless ← settleHostTurn st missionId owner finalSnap nextStatus reason ts nowSec directCodex do return
     if let some tSink := st.telemetrySink? then
-      let mRec? ← getMission? st.store missionId
+      let mRec? := some owner
       let bLow := finalSnap.harness.trimAscii.toString.toLower
       let normHarness := if bLow == "claude" then "claudecode" else bLow
       let effModel? :=
@@ -3559,22 +3653,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         interrupted      := isErr || emptyVerdict?.isSome
       }
       observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
-    let bLow := finalSnap.harness.trimAscii.toString.toLower
-    let normHarness := if bLow == "claude" then "claudecode" else bLow
-    if normHarness == "antigravity" || normHarness == "grok" || (normHarness == "codex" && directCodex) then
-      let mRec? ← getMission? st.store missionId
-      let effModel :=
-        (finalSnap.model?.orElse fun _ =>
-          (mRec?.map (·.modelOverride.trimAscii.toString)).filter (!·.isEmpty)).getD ""
-      recordNativeHarnessUsage st.store nowSec normHarness effModel missionId
-        ((mRec?.map (·.parentMissionId)).getD "") ((mRec?.map (·.modelOverride)).getD "")
-        (finalSnap.inputTokens?.getD 0).toNat (finalSnap.outputTokens?.getD 0).toNat (finalSnap.cacheReadTokens?.getD 0).toNat
-        (ownerUserId := (mRec?.map (·.ownerUserId)).getD "")
-        (conversationId := finalSnap.sessionId?.getD "")
-    let stPl := renderCompact (.obj #[("status", .str nextStatus), ("content", .str finalSnap.text)])
-    discard <| appendMissionEvent st.store missionId "mission_status_changed" stPl ts
-    if !(← isBroadcastHubBridged st.broadcastHub?) then
-      publishControlEvent st.broadcastHub? "mission_status_changed" stPl (some missionId)
+
 }
 
 /-- Resolve a confined git workspace directory for a non-client mission under `st.cfg.workingDir`. -/
@@ -3611,7 +3690,7 @@ private def planVpnEnv (st : CoreAppState) (account : String)
     can run now (`GoogleAiPlanAccounts.choose`), lent to the turn in a private directory
     (`GoogleAiPlanAccounts.prepareHostTurn`), with that account's VPN exit. The model is the
     harness's own provider: Core's router is never involved. -/
-private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness model : String) (nowSec : UInt64)
+private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness model : String) (nowSec generation : UInt64)
     (allocate : String → AccountVpnRoutes.Preference → IO (Except String UInt16)) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let bin ← match ← OrbCore.GoogleAiPlanAccounts.harnessBinary? harness with
@@ -3629,7 +3708,8 @@ private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness mod
   let proxyEnv ← match ← planVpnEnv st account allocate with
     | .ok e => pure e
     | .error e => return .error e
-  match ← OrbCore.GoogleAiPlanAccounts.prepareHostTurn st.store.rootDir missionId account harness bin nowSec.toNat with
+  match ← OrbCore.GoogleAiPlanAccounts.prepareHostTurn st.store.rootDir missionId account harness bin
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) generation with
   | .error e => return .error e
   | .ok env => return .ok { env := env ++ proxyEnv, model := some model, bin? := some bin, accountId? := some account }
 
@@ -3742,6 +3822,7 @@ def resolveLocalCoreHarnessSetup
     (st : CoreAppState) (missionId ownerUserId rawHarness rawModel : String)
     (boundPort : UInt16) (nowSec : UInt64)
     (mintedProxyTokRef : IO.Ref (Option String))
+    (generation : UInt64)
     (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let hLow := rawHarness.trimAscii.toString.toLower
@@ -3754,10 +3835,10 @@ def resolveLocalCoreHarnessSetup
     return .error why
   let allocate := allocateVpn?.getD (defaultVpnAllocate st)
   if OrbBin.GoogleAiPlan.isPlanModel cleanModel then
-    return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec allocate
+    return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec generation allocate
   if normHarness == "pi" || normHarness == "opencode" then
     if let some promoted ← OrbCore.RemoteDispatch.resolveChainPlanModel? st.store st.cfg.workingDir ownerUserId normHarness cleanModel nowSec then
-      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec allocate with
+      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec generation allocate with
       | .ok setup => return .ok setup
       | .error _ => pure () -- Plan lease/VPN unavailable: fall through cleanly to Core's router (`builtin/smart`).
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
@@ -3868,6 +3949,32 @@ def resolveLocalCoreHarnessSetup
   else
     return .ok { model := model? }
 
+/-- A setup or spawn error is not a provider outcome. After process creation
+    only the completion callback owns the plan lease, even on a later exception. -/
+def startWithPlanLease {α : Type} (abandon : IO Unit)
+    (start : IO.Ref Bool → IO (Except String α)) : IO (Except String α) := do
+  let spawned ← IO.mkRef false
+  let result ← try start spawned catch e =>
+    if ← spawned.get then throw e
+    pure (.error "local_plan_launch_failed")
+  if !result.isOk && !(← spawned.get) then
+    -- Still settle the reserved run if storage cleanup itself fails.
+    if let .error _ ← abandon.toBaseIO then return .error "local_plan_cleanup_failed"
+  return result
+
+/-- A failed launch has already left active status. Check its interrupted
+    receipt at append time so a replacement cannot inherit the diagnostic. -/
+def recordLaunchFailure (store : CoreStore) (mid owner : String) (generation : UInt64)
+    (err ts : String) : IO Unit := do
+  let prepare : IO (Except String (Option String × Unit)) := do
+    let .ok rows ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM missions WHERE id=?1 AND COALESCE(owner_user_id,'')=?2 AND run_generation=CAST(?3 AS INTEGER) " ++
+         "AND status='interrupted' AND terminal_reason='launch_failed';")
+        #[mid,owner,toString generation] | return .error "launch_receipt_read_failed"
+    let payload := renderCompact (.obj #[("content", .str err)])
+    return .ok (if rows.size == 2 then some payload else none, ())
+  discard <| appendPreparedMissionEvent store mid "error" ts prepare
+
 /-- Launch a local harness turn under `st.warmMgr?` (for `/btw/agent`, wakeup continuations, and `spawn_harness` turns). -/
 private def launchLocalCoreMissionTurn
     (st : CoreAppState)
@@ -3924,8 +4031,8 @@ private def launchLocalCoreMissionTurn
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
     carryArmedWakeupsForward query missionId nextGen.toNat ts
-    let changed ← query ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), state_revision=state_revision+1, updated_at=?3 " ++
-      "WHERE id=?1 AND status!='acknowledged' AND run_generation=CAST(?4 AS INTEGER) RETURNING id;") #[missionId, s!"{nextGen}", ts, s!"{dbGen}"]
+    let changed ← query hostActivationSql
+      #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
       if rows.size ≤ 1 then return .error "launch_generation_fenced"
     -- A registered one-shot must finish or be stopped, never be displaced.
@@ -3980,30 +4087,49 @@ private def launchLocalCoreMissionTurn
     let transitioned := match updated with | .ok rs => rs.size > 1 | .error _ => false
     let isFencedErr := stopFenced || err == "launch_fenced" || err.endsWith ": launch_fenced"
     if !isFencedErr && transitioned then
-      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str err)])) ts
+      recordLaunchFailure st.store missionId mission.ownerUserId nextGen err ts
     return .error err
   let setupRes : Except String OrbBin.HarnessProxy.HarnessProxySetup ← try
     resolveLocalCoreHarnessSetup st missionId mission.ownerUserId normHarness model boundPort nowSec mintedProxyTokRef
+      (generation := nextGen)
   catch e =>
     pure (.error s!"local harness setup failed: {e}")
   let setup ← match setupRes with
     | .ok s => pure s
     | .error err => return ← failLaunch err
   let cbs := buildCoreHarnessCallbacks st missionId (some nextGen) (directCodex := setup.directCodex)
+    (launchOwner? := some mission.ownerUserId)
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride
-  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model) then none else sessionId?
+  let plan := OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model)
+  let sessionId? := if normHarness == "opencode" && plan then none else sessionId?
+  -- Never drop a lease while setup or its child can still write. A completed
+  -- plan already settled its grant, so this exact-generation cleanup is inert.
+  let abandon := OrbCore.GoogleAiPlanAccounts.abandonHostTurn st.store.rootDir missionId nextGen
+  let afterReap : IO Unit := do
+    if plan then
+      -- A filesystem error leaves the lease for the expiry sweep, but must
+      -- not prevent teardown of this group or the next one.
+      if let .error _ ← abandon.toBaseIO then
+        IO.eprintln "[orb-core] plan grant cleanup failed after process exit"
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
-  let deliveredPrompt ←
-    if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
-      buildFreshSessionTranscriptHandoff st.store missionId prompt
-    else pure prompt
-  match ← OrbBin.ClaudeControl.startHarnessTurn
-      mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
-      setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
-        (← mgr.launchGenerations.get).get? missionId == some nextGen) with
+  let start := fun (spawned? : Option (IO.Ref Bool)) => do
+    let deliveredPrompt ←
+      if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
+        buildFreshSessionTranscriptHandoff st.store missionId prompt
+      else pure prompt
+    OrbBin.ClaudeControl.startHarnessTurn
+        mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] { cbs with oneShotSpawned? := spawned? } (some safeRoot)
+        setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
+          (← mgr.launchGenerations.get).get? missionId == some nextGen)
+        (afterOneShotReap := afterReap)
+  let result ← if plan then
+      startWithPlanLease abandon
+        (fun spawned => start (some spawned))
+    else start none
+  match result with
   | .ok runSt =>
     if runSt.cwd != safeCwd && !runSt.cwd.isEmpty then
       if let .ok safeWt ← confineWorkingDirectory st.cfg.workingDir runSt.cwd then
@@ -4011,9 +4137,7 @@ private def launchLocalCoreMissionTurn
           "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[missionId, safeWt]
         return .ok safeWt
     return .ok safeCwd
-  | .error err =>
-    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
-    failLaunch err
+  | .error err => failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
     (sid? : Option String) (claim : WakeupClaim) : IO Bool := do
@@ -7242,7 +7366,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
           discard <| bumpTetherGen st.macTether?
         if let some mgr := st.warmMgr? then
-          OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (expected?.map Prod.snd)
+          OrbBin.ClaudeControl.stopHarnessBefore mgr mid gen
         if remoteGoal then
           if expected?.isNone then discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Goal stopped on Core"
           let payload := renderCompact (.obj #[("status", .str "stopped"), ("run_generation", JVal.uint64 gen)])
@@ -12455,9 +12579,8 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
               if !(← store.closedRef.get) then
                 if let some mr ← getMission? store mid then
                   if #["completed", "cancelled", "failed", "not_feasible", "acknowledged"].contains mr.status then
-                    OrbBin.ClaudeControl.stopHarnessRun warmMgr mid
-                    stopCoreMissionScopes mid
-                    revokeMissionProxyTokensForMission store mid
+                    stopObservedRun store warmMgr mid mr.runGeneration mr.status
+                    stopCoreMissionScopes store mid mr.runGeneration mr.status
     -- Only the process that owns the port fences receipts a previous process left
     -- open: such a spawn cannot be resumed or safely replayed.
     if let .error e ← ManagedSpawnActions.fenceInterrupted store then

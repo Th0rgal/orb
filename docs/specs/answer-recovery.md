@@ -268,6 +268,56 @@ sample retryable. Duplicate receipts allow answer recovery to continue.
 Zero samples leave the receipt free. Separate proxied requests retain their
 own accounting. These receipts cannot identify older, unkeyed ledger rows.
 
+## Observing one selected open
+
+`Orb.AnswerMeasurement.step` is a passive decision. Nothing here enables
+measurement, telemetry, recovery reads or cursor writes. A later client
+integration requires explicit local consent, a prevalidated observation
+plan and a private, bounded aggregate store. Revocation purges the store.
+Neither client may send data from this pilot to a server.
+
+Before any outcome, reserve one eligible and one provisional unobserved
+count in the entry bucket for a foreground navigation. Use `begin` with
+fresh, nonzero local scope and navigation epochs. The scope covers the
+connection, account and mission. Never reuse an epoch while callbacks can
+remain. A new navigation settles the old one before reserving another.
+Prefetch does not qualify. Polls, retries, reconnects and remounts stay in
+the current open. Serialize events with monotonic elapsed microseconds.
+Only `next` may receive further events. On a single `finish`, atomically
+replace the reservation with its outcome. An unobserved finish or a crash
+leaves the provisional count in place. An uncovered bucket is missing,
+never a measured zero. No epoch, witness, precise timestamp, text or
+identifier belongs in an aggregate.
+
+The adapter must attest a complete recovery row and compare the current
+checked and rendered objects after final projection and layout. Assign
+distinct nonzero transient tokens to distinct objects. Require current
+scope, active foreground pane, full body and viewport visibility. A key,
+equal text, cached copy or previous render cannot supply this evidence.
+Uncertain projection, occlusion or lost instrumentation cannot certify a
+timeout. Send `lost` for permanently lost observation or set `covered`
+false at expiry when visibility could not be determined.
+
+An actionable visible retry or refusal can supply the first usable result
+while a later confirmed body can still win. Retain the latest pending
+disposition and the first visible result time. A refusal is a protocol
+outcome even when offscreen. It can replace a pending retry but cannot
+supply or replace a first visible timestamp. An invisible retry supplies
+neither. Permanent evidence loss always leaves the observation unobserved,
+including when loss is detected before a delayed timer is delivered.
+A completed observation never reopens. Explicit terminal no-output,
+failure or cancellation settles immediately. Departure before the deadline
+is abandoned. Unobserved, abandoned and timed-out opens have no result
+sample. Only confirmed bodies have a body time.
+
+A frame must precede the deadline strictly. Round sample times up to
+milliseconds only after checking that bound. The timer at or after the
+deadline closes the open even if late callbacks ran first. Use evidence
+from the observation window. With continuous coverage and an active visible
+pane, it reports retry, refused/stale or timeout. Otherwise it reports
+unobserved. Neither the decision nor its proofs can certify that a host
+supplied truthful visibility or that a person read the answer.
+
 ## Desktop visibility witness
 
 A successful recovery decision does not establish that the answer was
@@ -297,3 +347,14 @@ cannot rule out masks, overlays with `pointer-events: none`, subpixel
 clipping or occlusion between probes. The caller must report the pane
 inactive when a known overlay obscures it. This is a conservative layout
 signal, never a delivery receipt or proof that every pixel was painted.
+
+## Completion on the Core host
+
+Host completion requires the launch owner, active generation and sole running
+local-core reservation. In the status event transaction, settle that exact row,
+update the session, record eligible direct usage and revoke mission proxy
+tokens. A missing insert rolls back the transaction. Replaying a committed
+callback cannot publish a second status or charge the turn twice. Retry the
+transaction alone on temporary storage errors. External account maintenance
+and the scheduler's retry decisions have separate lifetimes and are outside
+this transaction.

@@ -657,6 +657,40 @@ private def ensurePrivateSqliteHandle
       trimmed.push (dbPathStr, db)
     return .ok db
 
+/-- Replace only the supplied suffix. A missing prefix is legitimate for a
+    tail-only snapshot. Keep indices absolute and remove obsolete rows past
+    the new end. One prepared statement per batch, no updates to equal rows.
+    The caller holds the write transaction through the metadata update. -/
+private def replaceTranscriptSlice (h : UInt64) (key scope mission head : String)
+    (savedAt startIdx : Nat) (events : Array String) : IO (Except String Unit) := do
+  let query := OrbBin.Sqlite.sqliteQueryRowsRaw h
+  if let .error e ← query "DELETE FROM ui_transcript_raw WHERE record_key = ?1;" #[key] then
+    return .error e
+  let total := startIdx + events.size
+  if let .error e ← query "DELETE FROM ui_transcript_events WHERE record_key = ?1 AND idx >= ?2;"
+      #[key, toString total] then
+    return .error e
+  -- ?1 binds the common key. Each pair of anonymous parameters binds
+  -- one index and payload, at most 257 parameters even on older SQLite.
+  for offset in [0:events.size:128] do
+    let count := min 128 (events.size - offset)
+    let values := String.intercalate "," (List.replicate count "(?1,?,?)")
+    let mut params := #[key]
+    for i in [offset:offset + count] do
+      params := (params.push (toString (startIdx + i))).push events[i]!
+    if let .error e ← query
+        ("INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES " ++ values ++
+         " ON CONFLICT(record_key, idx) DO UPDATE SET event_json = excluded.event_json" ++
+         " WHERE ui_transcript_events.event_json <> excluded.event_json;") params then
+      return .error e
+  if let .error e ← query
+      ("INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) " ++
+       "VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, " ++
+       "mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;")
+      #[key, scope, mission, toString savedAt, toString total, head] then
+    return .error e
+  return .ok ()
+
 private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_raw WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
@@ -4239,6 +4273,8 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
     let msg := (jv?.bind (·.fieldStr? "message")).getD (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
     return .error s!"Core accounts: {msg}"
   let some grant := jv? | return .error "Core accounts: Core sent an unreadable plan sign-in."
+  unless OrbBin.GoogleAiPlan.matchesLocalGrant missionId harness model grant do
+    return .error "Core accounts: the plan grant does not match this mission, harness and model. Refresh the mission."
   let some lease := grant.fieldStr? "lease" | return .error "Core accounts: Core sent no plan lease."
   let decoded := (grant.fieldStr? "login_b64").bind fun b => OrbBin.PosixExt.base64Decode? b.trimAscii.toString
   let some file := decoded.bind String.fromUTF8?
@@ -5924,64 +5960,19 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           | .error e => return .error e
         if let .error e ← OrbBin.Sqlite.sqliteExecRaw db.handle "BEGIN IMMEDIATE;" then
           return .error e
-        if let .ok mrows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-            "SELECT saved_at FROM ui_transcript_meta WHERE record_key = ?1;" #[recordKey] then
-          if mrows.size ≥ 2 && mrows[1]!.size ≥ 1 then
-            let curTs := mrows[1]![0]!.trimAscii.toString.toNat?.getD 0
-            if curTs > savedAt then
+        let stamps ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
+            ("SELECT saved_at FROM ui_transcript_meta WHERE record_key = ?1 UNION ALL " ++
+             "SELECT saved_at FROM ui_transcript_raw WHERE record_key = ?1;") #[recordKey]
+        match stamps with
+        | .error e =>
+          let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
+          return .error e
+        | .ok rows =>
+          for row in rows.extract 1 rows.size do
+            if (row[0]?.getD "").trimAscii.toString.toNat?.getD 0 > savedAt then
               let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
               return .ok .null
-        if let .ok rrows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-            "SELECT saved_at FROM ui_transcript_raw WHERE record_key = ?1;" #[recordKey] then
-          if rrows.size ≥ 2 && rrows[1]!.size ≥ 1 then
-            let curTs := rrows[1]![0]!.trimAscii.toString.toNat?.getD 0
-            if curTs > savedAt then
-              let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"
-              return .ok .null
-        let txRes : Except String Unit ← do
-          let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "DELETE FROM ui_transcript_raw WHERE record_key = ?1;" #[recordKey]
-          let totalEvents := startIdx + eventsRaw.size
-          if startIdx == 0 then
-            if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                "DELETE FROM ui_transcript_events WHERE record_key = ?1;" #[recordKey] then
-              pure (.error e)
-            else
-              let mut err? : Option String := none
-              for i in [0:eventsRaw.size] do
-                if err?.isNone then
-                  if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                      "INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES (?1, ?2, ?3);"
-                      #[recordKey, s!"{i}", eventsRaw[i]!] then
-                    err? := some e
-              match err? with
-              | some e => pure (.error e)
-              | none =>
-                match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                    "INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;"
-                    #[recordKey, scopeKey, missionId, s!"{savedAt}", s!"{totalEvents}", headRaw] with
-                | .ok _ => pure (.ok ())
-                | .error e => pure (.error e)
-          else
-            if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                "DELETE FROM ui_transcript_events WHERE record_key = ?1 AND idx >= ?2;"
-                #[recordKey, s!"{startIdx}"] then
-              pure (.error e)
-            else
-              let mut err? : Option String := none
-              for i in [0:eventsRaw.size] do
-                if err?.isNone then
-                  if let .error e ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                      "INSERT INTO ui_transcript_events (record_key, idx, event_json) VALUES (?1, ?2, ?3) ON CONFLICT(record_key, idx) DO UPDATE SET event_json = excluded.event_json;"
-                      #[recordKey, s!"{startIdx + i}", eventsRaw[i]!] then
-                    err? := some e
-              match err? with
-              | some e => pure (.error e)
-              | none =>
-                match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
-                    "INSERT INTO ui_transcript_meta (record_key, scope_key, mission_id, saved_at, total_events, head_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(record_key) DO UPDATE SET scope_key = excluded.scope_key, mission_id = excluded.mission_id, saved_at = excluded.saved_at, total_events = excluded.total_events, head_json = excluded.head_json;"
-                    #[recordKey, scopeKey, missionId, s!"{savedAt}", s!"{totalEvents}", headRaw] with
-                | .ok _ => pure (.ok ())
-                | .error e => pure (.error e)
+        let txRes ← replaceTranscriptSlice db.handle recordKey scopeKey missionId headRaw savedAt startIdx eventsRaw
         match txRes with
         | .error e =>
           let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "ROLLBACK;"

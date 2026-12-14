@@ -129,6 +129,28 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_refusals_are_clear_and_never_carry_the_token" refusalsOk) then passed := passed + 1
 
+  -- Pi uses the requested plan directly. An unrelated grant never reaches disk.
+  let plan := "google-ai-ultra/gemini-4-neon"
+  let planPath := System.FilePath.mk root / "plan-home" / "pi" / "m-plan" / "auth.json"
+  let fixture := OrbBin.PosixExt.base64Encode "{}".toUTF8
+  let response := fun (model : String) => fakeCore 201 (renderCompact (.obj #[
+    ("mission_id", .str "m-plan"), ("harness", .str "pi"), ("model", .str model),
+    ("account_id", .str "fixture"), ("lease", .str "fixture-lease"), ("login_b64", .str fixture)]))
+  let bin := (← IO.appPath).toString
+  callsRef.set #[]
+  let wrong ← coreAccountsSetup (response "google-ai-ultra/gemini-4-carbon") "pi" plan base root "m-plan" bin
+  let refused := isErr wrong "does not match" && !(← planPath.pathExists)
+  let correct ← coreAccountsSetup (response plan) "pi" plan base root "m-plan" bin
+  let mut exact := false
+  if let .ok setup := correct then
+    exact := setup.model == some plan && setup.accountId? == some "fixture" && (← planPath.pathExists)
+    finishCorePlanTurn (response plan) "pi" setup none
+  let grantPath := "/api/control/missions/m-plan/google-ai-plan-grant"
+  let planOk := refused && exact && !(← planPath.pathExists) &&
+    (← callsRef.get) == #[grantPath, grantPath, "/api/google-ai-plan/turn-login"]
+  total := total + 1
+  if (← assertTrue "core_plan_grant_must_match_local_turn_then_finish" planOk) then passed := passed + 1
+
   -- Antigravity, as on a fleet node: the account Core chose, its login only in the mission's
   -- private home, every request through its VPN exit, the login gone after the turn.
   let access := "fixture-access-not-a-real-token"
@@ -631,6 +653,46 @@ private def makeTestWav16kMono (sampleCount : Nat) (amp : UInt16) : ByteArray :=
     out := (out.push lo).push hi
   return out
 
+/-- Trigger failures make both write amplification and a torn multi-batch
+    replacement observable through the actual SQLite-backed RPC. -/
+private def checkTranscriptReplacement (st : IO.Ref LocaldState) (persistDir : String) : IO Bool := do
+  let put := fun (stamp start : Nat) (events : Array JVal) =>
+    dispatchRpcCommand st "ui_cache_put_transcript" (.obj #[
+      ("scope", .str "batch"), ("mission_id", .str "replace"), ("saved_at", .nat stamp),
+      ("start_idx", .nat start), ("head_raw", .str (toString stamp)), ("events_raw", .arr events)])
+  let sameTail := fun (stamp start : Nat) (events : Array JVal) => do
+    let .ok v ← dispatchRpcCommand st "ui_cache_get_tail" (.obj #[
+      ("scope", .str "batch"), ("mission_id", .str "replace"), ("tail_limit", .nat 500)])
+      | return false
+    return v.fieldNat? "saved_at" == some stamp && v.fieldStr? "head_raw" == some (toString stamp) &&
+      v.fieldNat? "start_idx" == some start && v.fieldNat? "total_events" == some (start + events.size) &&
+      v.fieldArr? "events_raw" == some events
+  let rows := (List.range 260).toArray.map fun i => JVal.str s!"event-{i}"
+  unless (← put 10 5 rows).isOk && (← sameTail 10 5 rows) do return false
+  let h ← OrbBin.Sqlite.sqliteOpenRaw (System.FilePath.mk persistDir / "ui-cache.sqlite3").toString
+  if h == 0 then return false
+  try
+    let .ok _ ← OrbBin.Sqlite.sqliteExecRaw h
+      ("CREATE TRIGGER keep_row BEFORE DELETE ON ui_transcript_events " ++
+       "WHEN OLD.record_key='batch::m:replace' AND OLD.idx=6 BEGIN SELECT RAISE(ABORT,'unchanged delete'); END;" ++
+       "CREATE TRIGGER skip_equal BEFORE UPDATE ON ui_transcript_events " ++
+       "WHEN OLD.record_key='batch::m:replace' AND OLD.event_json=NEW.event_json BEGIN SELECT RAISE(ABORT,'noop'); END;" ++
+       "CREATE TRIGGER abort_tail BEFORE INSERT ON ui_transcript_events " ++
+       "WHEN NEW.record_key='batch::m:replace' AND NEW.event_json='fail' BEGIN SELECT RAISE(ABORT,'later batch'); END;")
+      | return false
+    let trimmed := (rows.extract 0 258).set! 128 (.str "edited")
+    unless (← put 11 5 trimmed).isOk && (← sameTail 11 5 trimmed) do return false
+    let failing := (trimmed.set! 0 (.str "must roll back")).set! 256 (.str "fail")
+    unless !(← put 12 5 failing).isOk && (← sameTail 11 5 trimmed) do return false
+    let full := (Array.replicate 5 (JVal.str "prefix")) ++ trimmed
+    unless (← put 11 0 full).isOk && (← sameTail 11 0 full) do return false
+    unless (← put 10 0 #[]).isOk && (← sameTail 11 0 full) do return false
+    return (← put 12 7 #[]).isOk && (← sameTail 12 0 (full.extract 0 7))
+  finally
+    discard <| OrbBin.Sqlite.sqliteExecRaw h
+      "DROP TRIGGER IF EXISTS keep_row; DROP TRIGGER IF EXISTS skip_equal; DROP TRIGGER IF EXISTS abort_tail;"
+    OrbBin.Sqlite.sqliteCloseRaw h
+
 private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (validTok : String) : IO (Nat × Nat) := do
   let mut passed := 0
   let mut total := 0
@@ -958,6 +1020,10 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
     isOkNull afterClearSb &&
     isOkNull afterClearTx
   if (← assertTrue "native_ui_cache_roundtrip_lru_and_clear" uiCacheOk) then passed := passed + 1
+
+  total := total + 1
+  if (← assertTrue "sqlite_transcript_batch_replacement" (← checkTranscriptReplacement stP1 persistDir)) then
+    passed := passed + 1
 
   -- D2. SQLite tail-sliced UI transcript cache (`ui_cache_put_transcript`, `ui_cache_get_tail`, `ui_cache_get_slice`)
   --     and origin-independent `ui_draft_*` persistence surviving `ui_cache_clear`

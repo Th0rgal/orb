@@ -316,7 +316,8 @@ class RunnerSelectionTest(unittest.TestCase):
                     lean_label = {
                         "test": "lean-auto-max8c-max20g-ubuntu-2604",
                         "publish-module-cache": "lean-auto-max2c-max6g-ubuntu-2604",
-                        "harness-contract": "lean-auto-max4c-max10g-ubuntu-2604",
+                        "harness-contract": "lean-auto-max2c-max14g-ubuntu-2604",
+                        "policy-lint": "lean-auto-max2c-max7g-ubuntu-2604",
                     }.get(job, "lean-auto-max4c-max8g-ubuntu-2604")
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
                     if event == "pull_request" and job in {"policy-lint", "kernel-abi"}:
@@ -1219,7 +1220,10 @@ class MergeCandidateTest(unittest.TestCase):
         self.assertNotIn("needs:", release)
         self.assertNotIn("continue-on-error", checks)
         self.assertNotIn(":app:lintDebug", checks)
-        self.assertIn(":app:lintDebug", (w / "android-lint.yml").read_text())
+        advisory = (w / "android-lint.yml").read_text()
+        self.assertIn(":app:lintDebug", advisory)
+        self.assertIn("gradle-home-cache-excludes: caches/build-cache-1", advisory)
+        self.assertNotIn("gradle-home-cache-excludes", checks)
         for caller in ["ci.yml", "android-apk.yml"]:
             body = (w / caller).read_text()
             lint = body.split("\n  android-lint:\n")[1].split("\n\n")[0]

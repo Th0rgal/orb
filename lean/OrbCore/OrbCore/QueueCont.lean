@@ -1092,9 +1092,9 @@ def actOnContinuation
 
 /-- A local launch advances the occurrence generation together with the mission.
     A remote launch binds a job before sending anything. Neither is replayable. -/
-def restartWakeupPhase (phase claimed occurrence owner : Nat) (bound replaced : Bool) : Nat :=
+def restartWakeupPhase (phase claimed occurrence owner : Nat) (bound retired : Bool) : Nat :=
   if phase != 2 || bound || claimed != occurrence then phase
-  else if replaced || owner != claimed then 3
+  else if retired || owner != claimed then 3
   else 1
 
 theorem restartWakeupPhase_idempotent (p c o m : Nat) (b r : Bool) :
@@ -1114,6 +1114,9 @@ theorem restartWakeupPhase_rearm_iff (c o m : Nat) (b r : Bool) :
     restartWakeupPhase 2 c o m b r = 1 ↔ b = false ∧ c = o ∧ r = false ∧ m = c := by
   cases b <;> cases r <;> by_cases claimed : c = o <;> by_cases current : m = c <;>
     simp_all [restartWakeupPhase]
+
+theorem restartWakeupPhase_retired (g m : Nat) :
+    restartWakeupPhase 2 g g m false true = 3 := by simp [restartWakeupPhase]
 
 theorem restartWakeupPhase_remoteBound (g o m : Nat) (r : Bool) :
     restartWakeupPhase 2 g o m true r = 2 := by simp [restartWakeupPhase]
@@ -1144,16 +1147,22 @@ def recoverSchedulerClaims (st : CoreStore) : IO (Except String Unit) :=
          "AND m.placement_kind<>'client' AND m.status='awaiting_user');") #[] then return .error e
     let .ok rows ← query
         ("SELECT c.id,c.scheduler_generation,c.run_generation,m.run_generation,c.dispatch_job_id, " ++
-         wakeupReplacedSql ++
+         wakeupReplacedSql ++ ",m.status,m.terminal_reason,c.reason " ++
          "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
-         "WHERE c.phase=2 AND c.scheduler_generation IS NOT NULL AND c.reason<>'remote_goal' " ++
-         "AND m.placement_kind<>'client' AND m.status IN ('awaiting_user','interrupted');") #[]
+         "WHERE c.phase=2 AND c.scheduler_generation IS NOT NULL " ++
+         -- A Goal binds job_id before POST. Only terminal, unbound Goals
+         -- belong here. The Goal scheduler owns live recovery.
+         "AND (c.reason<>'remote_goal' OR (c.job_id='' AND m.status NOT IN ('awaiting_user','interrupted'))) " ++
+         "AND m.placement_kind<>'client' AND m.status IN ('awaiting_user','interrupted','completed'," ++
+         deadContinuationOwnerStatusesSql ++ ");") #[]
       | return .error "scheduler_claim_read_failed"
     for r in rows.extract 1 rows.size do
       let some claimed := (cell r 1).toNat? | return .error "scheduler_claim_generation_invalid"
       let some occurrence := (cell r 2).toNat? | return .error "scheduler_occurrence_generation_invalid"
       let some owner := (cell r 3).toNat? | return .error "scheduler_owner_generation_invalid"
-      let phase := restartWakeupPhase 2 claimed occurrence owner (!(cell r 4).isEmpty) (cell r 5 == "1")
+      let retired := cell r 5 == "1" || cell r 8 == "remote_goal" || isDeadContinuationOwnerStatus (cell r 6) ||
+        (cell r 6 == "completed" && cell r 7 == "remote_goal_complete")
+      let phase := restartWakeupPhase 2 claimed occurrence owner (!(cell r 4).isEmpty) retired
       if phase != 2 then
         let .ok changed ← query
             ("UPDATE mission_continuations SET phase=CAST(?2 AS INTEGER) " ++
@@ -1395,9 +1404,10 @@ def missionDetailJson
     "COALESCE(m.history_json,'[]')," ++
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ " " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
+    missionLineageSql (callerUserId?.map fun _ => 2) ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id " ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;"
-  let rows ← execParamQuery st.missionsDb sql #[missionId]
+  let rows ← execParamQuery st.missionsDb sql (#[missionId] ++ callerUserId?.toArray)
   match rows with
   | .error e => return .error e
   | .ok rs =>
@@ -1512,6 +1522,7 @@ def missionDetailJson
       s!"\"authority_mode\":{jsonEscape authMode},\"placement_kind\":{jsonEscape place}," ++
       s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orph},\"reserved_disk_gib\":{diskGib}," ++
       s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
+      s!"\"lineage\":{missionLineageJson (cell r 0) superBy (cell r 14) (cell r 54)}," ++
       s!"\"state_revision\":{cellNat r 14},\"not_before\":{cellNat r 17},\"resume_intent\":{cellNat r 18}," ++
       s!"\"run_generation\":{cellNat r 19},\"health_verdict\":{jsonEscape verdict}," ++
       s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++

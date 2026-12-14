@@ -4469,4 +4469,44 @@ def sendReconcileStep
   else if evidence == 3 && phase == 0 then 1
   else phase
 
+/-- One foreground observation, using declaration order in Orb.AnswerMeasurement.
+  Flags: active 1, inView 2, attested 4, fullBody 8, deadline coverage 16.
+  Time slots use ms + 1 (zero = absent). Low byte: 1..3 retain pending + 1,
+  4..12 close with outcome + 4, 255 malformed. Bits 8..23 carry the first
+  result and 24..39 the confirmed body. A closed open has no further calls. -/
+@[inline, export orb_measure_answer_step]
+def measureAnswerStep
+    (version pending signal flags : UInt8)
+    (deadlineMs first scope navigation eventScope eventNavigation elapsedUs checked rendered : UInt64) : UInt64 :=
+  let badFlags := if signal == 0 then flags > 15
+    else if signal == 8 then (flags.toUInt32 &&& 236) != 0
+    else if signal >= 6 then flags != 0 else flags > 3
+  if version != 1 || pending > 2 || signal > 8 || badFlags ||
+      (signal != 0 && (checked != 0 || rendered != 0)) ||
+      scope == 0 || navigation == 0 || eventScope == 0 || eventNavigation == 0 ||
+      deadlineMs == 0 || deadlineMs > 60000 || first > deadlineMs + 1 ||
+      (pending == 0 && first != 0) || (pending == 1 && first == 0) then 255
+  else
+    let keep := pending.toUInt64 + 1 + first * 256
+    let visible := (flags.toUInt32 &&& 3) == 3
+    if scope != eventScope || navigation != eventNavigation then keep
+    else if signal == 7 then 12
+    else if signal == 8 then
+      if elapsedUs < deadlineMs * 1000 then keep
+      else if flags != 19 then 12
+      else if pending == 0 then 8 else pending.toUInt64 + 5 + first * 256
+    else if elapsedUs >= deadlineMs * 1000 then keep
+    else
+      let now := (elapsedUs + 999) / 1000 + 1
+      let result := (if visible && first == 0 then now else first) * 256
+      if signal == 0 then
+        if flags == 15 && checked != 0 && checked == rendered then 4 + result + now * 16777216
+        else keep
+      else if signal == 1 then (if visible then 2 + result else keep)
+      else if signal == 2 then 3 + result
+      else if signal == 3 then 5 + result
+      else if signal == 4 then 10 + result
+      else if signal == 5 then 11 + result
+      else 9
+
 end Orb.Kernel

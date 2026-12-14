@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { kernelAbi, kernelArities } from "../src/orbKernelAbi";
 import { ensureKernelLinearScratch, kernelScratchBaseOffset } from "../src/orbKernelRuntime";
 import manifest from "../../shared/orb-spec/kernel_abi.json";
+import measurements from "../../shared/orb-spec/fixtures/answer-measurement.json";
 import sends from "../../shared/orb-spec/fixtures/send-reconciliation.json";
 import recovery from "../../shared/orb-spec/fixtures/answer-recovery.json";
 import fixtureClientLinkGovernor from "../../shared/orb-spec/fixtures/client-link-governor.json";
@@ -45,6 +46,26 @@ it("preserves every ABI signature when sharing parameter vectors", () => {
       expect(() => call(...bad), fn.name).toThrow("Expected UInt" + param.type.slice(4, -2));
     }
   }
+});
+
+describe("answer measurements through shipped WASM", () => {
+  it.each(measurements.cases)("$name", ({ tags, words, code }) => {
+    const [v, phase, signal, flags] = tags;
+    const w = words.map(BigInt);
+    expect(kernelAbi.orb_measure_answer_step(v, phase, signal, flags,
+      w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8])).toBe(BigInt(code));
+  });
+
+  it("rejects malformed state and reserved flags", () => {
+    for (const [phase, signal, flags, deadline, first] of [
+      [3, 0, 15, 1, 0], [0, 9, 0, 1, 0], [0, 0, 16, 1, 0], [0, 8, 4, 1, 0],
+      [0, 1, 4, 1, 0], [0, 6, 1, 1, 0], [0, 0, 15, 0, 0], [0, 0, 15, 60001, 0],
+      [0, 0, 15, 1, 1], [1, 0, 15, 1, 0], [2, 0, 15, 1, 3],
+    ]) {
+      expect(kernelAbi.orb_measure_answer_step(1, phase, signal, flags, BigInt(deadline),
+        BigInt(first), 1n, 1n, 1n, 1n, 0n, 0n, 0n)).toBe(255n);
+    }
+  });
 });
 
 describe("send reconciliation through shipped WASM", () => {

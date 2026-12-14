@@ -2416,8 +2416,10 @@ def runAllTests : IO UInt32 := do
       "printf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\"}}\\n'\n")
     let _ ← IO.Process.output { cmd := "chmod", args := #["+x", mock.toString] }
     let stdinMgr ← newWarmHarnessManager spool?
+    let spawned ← IO.mkRef false
     let launched ← startHarnessTurn stdinMgr s!"m-stdin-{label}" "antigravity" mock.toString repoDir.toString bigPrompt
-      1 none none none .bypassPermissions "local" #[] {}
+      1 none none none .bypassPermissions "local" #[] { oneShotSpawned? := some spawned }
+    assertTrue s!"{label}: spawn transfers one-shot ownership" (← spawned.get)
     assertTrue s!"{label}: >256 KiB Antigravity prompt launches" launched.toOption.isSome
     let mut waited := 0
     while waited < 10000 && !(← capture.pathExists) do

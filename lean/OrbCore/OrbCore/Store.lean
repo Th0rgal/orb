@@ -2595,6 +2595,56 @@ def missionRemoteJobJsonSql : String :=
   "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END," ++
   s!"'forced',json(CASE WHEN {operatorForcedJobSql "job.payload_json"} THEN 'true' ELSE 'false' END)) END"
 
+private def lineageBudget : Nat := 16
+
+/-- Fetch the bounded evidence in the same SQLite snapshot as the viewed row.
+    The usual unlinked case performs no subquery. Each destination must pass
+    the same ownership, direct fork and viewer checks as the original read. -/
+def missionLineageSql (viewerParam? : Option Nat) : String :=
+  let scope := match viewerParam? with
+    | none => ""
+    | some p => s!" AND (x.owner_user_id=?{p} OR EXISTS (SELECT 1 FROM mission_shares s WHERE s.mission_id=x.id AND s.user_id=?{p}))"
+  "CASE WHEN COALESCE(m.superseded_by_mission_id,'')='' THEN '' ELSE (" ++
+  "WITH RECURSIVE hops(id,rev,gen,status,next,depth) AS (" ++
+  "SELECT m.id,m.state_revision,m.run_generation,m.status,m.superseded_by_mission_id,1 UNION ALL " ++
+  "SELECT x.id,x.state_revision,x.run_generation,x.status,COALESCE(x.superseded_by_mission_id,''),h.depth+1 " ++
+  "FROM hops h JOIN missions x ON x.id=h.next " ++
+  s!"WHERE h.depth<{lineageBudget} AND h.status IN ('acknowledged','archived') AND h.next<>'' " ++
+  "AND x.owner_user_id=m.owner_user_id AND x.parent_mission_id=h.id " ++
+  "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(x.tags) THEN x.tags ELSE '[]' END) tag " ++
+  "WHERE typeof(tag.key)='integer' AND tag.type='text' AND tag.value='fork-of:'||h.id)" ++ scope ++ ") " ++
+  "SELECT json_group_array(json_object('id',id,'revision',rev,'generation',gen,'next',next)) " ++
+  "FROM (SELECT * FROM hops ORDER BY depth)) END"
+
+/-- Keep the source's own harness and job. Only a complete, confirmed path
+    exposes destination identities. No unshared next ID leaves this adapter. -/
+def missionLineageJson (id successor revision raw : String) : String := Id.run do
+  let some rev := revision.toNat? | return "{\"kind\":\"incomplete\"}"
+  let incomplete := s!"\{\"kind\":\"incomplete\",\"revision\":{rev}}"
+  if successor.isEmpty then return s!"\{\"kind\":\"current\",\"revision\":{rev}}"
+  let .ok (.arr rows) := OrbBin.Json.parse raw | return incomplete
+  if rows.isEmpty || rows.size > lineageBudget then return incomplete
+  let mut ids := #[id]
+  let mut facts : List Orb.Lineage.Fact := []
+  let mut path : Array JVal := #[]
+  for i in [0:rows.size] do
+    let row := rows[i]!
+    let some source := row.fieldStr? "id" | return incomplete
+    let some r := row.fieldNat? "revision" | return incomplete
+    let some g := row.fieldNat? "generation" | return incomplete
+    let some next := row.fieldStr? "next" | return incomplete
+    if ids[i]? != some source || (i == 0 && (r != rev || next != successor)) then return incomplete
+    if i > 0 then path := path.push (.obj #[("id", .str source), ("revision", JVal.nat r), ("generation", JVal.nat g)])
+    ids := ids.push next
+    facts := .confirmed (ids.idxOf source) r (if next.isEmpty then none else some (ids.idxOf next)) :: facts
+  let ceiling := fun n => ((rows[n]?.bind (·.fieldNat? "revision")).getD 0)
+  match Orb.Lineage.resolve facts ceiling 0 lineageBudget with
+  | .current head =>
+    if head != path.size || path.isEmpty then return incomplete
+    return renderCompact (.obj #[("kind", .str "current"), ("revision", JVal.nat rev), ("path", .arr path)])
+  | .incomplete _ => return incomplete
+  | .conflict _ => return s!"\{\"kind\":\"conflict\",\"revision\":{rev}}"
+
 /-- List missions from `missions.db` joined with `mission_terminal_evidence` as JSON (`SM-01`, `SM-02`),
     preserving `total_cost_cents` telemetry, typed authority/placement/revision columns, `#1545` folder/placement
     metadata, and unified `health_verdict`.
@@ -2743,7 +2793,8 @@ def listMissionsJson
     "COALESCE(m.agent,'') AS agent," ++
     "COALESCE(m.resumable,0) AS resumable," ++
     liveChildrenCountSql ++ " AS live_children_count," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation," ++
+    missionLineageSql (callerUserId?.map fun _ => 1) ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++ missionRemoteJobJoinSql ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
@@ -2933,6 +2984,7 @@ def listMissionsJson
             s!"\"resumable\":{if resumableBool then "true" else "false"},\"total_cost_cents\":{total_cost_cents}," ++
             s!"\"authority_mode\":{jsonEscape authMode},\"placement_kind\":{jsonEscape placeKind}," ++
             s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orphAt}," ++
+            s!"\"lineage\":{missionLineageJson c0 superBy (r[14]?.getD "") (r[47]?.getD "")}," ++
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
             s!"\"autonomous_decisions\":{r[44]?.getD "[]"},\"remote_job\":{r[45]?.getD "null"},\"run_generation\":{(r[46]?.bind String.toNat?).getD 1}," ++

@@ -128,6 +128,10 @@ def resolve_export_models(manifest: dict[str, Any]) -> dict[str, str]:
 # Review navigation only. These source references do not certify execution,
 # complete call-graph coverage or authority and cannot promote an entry.
 CONSUMER_SOURCES = {
+    "orb_measure_answer_step": {
+        "orb/tests/orb-kernel.test.ts": "kernelAbi.orb_measure_answer_step(",
+        "android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbKernelTest.kt": "OrbKernel.orbMeasureAnswerStep(",
+    },
     "orb_send_reconcile_step": {
         "orb/src/sendReconciliation.ts": "kernelAbi.orb_send_reconcile_step(",
         "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbConversation.kt": "editor.post(core,",

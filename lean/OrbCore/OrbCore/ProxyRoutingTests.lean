@@ -2234,11 +2234,15 @@ def infistarRecoveryFixture : IO Unit := do
         ("INSERT INTO missions(id,title,status,backend,model_override,working_directory,owner_user_id,run_generation,state_revision,created_at,updated_at) " ++
          "VALUES(?1,?1,'active','pi','infistar/gemini-4-neon',?2,'',1,1,?3,?3);") #[mid, root, nowIso]
         | throw (IO.userError s!"infistar fixture: seed {mid}")
+      let .ok _ ← execParamQuery store.missionsDb
+        ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) " ++
+         "VALUES('local-'||?1||'-1',?1,1,'running','local-core');") #[mid]
+        | throw (IO.userError s!"infistar fixture: reserve {mid}")
     let noChannel := openAiSdkErrorMessage (some 503) ((String.fromUTF8? (infistarNoChannelBody "gemini-4-neon")).getD "")
-    let v503 ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-503" nowIso nowSec (some noChannel)
-    let vExit ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-exit" nowIso nowSec
+    let v503 ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-503" nowIso nowSec ⟨1, "", ""⟩ (some noChannel)
+    let vExit ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-exit" nowIso nowSec ⟨1, "", ""⟩
       (some Orb.Kernel.piRpcEndedBeforeAgentEnd)
-    let vCfg ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-cfg" nowIso nowSec
+    let vCfg ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-cfg" nowIso nowSec ⟨1, "", ""⟩
       (some "503 No configured provider account can serve model 'infistar/x' [orb:no_provider_for_model]")
     check (v503 == some ("awaiting_user", "transient_turn_retry") && vExit == some ("awaiting_user", "transient_turn_retry") &&
         vCfg.isNone)

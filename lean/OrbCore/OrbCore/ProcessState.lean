@@ -98,6 +98,10 @@ namespace OrbCore.GoogleAiPlanAccounts
 
 initialize stateLock : Std.Mutex Unit ← Std.Mutex.new ()
 
+/-- Host imports and exports temporarily own their files even across expiry.
+    Access only under stateLock. No new I/O ownership survives restart. -/
+initialize hostFileOwners : IO.Ref (Array String) ← IO.mkRef #[]
+
 initialize binaryCache : IO.Ref (Array (String × String × Nat)) ← IO.mkRef #[]
 
 initialize signIns : Std.Mutex (Array SignIn) ← Std.Mutex.new #[]
