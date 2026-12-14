@@ -1,3 +1,6 @@
+import * as forkApi from "../src/forkApi";
+import * as localAgents from "../src/localAgents";
+import * as clientLink from "../src/clientLink";
 import fixtures from "../../shared/orb-spec/fixtures/fork-context.json";
 import { render, fireEvent, waitFor, screen, cleanup } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,7 +9,7 @@ import { forkContext } from "../src/forkContext";
 import { clearToasts } from "../src/toast";
 import * as api from "../src/api";
 
-const mission = { id: "source", title: "Original", backend: "grok", model_override: "grok-4.6", status: "active", history: [], created_at: "", updated_at: "" };
+const mission = { id: "source", state_revision: 20, run_generation: 4, title: "Original", backend: "grok", model_override: "grok-4.6", status: "active", history: [], created_at: "", updated_at: "" };
 const choices = [
   { backend: { id: "grok", name: "Grok Build" }, models: [{ value: "grok-4.6", label: "Grok 4.6" }] },
   { backend: { id: "codex", name: "Codex" }, models: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }] },
@@ -16,6 +19,7 @@ const choices = [
 afterEach(() => {
   cleanup();
   resetTransfersForTest();
+  localStorage.clear();
   clearToasts();
   vi.restoreAllMocks();
 });
@@ -25,10 +29,10 @@ it("stops the source before transferring and archives only after destination sta
   let stopped = false;
   const forked: api.Mission = { ...mission, id: "fork", backend: "codex", model_override: "gpt-6-astra", status: "active", tags: ["fork-of:source"] };
   vi.spyOn(api, "getMission").mockImplementation(async (id: string) =>
-    id === "fork" ? forked : ({ ...mission, status: stopped ? "interrupted" : "active" }),
+    id === "fork" ? forked : ({ ...mission, status: stopped ? "interrupted" : "active", state_revision: stopped ? 22 : 20, run_generation: stopped ? 5 : 4 }),
   );
-  vi.spyOn(api, "cancelMission").mockImplementation(async () => { calls.push("stop"); stopped = true; });
-  const fork = vi.spyOn(api, "forkMission").mockImplementation(async () => { calls.push("fork"); return forked; });
+  vi.spyOn(forkApi, "cancelTransferSource").mockImplementation(async () => { calls.push("stop"); stopped = true; return { expected_state_revision: 22, expected_run_generation: 5 }; });
+  const fork = vi.spyOn(forkApi, "forkMission").mockImplementation(async () => { calls.push("fork"); return forked; });
   const archive = vi.spyOn(api, "archiveMission").mockImplementation(async () => { calls.push("archive"); });
   const opened = vi.fn();
   render(() => <ForkMission mission={mission} choices={choices} destination="DGX Spark" onClose={() => {}} onFork={opened} />);
@@ -58,7 +62,7 @@ it("stops the source before transferring and archives only after destination sta
 it("retains the source unarchived and preserves the receipt when destination launch fails immediately", async () => {
   vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "interrupted" });
   const forked: api.Mission = { ...mission, id: "d65744b9", backend: "opencode", model_override: "builtin/smart", status: "active", tags: ["fork-of:source"] };
-  const fork = vi.spyOn(api, "forkMission").mockResolvedValue(forked);
+  const fork = vi.spyOn(forkApi, "forkMission").mockResolvedValue(forked);
   const archive = vi.spyOn(api, "archiveMission").mockResolvedValue(undefined);
   const opened = vi.fn();
 
@@ -94,8 +98,8 @@ it("retries an archive failure after startup without launching or stopping anoth
   vi.spyOn(api, "getMission").mockImplementation(async (id: string) =>
     id === "fork" ? forked : ({ ...mission, status: "failed" }),
   );
-  const stop = vi.spyOn(api, "cancelMission");
-  const fork = vi.spyOn(api, "forkMission").mockResolvedValue(forked);
+  const stop = vi.spyOn(forkApi, "cancelTransferSource");
+  const fork = vi.spyOn(forkApi, "forkMission").mockResolvedValue(forked);
   const archive = vi.spyOn(api, "archiveMission").mockRejectedValueOnce(new Error("Archive offline")).mockResolvedValue(undefined);
   const opened = vi.fn();
   const first = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
@@ -117,7 +121,7 @@ it("retries an archive failure after startup without launching or stopping anoth
 it("keeps the exact request identity after an uncertain launch response", async () => {
   vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "failed" });
   vi.spyOn(api, "archiveMission").mockResolvedValue(undefined);
-  const fork = vi.spyOn(api, "forkMission").mockRejectedValueOnce(new Error("Response lost")).mockResolvedValue({ ...mission, id: "fork", status: "awaiting_user" });
+  const fork = vi.spyOn(forkApi, "forkMission").mockRejectedValueOnce(new Error("Response lost")).mockResolvedValue({ ...mission, id: "fork", status: "awaiting_user" });
   const opened = vi.fn();
   render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
   fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
@@ -127,13 +131,14 @@ it("keeps the exact request identity after an uncertain launch response", async 
   fireEvent.click(screen.getByRole("menuitem", { name: "Retry transfer" }));
   await waitFor(() => expect(opened).toHaveBeenCalledOnce());
   expect(fork.mock.calls[1]).toEqual(fork.mock.calls[0]);
+  expect(fork.mock.calls[0][1].id).toBe(fork.mock.calls[0][1].idempotency_key);
 });
 
 it("refuses to proceed when stop times out, including a live remote job on a failed mission", async () => {
   vi.useFakeTimers();
   try {
     vi.spyOn(api, "getMission").mockResolvedValue({ ...mission, status: "failed", remote_job: { node_state: "running" } } as api.Mission);
-    vi.spyOn(api, "cancelMission").mockResolvedValue(undefined);
+    vi.spyOn(forkApi, "cancelTransferSource").mockResolvedValue({ expected_state_revision: 22, expected_run_generation: 5 });
     const result = expect(stopSource("source")).rejects.toThrow("has not stopped");
     await vi.runAllTimersAsync();
     await result;
@@ -143,7 +148,7 @@ it("refuses to proceed when stop times out, including a live remote job on a fai
 it("keeps the transfer open while shutdown is in flight", async () => {
   let finish!: (mission: api.Mission) => void;
   vi.spyOn(api, "getMission").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  const fork = vi.spyOn(api, "forkMission").mockRejectedValue(new Error("Offline"));
+  const fork = vi.spyOn(forkApi, "forkMission").mockRejectedValue(new Error("Offline"));
   const closed = vi.fn();
   const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={closed} onFork={() => {}} />);
   fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
@@ -161,7 +166,7 @@ it("keeps the transfer open while shutdown is in flight", async () => {
 
 it("reports an old backend without falling back to destructive model switching", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status: 404 }));
-  await expect(api.forkMission("source", { backend: "codex", model_override: "gpt-6-astra", model_effort: "", idempotency_key: "key" })).rejects.toThrow("backend needs the conversation-fork update");
+  await expect(forkApi.forkMission("source", { backend: "codex", model_override: "gpt-6-astra", model_effort: "", idempotency_key: "key" })).rejects.toThrow("backend needs the conversation-fork update");
 });
 
 it("only folds complete structured history and preserves literal message content", () => {
@@ -191,7 +196,7 @@ it("dismisses a positioned sidebar fork when clicking outside its portal", () =>
 
 it("hands off a completed Paloma cloud conversation into a chosen workspace machine", async () => {
   const cloudSource: api.Mission = {
-    id: "cloud-source",
+    id: "cloud-source", state_revision: 20, run_generation: 4,
     title: "Memory recall",
     backend: "cloud_hermes",
     status: "completed",
@@ -209,8 +214,8 @@ it("hands off a completed Paloma cloud conversation into a chosen workspace mach
     tags: ["fork-of:cloud-source"],
   };
   vi.spyOn(api, "getMission").mockResolvedValue(cloudSource);
-  const stop = vi.spyOn(api, "cancelMission");
-  const fork = vi.spyOn(api, "forkMission").mockResolvedValue(handedOff);
+  const stop = vi.spyOn(forkApi, "cancelTransferSource");
+  const fork = vi.spyOn(forkApi, "forkMission").mockResolvedValue(handedOff);
   const opened = vi.fn();
   const ui = render(() => (
     <ForkMission
@@ -250,4 +255,127 @@ for (const fixture of fixtures) it(`fork context fixture: ${fixture.name}`, () =
     expect(parsed?.messages).toEqual(fixture.messages);
     expect(parsed?.request ?? null).toEqual(fixture.request);
   }
+});
+
+it("never guesses a revision after stopping the original", async () => {
+  let stopped = false;
+  vi.spyOn(api,"getMission").mockImplementation(async () => stopped
+    ? { ...mission, status:"interrupted", state_revision:undefined }
+    : mission);
+  vi.spyOn(forkApi, "cancelTransferSource").mockImplementation(async () => { stopped = true; return { expected_state_revision: 22, expected_run_generation: 5 }; });
+  const fork = vi.spyOn(forkApi, "forkMission");
+  const opened = vi.fn();
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await waitFor(() => expect(screen.getAllByText(/exact mission version/).length).toBeGreaterThan(0));
+  expect(stopped).toBe(true);
+  expect(fork).not.toHaveBeenCalled();
+  expect(opened).not.toHaveBeenCalled();
+});
+
+it("locks the picker after a restart during preview and resumes the saved destination only on explicit retry", async () => {
+  const snapshot = { ...mission, status:"interrupted" };
+  const child = { ...mission, id:"fork", status:"pending", tags:["fork-of:source"] };
+  const get = vi.spyOn(api,"getMission").mockImplementation(async id => id === mission.id ? snapshot : child);
+  const fork = vi.spyOn(forkApi, "forkMission").mockImplementation(async (_id, payload) => {
+    child.id = payload.id!;
+    return child;
+  });
+  const archive = vi.spyOn(api,"archiveMission").mockResolvedValue(undefined);
+  const opened = vi.fn();
+  const ui = () => render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={opened} />);
+  const first = ui();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await waitFor(() => expect(opened).toHaveBeenCalledOnce());
+  first.unmount();
+  resetTransfersForTest();
+  get.mockClear();
+  ui();
+  expect((screen.getByRole("menuitem", {name:"Codex"}) as HTMLButtonElement).disabled).toBe(true);
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("menuitem", {name:"Retry transfer"}));
+  await waitFor(() => expect(opened).toHaveBeenCalledTimes(2));
+  expect(opened).toHaveBeenLastCalledWith(child);
+  expect(get.mock.calls[0][0]).toBe(child.id);
+  expect(fork).toHaveBeenCalledOnce();
+  expect(archive).not.toHaveBeenCalled();
+});
+
+it.each([
+  {ok:true, mission_id:"other", state_revision:22,run_generation:5},
+  {ok:true, mission_id:"source", state_revision:20,run_generation:5},
+  {ok:true, mission_id:"source", state_revision:22,run_generation:6},
+  {ok:true, mission_id:"source", run_generation:5},
+])("rejects a mismatched stop receipt %o without polling a later run", async receipt => {
+  const fetcher = vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json(receipt));
+  const read = vi.spyOn(api,"getMission");
+  await expect(stopSource(mission.id,mission)).rejects.toThrow("did not confirm");
+  expect(read).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual(api.transferFence(mission));
+});
+
+it.each([4,5])("never writes unversioned local status after the process stops (generation %i)", async generation => {
+  vi.spyOn(localAgents,"localBinding").mockReturnValue({ harness:"codex", bin:"codex", cwd:"/tmp" });
+  vi.spyOn(localAgents,"stopLocal").mockResolvedValue();
+  vi.spyOn(clientLink,"flushClientLink").mockResolvedValue(false);
+  vi.spyOn(api,"getMission").mockResolvedValueOnce({...mission,run_generation:generation})
+    .mockResolvedValue({...mission,status:"interrupted",state_revision:22,run_generation:5});
+  const fetcher = vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({
+    ok:true, mission_id:mission.id, state_revision:22, run_generation:5,
+  }));
+  const result = stopSource(mission.id,mission);
+  if (generation === 5) {
+    await expect(result).rejects.toThrow("local agent changed");
+    expect(fetcher).not.toHaveBeenCalled();
+  } else {
+    await expect(result).resolves.toMatchObject({state_revision:22,run_generation:5});
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(String(fetcher.mock.calls[0][0])).toContain("/missions/source/transfer-stop");
+  }
+});
+
+it("releases a reviewed stale archive after reload and gives the next transfer a fresh identity", async () => {
+  const snapshot = { ...mission, status: "interrupted" };
+  const read = vi.spyOn(api, "getMission").mockImplementation(async () => ({ ...snapshot }));
+  const fork = vi.spyOn(forkApi, "forkMission").mockImplementation(async (_, body) =>
+    ({ ...mission, id: body.id!, status: "awaiting_user" }));
+  const stop = vi.spyOn(forkApi, "cancelTransferSource");
+  const archive = vi.spyOn(api, "archiveMission").mockImplementationOnce(async () => {
+    snapshot.state_revision++;
+    snapshot.run_generation++;
+    throw new api.ApiError(409, '{"error":"transfer_source_changed"}');
+  }).mockResolvedValue(undefined);
+  const ui = () => render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  const choose = () => {
+    fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  };
+  const first = ui();
+  choose();
+  await waitFor(() => expect(transferForSource("source")?.archiveState).toBe("failed"));
+  first.unmount();
+  resetTransfersForTest();
+  snapshot.status = "active";
+  ui();
+  expect(screen.queryByText("Dismiss this transfer")).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Retry archiving" }));
+  const dismiss = await screen.findByText("Dismiss this transfer");
+  expect((screen.getByText("Grok Build").closest("button") as HTMLButtonElement).disabled).toBe(true);
+  read.mockRejectedValueOnce(new Error("Cannot verify source"));
+  fireEvent.click(dismiss);
+  await screen.findByText(/Cannot verify source/);
+  expect(transferForSource("source")?.archiveState).toBe("failed");
+  fireEvent.click(screen.getByText("Dismiss this transfer"));
+  await waitFor(() => expect(transferForSource("source")).toBeUndefined());
+  expect(stop).not.toHaveBeenCalled();
+  expect(archive).toHaveBeenCalledOnce();
+  expect(fork).toHaveBeenCalledOnce();
+  snapshot.status = "interrupted";
+  choose();
+  await waitFor(() => expect(archive).toHaveBeenCalledTimes(2));
+  expect(archive.mock.calls[1][2]).toEqual(api.transferFence(snapshot));
+  expect(fork.mock.calls[1][1].id).not.toBe(fork.mock.calls[0][1].id);
 });

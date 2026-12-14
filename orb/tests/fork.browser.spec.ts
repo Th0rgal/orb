@@ -6,7 +6,7 @@ for (const target of [
   { backend: "antigravity", name: "Antigravity CLI", shortName: "Antigravity", model: "node-argon", label: "Node Argon" },
 ]) {
   test(`fork dialog uses ${target.name} on the source destination and archives source only after startup is confirmed`, async ({ page }) => {
-    const source: any = { id: "original", title: "Original work", status: "active", backend: "grok", model_override: "grok-4.6", project: "test", remote_node_id: "dgx-spark", history: [], created_at: "", updated_at: "" };
+    const source: any = { state_revision: 20, run_generation: 4, id: "original", title: "Original work", status: "active", backend: "grok", model_override: "grok-4.6", project: "test", remote_node_id: "dgx-spark", history: [], created_at: "", updated_at: "" };
     const fork: any = { ...source, id: "forked", title: "Original work", tags: ["fork-of:original"], updated_at: "2099-01-01T00:00:00Z", backend: target.backend, model_override: target.model };
     let created = false;
     let started = false;
@@ -21,14 +21,14 @@ for (const target of [
           return route.fulfill({ json: {} });
         }
         mutations.push({ path, body: req.postDataJSON() });
-        if (path === "/api/control/missions/original/fork") { created = true; return route.fulfill({ json: fork }); }
-        if (path === "/api/control/missions/original/cancel") { source.status = "interrupted"; return route.fulfill({ json: {} }); }
-        if (path === "/api/control/missions/original/status") { source.status = req.postDataJSON().status; return route.fulfill({ json: source }); }
+        if (path === "/api/control/missions/original/fork") { fork.id = req.postDataJSON().id; created = true; return route.fulfill({ json: fork }); }
+        if (path === "/api/control/missions/original/transfer-stop") { source.status = "interrupted"; source.state_revision = 22; source.run_generation = 5; return route.fulfill({ json: {ok:true, mission_id:source.id, state_revision:22, run_generation:5} }); }
+        if (path === "/api/control/missions/original/transfer-archive") { source.status = req.postDataJSON().status; source.state_revision++; source.run_generation++; source.superseded_by_mission_id = req.postDataJSON().successor_mission_id; return route.fulfill({ json: {ok:true, mission_id:source.id, status:source.status} }); }
         return route.fulfill({ status: 400 });
       }
       if (path === "/api/control/stream") {
         const missionId = new URL(req.url()).searchParams.get("mission_id");
-        const body = missionId === "forked" && started
+        const body = missionId === fork.id && started
           ? `event: thinking\ndata: ${JSON.stringify({ content: "Inspecting workspace", done: true })}\n\n`
           : "";
         return route.fulfill({ contentType: "text/event-stream", body });
@@ -44,8 +44,8 @@ for (const target of [
         : path === "/api/providers/backend-models" ? { backends: { grok: [{ value: "grok-4.6", label: "Grok 4.6" }], opencode: [{ value: "qwen", label: "Qwen" }] } }
         : path === "/api/control/missions" || path.endsWith("/missions") ? created ? [source, fork].filter(m => m.status !== "acknowledged") : [source]
         : path === "/api/control/missions/original" ? source
-        : path === "/api/control/missions/forked" ? fork
-        : path === "/api/control/missions/forked/events" ? forkedEvents
+        : path === `/api/control/missions/${fork.id}` ? fork
+        : path === `/api/control/missions/${fork.id}/events` ? forkedEvents
         : path.endsWith("/events") || path.endsWith("/queue") ? []
         : path.endsWith("/crons") ? { jobs: [] }
         : path.endsWith("/files") ? { entries: [] }
@@ -73,19 +73,20 @@ for (const target of [
     await expect(activeMission.locator(".under-harness")).toHaveText(target.name);
     // Before startup is confirmed, the destination announces Starting <Harness> and source is NOT yet archived.
     await expect(activeMission.locator('.scroll [role="status"]').first()).toContainText(`Starting ${target.shortName}`);
-    expect(mutations.map(m => m.path)).toEqual(["/api/control/missions/original/cancel", "/api/control/missions/original/fork"]);
+    expect(mutations.map(m => m.path)).toEqual(["/api/control/missions/original/transfer-stop", "/api/control/missions/original/fork"]);
 
     // Confirm destination startup; source archives cleanly once.
     started = true;
     await expect.poll(() => mutations.map(m => m.path)).toEqual([
-      "/api/control/missions/original/cancel",
+      "/api/control/missions/original/transfer-stop",
       "/api/control/missions/original/fork",
-      "/api/control/missions/original/status",
+      "/api/control/missions/original/transfer-archive",
     ]);
     expect(mutations[1]).toMatchObject({ body: { backend: target.backend, model_override: target.model } });
     if (target.backend === "antigravity") expect(mutations[1].body.model_effort).toBe("high");
     // The transfer archive names its successor so Core keeps the new agent out of the cascade.
-    expect(mutations[2].body).toEqual({ status: "acknowledged", successor_mission_id: "forked" });
+    expect(mutations[0].body).toEqual({ expected_state_revision: 20, expected_run_generation: 4 });
+    expect(mutations[2].body).toEqual({ status: "acknowledged", successor_mission_id: fork.id, expected_state_revision: 22, expected_run_generation: 5, expected_successor_backend: target.backend, expected_successor_model: target.model });
     await expect(page.locator(".row.agent.active .row-label")).toHaveText("Original work");
     await expect(page.locator(".row.agent", { hasText: "Original work" })).toHaveCount(1);
   });
@@ -94,7 +95,7 @@ for (const target of [
 test("converting Codex to OpenCode builtin/smart never flickers the new mission as a sub-mission on any frame", async ({ page }) => {
   const createdTs = "2026-10-29T02:25:11.000Z";
   const cancelledSourceTs = "2026-10-29T02:25:17.000Z"; // 6s newer than fork.created_at!
-  const source: any = {
+  const source: any = { state_revision: 20, run_generation: 4,
     id: "codex-orig",
     title: "Migrate Lean kernel",
     status: "active",
@@ -125,7 +126,7 @@ test("converting Codex to OpenCode builtin/smart never flickers the new mission 
     const w = window as unknown as { __forkViolations: string[] };
     w.__forkViolations = [];
     const check = () => {
-      const forkEl = document.querySelector('[data-tree-id="m:opencode-fork"]');
+      const forkEl = document.querySelector(`[data-tree-id="m:${(window as any).__forkId}"]`);
       if (forkEl) {
         const depth = Number(forkEl.getAttribute("data-depth") ?? "0");
         if (depth > 1) w.__forkViolations.push(`fork rendered nested at depth=${depth}`);
@@ -154,25 +155,29 @@ test("converting Codex to OpenCode builtin/smart never flickers the new mission 
       if (path.endsWith("/inbox-digest") || path.endsWith("/opened") || path.includes("/inbox-state/seen/")) {
         return route.fulfill({ json: {} });
       }
-      if (path === "/api/control/missions/codex-orig/cancel") {
-        source.status = "interrupted";
+      if (path === "/api/control/missions/codex-orig/transfer-stop") {
+        source.status = "interrupted"; source.state_revision = 22; source.run_generation = 5;
         source.updated_at = cancelledSourceTs;
-        return route.fulfill({ json: {} });
+        return route.fulfill({ json: {ok:true, mission_id:source.id, state_revision:22, run_generation:5} });
       }
       if (path === "/api/control/missions/codex-orig/fork") {
+        fork.id = req.postDataJSON().id;
+        await page.evaluate(id => { (window as any).__forkId = id; }, fork.id);
         created = true;
         return route.fulfill({ json: fork });
       }
-      if (path === "/api/control/missions/codex-orig/status") {
+      if (path === "/api/control/missions/codex-orig/transfer-archive") {
         await new Promise(r => setTimeout(r, 400));
         source.status = req.postDataJSON().status;
-        return route.fulfill({ json: source });
+        source.state_revision++; source.run_generation++;
+        source.superseded_by_mission_id = req.postDataJSON().successor_mission_id;
+        return route.fulfill({ json: {ok:true, mission_id:source.id, status:source.status} });
       }
       return route.fulfill({ status: 400 });
     }
     if (path === "/api/control/stream") {
       const missionId = new URL(req.url()).searchParams.get("mission_id");
-      const body = missionId === "opencode-fork" && started
+      const body = missionId === fork.id && started
         ? `event: thinking\ndata: ${JSON.stringify({ content: "Running OpenCode", done: true })}\n\n`
         : "";
       return route.fulfill({ contentType: "text/event-stream", body });
@@ -188,8 +193,8 @@ test("converting Codex to OpenCode builtin/smart never flickers the new mission 
       : path === "/api/providers/backend-models" ? { backends: { codex: [{ value: "gpt-6.1-sol", label: "GPT 6.1 Sol" }], opencode: [] } }
       : path === "/api/control/missions" || path.endsWith("/missions") ? created ? [source, fork].filter(m => m.status !== "acknowledged") : [source]
       : path === "/api/control/missions/codex-orig" ? source
-      : path === "/api/control/missions/opencode-fork" ? fork
-      : path === "/api/control/missions/opencode-fork/events" ? forkedEvents
+      : path === `/api/control/missions/${fork.id}` ? fork
+      : path === `/api/control/missions/${fork.id}/events` ? forkedEvents
       : path.endsWith("/events") || path.endsWith("/queue") ? []
       : path.endsWith("/crons") ? { jobs: [] }
       : path.endsWith("/files") ? { entries: [] }
@@ -208,14 +213,15 @@ test("converting Codex to OpenCode builtin/smart never flickers the new mission 
   await models.getByRole("menuitem", { name: "Smart (Default)" }).click();
 
   // Hold destination in `destination_starting` for 800ms while pollers fire and source has a newer updated_at!
-  await expect(page.locator('[data-tree-id="m:opencode-fork"]')).toBeVisible();
-  await expect(page.locator('[data-tree-id="m:opencode-fork"]')).toHaveAttribute("data-depth", "1");
+  await expect.poll(() => created).toBe(true);
+  await expect(page.locator(`[data-tree-id="m:${fork.id}"]`)).toBeVisible();
+  await expect(page.locator(`[data-tree-id="m:${fork.id}"]`)).toHaveAttribute("data-depth", "1");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.waitForTimeout(800);
 
   started = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.locator('[data-tree-id="m:opencode-fork"] .row-label')).toHaveText("Migrate Lean kernel");
+  await expect(page.locator(`[data-tree-id="m:${fork.id}"] .row-label`)).toHaveText("Migrate Lean kernel");
   await expect(page.locator('[data-tree-id="m:codex-orig"]')).toHaveCount(0);
 
   const violations = await page.evaluate(() => (window as unknown as { __forkViolations: string[] }).__forkViolations);

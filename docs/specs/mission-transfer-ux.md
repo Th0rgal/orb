@@ -52,6 +52,15 @@ preparing -> source_stopped -> destination_starting -> running
 | `running` | `destination` confirms startup: first non-error agent activity (`tool`, `think`, or assistant `text`), live `mission_activity`, or clean `awaiting_user`/`completed` settlement | Atomically transitions `archiveState: idle -> archiving` (at most one `archiveMission(sourceId)` call across SSE, poll, and watcher races), then dispatches `orb:mission-archived`. Archive errors transition to `archiveState: "failed"` with non-destructive `Retry archiving` (never re-forking). |
 | `failed` | `destination` enters terminal failure/cancellation (`failed`, `not_feasible`, `interrupted`, `cancelled`, terminal error item, or failed remote job) **before** any agent activity | **Retains `sourceId` unarchived** in Core and the sidebar. Preserves the transfer receipt so selecting the identical broken target opens `destination` rather than spawning a duplicate failed writer, while allowing selection of a different target agent from `sourceId`. |
 
+Desktop persists a pending request by account, Core URL and source ID before
+launch. The explicit fork `id` and `idempotency_key` share one UUID. Core uses
+the explicit ID for uniqueness. After a lost response the same request may
+return `mission_already_exists`. Verify the authorized child, direct parent,
+fork tag, harness and requested model settings before opening its preview.
+After restart the operator resumes a saved transfer explicitly. A known
+destination is fetched by ID, and a pending archive replays the same stopped
+source revision and generation.
+
 The archive step itself (successor, live child missions, wake-ups, the retry
 when the source was woken again) is specified in
 [harness-transfer-archive.md](harness-transfer-archive.md).
@@ -120,8 +129,10 @@ when the source was woken again) is specified in
   **F2**): `onFork(destination)` commits `destination` into `ProjectFiles`
   synchronously on frame 0, `destination` leads immediately without ever
   flickering as a sub-mission (`version`) under `source` while `source` stops
-  or archives, and `retryTransferArchive` hides `source` optimistically at the
-  start of archiving (rolling back on failure); navigating to an earlier version
+  or archives. This startup preview is an explicit choice. It does not publish
+  a successor link or hide the original before Core confirms the handoff.
+  A failed fork can still be inspected through its preview button.
+  Navigating to an earlier version
   (`Open original conversation`) automatically expands its leader row in
   `ProjectFiles.tsx`.
 - Startup JS stays below `orb/scripts/check-bundle.mjs`'s `1150 kB` budget,
