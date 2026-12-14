@@ -2632,10 +2632,31 @@ def run (root : String) : IO Unit := do
       match z.fieldNat? "ram_gb", z.fieldNat? "turn_memory_max_mb" with
       | some ram, some cap => ram == 0 || cap == ram * 800
       | _, _ => true
-    check (sameIds && leaks.isEmpty && !providers.isEmpty && sized && shared80 &&
+    let capLifecycle := capModels.fieldOrNull "lifecycle"
+    let lcAstra63 := capLifecycle.fieldOrNull "gpt-6.3-astra"
+    let lcAstra62 := capLifecycle.fieldOrNull "gpt-6.2-astra"
+    let lcTerra61 := capLifecycle.fieldOrNull "gpt-6.1-terra"
+    let lcOcAstra6 := capLifecycle.fieldOrNull "openai/gpt-6-astra"
+    let lcOcSol61 := capLifecycle.fieldOrNull "openai/gpt-6.1-sol"
+    let lifecycleOk :=
+      lcAstra63.fieldBool? "recommended" == some true &&
+      (lcAstra63.fieldOrNull "superseded_by").isNull &&
+      lcAstra63.fieldStr? "generation_status" == some "current" &&
+      lcAstra62.fieldBool? "recommended" == some false &&
+      lcAstra62.fieldStr? "superseded_by" == some "gpt-6.3-astra" &&
+      lcAstra62.fieldStr? "generation_status" == some "superseded" &&
+      lcTerra61.fieldBool? "recommended" == some false &&
+      (lcTerra61.fieldOrNull "superseded_by").isNull &&
+      lcTerra61.fieldStr? "generation_status" == some "current" &&
+      lcOcAstra6.fieldBool? "recommended" == some false &&
+      lcOcAstra6.fieldStr? "superseded_by" == some "openai/gpt-6.3-astra" &&
+      lcOcAstra6.fieldStr? "generation_status" == some "superseded" &&
+      (lcOcSol61.fieldOrNull "superseded_by").isNull &&
+      lcOcSol61.fieldStr? "generation_status" == some "current"
+    check (sameIds && lifecycleOk && leaks.isEmpty && !providers.isEmpty && sized && shared80 &&
         (capCompute.fieldOrNull "turn_memory").fieldNat? "managed_vm_slots" == some 3 &&
         (capModels.fieldArr? "accounts").isSome && (capResult.fieldArr? "tools").isSome)
-      s!"get_capabilities_models_and_compute (picker={pickerSt}, sameIds={sameIds}, leaks={leaks}, providers={providers.size}, sized={sized})"
+      s!"get_capabilities_models_and_compute (picker={pickerSt}, sameIds={sameIds}, lifecycleOk={lifecycleOk}, leaks={leaks}, providers={providers.size}, sized={sized})"
     -- 6. r12_node_token_credentials_resolve_principal
     let r12Vm : ManagedMachine := {
       id := "mm-r12-node-1", sandboxName := "orb-managed-mm-r12-node-1", provider := "boat",

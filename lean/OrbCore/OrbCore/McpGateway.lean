@@ -25,6 +25,7 @@ import OrbCore.Previews
 import OrbCore.Cyber
 import OrbCore.RemoteGoal
 import OrbCore.ProxyModelRouting
+import OrbCore.ModelLifecycle
 import OrbCore.CloudHttpAndWorker
 import OrbCore.ProjectFilesAndController
 import OrbCore.MissionBoard
@@ -1570,7 +1571,7 @@ def dispatchMcpToolCall
         match OrbCore.ProxyModelRouting.consultModel? rawModelOv with
         | some routed => pure routed
         | none =>
-          let msg := s!"consult_model cannot route model `{rawModelOv}`. Use <provider>/<model> (e.g. anthropic/claude-fable-5-2, openai/gpt-6-astra) or a short alias (fable-5.2, opus-5.5, gpt-6-astra)."
+          let msg := s!"consult_model cannot route model `{rawModelOv}`. Use <provider>/<model> (e.g. anthropic/claude-fable-5-2, openai/gpt-6.3-astra) or a short alias (fable-5.2, opus-5.5, gpt-6.3-astra)."
           return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "unknown_model" msg nowIso
       else pure rawModelOv
     let effort := (args.fieldStr? "model_effort").orElse (fun _ => args.fieldStr? "reasoning_effort") |>.getD ""
@@ -1906,6 +1907,12 @@ def dispatchMcpToolCall
         "delivery_note",
         .str "No automatic completion callback is armed. Poll with get_mission / get_consult_result, or pass notify_parent=true / arm schedule_wakeup."
       )
+    let rawSelectedModel := rawModelOv.trimAscii.toString
+    if !rawSelectedModel.isEmpty && OrbCore.ModelLifecycle.hasCandidateSuccessor backend modelOv then
+      if let some fetchCatalog := capabilityModels? then
+        let capModels ← try fetchCatalog callerUserId (userIsAdmin || operatorIsAdmin) catch _ => pure .null
+        if let some warnObj := OrbCore.ModelLifecycle.supersededWarningJson? isConsult backend rawSelectedModel modelOv capModels then
+          resFields := resFields.push ("warnings", .arr #[warnObj])
     let resObj := JVal.obj resFields
     let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args resObj nowIso mid
       | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
