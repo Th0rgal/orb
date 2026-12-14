@@ -86,3 +86,83 @@ test("unfocused WPE pauses looping activity without freezing message arrivals", 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator(".mission-status-spin")).toHaveCSS("animation-name", "none");
 });
+
+test("idle connected desktop stays within 60s background HTTP budget and emits zero storage.write warnings across session renewal", async ({ page }) => {
+  await page.clock.install();
+  const storageWarnings: string[] = [];
+  page.on("console", msg => {
+    if (msg.text().includes("storage.write")) storageWarnings.push(msg.text());
+  });
+
+  const baseExp = Math.floor(Date.now() / 1000) + 7200;
+  const mission = {
+    id: MISSION,
+    title: "Pareto audit",
+    status: "awaiting_user",
+    history: [],
+    backend: "codex",
+    created_at: "",
+    updated_at: "",
+  };
+  const events = [
+    { id: "u1", event_id: "u1", sequence: 1, event_type: "user_message", content: "check budget", timestamp: "" },
+    { id: "a1", event_id: "a1", sequence: 2, event_type: "assistant_message", content: "All quiet.", timestamp: "" },
+  ];
+
+  await page.addInitScript((exp: number) => {
+    localStorage.setItem("orb.apiUrl", location.origin);
+    localStorage.setItem("orb.jwt", `orb-jwt-v2:u-thomas:admin:4:${exp}.sig0`);
+    localStorage.setItem("orb-theme", "dark");
+  }, baseExp);
+
+  let settled = false;
+  let idleApiRequests = 0;
+  let renewalTick = 0;
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (settled && path !== "/api/control/stream") {
+      idleApiRequests++;
+    }
+    const headers: Record<string, string> = {};
+    if (settled && ++renewalTick <= 3) {
+      headers["x-orb-renewed-token"] = `orb-jwt-v2:u-thomas:admin:4:${baseExp + renewalTick * 600}.sig${renewalTick}`;
+      headers["access-control-expose-headers"] = "x-orb-renewed-token";
+    }
+    if (path === "/api/model-routing/chains") return route.fulfill({ headers, json: [] });
+    if (path.endsWith("/events")) {
+      const ep = eventPage(route, events);
+      return route.fulfill({
+        ...ep,
+        headers: {
+          ...ep.headers,
+          ...headers,
+          "Access-Control-Expose-Headers": `${ep.headers["Access-Control-Expose-Headers"]}, x-orb-renewed-token`,
+        },
+      });
+    }
+    if (path === "/api/control/stream") return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path.endsWith("/queue")) return route.fulfill({ headers, json: [] });
+    if (path.startsWith("/api/control/missions/")) return route.fulfill({ headers, json: mission });
+    const json = path === "/api/projects" ? { projects: [{ slug: "test", title: "Test" }] }
+      : path === "/api/control/missions" ? [mission]
+      : path === "/api/backends" ? [{ id: "codex", name: "Codex" }]
+      : path === "/api/providers/backend-models" ? { backends: { codex: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }] } }
+      : path === "/api/remote-nodes" ? { enabled: true, nodes: [] }
+      : path.endsWith("/files") ? { entries: [] }
+      : path.endsWith("/crons") ? { jobs: [] } : { job: null, runs: [] };
+    await route.fulfill({ headers, json });
+  });
+
+  await page.goto("/#");
+  await page.getByRole("button", { name: "Test", exact: true }).click();
+  await page.getByRole("button", { name: /Pareto audit/ }).click();
+  await expect(page.locator(".st-text").last()).toContainText("All quiet.");
+
+  settled = true;
+  idleApiRequests = 0;
+  await page.clock.fastForward(60_000);
+  await expect(page.locator(".st-text").last()).toContainText("All quiet.");
+
+  expect(idleApiRequests).toBeLessThanOrEqual(25);
+  expect(storageWarnings).toEqual([]);
+});

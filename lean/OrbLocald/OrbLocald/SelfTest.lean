@@ -2702,6 +2702,29 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
       if (← assertTrue "native_chrome_cold_sqlite_ui_sidebar_hydration" coldOk) then
         ncPassed := ncPassed + 1
 
+      -- Bound `ui_sidebar` retention to newest 8 scopes so historical scope rotation cannot bloat SQLite
+      for idx in [2:13] do
+        let _ ← dispatchRpcCommand seedRef "ui_cache_put" (.obj #[
+          ("kind", .str "sidebar"),
+          ("key", .str s!"scope:cold:{idx}"),
+          ("saved_at", .nat (1700000000000 + idx)),
+          ("raw", .str persistedPayload)
+        ])
+      let evictedOldSidebarRes ← dispatchRpcCommand seedRef "ui_cache_get" (.obj #[
+        ("kind", .str "sidebar"),
+        ("key", .str "scope:cold:1")
+      ])
+      let keptNewestSidebarRes ← dispatchRpcCommand seedRef "ui_cache_get" (.obj #[
+        ("kind", .str "sidebar"),
+        ("key", .str "scope:cold:12")
+      ])
+      ncTotal := ncTotal + 1
+      let sidebarBoundOk : Bool :=
+        (match evictedOldSidebarRes with | .ok .null => true | _ => false) &&
+        (match keptNewestSidebarRes with | .ok (.str s) => !s.isEmpty | _ => false)
+      if (← assertTrue "ui_sidebar_bounded_to_newest_scopes" sidebarBoundOk) then
+        ncPassed := ncPassed + 1
+
       -- Mixed ISO-8601 precision (`01:00:00.000Z` vs `02:00:00Z`) + explicit move back to root (`folder: ""`, `project: null`)
       let tsOlderMs := OrbLocald.NativeChrome.parseUpdatedAtMs (.obj #[("updated_at", .str "2026-11-12T01:00:00.000Z")])
       let tsNewerNoFracMs := OrbLocald.NativeChrome.parseUpdatedAtMs (.obj #[("updated_at", .str "2026-11-12T02:00:00Z")])
@@ -3863,6 +3886,17 @@ def main : IO UInt32 := do
     begunAfter == #["Start local turn via Core"] &&
     settledAfter.contains "awaiting_user"
   if (← assertTrue "client_inbox_sync_launches_turn_settles_and_leaves_invalid_cwd_pending" inboxSyncOk) then
+    passed := passed + 1
+
+  total := total + 1
+  let grantTimeoutOk :=
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/antigravity-grant" == 60000 &&
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/google-ai-plan-grant" == 60000 &&
+    corePostTimeoutMs "/api/control/missions/a9f37f86-7439-4bc0-9aca-904f01d572b7/proxy-token" == 15000 &&
+    !shouldRetryNextCoreOrigin 60000 "HTTP/2 stream deadline exceeded" &&
+    shouldRetryNextCoreOrigin 60000 "TLS connect timed out" &&
+    shouldRetryNextCoreOrigin 15000 "HTTP/2 stream deadline exceeded"
+  if (← assertTrue "core_grant_post_uses_60s_deadline_and_avoids_duplicate_pool_retries" grantTimeoutOk) then
     passed := passed + 1
 
   try IO.FS.removeDirAll tmpStateDir catch _ => pure ()

@@ -1,4 +1,5 @@
 import { nativeInvoke } from "./native";
+import { quotaSafeStorage } from "./storage";
 export type ThemePref = "auto" | "light" | "dark";
 export type DesktopPlatform = "macos" | "linux" | "other";
 
@@ -48,7 +49,7 @@ function apply(pref: ThemePref) {
 }
 
 export function setThemePref(pref: ThemePref) {
-  localStorage.setItem(KEY, pref);
+  quotaSafeStorage.setItem(KEY, pref);
   apply(pref);
 }
 

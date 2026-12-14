@@ -1,4 +1,5 @@
 import { nativeInvoke } from "./native";
+import { quotaSafeStorage } from "./storage";
 import { createSignal } from "solid-js";
 import { api, ApiError, recoverSessionAfter401, connectionVersion, getApiUrl, getJwt, REQUEST_TIMEOUT_MS, transportFetch } from "./api";
 import { invalidateReads } from "./sharedReads";
@@ -60,7 +61,7 @@ export async function thisDeviceEnrollment(devices: ApprovalDevice[], targetBase
   const key = await localApprovalKey();
   const match = key.public_key ? devices.find((d) => d.public_key === key.public_key) ?? null : null;
   try {
-    if (match) localStorage.setItem(deviceKey(targetBase), match.id);
+    if (match) quotaSafeStorage.setItem(deviceKey(targetBase), match.id);
     else localStorage.removeItem(deviceKey(targetBase));
   } catch {
     // Storage can be unavailable; signing then falls back to unsigned.
@@ -116,7 +117,7 @@ export async function enrollThisDevice(name: string, enrollmentCode: string): Pr
     body: JSON.stringify({ name, platform: "macos", public_key, enrollment_code: enrollmentCode.trim() }),
   });
   try {
-    localStorage.setItem(deviceKey(), device.id);
+    quotaSafeStorage.setItem(deviceKey(), device.id);
   } catch {
     // ignore
   }
@@ -401,7 +402,7 @@ export { approvalGraceSecs };
 export function setApprovalGraceSecs(secs: number) {
   setGraceSecs(secs);
   try {
-    localStorage.setItem(GRACE_KEY, String(secs));
+    quotaSafeStorage.setItem(GRACE_KEY, String(secs));
   } catch {
     /* per-device convenience only */
   }
