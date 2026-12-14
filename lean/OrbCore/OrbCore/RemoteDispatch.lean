@@ -1220,7 +1220,7 @@ def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir
     | .ok r => pure r
     | .error e => return .error e
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
-    | OrbCore.GoogleAiPlanAccounts.release root spec.missionId; return .error "google_ai_plan_login_unreadable"
+    | OrbCore.GoogleAiPlanAccounts.release root spec.missionId token; return .error "google_ai_plan_login_unreadable"
   return .ok (vpnEnv ++ #[
     ("ORB_PLAN_LOGIN_B64", base64Encode file.toUTF8),
     ("ORB_PLAN_LEASE", token),

@@ -81,8 +81,8 @@ private def mkTestApp (store : CoreStore) (root : String)
     (rHub? : Option RelayHub := none)
     (remSup? : Option RemoteJobSupervisor := none)
     (warmMgr? : Option WarmHarnessManager := none)
-    (telem? : Option TelemetrySink := none) : IO (CoreAppState × String × String) := do
-  let nowSec ← coreEpochSec
+    (telem? : Option TelemetrySink := none) (clock? : Option UInt64 := none) : IO (CoreAppState × String × String) := do
+  let nowSec ← match clock? with | some t => pure t | none => coreEpochSec
   let jwtSec := "r18-liveness-jwt-secret-0123456789abcdef"
   let cfg : CoreConfig := {
     host := "127.0.0.1"
@@ -2156,8 +2156,34 @@ def testTransferArchiveLostReceipt (root : String) : IO Unit := do
   finally
     closeCoreStore store
 
+/-- The on-device plan grant checks placement and model before consulting
+    any account or available tunnel. Use a fixed time inside the pilot. -/
+private def localPlanAdmission (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root | throw (IO.userError "plan admission test store")
+  try
+    let now : UInt64 := 1797000000
+    let (app, owner, jwt) ← mkTestApp store root (clock? := some now)
+    missionSql store.missionsDb "plan-local" "active" "client" 1
+    missionSql store.missionsDb "plan-remote" "active" "managed" 1
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET owner_user_id=?1,backend='pi' WHERE id IN ('plan-local','plan-remote');" #[owner])
+    let request := fun (id model : String) => sendRest app jwt "POST"
+      s!"/api/control/missions/{id}/google-ai-plan-grant"
+      s!"\{\"harness\":\"pi\",\"model\":\"{model}\"}" (some now)
+    let (remote, why) ← request "plan-remote" "google-ai-ultra/gemini-4-neon"
+    check (remote == 409 && why.contains "not_local_mission") "managed placement cannot receive a local grant"
+    for model in #["google-ai-plan/gemini-4-neon", "google-ai-ultra/gpt-6.3-astra"] do
+      let (status, msg) ← request "plan-local" model
+      check (status == 409 && msg.contains "google_ai_plan_refused") "reject wrong provider or unknown model"
+    let (unavailable, reason) ← request "plan-local" "google-ai-ultra/gemini-4-neon"
+    check (unavailable == 503 && reason.contains "google_ai_plan_unavailable")
+      "a valid route without a supervisor reports service availability"
+  finally
+    closeCoreStore store
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
+  localPlanAdmission s!"{root}/r18-plan-grant"
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
   lineageMissionBudget s!"{root}/r18-lineage"
   testRemoteFaultsAndFollowupPump s!"{root}/r18-remote"

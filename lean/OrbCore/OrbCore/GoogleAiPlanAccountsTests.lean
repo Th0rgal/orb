@@ -12,6 +12,32 @@ namespace OrbCore.GoogleAiPlanAccountsTests
 
 open OrbBin.Json OrbCore.GoogleAiPlanAccounts
 
+/-- Two local requests cannot reuse one grant for different missions,
+    harnesses or models. Normalize only the spelling that Core normalizes. -/
+theorem local_grant_identity (g : JVal) (m h model m' h' model' : String)
+    (first : OrbBin.GoogleAiPlan.matchesLocalGrant m h model g = true)
+    (second : OrbBin.GoogleAiPlan.matchesLocalGrant m' h' model' g = true) :
+    m = m' ∧ h.trimAscii.toString.toLower = h'.trimAscii.toString.toLower ∧
+      model.trimAscii.toString = model'.trimAscii.toString := by
+  simp only [OrbBin.GoogleAiPlan.matchesLocalGrant, Bool.and_eq_true, beq_iff_eq] at first second
+  exact ⟨Option.some.inj (first.1.1.1.symm.trans second.1.1.1),
+         Option.some.inj (first.1.1.2.symm.trans second.1.1.2),
+         Option.some.inj (first.1.2.symm.trans second.1.2)⟩
+
+/-- A new grant recovers immediately even after a blocked or leased
+    predecessor. Account order and other accounts' states are arbitrary. -/
+theorem replacement_usable (st : State) (a h : String) (now : Nat)
+    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch) :
+    usable (replacement st a h now) a h now = true := by
+  simp [usable, replacement, retireLogin, findLogin?, blocking, live, leased,
+    Array.find?_append]
+  intro i hi
+  split
+  · simp
+  · rename_i different
+    intro _ ha hh
+    exact (different ⟨ha, hh⟩).elim
+
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"google ai plan accounts: {label}")
 
@@ -69,6 +95,14 @@ private def choiceTests : IO Unit := do
   match ← choose st #["x", "y"] "opencode" now never with
   | .error e => check (hasSub e "No account") "no sign-in"
   | .ok _ => check false "no sign-in"
+  check (hasSub (unavailableReason st #["c"] "opencode" now) "eligible" &&
+    !hasSub (unavailableReason st #["c"] "opencode" now) "monthly") "ineligible is distinct from quota"
+  let probes ← IO.mkRef (#[] : Array String)
+  let pick ← choose st #["e", "b", "c", "a", "d"] "pi" now fun a => do
+    probes.modify (·.push a)
+    return false
+  check (okIs pick "c" && (← probes.get) == #["c"]) "no route effects for unavailable or later candidates"
+  check (!(← choose st #["c"] "pi" OrbBin.GoogleAiPlan.pilotEndEpoch never).isOk) "pilot end refuses a valid login"
   -- Outcomes.
   let l : Login := { account := "c", harness := "pi" }
   let monthly := applyOutcome l now (.monthly, "12 days")
@@ -121,6 +155,9 @@ private def lendTests (root : String) : IO Unit := do
   check ((findLogin? st "acct-1" "opencode").map (·.status) == some "ok") "the other harness is untouched"
   check (!st.leases.any (·.mission == "m1")) "finishing ends the lease"
   check ((← handleTurnLogin root token body (now + 31)).1 == 401) "an ended lease cannot write back"
+  check (!(← lend root "m2" "acct-1" "pi" (now + 31)).isOk &&
+    leased (← load root) "acct-1" "opencode" (now + 31))
+    "final eligibility check refuses a parked grant without ending another turn"
   -- A reconnect during a turn wins over that turn's write-back.
   discard <| finish root "m2" none (now + 35)
   let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (now + 40) | check false "lend m3"; return
@@ -130,6 +167,22 @@ private def lendTests (root : String) : IO Unit := do
   discard <| connect root "acct-1" "opencode" "[{\"id\":\"c9\"}]" (now + 41)
   check (match ← storeBack root lease "[{\"id\":\"old\"}]" with | .error e => e == "google_ai_plan_login_replaced" | .ok _ => false) "reconnect wins"
   check ((← handleTurnLogin root t3 body (now + 42)).1 == 401) "the replaced lease token is dead"
+  let never : String → IO Bool := fun _ => pure false
+  check (okIs (← choose (← load root) #["acct-1"] "opencode" (now + 42) never) "acct-1")
+    "reconnection restores eligibility before the old turn finishes"
+  discard <| finish root "m3" (some "Provider not connected") (now + 43)
+  check (usable (← load root) "acct-1" "opencode" (now + 43))
+    "a late failure from a retired turn cannot poison a new grant"
+  let .ok (_, old) ← lend root "m6" "acct-1" "opencode" (now + 44) | check false "lend m6"; return
+  let some prior := leaseFor? (← load root) old (now + 44) | check false "lease m6"; return
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"new\"}]" (now + 44)
+  check ((leaseFor? (← load root) old (now + 44)).isNone) "same-second reconnect retires the prior lease"
+  let .ok (_, fresh) ← lend root "m6" "acct-1" "opencode" (now + 44) | check false "fresh m6"; return
+  release root "m6" old
+  check ((← finish root "m6" (some monthlyErr) (now + 45) (some prior)).isNone &&
+    (leaseFor? (← load root) fresh (now + 45)).isSome) "late completion cannot consume the replacement lease"
+  discard <| finish root "m6" (some "socket not connected") (now + 46)
+  check (usable (← load root) "acct-1" "opencode" (now + 46)) "transient failures preserve availability"
   -- Success clears, reconnect marks, and a remote poller's finish without a lease is a no-op.
   discard <| lend root "m4" "acct-1" "pi" (now + 50 + 4 * 86400)
   discard <| finish root "m4" none (now + 51 + 4 * 86400)
@@ -138,6 +191,8 @@ private def lendTests (root : String) : IO Unit := do
   discard <| finish root "m5" (some "Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.") (now + 61 + 4 * 86400)
   check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "reconnect") "reconnect"
   check ((← finish root "no-lease" none now).isNone) "finish without a lease"
+  check (!(← lend root "m7" "acct-1" "pi" (now + 62 + 4 * 86400)).isOk)
+    "a sign-in requiring reconnection cannot be lent"
   clearStatus root "acct-1" "pi" now
   check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "ok") "clear"
   disconnect root "acct-1" "pi"

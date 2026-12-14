@@ -97,3 +97,25 @@ each machine. Thomas accepted that risk on 10 December 2026.
 - A sign-in made with another Google account than the Antigravity account's is not detected.
 - The Gmail account's own VPN route also carries the sign-in on Core; an account on Direct signs
   in and runs from the machine's own address.
+
+## Grant recovery and route identity
+
+Core rechecks availability when the turn takes the grant, after the route
+probe. Reconnecting retires the prior leases for this account and harness,
+including a reconnect in the same second. Host cleanup can still finish.
+A retired turn cannot disable the replacement sign-in, and stale setup
+cleanup cannot release the replacement lease. These guarantees assume
+successful writes to the state and sealed stores.
+
+An explicit model must be in the plan catalog under the correct harness
+namespace. The local daemon checks the returned mission, harness, model
+and account before staging a grant. A transient failure such as a
+disconnected socket, proxy challenge, burst limit or failed quota query
+leaves the sign-in eligible. A positive allowance-exhaustion message parks
+it. A provider sign-in refusal marks it for reconnection.
+
+`GoogleAiPlanAccountsTests.replacement_usable` proves recovery for any
+previous state before the pilot deadline. `local_grant_identity` proves
+one accepted response cannot identify two distinct normalized requests.
+The Core and local daemon tests cover placement, receipt handling,
+reconnection and delayed outcomes using synthetic data.

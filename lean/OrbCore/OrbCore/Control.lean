@@ -2362,9 +2362,14 @@ private def issueLocalPlanGrant (st : CoreAppState) (caller : CallerPrincipal) (
     | .error e => return refuse 503 "antigravity_vpn_unavailable" s!"The account's VPN exit is unavailable ({e}). Try again in a minute."
   let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness now.toNat with
     | .ok r => pure r
-    | .error e => return refuse 409 e "This Google AI Ultra plan sign-in is in use by another turn. Try again when it ends."
+    | .error e =>
+      let current ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+      let why := if OrbCore.GoogleAiPlanAccounts.usable current account harness now.toNat then
+          "The Google AI Ultra plan sign-in could not be opened. Reconnect it in Inference."
+        else OrbCore.GoogleAiPlanAccounts.unavailableReason current #[account] harness now.toNat
+      return refuse 409 e why
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
-    | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
+    | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid token; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
   return (201, renderCompact (.obj #[
     ("mission_id", .str mid), ("account_id", .str account), ("harness", .str harness), ("model", .str model),
     ("login_b64", .str (OrbBin.PosixExt.base64Encode file.toUTF8)), ("lease", .str token),
