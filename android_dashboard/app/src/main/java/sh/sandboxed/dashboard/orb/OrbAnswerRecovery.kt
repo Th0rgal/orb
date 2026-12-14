@@ -302,6 +302,14 @@ internal object OrbAnswerRecovery {
 
     fun rejected() = Delivery(refused)
 
+    /** Refusal may offer Retry but must never replace a trusted observation
+     * or authorize even an ordinary rewrite of the cached history. */
+    fun forPublication(result: Delivery?, onRefused: () -> Unit): Delivery? {
+        if (result?.observation?.action != Action.REFUSED) return result
+        onRefused()
+        return null
+    }
+
     /** At most three further reads. An exact body read re-attests the same
      * terminal but must never contribute coverage to the enclosing page. */
     suspend fun recover(

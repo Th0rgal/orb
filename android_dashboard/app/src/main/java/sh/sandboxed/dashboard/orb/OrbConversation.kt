@@ -1405,7 +1405,10 @@ fun OrbConversationPage(
                             ) { after, limit ->
                                 core.fetchMissionOpenBundle(cid, after, limit = limit, spineLimit = 0)
                             }
-                            if (delivery == null || !stillEnabled()) return@async Triple(cid, savedHistory, existingForCid)
+                            // Do not apply mission details from a refused range.
+                            if (delivery == null || delivery?.observation?.action == OrbAnswerRecovery.Action.REFUSED ||
+                                !stillEnabled()
+                            ) return@async Triple(cid, savedHistory, existingForCid)
                         }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
@@ -1449,11 +1452,13 @@ fun OrbConversationPage(
                 }
                 val fetched = jobs.map { it.await() }
                 // Validate after the last suspension, before publishing any recovered rows.
-                if (recoveryStarted && (delivery == null ||
-                        !withContext(Dispatchers.IO) { OrbAnswerRecovery.enabled(context.filesDir, targetId) } ||
-                        !current())) {
-                    delivery = null
-                    return@coroutineScope
+                if (recoveryStarted) {
+                    val enabled = withContext(Dispatchers.IO) { OrbAnswerRecovery.enabled(context.filesDir, targetId) }
+                    delivery = if (enabled && current()) {
+                        OrbAnswerRecovery.forPublication(delivery) { answerIncomplete = true }
+                    } else null
+                    // A null delivery also exits the outer history load below.
+                    if (delivery == null) return@coroutineScope
                 }
                 for ((cid, history, received) in fetched) {
                     if (account != OrbDisk.currentScope() || clearEpoch != OrbReadCache.clearEpoch())

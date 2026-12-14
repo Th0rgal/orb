@@ -177,7 +177,9 @@ A response for a strictly newer generation in the same account, mission
 and epoch triggers one fresh tail read within that budget. The tail must
 repeat the new notice and independently establish coverage. Never reuse
 the old attempt's body. A stale or conflicting suffix cannot publish
-partial recovery results.
+partial recovery results. A refusal offers Retry without applying mission
+details, rewriting rows or replacing the last trusted observation. Repeated
+reads therefore retain the same scope and covered cursor.
 An exact body request uses `since_seq=sequence-1`, `limit=1`, `spine_limit=0`
 and `recovery=1`. Its coverage cannot move the range cursor.
 

@@ -679,4 +679,68 @@ class OrbAnswerRecoveryTest {
             OrbDisk.clearCurrentScope()
         }
     }
+
+    @Test
+    fun repeatedRefusalsPreserveTrustedCursorAndNeverRewriteNewerRows() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "refused-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val trusted = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, emptyList(), emptyList(), { true }
+            ) { _, _ -> error("already complete") }!!
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", emptyList(), trusted.rows, trusted) { true })
+            OrbReadCache.clearMemory()
+            val wire = OrbDisk.read(key)
+            val rows = OrbReadCache.answerBase("m")
+            val restored = OrbAnswerRecovery.restore(account, "m", rows, wire)!!
+            var prior = restored
+            var refused = 0
+            fun publish(result: OrbAnswerRecovery.Delivery) {
+                val accepted = OrbAnswerRecovery.forPublication(result) { refused++ } ?: return
+                OrbReadCache.saveRows(key, rows)
+                prior = accepted.observation
+            }
+            val stale = delivery(94, 94, emptyList(), mapOf("generation" to "4", "job" to "older")) +
+                ("mission" to mapOf("id" to "m", "run_generation" to 4))
+            repeat(2) { attempt ->
+                val cursor = OrbAnswerRecovery.requestCursor(account, "m", prior, 94, retry = attempt > 0)
+                assertEquals(94L, cursor)
+                assertNull(OrbAnswerRecovery.anchor(
+                    account, "m", stale, cursor, prior, rows, emptyList(), { true }
+                ) { error("older generation cannot re-anchor") })
+                publish(OrbAnswerRecovery.rejected())
+                assertEquals(attempt + 1, refused)
+                assertEquals(true, prior === restored)
+                assertEquals(true, OrbReadCache.readMemoryRows(key) === rows)
+                assertEquals(wire, OrbDisk.read(key))
+            }
+
+            // A second refusal path occurs inside the exact read, after a
+            // concurrent stream writer published a newer snapshot.
+            val newer = rows + OrbRow(saved + mapOf("id" to 13, "sequence" to 95, "content" to "newer"))
+            val late = OrbAnswerRecovery.recover(
+                account, "m", delivery(94, 94, emptyList()), 94, prior, rows, emptyList(), { true }
+            ) { _, _ ->
+                OrbReadCache.saveRows(key, newer, debounceMs = 60_000)
+                delivery(92, 93, listOf(saved), mapOf("job" to "older"))
+            }!!
+            assertEquals(Action.REFUSED, late.observation.action)
+            val writer = rowWriterJob(key)!!
+            publish(late)
+            assertEquals(3, refused)
+            assertEquals(true, prior === restored)
+            assertEquals(true, writer === rowWriterJob(key))
+            assertEquals(wire, OrbDisk.read(key))
+            OrbReadCache.flushPendingWrites()
+            writer.join()
+            assertEquals(newer.map { it.raw }, OrbDisk.read(key))
+            assertEquals(true, OrbAnswerRecovery.forPublication(trusted) { error("accepted") } === trusted)
+            assertNull(OrbAnswerRecovery.forPublication(null) { error("cancelled") })
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
 }
