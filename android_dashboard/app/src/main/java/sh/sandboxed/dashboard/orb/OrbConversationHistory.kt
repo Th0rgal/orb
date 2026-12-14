@@ -1,5 +1,21 @@
 package sh.sandboxed.dashboard.orb
 
+/** Null or absent copies carry no claim. Reject malformed or conflicting
+ * flags, and preserve an explicit failure separately from an invalid row. */
+internal fun OrbRow.messageSuccess(): Boolean? {
+    val data = dict("data")
+    val top = raw["success"]
+    val nested = dict("metadata")?.get("success")
+    if (top == null && nested == null && data == null) return true
+    var known: Boolean? = null
+    for (value in listOf(top, nested, data?.get("success"), OrbJSON.dict(data?.get("metadata"))?.get("success"))) {
+        if (value == null) continue
+        if (value !is Boolean || (known != null && known != value)) return null
+        known = value
+    }
+    return known ?: true
+}
+
 /** Conversation messages reconcile together; raw tails never own older history. */
 object OrbConversationHistory {
     val eventTypes = setOf("user_message", "assistant_message", "assistant_message_canonical")
@@ -44,33 +60,36 @@ object OrbConversationHistory {
         return fetched.take(splitAt) + stillPending + fetched.drop(splitAt)
     }
 
-    fun merge(history: List<OrbRow>, events: List<OrbRow>): List<OrbRow> {
+    fun merge(history: List<OrbRow>, events: List<OrbRow>, covered: Boolean = false): List<OrbRow> {
         val trailingOptimistic = history.takeLastWhile { isOptimisticLocal(it) }
         if (trailingOptimistic.isNotEmpty()) {
             val authHistory = history.dropLast(trailingOptimistic.size)
-            val mergedAuth = merge(authHistory, events)
+            val mergedAuth = merge(authHistory, events, covered)
             return preserveOptimistic(history, mergedAuth)
         }
         val missions = (history + events).mapNotNull { it.str("mission_id") }.distinct()
         if (missions.size > 1 && history.any { it.str("mission_id") == null }) return history
         if (missions.size > 1) return missions.flatMap { mission ->
-            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission })
+            merge(history.filter { it.str("mission_id") == mission }, events.filter { it.str("mission_id") == mission }, covered)
         }
         val incoming = events.sortedBy { it.int("sequence", "seq") ?: 0 }.mapNotNull { event ->
             val type = event.str("event_type", "type")
-            val content = event.str("content") ?: ""
+            // Preserve exact message bytes across live, history and stored rows.
+            val content = (event.raw["content"] as? String).orEmpty()
             val metadata = event.dict("metadata") ?: emptyMap()
             val sender = (event.str("sender_username") ?: OrbJSON.str(metadata, "sender_username"))?.trim()?.takeIf { it.isNotEmpty() }
-            if (type !in eventTypes || content.isEmpty() || metadata["queued"] == true || metadata["success"] == false) null
+            if (type !in eventTypes || content.isBlank() || metadata["queued"] == true || event.messageSuccess() != true) null
             else OrbRow(event.id, event.raw + mapOf("role" to if (type == "user_message") "user" else "assistant", "content" to content,
                 "canonical" to (type == "assistant_message_canonical"),
-                "bubble_id" to (metadata["bubble_id"] ?: "text_delta_latest"), "revision" to (metadata["revision"] ?: 0)) +
+                "bubble_id" to (event.raw["bubble_id"] ?: metadata["bubble_id"] ?: "text_delta_latest"),
+                "revision" to (event.raw["revision"] ?: metadata["revision"] ?: 0)) +
                 (event.int("sequence", "seq")?.let { mapOf("sequence" to it) } ?: emptyMap()) +
                 (sender?.let { mapOf("sender_username" to it) } ?: emptyMap()))
         }
         if (history.isEmpty()) return incoming
         if (history.all { it.int("sequence") != null } && incoming.all { it.int("sequence") != null }) {
-            val first = history.minOf { it.int("sequence")!! }
+            // The first visible row may be a live notice beyond a covered suffix.
+            val first = if (covered) 0 else history.minOf { it.int("sequence")!! }
             return (history + incoming.filter { it.int("sequence")!! >= first }).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
         }
         fun key(row: OrbRow) = (row.str("role") ?: "") + "\u0000" + (row.str("content") ?: "").trim()
@@ -88,6 +107,7 @@ object OrbConversationHistory {
             if (row.str("role") == "user") {
                 bubbles.clear(); native.clear(); result.add(row); continue
             }
+            if (row.messageSuccess() != true) continue
             val bubble = row.str("bubble_id") ?: "text_delta_latest"
             if (row.raw["canonical"] == true) {
                 val index = bubbles[bubble]

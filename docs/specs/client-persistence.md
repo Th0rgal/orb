@@ -29,7 +29,7 @@ One pure function per platform, same names everywhere:
 | Platform | Rule | Disk choke point |
 | --- | --- | --- |
 | Desktop | `persistableMissionRows`, `isEphemeralMissionRow` in `orb/src/persistableState.ts` | `persistentCache.ts`: `savePersistedSidebar` (and the reader, for rows an older build stored), `savePersistedTranscript` (skips a placeholder id) |
-| Android | `OrbPersistable.persistableMissionRows` in `OrbPersistable.kt` | `OrbDisk.write` via `OrbPersistable.persistablePayload` |
+| Android | `OrbPersistable.persistableMissionRows` in `OrbPersistable.kt` | `OrbDisk.writeScoped` via `OrbPersistable.persistablePayload` |
 
 The filter sits *inside* the choke point, not at its callers: a caller that
 forgets to filter still writes nothing ephemeral. The Android payload filter
@@ -90,7 +90,7 @@ point instead of writing directly.
 | desktop | `orb/src/storage.ts` | generic key/value helper | no | - | - |
 | desktop | `orb/src/theme.ts` | theme preference (localStorage) | no | - | - |
 | desktop | `orb/src/voice.ts` | dictation language (localStorage) | no | - | - |
-| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt` | `OrbDisk` read cache and bootstrap lists (filesDir) | yes | `OrbDisk.write` | `persistablePayload` |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt` | `OrbDisk` read cache and bootstrap lists (filesDir) | yes | `OrbDisk.writeScoped` | `persistablePayload` |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbApprovals.kt` | approval device id, grants panel state (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbAttachmentsAndImages.kt` | shared file temp copy | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbBackgroundSync.kt` | sync mode (SharedPreferences) | no | - | - |

@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -251,7 +253,10 @@ data class OrbRow(
     val raw: OrbDict
 ) {
     constructor(raw: OrbDict, fallback: String = UUID.randomUUID().toString()) : this(
-        id = OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
+        // Persisted multiplex rows still need a distinct display key, but
+        // their sequence does not identify a database row.
+        id = (if (raw["id"] == null && raw["event_type"] is String) (raw["sequence"] as? Number)?.toString() else null)
+            ?: OrbJSON.str(raw, "id", "slug", "session_id", "mission_id", "name", "key", "path") ?: fallback,
         raw = raw
     )
 
@@ -1619,11 +1624,16 @@ object OrbDisk {
         return dir
     }
 
-    private fun file(key: String): File {
-        val scope = currentScope()
+    private fun file(key: String, scope: String = currentScope()): File {
         val safe = "${scope}_$key".replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(rootDir(), "$safe.json")
     }
+
+    /** A cold checkpoint may replace an absent file or an empty row array only. */
+    internal fun emptyRowFile(key: String, account: String): Boolean = runCatching {
+        val target = file(key, account)
+        !target.exists() || (target.length() == 2L && target.readText() == "[]")
+    }.getOrDefault(false)
 
     fun read(key: String): Any? {
         return try {
@@ -1658,19 +1668,39 @@ object OrbDisk {
 
     /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
-        try {
-            val f = file(key)
+        writeScoped(key, value, currentScope()) { rename -> rename() }
+    }
+
+    // Prepare bytes off-lock. The owner fences and installs under its own
+    // lock. Never copy over a good file if atomic replacement is unavailable.
+    internal fun writeScoped(
+        key: String, value: Any?, account: String, install: (() -> Boolean) -> Boolean
+    ): Boolean {
+        return try {
+            val f = file(key, account)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
-            tmp.writeText(OrbJSON.stringify(OrbPersistable.persistablePayload(value)))
-            if (!tmp.renameTo(f)) {
-                tmp.copyTo(f, overwrite = true)
+            try {
+                val encoded = OrbJSON.stringify(OrbPersistable.persistablePayload(value))
+                if (encoded == "{}" && value is List<*>) throw java.io.IOException("cache serialization failed")
+                tmp.writeText(encoded)
+                val installed = install {
+                    synchronized(this) {
+                        if (account != accountScope) return@synchronized false
+                        if (!tmp.renameTo(f)) throw java.io.IOException("atomic rename failed")
+                        true
+                    }
+                }
+                if (!installed) return false
+            } finally {
                 tmp.delete()
             }
             if (isPrunableReadCacheKey(key) && (writesSincePrune.incrementAndGet() and 63) == 0) {
                 pruneReadCacheFiles(maxFiles = 550)
             }
+            true
         } catch (t: Throwable) {
             OrbLog.w(OrbLog.Category.Cache, "disk write $key failed", t)
+            false
         }
     }
 
@@ -1720,7 +1750,10 @@ object OrbReadCache {
     private val missionMutationGens = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeJobs = ConcurrentHashMap<String, Job>()
-    private val pendingRowPayloads = ConcurrentHashMap<String, Pair<String, List<OrbRow>>>()
+    // Guarded by rowsByKey. A write owns its slot until superseded or settled,
+    // even if its memory entry is evicted. A flush wakes that same writer.
+    private class RowWrite(val account: String, val rows: List<OrbRow>, val flush: CompletableDeferred<Unit>?)
+    private val rowWrites = mutableMapOf<String, RowWrite>()
     private val writeLocks = ConcurrentHashMap<String, Any>()
 
     fun clearEpoch(): Long = clearEpochCounter.get()
@@ -1740,35 +1773,22 @@ object OrbReadCache {
     }
 
     fun clearMemory() {
-        clearEpochCounter.incrementAndGet()
+        synchronized(rowsByKey) {
+            clearEpochCounter.incrementAndGet()
+            rowsByKey.clear()
+            rowWrites.clear()
+            writeJobs.values.forEach { it.cancel() }
+            writeJobs.clear()
+        }
         missionMutationGens.clear()
         OrbWarmSyncCoordinator.resetCaches()
-        synchronized(rowsByKey) { rowsByKey.clear() }
         dictByKey.clear()
         cachedProjectSlugs.clear()
-        pendingRowPayloads.clear()
-        writeJobs.values.forEach { it.cancel() }
-        writeJobs.clear()
     }
 
     fun flushPendingWrites() {
-        val entries = ArrayList(pendingRowPayloads.entries.map { it.key to it.value })
-        if (entries.isEmpty()) return
-        for ((key, pair) in entries) {
-            pendingRowPayloads.remove(key)
-            writeJobs.remove(key)?.cancel()
-            val (account, kept) = pair
-            writeJobs[key] = ioScope.launch {
-                if (account != OrbDisk.currentScope()) return@launch
-                val raw = kept.map { it.raw }
-                val lock = writeLocks.getOrPut(key) { Any() }
-                synchronized(lock) {
-                    if (account == OrbDisk.currentScope()) {
-                        OrbDisk.write(key, raw)
-                    }
-                }
-            }
-        }
+        val signals = synchronized(rowsByKey) { rowWrites.values.mapNotNull { it.flush } }
+        signals.forEach { it.complete(Unit) }
     }
 
     /** Event rows as the client keeps them: long tool results cut to their head. */
@@ -1783,14 +1803,27 @@ object OrbReadCache {
     fun loadRows(key: String): List<OrbRow> {
         trackProjectKey(key)
         val account = OrbDisk.currentScope()
-        synchronized(rowsByKey) { rowsByKey[key] }?.let { return it }
-        val raw = OrbDisk.read(key)
-        val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
-        return synchronized(rowsByKey) {
-            if (account != OrbDisk.currentScope()) return@synchronized emptyList()
-            rowsByKey[key]?.let { return@synchronized it }
-            if (rows.isNotEmpty()) rowsByKey[key] = rows
-            rows
+        val epoch = clearEpoch()
+        // An evicted snapshot may still be newer than the file on disk.
+        fun resident() = rowsByKey[key] ?: rowWrites[key]?.takeIf { it.account == account }?.rows?.also {
+            rowsByKey[key] = it
+        }
+        synchronized(rowsByKey) { resident() }?.let { return it }
+        // Keep the key lock through admission. Otherwise a newer file could
+        // replace this snapshot and leave the LRU before we publish it.
+        synchronized(writeLocks.getOrPut(key) { Any() }) {
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+            }
+            val raw = OrbDisk.read(key)
+            val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+                if (rows.isNotEmpty()) rowsByKey[key] = rows
+                return rows
+            }
         }
     }
 
@@ -1823,35 +1856,108 @@ object OrbReadCache {
 
     fun saveRowsMemoryOnly(key: String, rows: List<OrbRow>) {
         trackProjectKey(key)
-        synchronized(rowsByKey) { rowsByKey[key] = bounded(key, rows) }
+        synchronized(rowsByKey) {
+            if (key.startsWith("mission_events_")) cancelRowWrite(key)
+            rowsByKey[key] = bounded(key, rows)
+        }
     }
 
-    private fun scheduleRowDiskWrite(key: String, kept: List<OrbRow>, account: String, debounceMs: Long = 0L) {
-        writeJobs.remove(key)?.cancel()
-        if (debounceMs > 0L) {
-            pendingRowPayloads[key] = account to kept
-        } else {
-            pendingRowPayloads.remove(key)
+    private fun cancelRowWrite(key: String) {
+        if (rowWrites.remove(key) != null) writeJobs.remove(key)?.cancel()
+    }
+
+    /** Capture the actual cache object for compare-and-set, including
+     * an evicted pending write or a cold disk load. Never filter this list. */
+    internal suspend fun answerBase(id: String): List<OrbRow> = loadRowsAsync("mission_events_$id")
+
+    /** A delayed save or flush must not overwrite a newer accepted page. */
+    internal fun commitAnswer(
+        account: String, id: String, expected: List<OrbRow>, rows: List<OrbRow>,
+        delivery: OrbAnswerRecovery.Delivery, allowRowsOnly: Boolean = false, current: () -> Boolean,
+    ): Boolean {
+        val key = "mission_events_$id"
+        val kept = compactEvents(rows)
+        val payload = OrbAnswerRecovery.checkpoint(account, id, expected, kept, delivery, allowRowsOnly) ?: return false
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            // The LRU may have lost a completed writer since the original
+            // empty read. Check disk under the key lock, outside the LRU lock.
+            val cold = expected.isEmpty() && OrbDisk.emptyRowFile(key, account)
+            OrbDisk.writeScoped(key, payload, account) { rename ->
+                synchronized(rowsByKey) {
+                    // An empty disk load returns an unseeded list. Once a key
+                    // exists even a replacement with equal rows is a new writer.
+                    val cached = rowsByKey[key] ?: rowWrites[key]?.rows
+                    val unchanged = if (cached == null) cold else cached === expected
+                    if (!unchanged || !current() || !rename()) false
+                    else {
+                        cancelRowWrite(key)
+                        rowsByKey[key] = kept
+                        true
+                    }
+                }
+            }
         }
+    }
+
+    // Called in the same critical section as publication to memory.
+    private fun scheduleRowDiskWrite(key: String, kept: List<OrbRow>, account: String, debounceMs: Long = 0L) {
+        cancelRowWrite(key)
+        val write = RowWrite(account, kept, if (debounceMs > 0) CompletableDeferred() else null)
+        rowWrites[key] = write
         writeJobs[key] = ioScope.launch {
-            if (debounceMs > 0L) delay(debounceMs)
-            pendingRowPayloads.remove(key)
-            if (account != OrbDisk.currentScope()) return@launch
-            val raw = kept.map { it.raw }
-            val lock = writeLocks.getOrPut(key) { Any() }
-            synchronized(lock) {
-                if (account == OrbDisk.currentScope()) {
-                    OrbDisk.write(key, raw)
+            try {
+                write.flush?.let { withTimeoutOrNull(debounceMs) { it.await() } }
+                if (account != OrbDisk.currentScope()) return@launch
+                synchronized(writeLocks.getOrPut(key) { Any() }) {
+                    OrbDisk.writeScoped(key, kept.map { it.raw }, account) { rename ->
+                        synchronized(rowsByKey) { rowWrites[key] === write && rename() }
+                    }
+                }
+            } finally {
+                synchronized(rowsByKey) {
+                    if (rowWrites[key] === write) {
+                        rowWrites.remove(key)
+                        writeJobs.remove(key)
+                    }
                 }
             }
         }
     }
 
     fun saveRows(key: String, rows: List<OrbRow>, debounceMs: Long = 0L) {
+        val account = OrbDisk.currentScope()
+        val epoch = clearEpoch()
         trackProjectKey(key)
         val kept = bounded(key, rows)
-        synchronized(rowsByKey) { rowsByKey[key] = kept }
-        scheduleRowDiskWrite(key, kept, OrbDisk.currentScope(), debounceMs)
+        synchronized(rowsByKey) {
+            if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return
+            rowsByKey[key] = kept
+            scheduleRowDiskWrite(key, kept, account, debounceMs)
+        }
+    }
+
+    // Hold the writer lock from admission through publication. A newer save
+    // can still enter the LRU and be evicted, but its pending slot cannot be
+    // retired by a completed disk write until we have checked both sources.
+    private inline fun reconcileRows(
+        key: String, expectedAccount: String, expectedClearEpoch: Long,
+        prepare: () -> List<OrbRow>,
+        merge: (List<OrbRow>, List<OrbRow>) -> List<OrbRow>,
+    ): List<OrbRow> {
+        if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            val loaded = loadRows(key)
+            val page = prepare()
+            if (page.isEmpty()) return emptyList()
+            synchronized(rowsByKey) {
+                if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+                val existing = rowsByKey[key] ?: rowWrites[key]?.takeIf { it.account == expectedAccount }?.rows ?: loaded
+                val merged = merge(existing, page)
+                rowsByKey[key] = merged
+                if (merged.isNotEmpty()) scheduleRowDiskWrite(key, merged, expectedAccount)
+                merged
+            }
+        }
     }
 
     /** Atomically reconciles background-prefetched events against any newer live/warm-sync rows. */
@@ -1861,30 +1967,12 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        if (incoming.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
+        if (incoming.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming) }
+        ) { existing, page ->
+            bounded(key, if (existing.isEmpty()) page else OrbLiveEventReducer.mergeMissionEvents(page, existing))
         }
-        val normalizedIncoming = OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming)
-        if (normalizedIncoming.isEmpty()) return emptyList()
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty()
-            val merged = bounded(
-                key,
-                if (existing.isEmpty()) normalizedIncoming
-                else OrbLiveEventReducer.mergeMissionEvents(normalizedIncoming, existing)
-            )
-            rowsByKey[key] = merged
-            merged
-        }
-        if (kept.isNotEmpty()) {
-            scheduleRowDiskWrite(key, kept, expectedAccount)
-        }
-        return kept
     }
 
     /** Atomically reconciles complete background-prefetched conversation history without dropping newer live rows. */
@@ -1894,30 +1982,18 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        val incomingHist = OrbConversationHistory.merge(emptyList(), incomingEvents)
-        if (incomingHist.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
-        }
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty().filter { it.raw["inbox_preview"] != true }
-            val merged = when {
+        if (incomingEvents.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbConversationHistory.merge(emptyList(), incomingEvents) }
+        ) { rows, incomingHist ->
+            val existing = rows.filter { it.raw["inbox_preview"] != true }
+            when {
                 existing.isEmpty() -> incomingHist
                 existing.all { it.int("sequence") != null } && incomingHist.all { it.int("sequence") != null } ->
                     (incomingHist + existing).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
                 else -> OrbConversationHistory.merge(existing, incomingEvents)
             }
-            rowsByKey[key] = merged
-            merged
         }
-        if (kept.isNotEmpty()) {
-            scheduleRowDiskWrite(key, kept, expectedAccount)
-        }
-        return kept
     }
 
     fun prewarmRecentConversations(rows: List<OrbRow>, maxCount: Int = 8) {
@@ -2512,8 +2588,8 @@ class OrbCore private constructor(context: Context) {
             OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
             prefs.edit().remove("$TOKEN_FALLBACK_KEY.$cleanBase").apply()
         }
-        OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
+        OrbDisk.clearCurrentScope()
         _token.value = null
         OrbDisk.setAccountScope(cleanBase, null)
         resetInMemoryAccountState()

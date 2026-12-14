@@ -9,6 +9,12 @@ import org.junit.Before
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
 
+// Wait for the real IO job, including a flush racing a later mutation.
+internal fun rowWriterJob(key: String): kotlinx.coroutines.Job? {
+    val field = OrbReadCache::class.java.getDeclaredField("writeJobs").apply { isAccessible = true }
+    return (field.get(OrbReadCache) as Map<*, *>)[key] as? kotlinx.coroutines.Job
+}
+
 /** OrbReadCache has no TTL: entries live until replaced, cleared, or the account scope changes. */
 class OrbReadCacheTest {
     private val key = "test_rows_${System.nanoTime()}"
@@ -23,6 +29,108 @@ class OrbReadCacheTest {
     fun tearDown() {
         OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
+    }
+
+    private fun evict(key: String) {
+        repeat(OrbReadCache.MAX_ROW_KEYS) { OrbReadCache.saveRowsMemoryOnly("other_$it", emptyList()) }
+        assertFalse(OrbReadCache.hasRowsInMemory(key))
+    }
+
+    @Test
+    fun coldLoadCannotPublishAnOldFileAcrossAWriterAndEviction() {
+        val events = "mission_events_$key"
+        OrbDisk.write(events, listOf(mapOf("id" to "older")))
+        // Pause a writer holding the per-key lock just before its rename.
+        // The cold reader must wait for that writer even after LRU eviction.
+        val field = OrbReadCache::class.java.getDeclaredField("writeLocks").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val locks = field.get(OrbReadCache) as java.util.concurrent.ConcurrentMap<String, Any>
+        val lock = locks.getOrPut(events) { Any() }
+        val read = java.util.concurrent.FutureTask { OrbReadCache.loadRows(events) }
+        val reader = Thread(read)
+        // JVM unit tests run on the JDK, but compile against the Android SDK
+        // which omits java.lang.management. Read one atomic ThreadInfo snapshot.
+        val threads = Class.forName("java.lang.management.ManagementFactory")
+            .getMethod("getThreadMXBean").invoke(null)
+        val info = Class.forName("java.lang.management.ThreadMXBean")
+            .getMethod("getThreadInfo", Long::class.javaPrimitiveType)
+        val writer = Thread.currentThread().id
+        val lockName = lock.javaClass.name + "@" + Integer.toHexString(System.identityHashCode(lock))
+        fun waitingForWriter(): Boolean {
+            val snapshot = info.invoke(threads, reader.id) ?: return false
+            fun field(name: String) = snapshot.javaClass.getMethod(name).invoke(snapshot)
+            return field("getThreadState") == Thread.State.BLOCKED &&
+                field("getLockOwnerId") == writer && field("getLockName") == lockName
+        }
+        synchronized(lock) {
+            reader.start()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            // A transient block on another monitor (e.g. class loading) is
+            // not evidence that the reader waited for this key's writer.
+            var blocked = false
+            while (!read.isDone && System.nanoTime() < deadline) {
+                if (waitingForWriter()) {
+                    blocked = true
+                    break
+                }
+                Thread.sleep(1)
+            }
+            assertTrue("cold reader must wait for the per-key writer", blocked)
+            val newest = listOf(OrbRow(mapOf("id" to "newest")))
+            OrbReadCache.saveRowsMemoryOnly(events, newest)
+            OrbDisk.write(events, newest.map { it.raw })
+            evict(events)
+        }
+        assertEquals("newest", read.get(5, java.util.concurrent.TimeUnit.SECONDS).single().id)
+        assertEquals("newest", OrbReadCache.loadRows(events).single().id)
+    }
+
+    @Test
+    fun eventWriterSurvivesEvictionWithoutNeedingReload() = runBlocking {
+        val events = "mission_events_$key"
+        val rows = listOf(OrbRow(mapOf("id" to "pending")))
+        OrbReadCache.saveRows(events, rows, debounceMs = 1500)
+        val pending = rowWriterJob(events)!!
+        evict(events)
+        pending.join()
+        assertEquals(rows.map { it.raw }, OrbJSON.dictList(OrbDisk.read(events)))
+        assertNull(rowWriterJob(events))
+    }
+
+    @Test
+    fun reloadingEvictedRowsKeepsPendingSnapshotUntilNewWriterWins() = runBlocking {
+        val events = "mission_events_$key"
+        OrbDisk.write(events, listOf(mapOf("id" to "older")))
+        OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "pending"))), debounceMs = 60_000)
+        val old = rowWriterJob(events)!!
+        evict(events)
+        assertEquals("pending", OrbReadCache.loadRows(events).single().id)
+        OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "newest"))), debounceMs = 60_000)
+        evict(events)
+        OrbReadCache.flushPendingWrites()
+        old.join()
+        rowWriterJob(events)?.join()
+        assertEquals("newest", OrbJSON.dictList(OrbDisk.read(events)).single()["id"])
+        assertNull(rowWriterJob(events))
+    }
+
+    @Test
+    fun clearAndAccountSwitchInvalidateEvictedPendingWrite() = runBlocking {
+        val events = "mission_events_$key"
+        for (switch in listOf(false, true)) {
+            OrbReadCache.saveRows(events, listOf(OrbRow(mapOf("id" to "pending"))), debounceMs = 60_000)
+            val job = rowWriterJob(events)!!
+            evict(events)
+            if (switch) {
+                OrbDisk.setAccountScope("https://other.invalid", key)
+                assertTrue(OrbReadCache.loadRows(events).isEmpty())
+            }
+            OrbReadCache.clearMemory()
+            OrbReadCache.flushPendingWrites()
+            job.join()
+            assertTrue(OrbReadCache.loadRows(events).isEmpty())
+            assertNull(OrbDisk.read(events))
+        }
     }
 
     @Test
@@ -118,6 +226,44 @@ class OrbReadCacheTest {
     }
 
     @Test
+    fun eventPrefetchRetainsEvictedConcurrentSave() = reconcileAcrossEviction(history = false)
+
+    @Test
+    fun historyPrefetchRetainsEvictedConcurrentSave() = reconcileAcrossEviction(history = true)
+
+    private fun reconcileAcrossEviction(history: Boolean) = runBlocking {
+        val target = (if (history) "mission_msgs_" else "mission_events_") + key
+        fun event(seq: Int, text: String) = OrbRow(mapOf(
+            "id" to seq, "sequence" to seq, "mission_id" to key,
+            "event_type" to "assistant_message", "content" to text
+        ))
+        val live = listOf(event(2, "live"), event(3, "newer"))
+        val newer = if (history) OrbConversationHistory.merge(emptyList(), live) else live
+        OrbDisk.write(target, listOf(event(2, "old").raw))
+        // Materializing the incoming page is the boundary between the base
+        // read and publication. Evict a concurrent writer exactly there.
+        var raced = false
+        val incoming = object : AbstractList<OrbRow>() {
+            override val size = 2
+            override fun get(index: Int): OrbRow {
+                if (!raced && OrbReadCache.hasRowsInMemory(target)) {
+                    raced = true
+                    OrbReadCache.saveRows(target, newer, debounceMs = 60_000)
+                    evict(target)
+                }
+                return event(index + 1, if (index == 0) "first" else "stale")
+            }
+        }
+        val result = if (history) OrbReadCache.reconcilePrefetchedHistory(target, incoming)
+            else OrbReadCache.reconcilePrefetchedEvents(target, incoming)
+        assertTrue("writer did not race the loaded base", raced)
+        val expected = listOf("first", "live", "newer")
+        assertEquals(expected, result.map { it.str("content") })
+        rowWriterJob(target)?.join()
+        assertEquals(expected, OrbJSON.dictList(OrbDisk.read(target)).map { it["content"] })
+    }
+
+    @Test
     fun prefetchedEventsAndHistoryReconcileWithoutOverwritingNewerWrites() {
         val mid = "m-prefetch-fence"
         val evKey = "mission_events_$mid"
@@ -170,5 +316,24 @@ class OrbReadCacheTest {
         assertTrue(OrbCore.shouldBlacklistOpenBundle(405, "Method Not Allowed", ""))
         assertTrue(OrbCore.shouldBlacklistOpenBundle(501, "Not Implemented", ""))
         assertFalse(OrbCore.shouldBlacklistOpenBundle(500, "internal", "{\"error\":\"internal\"}"))
+    }
+
+    @Test
+    fun failedAtomicReplacementRecordsAnOrdinaryWriteWarning() {
+        val scope = OrbDisk.currentScope()
+        val destination = java.io.File(System.getProperty("java.io.tmpdir"), "Orb/${scope}_$key.json")
+        val enabled = OrbLog.logcatEnabled
+        assertTrue(destination.mkdirs())
+        try {
+            OrbLog.logcatEnabled = false
+            OrbDisk.write(key, listOf(mapOf("id" to "fixture")))
+            assertTrue(destination.isDirectory)
+            assertEquals(OrbLog.Category.Cache, OrbLog.latest()?.category)
+            assertEquals("disk write $key failed", OrbLog.latest()?.message)
+            assertTrue(OrbLog.latest()?.detail?.contains("atomic rename failed") == true)
+        } finally {
+            OrbLog.logcatEnabled = enabled
+            destination.delete()
+        }
     }
 }
