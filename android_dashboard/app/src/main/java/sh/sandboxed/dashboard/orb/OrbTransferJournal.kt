@@ -245,7 +245,9 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                     if (target["backend"] != receipt.expectedBackend ||
                         (receipt.expectedModel.isNotEmpty() && target["model_override"] != receipt.expectedModel)) changed()
                     val failed = setOf("failed", "cancelled", "canceled", "lost", "aborted", "interrupted")
-                    if (target["status"] in setOf("failed", "cancelled", "canceled", "interrupted", "not_feasible", "archived", "acknowledged") ||
+                    // Match Core's terminal mission labels even for older imported rows.
+                    val status = (target["status"] as? String)?.trim()?.lowercase()
+                    if (status in failed || status in setOf("not_feasible", "error", "errored", "timed_out", "stopped") ||
                         OrbJSON.dict(target["remote_job"])?.get("node_state") in failed ||
                         OrbJSON.dict(target["execution"])?.get("state") in failed) {
                         preview(save(receipt.copy(stage = OrbTransferReceipt.Stage.Failed)))
