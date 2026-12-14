@@ -16,6 +16,7 @@ import OrbCore.Store
 import OrbCore.Search
 import OrbCore.Harness
 import OrbCore.Proxy
+import OrbCore.ModelLifecycle
 import OrbCore.ErrorClass
 import OrbCore.FaultUpstream
 import OrbCore.Cyber
