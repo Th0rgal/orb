@@ -10,6 +10,17 @@ it('keeps empty snapshots valid and avoids repeated history fetches',async()=>{
  mocks.page.mockResolvedValue({events:[],hasMore:false});
  await Promise.all([loadTranscript('m'),loadTranscript('m')]);await loadTranscript('m');expect(mocks.page).toHaveBeenCalledTimes(1);
 });
+it('rejects a repeated forward cursor and recovers at the last accepted sequence',async()=>{
+ mocks.page.mockResolvedValueOnce({events:[row(79,'prior')],nextCursor:79,pageMax:79,hasMore:false})
+ .mockResolvedValueOnce({events:[],nextCursor:79,pageMax:79,hasMore:false})
+ .mockResolvedValueOnce({events:[row(134,'final')],nextCursor:134,pageMax:134,hasMore:false});
+ await loadTranscript('repeated');
+ await expect(refreshTranscript('repeated')).rejects.toThrow('Event cursor did not advance');
+ const recovered=await refreshTranscript('repeated');
+ expect(mocks.page.mock.calls.slice(1)).toEqual([['repeated',{since:79}],['repeated',{since:79}]]);
+ expect(recovered.cursor).toBe(134);
+ expect(recovered.items.at(-1)).toMatchObject({kind:'text',text:'final'});
+});
 it('uses consumed raw cursors across condensed forward pages, not visible row sequences',async()=>{
  mocks.page.mockResolvedValueOnce({events:[row(5,'first')],nextCursor:1,pageMax:1000,hasMore:true})
  .mockResolvedValueOnce({events:[row(1500,'second')],nextCursor:2000,pageMax:2000,hasMore:true})

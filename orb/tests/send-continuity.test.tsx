@@ -427,7 +427,7 @@ it('mounts MissionView immediately without skeleton wait when initial mission re
 
 it('reconciles missing final output on mount and status poll when reopening a settled mission from a stale recovery snapshot',async()=>{
  const {getMission}=await import('../src/api');
- const {putTranscript,isMissionDirtyWhileUnfocused}=await import('../src/missionCache');
+ const {putTranscript,isMissionDirtyWhileUnfocused,hasFreshNetworkTranscript}=await import('../src/missionCache');
  const {cacheReset}=await import('../src/pageCache');
  const {setMultiplexSyncEnabledForTest}=await import('../src/stream');
  const {buildTranscript}=await import('../src/transcriptModel');
@@ -522,8 +522,9 @@ it('reconciles missing final output on mount and status poll when reopening a se
        'Content-Type':'application/json',
        'X-Orb-Events-Protocol':'1',
        'X-Has-More':'false',
-       'X-Next-Cursor':allowReply?'134':'79',
-       'X-Page-Max-Sequence':allowReply?'134':'79',
+       // Core omits both page cursors on an empty tail. Echoing 79 here
+       // would test invalid-page recovery instead of the normal status poll.
+       ...(rows.length?{'X-Next-Cursor':'134','X-Page-Max-Sequence':'134'}:{}),
        'X-Max-Sequence':allowReply?'134':'79',
       },
      });
@@ -531,12 +532,27 @@ it('reconciles missing final output on mount and status poll when reopening a se
     return Response.json([]);
    }));
    const pollView=render(()=><NativeMissionView id={pollId} initial={{...completedMission,id:pollId}}/>);
-   await vi.advanceTimersByTimeAsync(50);
+   // Separate the empty mount replay from the first status poll. Advancing
+   // the clock fires the interval but does not await its async status read.
+   const fetchedTail=()=>pollFetched.some(u=>u.includes(`/missions/${pollId}/events?`)&&u.includes('since_seq=79'));
+   await vi.waitFor(()=>{
+    expect(fetchedTail()).toBe(true);
+    expect(hasFreshNetworkTranscript(pollId)).toBe(true);
+   });
+   expect(pollView.container.textContent).not.toContain('Recovered synthesis from poll.');
    pollFetched.length=0;
    allowReply=true;
-   await vi.advanceTimersByTimeAsync(10_100);
-   expect(pollFetched.some(u=>u.includes(`/missions/${pollId}/events?`))).toBe(true);
-   expect(pollView.container.textContent).toContain('Recovered synthesis from poll.');
+   const statusRead=vi.fn(async()=>{
+    await new Promise(resolve=>setTimeout(resolve,250));
+    return {...completedMission,id:pollId};
+   });
+   vi.mocked(getMission).mockImplementationOnce(statusRead);
+   await vi.advanceTimersByTimeAsync(10_000);
+   await vi.waitFor(()=>{
+    expect(statusRead).toHaveBeenCalledOnce();
+    expect(fetchedTail()).toBe(true);
+    expect(pollView.container.textContent).toContain('Recovered synthesis from poll.');
+   });
    pollView.unmount();
   }finally{
    vi.useRealTimers();
