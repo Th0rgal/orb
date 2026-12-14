@@ -361,6 +361,51 @@ private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
   let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
     | throw (IO.userError "remote poller run fixture")
 
+private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
+    (root mid : String) : IO Unit := do
+  let db := store.missionsDb
+  let jid := "job-" ++ mid
+  let .ok _ ← execParamQuery db
+    "UPDATE missions SET backend='codex',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
+    #[mid, jid] | throw (IO.userError "usage restart fixture")
+  seedPollerRun store mid jid
+  let chunk := "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"done\"}}\n" ++
+    "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}\n"
+  let len := chunk.utf8ByteSize
+  let slice := fun (offset : Nat) (data : String) => renderCompact (.obj #[
+    ("offset", .nat offset), ("next_offset", .nat len), ("log_len", .nat len), ("data", .str data)])
+  let poll := fun (off : Nat) => do
+    let sup ← newRemoteJobSupervisor "turn-outcome-fixture-secret" false
+    let responder ← IO.asTask do
+      withMockNodeRequest fd fun conn req => do
+        check (req.path.contains s!"/log?offset={off}&") "poller resumes at durable offset"
+        mockNodeReply conn "200 OK" (slice off (if off == 0 then chunk else ""))
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (slice len "")
+    spawnRemoteJobPoller store none none none sup root mid "codex" "mockgoalchecks" jid "" off
+    IO.ofExcept responder.get
+    let idle := sup.mu.atomically do return (← get).isEmpty
+    let deadline := (← IO.monoMsNow) + 10000
+    while !(← idle) && (← IO.monoMsNow) < deadline do
+      IO.sleep 20
+    check (← idle) "usage poller released its claim"
+  let .ok _ ← execParamQuery db
+    "CREATE TRIGGER deny_poll_usage BEFORE INSERT ON proxy_usage WHEN NEW.mission_id='m-usage-restart' BEGIN SELECT RAISE(ABORT,'usage down'); END;" #[]
+    | throw (IO.userError "usage failure trigger")
+  poll 0
+  let .ok _ ← execParamQuery db "DROP TRIGGER deny_poll_usage;" #[]
+    | throw (IO.userError "remove usage failure trigger")
+  check ((← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "active" &&
+    (← cellOf db "SELECT execution_state FROM mission_runs WHERE remote_job_id=?1;" #[jid]) == "running" &&
+    (← cellOf db "SELECT published_offset FROM remote_log_offsets WHERE job_id=?1 AND answer_checkpoint<>'';" #[jid]) == toString len &&
+    (← cellOf db "SELECT count(*) FROM remote_usage_receipts WHERE job_id=?1;" #[jid]) == "0")
+    "exhausted ledger retries preserve the live run and checkpoint without consuming the receipt"
+  poll len
+  check ((← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "completed" &&
+    (← cellOf db "SELECT count(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]) == "1" &&
+    (← cellOf db "SELECT count(*)||':'||sum(input_tokens)||':'||sum(output_tokens)||':'||sum(cache_read_tokens) FROM proxy_usage WHERE mission_id=?1;" #[mid]) == "1:20:7:80")
+    "fresh poller restores the answer and charges the checkpoint once without replaying log bytes"
+
 private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let jid := "job-" ++ mid
@@ -2140,6 +2185,8 @@ def run : IO Unit := do
            verifyTerminalGoalFollowupRecovery store checksFd root mid replaced stopped
          newMission "m-explicit-goal-resume" "[\"remote-node:mockgoalchecks\"]"
          verifyRemoteGoalResume store "m-explicit-goal-resume"
+         newMission "m-usage-restart" "[\"remote-node:mockgoalchecks\"]"
+         verifyUsagePollerRestart store checksFd root "m-usage-restart"
          newMission "m-codex-goal-echo" "[\"remote-node:mockgoalchecks\"]"
          verifyCodexGoalEcho store sup checksFd root "m-codex-goal-echo"
          verifyCodexGoalEchoBoundaries store "m-codex-goal-echo"

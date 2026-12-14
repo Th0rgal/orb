@@ -3651,8 +3651,18 @@ partial def spawnRemoteJobPoller
                   match ← writeUsage false with
                   | .error "event_generation_fenced" => writeUsage true
                   | other => pure other
-                if let .error _ ← retryAnswerWrite charge then
-                  IO.eprintln "[orb-core] remote native usage write refused or failed"
+                match ← retryAnswerWrite charge with
+                | .ok _ => pure ()
+                | .error "event_generation_fenced" =>
+                  -- An owner change can fence billing even for a live run.
+                  -- Only retire this job if its generation is independently stale.
+                  if let .error "event_generation_fenced" ← withImmediateTx store.missionsDb
+                      (checkAnswerOwner store missionId jobId capturedGen) then
+                    discard <| closeRun
+                  break
+                | .error _ =>
+                  IO.eprintln "[orb-core] native usage write failed, run retained for recovery"
+                  break
               if turnState != "cancelled" then
                 match ← retryAnswerWrite (withImmediateTx store.missionsDb
                     (checkAnswerOwner store missionId jobId capturedGen)) with
