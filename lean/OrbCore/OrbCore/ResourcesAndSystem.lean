@@ -2648,17 +2648,20 @@ def buildMissionStatsJson
 
 /-- Allocate and publish a client receipt in a single writer transaction. The
     mission's generation may already have advanced past all stored runs. -/
-private def beginClientReceipt (db : SqliteDb) (mid rid nowIso : String)
+private def beginClientReceipt (db : SqliteDb) (mid rid clientId nowIso : String)
     (requested : Nat) : IO (Except String Nat) :=
   withImmediateTx db do
     let .ok rows ← execParamQueryUnlocked db
-        ("SELECT run_generation,(SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1) " ++
-         "FROM missions WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')='' " ++
+        ("SELECT run_generation,(SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1),COALESCE(tags,'[]') " ++
+         "FROM missions WHERE id=?1 AND placement_kind='client' AND COALESCE(superseded_by_mission_id,'')='' " ++
          "AND status!='acknowledged' AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE id=?2) " ++
-         "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND COALESCE(owner_actor_id,'')!='orb-client' " ++
-         "AND execution_state NOT IN ('terminal','completed','failed','aborted'));") #[mid, rid]
+         "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND " ++
+         "(COALESCE(owner_actor_id,'')!='orb-client' OR COALESCE(scope_unit,'') NOT IN ('',?3)) " ++
+         "AND execution_state NOT IN ('terminal','completed','failed','aborted'));") #[mid, rid, s!"orb-client:{clientId}"]
       | return .error "client_run_lookup_failed"
     let some row := rows[1]? | return .error "stale_receipt"
+    if !missionBelongsToClientDevice (row[2]?.getD "[]") clientId #[] mid true then
+      return .error "stale_receipt"
     let some floor := row[0]?.bind String.toNat? | return .error "client_generation_invalid"
     let some previous := row[1]?.bind String.toNat? | return .error "client_generation_invalid"
     let gen := max requested (max floor (previous + 1))
@@ -2667,7 +2670,7 @@ private def beginClientReceipt (db : SqliteDb) (mid rid nowIso : String)
         ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
          "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
         #[mid, nowIso] then return .error e
-    if let .error e ← insertMissionRunUnlocked db rid mid (toString gen) "running" "" "" nowIso false "orb-client" then
+    if let .error e ← insertMissionRunUnlocked db rid mid (toString gen) "running" "" "" nowIso false "orb-client" s!"orb-client:{clientId}" then
       return .error e
     let .ok updated ← execParamQueryUnlocked db
         ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), " ++
@@ -3335,7 +3338,7 @@ def dispatchResourcesAndSystemRoute
 
       if let .error e ← insertMissionRun store.missionsDb
           runId mid "1" (if isTerm then "terminal" else "running")
-          (if isTerm then "client_runner" else "") "" nowIso true "orb-client" then
+          (if isTerm then "client_runner" else "") "" nowIso true "orb-client" s!"orb-client:{clientId}" then
         return some (jsonErr 500 s!"local run not stored: {e}")
 
       -- Seed Turn 1 into `mission_events` idempotently so Turn 2+ `client-transcript`
@@ -3579,22 +3582,24 @@ def dispatchResourcesAndSystemRoute
           | .error e => return some (jsonErr 500 e)
           | .ok _ => return some (jsonResp 200 (.obj #[("received", .str msgId)]))
         if op == "inspect" then
-          -- Reconcile only the settled generation in the write itself. A
-          -- separately fetched status could close a concurrently begun run.
+          -- Repair only this machine's already terminal mission. An active
+          -- generation is never closed by an inspection.
           let nowIso := formatEpochIso8601Utc (← nowEpoch)
           if let .error _ ← execParamStmt store.missionsDb
               ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner_reconciled', updated_at=?2 " ++
-               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
-               "AND generation=(SELECT run_generation FROM missions WHERE id=?1 " ++
+               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND scope_unit=?3 AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+               "AND generation=(SELECT run_generation FROM missions WHERE id=?1 AND placement_kind='client' " ++
                "AND status IN ('interrupted','completed','failed','acknowledged','awaiting_user','paused'));")
-              #[mid, nowIso] then return some (jsonErr 500 "client_run_reconcile_failed")
+              #[mid, nowIso, s!"orb-client:{clientId}"] then return some (jsonErr 500 "client_run_reconcile_failed")
           let .ok rows ← execParamQuery store.missionsDb
-              ("SELECT r.id,r.generation FROM mission_runs r JOIN missions m " ++
+              ("SELECT r.id,r.generation,COALESCE(m.tags,'[]') FROM mission_runs r JOIN missions m " ++
                "ON r.mission_id=m.id AND r.generation=m.run_generation " ++
-               "WHERE m.id=?1 AND m.status='active' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
-               "AND r.owner_actor_id='orb-client' AND r.execution_state='running';") #[mid]
+               "WHERE m.id=?1 AND m.placement_kind='client' AND m.status='active' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
+               "AND r.owner_actor_id='orb-client' AND r.scope_unit=?2 AND r.execution_state='running';")
+              #[mid, s!"orb-client:{clientId}"]
             | return some (jsonErr 500 "client_run_lookup_failed")
-          if rows.size != 2 then return some (jsonErr 409 "No active run on this computer")
+          if rows.size != 2 || !missionBelongsToClientDevice (rows[1]![2]?.getD "[]") clientId #[] mid true then
+            return some (jsonErr 409 "No active run on this computer")
           let some rid := rows[1]![0]? | return some (jsonErr 500 "client_run_invalid")
           let some gen := rows[1]![1]?.bind String.toNat? | return some (jsonErr 500 "client_generation_invalid")
           return some (jsonResp 200 (.obj #[("run_id", .str rid), ("generation", JVal.nat gen)]))
@@ -3608,7 +3613,7 @@ def dispatchResourcesAndSystemRoute
           return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
         if op == "begin" then
-          let gen ← match ← beginClientReceipt store.missionsDb mid runId nowIso reqGen with
+          let gen ← match ← beginClientReceipt store.missionsDb mid runId clientId nowIso reqGen with
             | .ok value => pure value
             | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
             | .error _ => return some (jsonErr 500 "client_run_write_failed")

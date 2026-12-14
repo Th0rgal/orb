@@ -60,6 +60,10 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
     ((← notifyInbox).status == 409 && (← snapshot) == active)
   assertTrue "two distinct client permits" (oldId != newId && newGen > oldGen &&
     active.back?.map (·[2]!) == some newId && active.back?.map (·[3]!) == some "running")
+  for operation in #["inspect", "begin"] do
+    let foreign ← post "client-run"
+      (renderCompact (.obj #[("op", .str operation), ("client_id", .str "eeeeeeee-1111-4222-8333-444444444444")]))
+    assertTrue s!"another computer cannot {operation} this permit" (foreign.status == 409 && (← snapshot) == active)
   for bad in #["{\"status\":\"interrupted\"}",
                renderCompact (.obj #[("status", .str "interrupted"), ("run_id", .str newId)]),
                renderCompact (.obj #[("status", .str "interrupted"), ("run_id", .str newId), ("generation", .str (toString newGen))])] do
@@ -265,8 +269,8 @@ def run : IO Unit := do
     let prepBody := renderCompact (.obj #[
       ("op", .str "prepare"),
       ("light", .bool true),
-      ("destination", .obj #[("kind", .str "client"), ("id", .str "macbook-thomas")]),
-      ("client_id", .str "macbook-thomas"),
+      ("destination", .obj #[("kind", .str "client"), ("id", .str "dddddddd-1111-4222-8333-444444444444")]),
+      ("client_id", .str "dddddddd-1111-4222-8333-444444444444"),
       ("idempotency_key", .str "idem-light-1"),
       ("backend", .str "claudecode"),
       ("model", .str "claude-sonnet-4-6")
@@ -317,7 +321,7 @@ def run : IO Unit := do
       (renderCompact (.obj #[
         ("op", .str "client_verified"),
         ("transfer_id", .str tid1),
-        ("client_id", .str "macbook-thomas"),
+        ("client_id", .str "dddddddd-1111-4222-8333-444444444444"),
         ("receipt", .obj #[("root", .str "/Users/thomas/orb/m1"), ("bytes", .nat 120), ("files", .nat 1), ("digest", .str "abc")])
       ]))
     let .ok actVer := OrbBin.Json.parseBytes rVer.body | throw (IO.userError "parse actVer")
@@ -344,14 +348,14 @@ def run : IO Unit := do
     -- Other devices name it by the label the receiving computer sent (1 Dec 2026 e2e: it was lost).
     assertTrue "a move to a client records its device, its label and the client placement tag"
       ((cell mRows[1]! 1 |>.splitOn "\"client-device-label:Linux computer\"").length == 2 &&
-       (cell mRows[1]! 1 |>.splitOn "\"client-device:macbook-thomas\"").length == 2 &&
+       (cell mRows[1]! 1 |>.splitOn "\"client-device:dddddddd-1111-4222-8333-444444444444\"").length == 2 &&
        (cell mRows[1]! 1 |>.splitOn "\"placement:client\"").length == 2)
 
     let rGetAfter ← dispatch "GET" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs ""
     let .ok viewAfter := OrbBin.Json.parseBytes rGetAfter.body | throw (IO.userError "parse viewAfter")
-    assertTrue "GET after activation reports source=client:macbook-thomas"
+    assertTrue "GET after activation reports source=client:dddddddd-1111-4222-8333-444444444444"
       ((viewAfter.field? "source").bind (·.fieldStr? "kind") == some "client" &&
-       (viewAfter.field? "source").bind (·.fieldStr? "id") == some "macbook-thomas")
+       (viewAfter.field? "source").bind (·.fieldStr? "id") == some "dddddddd-1111-4222-8333-444444444444")
 
     -- Cancel already-activated transfer fails with 409
     let rCancelDone ← dispatch "POST" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs
@@ -360,7 +364,7 @@ def run : IO Unit := do
 
     -- 3. Full Core workspace transfer (`inventory` -> `snapshot` -> `read` -> `cancel`)
     let rPrepCore ← dispatch "POST" s!"/api/control/missions/{midCore}/machine-transfer" adminHdrs
-      "{\"op\":\"prepare\",\"light\":false,\"destination\":{\"kind\":\"client\",\"id\":\"macbook-thomas\"},\"client_id\":\"macbook-thomas\"}"
+      "{\"op\":\"prepare\",\"light\":false,\"destination\":{\"kind\":\"client\",\"id\":\"dddddddd-1111-4222-8333-444444444444\"},\"client_id\":\"dddddddd-1111-4222-8333-444444444444\"}"
     let .ok actCore := OrbBin.Json.parseBytes rPrepCore.body | throw (IO.userError "parse actCore")
     let tid2 := (actCore.fieldStr? "id").getD ""
     assertTrue "full core transfer starts in preparing phase" (rPrepCore.status == 200 && actCore.fieldStr? "phase" == some "preparing")
