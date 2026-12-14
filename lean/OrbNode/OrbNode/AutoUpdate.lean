@@ -432,7 +432,8 @@ def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray)
 
 /-- Atomically install executable file `srcPath` with mode `0755` to `dstPath` in constant memory,
     backing up any existing `dstPath` to `prevPath`. -/
-def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String) : IO (Except String Unit) := do
+def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String)
+    (probeNode : Bool := false) : IO (Except String Unit) := do
   let dst := System.FilePath.mk dstPath
   let prev := System.FilePath.mk prevPath
   if let some par := dst.parent then
@@ -443,7 +444,24 @@ def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String) : IO (Excep
   if let .error e ← streamCopyFile (System.FilePath.mk srcPath) tmpNew then
     discard <| (IO.FS.removeFile tmpNew).toBaseIO
     return .error s!"write staged binary failed: {e}"
-  let _ ← chmod tmpNew.toString 0o755
+  if (← chmod tmpNew.toString 0o755) != 0 then
+    discard <| (IO.FS.removeFile tmpNew).toBaseIO
+    return .error "staged binary chmod failed"
+  -- A loader failure or SIGILL in initialization can precede the first
+  -- bootAttempts write. Probe the actual executable on its destination
+  -- filesystem before touching either the live node or its rollback copy.
+  if probeNode then
+    let result ← (IO.Process.output {
+      cmd := "timeout", args := #["-k", "2s", "10s", tmpNew.toString, "--version"]
+    }).toBaseIO
+    match result with
+    | .error e =>
+      discard <| (IO.FS.removeFile tmpNew).toBaseIO
+      return .error s!"node startup probe failed: {e}"
+    | .ok out =>
+      if out.exitCode != 0 then
+        discard <| (IO.FS.removeFile tmpNew).toBaseIO
+        return .error s!"node startup probe failed with exit {out.exitCode}"
   -- Preserve previous binary as `.prev` backup before replacing `dst`.
   if ← dst.pathExists then
     let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
@@ -846,7 +864,8 @@ def downloadAndStageBinaryUpdate
           return .error s!"downloaded binary is not a valid Linux {arch} ELF"
       let (targetBin, stagedMode) ← resolveInstallTarget stateDir
       let prevBin := targetBin ++ ".prev"
-      match ← atomicSwapExecutableFromFile targetBin prevBin tmpDownload with
+      let probeNode := arch == "x86_64" && !System.Platform.isOSX
+      match ← atomicSwapExecutableFromFile targetBin prevBin tmpDownload probeNode with
       | .error e => return .error e
       | .ok () =>
         let nowSec ← OrbNode.Posix.nowEpoch

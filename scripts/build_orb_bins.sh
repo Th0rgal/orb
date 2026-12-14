@@ -182,6 +182,35 @@ if ! command -v lake >/dev/null 2>&1; then
   fi
 fi
 
+# CI already supplies pinned compilers. Cover local builds, deployment
+# fallback, Docker and Nix too. Lean and Orb shims use LEAN_CC, while the
+# pinned lean-sys Lakefile invokes cc directly. Keep these native wrappers
+# scoped to this build, away from the wasm and Android cross compilers.
+if [[ "$TARGET_ARCH" == x86_64 && "$(uname -s)" == Linux ]]; then
+  compiler_dir="$(mktemp -d "${TMPDIR:-/tmp}/orb-cc.XXXXXXXX")"
+  trap 'rm -rf -- "$compiler_dir"' EXIT
+  write_native_compiler() {
+    local output="$1" driver="$2"
+    local -a args=("$driver")
+    # Lean ships clang's builtin headers outside its normal resource dir.
+    # LEAN_CC overrides bypass leanc's bundled toolchain setup.
+    local headers="${driver%/*}/../include/clang"
+    if [[ -f "$headers/stddef.h" ]]; then
+      args+=(-isystem "$headers" -fbracket-depth=4096)
+    fi
+    {
+      printf '#!%s\nexec' "$BASH"
+      printf ' %q' "${args[@]}"
+      printf ' "$@" -march=x86-64 -mtune=generic\n'
+    } > "$output"
+    chmod 755 "$output"
+  }
+  write_native_compiler "$compiler_dir/cc" "$(command -v cc)"
+  write_native_compiler "$compiler_dir/clang" "${LEAN_CC:-$(command -v clang || command -v cc)}"
+  export LEAN_CC="$compiler_dir/clang" CC="$compiler_dir/cc"
+  export PATH="$compiler_dir:$PATH"
+fi
+
 ALL_BINS=(
   "fido-agent-proxy"
   "orb-privd"
@@ -531,6 +560,10 @@ for out_dir in "${OUT_DIRS[@]}"; do
       exit 1
     fi
     verify_binary_arch "$src"
+    # Startup objects and warm build trees may predate our compiler flags.
+    if [[ "$TARGET_ARCH" == x86_64 && "$(uname -s)" == Linux ]]; then
+      python3 "$ROOT_DIR/scripts/orb_release.py" check-x86-isa "$src"
+    fi
     elab_syms="$(nm -u "$src" 2>/dev/null | grep -c lean_elab || true)"
     if [[ "$elab_syms" -ne 0 ]]; then
       echo "error: production binary $src links lean_elab ($elab_syms symbols)" >&2

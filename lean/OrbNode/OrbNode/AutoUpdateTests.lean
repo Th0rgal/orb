@@ -490,11 +490,25 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   IO.FS.createDirAll stateDir
   let hostArch ← detectHostArch
   let oldBinBytes := mkDummyElf64 hostArch "v1-old-sandboxed-node"
-  let newBinBytes := mkDummyElf64 hostArch "v2-new-sandboxed-node"
+  -- Exercise the real --version preflight with a small native ELF.
+  let newBinBytes ← if hostArch == "x86_64" && !System.Platform.isOSX then
+    IO.FS.readBinFile "/bin/true"
+  else pure (mkDummyElf64 hostArch "v2-new-sandboxed-node")
   let oldSha := bytesToHexLower (sha256Bytes oldBinBytes)
   let newSha := bytesToHexLower (sha256Bytes newBinBytes)
   IO.FS.writeBinFile binPath oldBinBytes
   let _ ← chmod binPath 0o755
+  if hostArch == "x86_64" && !System.Platform.isOSX then
+    let rejected := s!"{testDir}/incompatible"
+    IO.FS.writeFile rejected "#!/bin/sh\nexit 132\n"
+    let prev := binPath ++ ".prev"
+    IO.FS.writeFile prev "rollback"
+    let result ← atomicSwapExecutableFromFile binPath prev rejected true
+    let live ← IO.FS.readBinFile binPath
+    let backup ← IO.FS.readFile prev
+    check "exit 132 before startup preserves the working node and its rollback copy"
+      ((result matches .error "node startup probe failed with exit 132") &&
+       live == oldBinBytes && backup == "rollback")
   let cliScriptBytes := "#!/bin/sh\necho \"9.9.9\"\n".toUTF8
   let cliSha := bytesToHexLower (sha256Bytes cliScriptBytes)
 

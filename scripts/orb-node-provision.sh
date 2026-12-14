@@ -202,17 +202,18 @@ chmod 0755 "$node_tmp"
 node_bytes=$(wc -c < "$node_tmp")
 node_sha256=$(sha256sum "$node_tmp" | cut -d' ' -f1)
 printf '%s\n' "[orb-node-provision] node path=/opt/orb/bin/sandboxed-node bytes=$node_bytes sha256=$node_sha256"
-mv -f "$node_tmp" /opt/orb/bin/sandboxed-node
-trap - EXIT
-# Fail now, with the reason, rather than leave a unit that restarts until Core's
-# deadline: the unprivileged node user must be able to execute the binary.
+# Catch a loader failure or SIGILL as the service user before replacing
+# a working installation. Keep the minimal guest path free of Python.
 if command -v setpriv >/dev/null || command -v runuser >/dev/null; then
-  as_node test -x /opt/orb/bin/sandboxed-node || {
-    printf '%s\n' 'node binary is not executable by orbnode' >&2
-    { namei -l /opt/orb/bin/sandboxed-node; findmnt -T /opt/orb/bin -no TARGET,OPTIONS; } >&2 2>&1 || true
-    exit 1
+  as_node env -i PATH=/usr/bin:/bin timeout -k 2s 10s "$node_tmp" --version >/dev/null || {
+    status=$?
+    printf 'bootstrap node startup failed as orbnode (exit %s)\n' "$status" >&2
+    { namei -l "$node_tmp"; findmnt -T /opt/orb/bin -no TARGET,OPTIONS; } >&2 2>&1 || true
+    exit "$status"
   }
 fi
+mv -f "$node_tmp" /opt/orb/bin/sandboxed-node
+trap - EXIT
 
 install -d -m 1777 -o orbnode -g orbnode /tmp/opencode
 mkdir -p /etc/tmpfiles.d

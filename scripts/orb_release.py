@@ -10,6 +10,7 @@ hash, so the same tree is never compiled again on agent-core or spark:
 
 Commands:
 
+  check-x86-isa FILE                              check a staged Linux executable
   package  --out DIR [--tree T] [--commit C]      (CI) tar the built binaries
   pack-cas --out DIR [--tree T] [--commit C]      (CI) export the turbo-lean CAS
   fetch    --tree T --dest DIR                    download, verify, unpack binaries
@@ -337,6 +338,8 @@ def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
         for name, digest in expected.items():
             if sha256_file(staging / name) != digest:
                 raise ReleaseError(f"{name} checksum mismatch")
+            if arch == "x86_64":
+                check_release_isa(name, staging / name)
         shutil.copy2(work / MANIFEST, staging / MANIFEST)
         if dest.exists():
             shutil.rmtree(dest)
@@ -419,6 +422,7 @@ def cache_pull(gh: GitHub, rev: str, max_ancestors: int, root: Path = ROOT,
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check-x86-isa").add_argument("binary", type=Path)
     for cmd in ("package", "pack-cas"):
         s = sub.add_parser(cmd)
         s.add_argument("--out", required=True, type=Path)
@@ -440,6 +444,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     try:
+        if args.cmd == "check-x86-isa":
+            check_release_isa(args.binary.name, args.binary)
+            return 0
         if args.cmd in ("package", "pack-cas"):
             tree = args.tree or tree_of("HEAD")
             commit = args.commit or git("rev-parse", "HEAD")

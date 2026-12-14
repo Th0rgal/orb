@@ -83,6 +83,18 @@ class PackageRoundTrip(unittest.TestCase):
             self.assertTrue((dest / name).stat().st_mode & 0o100, name)
             self.assertEqual(r.sha256_file(dest / name), self.manifest["binaries"][name])
 
+    def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
+        node = self.root / r.RELEASE_BINS["sandboxed-node"]
+        node.write_bytes(x86_elf(7))
+        with patch.object(r, "check_release_isa"):
+            r.package(self.out, TREE, "c" * 40, root=self.root, arch="x86_64")
+        dest = self.tmp / "installed"
+        dest.mkdir()
+        (dest / node.name).write_bytes(b"previous")
+        with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node.*x86-64-v3"):
+            r.verify_and_unpack(self.out, dest, TREE, "x86_64")
+        self.assertEqual((dest / node.name).read_bytes(), b"previous")
+
     def test_tampered_tar_is_rejected(self):
         tar = self.out / r.TAR_NAME
         tar.write_bytes(tar.read_bytes()[:-1] + b"x")

@@ -29,10 +29,18 @@ class BuildOrbBinsTests(unittest.TestCase):
                     "MOCK_ELF_ARCH": "62", "ORB_SKIP_TURBO_LEAN": "1",
                     "ORB_ALLOW_RAW_LAKE_FALLBACK": "1"}
         self.write("uname", '#!/bin/sh\ncase "$1" in -m) echo "$MOCK_ARCH";; *) echo Linux;; esac\n')
+        shutil.copy2(SCRIPT.with_name("orb_release.py"), self.root / "scripts")
+        self.write("readelf", '#!/bin/sh\necho "Machine: X86-64"\necho "x86 ISA needed: $MOCK_ISA"\n')
+        self.env["MOCK_ISA"] = "x86-64-baseline"
+        self.write("lean", '#!/bin/sh\necho "$FIXTURE_ROOT"\n')
         self.write("nm", "#!/bin/sh\nexit 0\n")
         self.write("lake", '''#!/usr/bin/python3
 import os, pathlib, shutil, struct, sys
 root = pathlib.Path(os.environ['FIXTURE_ROOT'])
+if os.environ.get('CHECK_CC'):
+    import subprocess
+    for compiler in (os.environ['LEAN_CC'], 'cc'):
+        subprocess.run([compiler, '-O3', '-c', 'shim.c'], check=True)
 with (root / 'build.log').open('a') as log:
     log.write(str(pathlib.Path.cwd().name) + ' ' + ' '.join(sys.argv[1:]) + '\\n')
 for target in sys.argv[2:]:
@@ -84,6 +92,24 @@ for target in sys.argv[2:]:
             for path in staged:
                 self.assertTrue(os.access(path, os.X_OK), f"{path} must be executable")
         self.assertIn('OrbBin build sandboxed-mcp orb-privd', self.log())
+
+    def test_rejects_cached_v3_node_before_staging(self):
+        self.env["MOCK_ISA"] = "x86-64-v3"
+        result = self.run_build("--only", "sandboxed-node", success=False)
+        self.assertIn("incompatible with Ivy Bridge", result.stderr)
+        self.assertFalse((self.root / "target/debug/sandboxed-node").exists())
+
+    def test_native_compilers_follow_target(self):
+        self.env.update(LEAN_CC=str(self.bin / "custom"), CHECK_CC="1")
+        for name in ("custom", "cc"):
+            self.write(name, '#!/bin/sh\necho "$@" >> "$FIXTURE_ROOT/' + name + '.log"\n')
+        for arch, machine, flags in [("x86_64", "62", " -march=x86-64 -mtune=generic"),
+                                     ("aarch64", "183", "")]:
+            self.env.update(MOCK_ARCH=arch, MOCK_ELF_ARCH=machine)
+            self.run_build("--target-arch", arch, "--only", "sandboxed-node")
+            for name in ("custom", "cc"):
+                calls = (self.root / (name + ".log")).read_text().splitlines()
+                self.assertEqual(calls[-1], "-O3 -c shim.c" + flags)
 
     def test_native_aarch64(self):
         self.env.update(MOCK_ARCH='aarch64', MOCK_ELF_ARCH='183')
@@ -185,7 +211,14 @@ exec lake "$@"
         all_rows = (self.root / "orb-ci-timing/phases.jsonl").read_text().splitlines()
         self.assertEqual(json.loads(all_rows[-1])["phase"], "suite-orb-core-test")
 
+    def hide_system_lake(self):
+        # /usr/bin/lake can be an elan shim even without a toolchain.
+        for tool in "bash dirname mkdir mktemp touch cp mv rm cat chmod od tr grep install".split():
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.env["PATH"] = str(self.bin)
+
     def test_ensure_lean_aarch64_bootstrap(self):
+        self.hide_system_lake()
         shutil.copy2(self.bin / 'lake', self.bin / 'lake.seed')
         (self.bin / 'lake').unlink()
         self.env.update(MOCK_ARCH='aarch64', MOCK_ELF_ARCH='183')
@@ -206,6 +239,7 @@ cp "$FIXTURE_ROOT/bin/lake.seed" "$2/bin/lake"
                       (self.root / 'checksum.log').read_text())
 
     def test_missing_lean_without_bootstrap(self):
+        self.hide_system_lake()
         (self.bin / 'lake').unlink()
         self.assertIn('lake\' not found', self.run_build('--only', 'orb-privd', success=False).stderr)
 
@@ -272,6 +306,13 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
             path = self.bin / name
             path.write_text(FAKE)
             path.chmod(0o755)
+        shutil.copy2(SCRIPT.with_name("orb_release.py"), self.root / "scripts")
+        readelf = self.bin / "readelf"
+        readelf.write_text('#!/bin/sh\necho "Machine: X86-64"\n')
+        readelf.chmod(0o755)
+        lean = self.bin / "lean"
+        lean.write_text('#!/bin/sh\necho "$HOME"\n')
+        lean.chmod(0o755)
         nm_path = self.bin / 'nm'
         nm_path.write_text('#!/bin/sh\nexit 0\n')
         nm_path.chmod(0o755)

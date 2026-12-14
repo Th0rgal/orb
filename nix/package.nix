@@ -146,6 +146,7 @@
     ../lean/OrbNetLeaf
     ../lean/OrbBin
     ../scripts/build_orb_bins.sh
+    ../scripts/orb_release.py
     ../scripts/turbo_lean.sh
     ../scripts/ensure_lean_sys.sh
   ];
