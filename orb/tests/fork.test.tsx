@@ -896,3 +896,32 @@ it("a stale picker cannot start a transfer on an endpoint selected by another wi
   expect(read).not.toHaveBeenCalled();
   expect(fork).not.toHaveBeenCalled();
 });
+
+it.each(["before stop", "before archive", "during stop"])(
+  "closing a manual archive retry %s prevents further dispatch and retains acknowledged fences", async phase => {
+    const { stop, archive, opened } = await resumeFixture(true);
+    const key = transfer.transferScope(mission.id);
+    const original = JSON.parse(localStorage.getItem(key)!);
+    const stopped = { ...mission, status: "interrupted", state_revision: 22, run_generation: 5 };
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(api.getMission).mockImplementationOnce(async () => {
+      if (phase !== "during stop") await gate;
+      return phase === "before archive" ? { ...mission, status: "interrupted" } : mission;
+    }).mockResolvedValueOnce(stopped);
+    stop.mockImplementation(async () => {
+      await gate;
+      return api.transferFence(stopped);
+    });
+    fireEvent.click(screen.getByText("Retry archiving"));
+    await waitFor(() => expect(phase === "during stop" ? stop : api.getMission).toHaveBeenCalledOnce());
+    cleanup();
+    release();
+    await waitFor(() => expect(transferForSource(mission.id)?.archiveState).not.toBe("archiving"));
+    expect.soft(stop).toHaveBeenCalledTimes(phase === "during stop" ? 1 : 0);
+    expect.soft(archive).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    expect(transferForSource(mission.id)?.archiveState).toBe("failed");
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ ...original,
+      fence: phase === "during stop" ? api.transferFence(stopped) : original.fence });
+  });

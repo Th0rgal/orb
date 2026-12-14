@@ -155,7 +155,7 @@ export function ForkMission(p: {
     if (current?.stage === "running" && current.archiveState === "failed") {
       setBusy(true); setError("");
       try {
-        const archived = await retryTransferArchive(p.mission.id);
+        const archived = await retryTransferArchive(sourceId, active);
         if (!active()) return;
         if (archived) {
           const finished = transferForSource(sourceId);
