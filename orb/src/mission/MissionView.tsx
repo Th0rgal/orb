@@ -54,6 +54,7 @@ import {
   missingReplyCursor,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
+  pendingMissionDetailRefresh,
   loadOlderTranscript,
   loadTranscript,
   peekReadyTranscript,
@@ -935,6 +936,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const refresh = async (fresh = false) => {
     if(!p.id)return;
     const since = statusSeen;
+    const resolveGap = pendingMissionDetailRefresh(p.id);
     try {
       if (mission()?.local_sync_local_only) {
         const local = (await import("../localOrigins").then(m => m.localOrigins(p.id)).catch(() => [])).find(m => m.id === p.id);
@@ -945,9 +947,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           return;
         }
       }
-      const next=await getMission(p.id, { fresh, includeHistory: false });
+      const next=await getMission(p.id, { fresh: fresh || !!resolveGap, includeHistory: false });
       if(disposed||since!==statusSeen)return;
       setMission(prev => mergeIncomingMission(prev, next));
+      resolveGap?.();
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -1169,7 +1172,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       isMultiplexSyncActive() &&
       !isMissionDirtyWhileUnfocused(id) &&
       !missionPhase(mission(), false).moving;
-    if (!mission() || (!warmLiveOnMount && !cleanStaleOnMount)) {
+    if (pendingMissionDetailRefresh(id) || !mission() || (!warmLiveOnMount && !cleanStaleOnMount)) {
       void refresh();
     }
     // History must load even when the live connection has not opened yet,
@@ -1214,7 +1217,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
               setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}),
-                ...statusEventPatch(status, ev.data.reason, old?.remote_job),
+                ...statusEventPatch(status, ev.data.reason, old?.remote_job, old?.execution),
                 status_message: typeof ev.data.summary === "string" ? ev.data.summary : old?.status_message }));
               if (isArchived(status)) {
                 const snap = mission();
@@ -1243,7 +1246,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           if (replaying) held.push(ev);
           else applyLive(ev);
         },
-        onLagged: () => void resync(true),
+        onLagged: () => { void refresh(true); void resync(true); },
         onReady: () => {
           streamHealthy = true;
           if (initialReady) {
@@ -1251,6 +1254,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             if (!hasPendingSearchTarget(p.id)) scrollIfPinned();
             return;
           }
+          void refresh(true);
           if (!isMissionWarmLive(p.id)) {
             void resync(true).then(() => { if (!hasPendingSearchTarget(p.id)) scrollIfPinned(); });
           }
@@ -1260,6 +1264,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           else applyLiveBatch(evs);
         },
         onDisconnected: () => {
+          initialReady = false;
           streamHealthy = false;
         },
       });
@@ -1439,21 +1444,23 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     });
     if (!stillHandingOver) setQueueHandoverState(null);
   });
+  const goalReason = createMemo(() => mission()?.terminal_reason ?? mission()?.execution?.terminal_reason);
   const remoteGoal = createMemo(() => {
     const m = mission();
     if (!m?.goal_mode || clientPlaced() || !missionNode(m)) return;
-    const phase = remoteGoalPhase(m.status, m.terminal_reason ?? m.execution?.terminal_reason);
+    const phase = remoteGoalPhase(m.status, goalReason());
     const live = liveGoal();
     const replaced = Boolean(live?.objective && m.goal_objective && live.objective !== m.goal_objective);
     const objective = replaced ? live!.objective : (m.goal_objective ?? live?.objective ?? "");
     const iteration = replaced ? (live?.iteration ?? 0) : Math.max(m.goal_iteration ?? 0, live?.iteration ?? 0);
+    if (m.status === "awaiting_wakeup" || m.status === "awaiting_user") return { phase, objective, iteration };
     return { phase: replaced ? (live?.phase ?? "active") : phase === "active" ? live?.phase ?? phase : phase, objective, iteration };
   });
   const goalRecovery = createMemo(() => {
     const m = mission();
-    return !!remoteGoal() && ((m?.status === "interrupted" && m.terminal_reason === "remote_goal_stopped") ||
-      (m?.status === "awaiting_user" && m.terminal_reason === "remote_goal_blocked") ||
-      (m?.status === "failed" && m.terminal_reason === "remote_job_failed"));
+    return !!remoteGoal() && ((m?.status === "interrupted" && goalReason() === "remote_goal_stopped") ||
+      (m?.status === "awaiting_user" && goalReason() === "remote_goal_blocked") ||
+      (m?.status === "failed" && goalReason() === "remote_job_failed"));
   });
   const [resumingGoal, setResumingGoal] = createSignal(false);
   async function resumeGoal() {
