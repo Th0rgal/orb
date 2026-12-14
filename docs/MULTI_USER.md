@@ -95,3 +95,14 @@ Rules:
 
 Tests: `memberSharedProviderRules` in `lean/OrbCore/OrbCore/TenantIsolationTests.lean`
 (check labels are the rule names, e.g. `member_cannot_delete_owner_account`).
+
+### Remote inference leases
+
+Remote harnesses cache their environment bearer. Core binds its digest to the
+accepted job and generation at activation. Only explicit running receipts
+refresh that binding, never inference traffic, log reads or transport errors.
+Each lookup requires a matching active mission, owner, placement, running run
+and job, an unrevoked token and an observation less than five minutes old.
+The original 24-hour expiry remains absolute for unbound tokens. A remote
+lease can cross it, but never reach 30 days from issuance. After observation
+loss a fresh running receipt restores access without submitting another job.
