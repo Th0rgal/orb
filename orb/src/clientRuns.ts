@@ -1,5 +1,5 @@
 import { api, ApiError, clientReceiptFields, currentCapabilityEpochKey, getApiUrl, getJwt } from "./api";
-export interface ClientRunReceipt { run_id: string; generation: number; legacy?: boolean }
+export interface ClientRunReceipt { run_id: string; generation: number; generation_decimal?: string; legacy?: boolean }
 import { nativeInvoke } from "./native";
 export { nativeInvoke };
 export async function machineIdentity(): Promise<string> {
@@ -24,7 +24,9 @@ async function legacyBackend(id: string): Promise<boolean> {
     return false;
   } catch (e) {
     if (e instanceof ApiError && [404, 405, 501].includes(e.status)) {
-      return true;
+      // Two route-level 404s can also mean the mission itself is unavailable.
+      const mission = await api<{ id: string }>(`/api/control/missions/${id}?include_history=false`, {});
+      return mission?.id === id && currentCapabilityEpochKey() === epochKey;
     }
     throw e;
   }

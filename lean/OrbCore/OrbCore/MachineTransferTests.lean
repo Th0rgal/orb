@@ -53,7 +53,9 @@ private def checkClientSettlement (db : SqliteDb) (forkId clientUuid : String)
   let observed ← inspect
   let .ok current := OrbBin.Json.parseBytes observed.body | throw (IO.userError "inspect client run")
   assertTrue "inspect exposes the current permit only" (observed.status == 200 &&
-    current.fieldStr? "run_id" == some newId && current.fieldNat? "generation" == some newGen)
+    current.fieldStr? "run_id" == some newId && current.fieldNat? "generation" == some newGen &&
+    current.fieldStr? "generation_decimal" == some (toString newGen) &&
+    resumeJv.fieldStr? "generation_decimal" == some (toString newGen))
   let active ← snapshot
   let notifyInbox := post "status" (renderCompact (.obj #[("status", .str "awaiting_user")]))
   assertTrue "a monitor notification cannot settle a live client run"

@@ -3602,7 +3602,8 @@ def dispatchResourcesAndSystemRoute
             return some (jsonErr 409 "No active run on this computer")
           let some rid := rows[1]![0]? | return some (jsonErr 500 "client_run_invalid")
           let some gen := rows[1]![1]?.bind String.toNat? | return some (jsonErr 500 "client_generation_invalid")
-          return some (jsonResp 200 (.obj #[("run_id", .str rid), ("generation", JVal.nat gen)]))
+          return some (jsonResp 200 (.obj #[("run_id", .str rid), ("generation", JVal.nat gen),
+            ("generation_decimal", .str (toString gen))]))
         let runId ← match reqJv.field? "run_id" with
           | none => newUuidV4
           | some v =>
@@ -3631,7 +3632,8 @@ def dispatchResourcesAndSystemRoute
           let prompt ← if freshSession && !sideQuestion && !rawPrompt.isEmpty then
               buildFreshSessionTranscriptHandoff store mid rawPrompt
             else pure rawPrompt
-          return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen), ("prompt", .str prompt)]))
+          return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen),
+            ("generation_decimal", .str (toString gen)), ("prompt", .str prompt)]))
         return some (jsonErr 400 "Unsupported client run operation")
 
       if method == "POST" && segs.length == 5 && sub == "client-status" then

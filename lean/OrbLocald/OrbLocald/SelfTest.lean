@@ -3693,6 +3693,19 @@ def main : IO UInt32 := do
   } : LocaldState)
   let ackedIdsRef ← IO.mkRef (#[] : Array String)
   let begunRef ← IO.mkRef (#[] : Array String)
+  let scheduledRun := "11111111-2222-4333-8444-555555555555"
+  let scheduledGen : Nat := 9007199254740993
+  let receiptJson := fun (rid : String) (gen : Nat) => JVal.obj #[
+    ("run_id", .str rid), ("generation", JVal.nat gen)
+  ]
+  total := total + 1
+  let parsePair := fun (n : Nat) => OrbBin.ClaudeControl.clientRunPair? (receiptJson scheduledRun n)
+  let exactOk := parsePair 0x7fffffffffffffff == some (scheduledRun, 0x7fffffffffffffff) &&
+    (parsePair 0).isNone && (parsePair 0x8000000000000000).isNone &&
+    (parsePair 18446744073709551617).isNone &&
+    (OrbBin.ClaudeControl.clientRunPair? (receiptJson "reattach-old" 1)).isNone
+  if (← assertTrue "client_receipts_never_wrap_or_synthesize_an_id" exactOk) then passed := passed + 1
+  let inspectReceiptRef ← IO.mkRef (none : Option JVal)
   let settledStatusesRef ← IO.mkRef (#[] : Array String)
   coreHttpTestOverrideRef.set <| some fun method _apiUrl subPath wrapped => do
     let payload := (wrapped.field? "payload").getD (.obj #[])
@@ -3726,20 +3739,23 @@ def main : IO UInt32 := do
     if method == "POST" && subPath.endsWith "/client-run" then
       let op := (payload.fieldStr? "op").getD "inspect"
       if op == "inspect" then
+        if let some receipt ← inspectReceiptRef.get then
+          return .ok (200, (renderCompact receipt).toUTF8)
         return .ok (409, "{\"error\":\"No active run on this computer\"}".toUTF8)
       if op == "begin" then
         let p := (payload.fieldStr? "prompt").getD ""
         begunRef.modify (·.push p)
         return .ok (200, (renderCompact (.obj #[
-          ("run_id", .str "11111111-2222-4333-8444-555555555555"),
-          ("generation", JVal.nat 1),
+          ("run_id", .str scheduledRun),
+          ("generation", JVal.nat scheduledGen),
           ("prompt", .str p)
         ])).toUTF8)
     if method == "POST" && subPath.endsWith "/client-transcript" then
       return .ok (200, "{\"ok\":true}".toUTF8)
     if method == "POST" && subPath.endsWith "/client-status" then
       let stVal := (payload.fieldStr? "status").getD ""
-      settledStatusesRef.modify (·.push stVal)
+      let exact := payload.fieldStr? "run_id" == some scheduledRun && payload.fieldNat? "generation" == some scheduledGen
+      settledStatusesRef.modify (·.push (if exact then stVal else "wrong-pair"))
       return .ok (200, "{\"ok\":true}".toUTF8)
     return .ok (404, "{\"error\":\"not_found\"}".toUTF8)
   discard <| dispatchRpcCommand inboxStRef "local_binding_set" (.obj #[
@@ -3755,6 +3771,18 @@ def main : IO UInt32 := do
   while (← settledStatusesRef.get).isEmpty && waitedMs < 4000 do
     IO.sleep 50
     waitedMs := waitedMs + 50
+  -- A delayed recovery must never interrupt a replacement or publish an old
+  -- answer with a different run id, even when its generation happens to match.
+  for (rid, gen) in #[(scheduledRun, scheduledGen + 1), ("22222222-2222-4333-8444-555555555555", scheduledGen)] do
+    inspectReceiptRef.set (some (receiptJson rid gen))
+    let before ← settledStatusesRef.get
+    let recResult ← dispatchRpcCommand inboxStRef "local_run_reconcile" (.obj #[
+      ("id", .str "7223fda8-182c-44ca-b0bf-9ec691ea5901"), ("connection", (← inboxStRef.get).connectionJson)
+    ])
+    total := total + 1
+    let noSettlement := (← settledStatusesRef.get) == before &&
+      (match recResult with | .ok (.bool false) => true | _ => false)
+    if (← assertTrue "recovery_does_not_close_a_replacement" noSettlement) then passed := passed + 1
   coreHttpTestOverrideRef.set none
   clientInboxBackoffRef.set #[]
   let ackedAfter ← ackedIdsRef.get
