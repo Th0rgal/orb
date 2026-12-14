@@ -1,25 +1,12 @@
 package sh.sandboxed.dashboard.orb
 
-import kotlinx.coroutines.delay
-
 object OrbHarnessTransfer {
     fun sourceStopped(mission: Map<String, Any?>): Boolean =
         mission["status"] in setOf("awaiting_user", "blocked", "paused", "interrupted", "failed", "completed", "cancelled", "acknowledged") &&
-            OrbJSON.dict(mission["execution"])?.get("state") != "running" &&
-            OrbJSON.dict(mission["remote_job"])?.get("node_state") !in setOf("queued", "running")
-
-    suspend fun stopSource(core: OrbCore, base: String) {
-        val current = OrbJSON.dict(core.request(base))
-        if (current != null && sourceStopped(current)) return
-        val cancelSuffix = if ((current?.get("backend") as? String)?.startsWith("cloud_") == true) "/cloud/cancel" else "/cancel"
-        core.request("$base$cancelSuffix", method = "POST")
-        repeat(20) {
-            val polled = OrbJSON.dict(core.request(base))
-            if (polled != null && sourceStopped(polled)) return
-            delay(500)
-        }
-        throw OrbError("The original agent has not stopped yet. Wait and retry the transfer.")
-    }
+            (mission["execution"] == null || OrbJSON.dict(mission["execution"])?.get("state") in
+                setOf("terminal", "completed", "failed", "cancelled", "aborted", "stopped", "idle")) &&
+            (mission["remote_job"] == null || OrbJSON.dict(mission["remote_job"])?.get("node_state") in
+                setOf("succeeded", "failed", "cancelled", "lost", "terminal", "completed", "aborted"))
 
     /**
      * What Core says is still running when it refuses to archive a conversation (`409 mission_running`),
@@ -38,24 +25,6 @@ object OrbHarnessTransfer {
             source -> "The original conversation is still running."
             children > 0 -> "$childText of the original conversation ${if (children == 1) "is" else "are"} still running."
             else -> "The original conversation or one of its child missions is still running."
-        }
-    }
-
-    /**
-     * Archives the conversation a transfer replaced, naming the fork that replaces it so Core hands
-     * it the live child missions and wake-ups (docs/specs/harness-transfer-archive.md). A child's
-     * completion or a reminder can wake the source between the stop and the archive: stop it again
-     * and retry once.
-     */
-    suspend fun archiveReplacedSource(core: OrbCore, base: String, successorId: String) {
-        val body = mutableMapOf<String, Any?>("status" to "acknowledged")
-        if (successorId.isNotEmpty()) body["successor_mission_id"] = successorId
-        try {
-            core.request("$base/status", method = "POST", body = body)
-        } catch (e: OrbError) {
-            if (transferArchiveRefusal(e.status, e.body) == null) throw e
-            stopSource(core, base)
-            core.request("$base/status", method = "POST", body = body)
         }
     }
 }
