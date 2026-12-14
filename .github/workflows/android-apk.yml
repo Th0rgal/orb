@@ -122,6 +122,7 @@ jobs:
             exit 1
           fi
 
+          python3 TestsSupport/check_apk_kernel.py "${apk_path}"
           cp "${apk_path}" "../release/sandboxed-dashboard-${GITHUB_REF_NAME}.apk"
 
       - name: Upload release APK artifact

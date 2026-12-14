@@ -43,6 +43,11 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 
+      - name: Verify packaged Lean kernel
+        run: |
+          python3 TestsSupport/test_apk_kernel.py
+          python3 TestsSupport/check_apk_kernel.py app/build/outputs/apk/debug/app-debug.apk
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -85,6 +90,9 @@ jobs:
 
       - name: Verify R8 release minification and resource shrinking (unsigned)
         run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify packaged Lean kernel
+        run: python3 TestsSupport/check_apk_kernel.py app/build/outputs/apk/release/*.apk
 
       - id: verified
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
