@@ -2064,19 +2064,28 @@ def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
     if closed then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid job
     return .ok ()
 
+private def errorMessage (payload : String) (fallback : String := "") : String :=
+  let parsed := (OrbBin.Json.parse payload).toOption
+  let msg := (parsed.bind (·.fieldStr? "message")).orElse fun _ => parsed.bind (·.fieldStr? "content")
+  (msg.getD fallback).trimAscii.toString
+
+private def latestEventSql : String :=
+  "SELECT event_type, COALESCE(payload,''), COALESCE(content,'') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;"
+
+private def repeatsError (rows : Array (Array String)) (msg : String) : Bool :=
+  match rows[1]? with
+  | none => false
+  | some r => cell r 0 == "error" && errorMessage (cell r 1) (cell r 2) == msg
+
 def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId evType payloadJson nowIso : String) : IO UInt64 := do
   if evType == "error" then
-    let msg := ((OrbBin.Json.parse payloadJson).toOption.bind (·.fieldStr? "message") |>.getD "").trimAscii.toString
+    let msg := errorMessage payloadJson
     if !msg.isEmpty then
-      if let .ok rows ← execParamQuery store.missionsDb
-          "SELECT event_type, COALESCE(payload,''), COALESCE(content,'') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;" #[missionId] then
-        if let some r := rows[1]? then
-          if cell r 0 == "error" then
-            let prevMsg := (((OrbBin.Json.parse (cell r 1)).toOption.bind (·.fieldStr? "message")).getD (cell r 2)).trimAscii.toString
-            if prevMsg == msg then return 0
+      if let .ok rows ← execParamQuery store.missionsDb latestEventSql #[missionId] then
+        if repeatsError rows msg then return 0
   match ← appendMissionEvent store missionId evType payloadJson nowIso with
   | .ok seq =>
     if !(← isBroadcastHubBridged broadcastHub?) then
@@ -2371,9 +2380,17 @@ private def recordRetryEvent (store : CoreStore) (hub : Option BroadcastHub)
       | none => do
         let .ok prior ← readRetryUnlocked store missionId turn | return .error "retry_read_failed"
         if prior.isSome then return .ok (none, false)
-        let rows ← execParamQueryUnlocked store.missionsDb ("SELECT 1" ++ retryTurnFromSql)
+        let .ok rows ← execParamQueryUnlocked store.missionsDb ("SELECT 1" ++ retryTurnFromSql)
           #[missionId, toString turn.generation, turn.owner, turn.job]
-        pure (rows.map fun rs => if rs.size == 2 then some true else none)
+          | return .error "diagnostic_owner_read_failed"
+        if rows.size != 2 then return .ok (none, false)
+        if kind == "error" then
+          let msg := errorMessage payload
+          if !msg.isEmpty then
+            let .ok prev ← execParamQueryUnlocked store.missionsDb latestEventSql #[missionId]
+              | return .error "diagnostic_read_failed"
+            if repeatsError prev msg then return .ok (none, true)
+        pure (.ok (some true))
     return owned.map fun result => (if result == some true then some payload else none, result.isSome)
   match ← retryAnswerWrite (appendPreparedMissionEvent store missionId kind nowIso prepare) with
   | .error _ =>
@@ -2383,6 +2400,12 @@ private def recordRetryEvent (store : CoreStore) (hub : Option BroadcastHub)
     if applied && seq != 0 && !(← isBroadcastHubBridged hub) then
       publishControlEvent hub kind payload (some missionId) (some seq)
     return applied
+
+/-- A poller or host may resume after an ownership change or an already
+    committed retry. Check both inside the event write before publishing. -/
+def recordTurnDiagnostic (store : CoreStore) (hub : Option BroadcastHub)
+    (missionId : String) (turn : RetryTurn) (payload nowIso : String) : IO Unit :=
+  discard <| recordRetryEvent store hub missionId turn none "error" payload nowIso
 
 /-- Retries a turn gets after ending with no output before the mission is `failed`. -/
 def maxEmptyTurnRetries : Nat := 2
@@ -3776,7 +3799,7 @@ partial def spawnRemoteJobPoller
                 pure ()
               else
                 unreachableNotified := true
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str s!"Lost contact with remote node `{effNodeId}`; the turn remains owned and will reconcile when the node is reachable: {netErr}")])) nowIso
             IO.sleep 2000
         else
@@ -3854,7 +3877,7 @@ partial def spawnRemoteJobPoller
               -- This is intent only. The ordinary poller retries transport until
               -- the node confirms cancellation or reports its actual terminal state.
               if let .ok _ ← claimOwnedRemoteStop store missionId jobId capturedGen.toNat nowIso true then
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str s!"{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
@@ -3996,10 +4019,10 @@ partial def spawnRemoteJobPoller
                     |>.orElse (fun _ => nodeErr?)
                     |>.getD (if !logTail.trimAscii.toString.isEmpty then (logTail.trimAscii.toString.take 600).toString
                              else s!"Remote job `{jobId}` {turnState} (exit_code={exitCode})")
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
               if let some why := planVerdict?.bind (·.2) then
-                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str why), ("code", .str "google_ai_plan_unavailable")])) nowIso
               if curSid?.isNone then
                 if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[missionId] then

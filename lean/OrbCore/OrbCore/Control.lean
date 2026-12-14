@@ -3595,7 +3595,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
-      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
+      OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str why)])) ts
     -- An Antigravity turn out of quota (or refused on its account) parks that account and
     -- reruns on the next one, as a node turn does (`RemoteDispatch.settleAntigravityQuotaFailover`).
     let agyQuotaVerdict? ←
@@ -3628,7 +3628,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A failed turn must say why: record the harness's own error text.
     if isErr && transientVerdict?.isNone then
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
-        discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str errText)])) ts generation?
+        OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str errText)])) ts
     let reason := (transientVerdict?.map (·.2)).getD ""
     unless ← settleHostTurn st missionId owner finalSnap nextStatus reason ts nowSec directCodex do return
     if let some tSink := st.telemetrySink? then
@@ -4074,7 +4074,7 @@ private def launchLocalCoreMissionTurn
     let transitioned := match updated with | .ok rs => rs.size > 1 | .error _ => false
     let isFencedErr := stopFenced || err == "launch_fenced" || err.endsWith ": launch_fenced"
     if !isFencedErr && transitioned then
-      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str err)])) ts
+      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str err)])) ts (some nextGen)
     return .error err
   let setupRes : Except String OrbBin.HarnessProxy.HarnessProxySetup ← try
     resolveLocalCoreHarnessSetup st missionId mission.ownerUserId normHarness model boundPort nowSec mintedProxyTokRef

@@ -395,6 +395,46 @@ private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
   let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
     | throw (IO.userError "remote poller run fixture")
 
+private def verifyTurnDiagnostics (root : String) : IO Unit := do
+  let .ok store ← openCoreStore s!"{root}/turn-diagnostics" | throw (IO.userError "diagnostic store")
+  try
+    let sql := usageFixtureSql store
+    sql "INSERT INTO missions(id,status,run_generation,placement_job_id,owner_user_id) VALUES('m','active',1,'job','owner');"
+    seedPollerRun store "m" "job"
+    let live : RetryTurn := ⟨1,"owner","job"⟩
+    let report := fun (turn : RetryTurn) (msg : String) =>
+      recordTurnDiagnostic store none "m" turn (renderCompact (.obj #[("message", .str msg)])) "t1"
+    let count := fun (n : String) => do
+      check ((← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m' AND event_type='error';") == n)
+        s!"expected {n} visible diagnostics"
+    report live "first"
+    report live "first"
+    count "1"
+    report { live with generation := 2 } "wrong generation"
+    report { live with owner := "other" } "wrong owner"
+    report { live with job := "other" } "wrong job"
+    sql "UPDATE missions SET placement_job_id='replacement';"
+    report live "superseded"
+    sql "UPDATE missions SET placement_job_id='job',status='cancelled';"
+    report live "cancelled"
+    sql "UPDATE missions SET status='active';"
+    count "1"
+    report live "second"
+    report live "first"
+    count "3"
+    check (← armPlanFailover store "m" "continue" "t2" 100 live) "arm diagnostic replay"
+    report live "provider authentication required"
+    count "3"
+    sql "UPDATE mission_runs SET id='local-m-1',owner_actor_id='local-core',remote_job_id='';"
+    sql "UPDATE missions SET placement_job_id='';"
+    let host := recordTurnDiagnostic store none "m" { live with job := "" }
+    host (renderCompact (.obj #[("content", .str "host")])) "t3"
+    count "4"
+    sql "UPDATE mission_runs SET execution_state='terminal';"
+    host (renderCompact (.obj #[("content", .str "late")])) "t4"
+    count "4"
+  finally closeCoreStore store
+
 private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
     (root : String) : IO Unit := do
   let mid := "m-usage-restart"
@@ -2102,6 +2142,7 @@ def run : IO Unit := do
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
     verifyRemoteUsageReceipts root
+    verifyTurnDiagnostics root
     verifyPlanCancelOrder root
     verifyRemoteUsageProgress root
     startupRecovery root
