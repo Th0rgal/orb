@@ -597,7 +597,6 @@ private class OrbMissionScopedState {
     var missionBoard by mutableStateOf<OrbMissionBoardSummary?>(null)
     var dismissedQuestionId by mutableStateOf<String?>(null)
     var followUps by mutableStateOf<OrbFollowUpQueue>(OrbFollowUpQueue())
-    var editingQueuedId by mutableStateOf<String?>(null)
     var handoff by mutableStateOf<OrbHandoff?>(null)
     var isForcingSlot by mutableStateOf<Boolean>(false)
     var sharedFiles by mutableStateOf<List<OrbSharedFile>>(emptyList())
@@ -716,31 +715,37 @@ fun OrbConversationPage(
         mutableStateOf(missionId == null || fastReopen || launchedLocallyId == missionId)
     }
 
-    var inputText by remember { mutableStateOf("") }
-    val composerDraftStore = remember { OrbComposerDraftStore(initialMission?.id) }
-    var adoptedNewMissionId by remember { mutableStateOf<String?>(null) }
-    if (composerDraftStore.activeMissionId != missionId) {
-        inputText = composerDraftStore.syncMission(
-            nextMissionId = missionId,
-            currentInput = inputText,
-            adoptedNewMissionId = adoptedNewMissionId,
-        )
-        if (adoptedNewMissionId == missionId) {
-            adoptedNewMissionId = null
-        }
+    val sendServer by core.baseURLFlow.collectAsState()
+    val sendBearer by core.accountTokenFlow.collectAsState()
+    val sendAccount = remember(sendBearer) { sessionIdentity(sendBearer) }
+    val endpoint = sendServer.trim().trimEnd('/').ifEmpty { "local-only" }
+    val sendScope = if (missionId != null) OrbSendScope(endpoint, sendAccount, missionId)
+        else OrbSendScope(endpoint, sendAccount,
+            OrbJSON.stringify(listOf(project.id, OrbMissionTree.normalizeFolder(initialFolder))), "launch")
+    var errorMessage by remember(sendScope) { mutableStateOf<String?>(null) }
+    val journalRoot = remember(context) { java.io.File(context.noBackupFilesDir, "orb-sends") }
+    var adopted by remember { mutableStateOf<Pair<OrbSendScope, OrbSendDraft>?>(null) }
+    val editor = remember(sendScope, sendServer, sendAccount) {
+        val store = OrbSendJournal(journalRoot, sendScope)
+        OrbSendEditor(store, scope, adopted?.takeIf { it.first == sendScope }?.second) { errorMessage = it }
     }
-    var composeMode by remember { mutableStateOf(OrbComposeMode.Message) }
+    val activeEditor by androidx.compose.runtime.rememberUpdatedState(editor)
+    fun currentEditor() = editor === activeEditor && sendServer == core.baseURL && sendAccount == sessionIdentity(core.token)
+    var inputText by editor
+    val pendingAttachments = editor.visibleFiles
+    val composeMode = OrbComposeMode.entries.firstOrNull { it.name == editor.draft.mode } ?: OrbComposeMode.Message
+    LaunchedEffect(editor) {
+        adopted = null
+        try { editor.restore() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { errorMessage = "Could not restore the saved draft." }
+    }
+    var separateSend by remember(editor) { mutableStateOf<Pair<String, String>?>(null) }
     var showModePicker by remember { mutableStateOf(false) }
-    // Core's durable follow-up queue merged with optimistic sends/edits (OrbSendFlow.kt).
-    /** Queued follow-up being edited in the composer (edit in place on send). */
-    /** Send now in flight: one continuous Sending… → Working… state, Stop kept. */
     val handoffTracker = remember(missionId) { OrbHandoffTracker() }
     val reducedMotion = orbReducedMotion()
-    val pendingAttachments = remember { mutableStateListOf<OrbPendingAttachment>() }
-
-    var isSending by remember { mutableStateOf(false) }
+    var isSending by remember(editor) { mutableStateOf(false) }
     val uiFlags = remember { OrbConvUiFlags() }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
     // Shared files: chip previews, the Files tab, and shared_files metadata (size, url).
     val fileState = remember(missionId) { OrbConvFileState() }
     var sideAgentSession by remember(initialMission?.id) { mutableStateOf<OrbSideAgentSession?>(null) }
@@ -1042,7 +1047,7 @@ fun OrbConversationPage(
     ) { uris: List<Uri> ->
         scope.launch {
             for (uri in uris) {
-                OrbAttachmentUploader.readUri(context, uri)?.let { pendingAttachments.add(it) }
+                OrbAttachmentUploader.readUri(context, uri)?.let { editor.update(editor.draft.copy(files = editor.draft.files + it)) }
             }
         }
     }
@@ -1052,7 +1057,7 @@ fun OrbConversationPage(
     ) { uris: List<Uri> ->
         scope.launch {
             for (uri in uris) {
-                OrbAttachmentUploader.readUri(context, uri)?.let { pendingAttachments.add(it) }
+                OrbAttachmentUploader.readUri(context, uri)?.let { editor.update(editor.draft.copy(files = editor.draft.files + it)) }
             }
         }
     }
@@ -1130,14 +1135,12 @@ fun OrbConversationPage(
                 ?: (ev.raw["seq"] as? Number)?.toLong()
                 ?: ev.int("sequence", "seq")?.toLong()
                 ?: return@mapNotNull null
-            val cid = listOf("client_message_id", "message_id", "event_id").firstNotNullOfOrNull { key ->
-                (OrbJSON.str(meta, key) ?: OrbJSON.str(data, key) ?: ev.str(key))?.takeIf { it.isNotEmpty() }
-            }
+            val identity = OrbSendEvidence(ev.raw)
             val content = (ev.raw["content"] as? String)
                 ?: OrbJSON.str(data, "content", "text", "message")
                 ?: ev.str("content", "text", "message")
                 ?: ""
-            OrbDeliveredMessage(id = cid, content = content, sequence = seq)
+            identity.queueDelivery(targetId, content, seq, sendScope.subject)
         }
     }
 
@@ -1186,6 +1189,7 @@ fun OrbConversationPage(
             val idsToLoad = if (chainIds.size > 1) chainIds.takeLast(3) else listOf(targetId)
             val allMsgs = mutableListOf<OrbRow>()
             val allEvs = mutableListOf<OrbRow>()
+            var receiptEvents: List<OrbRow> = emptyList()
 
             kotlinx.coroutines.coroutineScope {
                 val jobs = idsToLoad.map { cid ->
@@ -1507,16 +1511,22 @@ fun OrbConversationPage(
                     if (eRows.isNotEmpty()) {
                         if (!committed) OrbReadCache.saveRows("mission_events_$cid", eRows)
                         allEvs.addAll(eRows)
+                        if (cid == targetId) receiptEvents = eRows
                     }
                 }
             }
 
             if (recoveryStarted && (delivery == null || !current())) return@withLock
             if (allMsgs.isNotEmpty()) {
-                messages = OrbConversationHistory.preserveOptimistic(messages, allMsgs)
+                messages = OrbConversationHistory.preserveOptimistic(messages, allMsgs, targetId)
                 OrbReadCache.saveRows(messagesCacheKey, allMsgs)
             }
             if (allEvs.isNotEmpty()) {
+                if (targetId == missionId && currentEditor()) {
+                    try { editor.echoes(receiptEvents) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { errorMessage = "Could not reconcile saved sends." }
+                }
                 events = OrbReadCache.compactEvents(allEvs)
                 if (!committed) OrbReadCache.saveRows(eventsCacheKey, events)
             }
@@ -1572,7 +1582,7 @@ fun OrbConversationPage(
                             val ts = row.str("created_at") ?: existingTs ?: origin.str("created_at") ?: java.time.Instant.now().toString()
                             OrbRow("local-origin-$targetId-$idx", row.raw + ("created_at" to ts))
                         }
-                        messages = OrbConversationHistory.preserveOptimistic(messages, merged)
+                        messages = OrbConversationHistory.preserveOptimistic(messages, merged, targetId)
                         OrbReadCache.saveRows(messagesCacheKey, merged)
                     }
                 }
@@ -1990,8 +2000,17 @@ fun OrbConversationPage(
         }
     }
 
+    fun applyQueueReceipt(receipt: OrbDict, clientId: String, content: String, lastSequence: Long?) {
+        val queueId = (receipt["id"] as? String)?.takeIf { it.isNotBlank() } ?: clientId
+        val queued = receipt["queued"] == true
+        mState.followUps = if (queued && queueId != clientId) {
+            mState.followUps.postFailed(clientId).enqueue(queueId, content, lastSequence).posted(queueId, true)
+        } else mState.followUps.posted(clientId, queued)
+    }
+
     /** Optimistic follow-up while a turn runs: the row shows now, Core queues it durably. */
-    fun queueFollowUp(id: String, content: String) {
+    fun queueFollowUp(id: String, content: String, token: String? = null, continueAfter: String? = null) {
+        isSending = true
         val clientId = UUID.randomUUID().toString()
         val lastSequence = maxOf(
             lastMissionSequence(events, id) ?: Long.MIN_VALUE,
@@ -2013,43 +2032,34 @@ fun OrbConversationPage(
                     msgBody["cyber_access"] = cyber.mode.wire
                     if (!cyber.revision.isNullOrEmpty()) msgBody["cyber_revision"] = cyber.revision
                 }
-                val receipt = OrbJSON.dict(
-                    core.request(
-                        "/api/control/message",
-                        method = "POST",
-                        body = msgBody
-                    )
-                )
-                if (receipt?.get("message_accepted") == false) throw OrbError("Message was not accepted.")
-                val queued = receipt?.get("queued") == true
-                val receiptId = OrbJSON.str(receipt, "id") ?: clientId
-                val postedAtMs = System.currentTimeMillis()
-                mState.followUps = if (receiptId == clientId) mState.followUps.posted(clientId, queued, atMs = postedAtMs)
-                else mState.followUps.postFailed(clientId).let { if (queued) it.enqueue(receiptId, content, lastSequence = lastSequence).posted(receiptId, true, atMs = postedAtMs) else it }
-                if (!queued) loadHistory(id)
+                val intent = editor.journal.prepare(token, msgBody, continueAfter).await()
+                val receipt = editor.post(core, intent)
+                applyQueueReceipt(receipt, clientId, content, lastSequence)
+                if (!currentEditor()) return@launch
+                if (receipt["queued"] != true) loadHistory(id)
                 refreshFollowUps(id)
             } catch (e: Throwable) {
                 mState.followUps = mState.followUps.postFailed(clientId)
-                inputText = inputText.ifEmpty { content }
                 errorMessage = OrbCyberAccess.error(e)
+            } finally {
+                isSending = false
             }
         }
     }
 
     fun editQueued(queueId: String, content: String) {
         val id = missionId ?: return
-        mState.editingQueuedId = null
-        inputText = ""
+        val editToken = editor.draft.token
         val before = mState.followUps.row(queueId)
         if (before == null) {
-            errorMessage = "This message was already sent. Your edit was not applied."
+            errorMessage = "This message was already sent. Copy your edit before cancelling."
             return
         }
         val wireContent = OrbMessagePresentation.replaceUserText(before.content, content)
         val expectedRev = mState.followUps.expectedRevision(queueId)
         val staged = mState.followUps.edit(queueId, wireContent, expectedServerRev = expectedRev)
         if (staged.edits[queueId] != wireContent) {
-            errorMessage = "This message was already sent, so the edit was not applied."
+            errorMessage = "This message was already sent. Copy your edit before cancelling."
             return
         }
         mState.followUps = staged
@@ -2058,8 +2068,6 @@ fun OrbConversationPage(
                 OrbCyberAccess.requireFollowUp(core, id, content)
             } catch (e: Exception) {
                 mState.followUps = mState.followUps.editReverted(queueId)
-                inputText = content
-                mState.editingQueuedId = queueId
                 errorMessage = OrbCyberAccess.error(e)
                 return@launch
             }
@@ -2075,7 +2083,9 @@ fun OrbConversationPage(
             } catch (e: Throwable) {
                 -1
             }
-            when (OrbSendFlow.editOutcome(status.takeIf { it >= 0 })) {
+            val outcome = OrbSendFlow.editOutcome(status.takeIf { it >= 0 })
+            editor.finishQueueEdit(queueId, editToken, outcome)
+            when (outcome) {
                 OrbEditOutcome.Edited -> {
                     mState.followUps = mState.followUps.editConfirmed(
                         queueId,
@@ -2095,7 +2105,7 @@ fun OrbConversationPage(
                     errorMessage = if (isRevConflict) {
                         "Queue changed on another client; refreshed queue before editing."
                     } else {
-                        "This message was already sent, so the edit was not applied."
+                        "This message was already sent. Copy your edit before cancelling."
                     }
                     loadHistory(id)
                 }
@@ -2110,7 +2120,10 @@ fun OrbConversationPage(
 
     fun removeQueued(queueId: String) {
         val id = missionId ?: return
-        if (mState.editingQueuedId == queueId) { mState.editingQueuedId = null; inputText = "" }
+        if (editor.draft.edit == queueId) {
+            errorMessage = "Cancel your edit before removing this message."
+            return
+        }
         mState.followUps = mState.followUps.hide(queueId)
         scope.launch {
             try {
@@ -2137,9 +2150,10 @@ fun OrbConversationPage(
     val transcriptFollow = remember(missionId) { OrbTranscriptFollow() }
     fun syncFollow() { mState.followPinned = transcriptFollow.pinned }
 
-    fun performSendTurn(rawInput: String? = null, cyberAssertion: OrbCyberSelection? = null) {
+    fun performSendTurn(rawInput: String? = null, cyberAssertion: OrbCyberSelection? = null, continueAfter: String? = null) {
+        val composeMode = OrbComposeMode.entries.firstOrNull { it.name == editor.draft.mode } ?: OrbComposeMode.Message
         val baseText = (rawInput ?: inputText).trim()
-        if (baseText.isEmpty() && pendingAttachments.isEmpty()) return
+        if (baseText.isEmpty() && editor.visibleFiles.isEmpty()) return
         transcriptFollow.pin(); syncFollow()
         if (rawInput == null) {
             OrbMissionCommand.parse(baseText)?.let { (command, arg) ->
@@ -2147,14 +2161,8 @@ fun OrbConversationPage(
                 return
             }
         }
-        val editingId = mState.editingQueuedId
-        if (editingId != null && rawInput == null && missionId != null) {
-            editQueued(editingId, baseText)
-            return
-        }
-        if ((handoffActive || liveRow?.let { OrbMissionTree.isLive(it) } == true) && rawInput == null && missionId != null && pendingAttachments.isEmpty()) {
-            queueFollowUp(missionId, composeMode.wrapPrompt(baseText))
-            inputText = ""
+        if ((handoffActive || liveRow?.let { OrbMissionTree.isLive(it) } == true) && rawInput == null && missionId != null && editor.visibleFiles.isEmpty()) {
+            queueFollowUp(missionId, composeMode.wrapPrompt(baseText), editor.draft.token, continueAfter)
             return
         }
 
@@ -2168,11 +2176,9 @@ fun OrbConversationPage(
             return
         }
 
-        val attachmentsSnapshot = pendingAttachments.toList()
-        if (rawInput == null) {
-            inputText = ""
-            pendingAttachments.clear()
-        }
+        val sendToken = editor.draft.token.takeIf { rawInput == null }
+        val attachmentsSnapshot = if (rawInput == null) editor.draft.files else emptyList()
+        val clientId = UUID.randomUUID().toString()
         isSending = true
         errorMessage = null
 
@@ -2188,20 +2194,14 @@ fun OrbConversationPage(
                 // Optimistic user message: the exact text Core will store, so the
                 // copy that comes back in events replaces it instead of doubling it.
                 live.resetTurn()
-                val existingId = currentMission?.id
-                val optimisticId = "local-${UUID.randomUUID()}"
-                val optimisticMap = mutableMapOf<String, Any?>(
-                    "role" to "user",
-                    "content" to finalPrompt.trim(),
-                    "created_at" to java.time.Instant.now().toString(),
-                    "optimistic_local" to true
-                )
-                if (existingId != null) optimisticMap["mission_id"] = existingId
-                val optimistic = OrbRow(optimisticId, optimisticMap)
+                if (!currentEditor()) return@launch
+                val existingId = missionId
+                val optimistic = OrbConversationHistory.optimisticUser("local-$clientId", existingId, finalPrompt, clientId)
                 messages = messages + optimistic
 
                 if (existingId != null) {
                     mState.settingsSaveJob?.join()
+                    if (!currentEditor()) return@launch
                     val row = currentMission
                     val rowBackend = row?.str("backend", "harness", "backend_id").orEmpty()
                     val persistedModel = row?.str("model_override") ?: ""
@@ -2232,58 +2232,36 @@ fun OrbConversationPage(
                         core.upsertMissionInMemory(updatedRow)
                         OrbReadCache.saveRowsMemoryOnly(messagesCacheKey, messages)
                         errorMessage = null
+                        if (editor.draft.token == sendToken) editor.update(OrbSendDraft(mode = editor.draft.mode))
                     } else if (rowBackend.startsWith("cloud_")) {
                         val cloudMsgBody = mutableMapOf<String, Any?>(
                             "mission_id" to existingId,
                             "content" to finalPrompt,
-                            "client_message_id" to UUID.randomUUID().toString()
+                            "client_message_id" to clientId
                         )
                         if (rowBackend == "cloud_hermes" && cloudState.shouldSendHermesSelection(existingId)) {
                             cloudMsgBody.putAll(OrbAdminFormatting.buildHermesFollowUpFields(desiredModel, cloudState.selectedCloudEffort))
                         }
-                        core.request(
-                            path = "/api/control/message",
-                            method = "POST",
-                            body = cloudMsgBody
-                        )
+                        editor.post(core, editor.journal.prepare(sendToken, cloudMsgBody, continueAfter).await())
+                        if (!currentEditor()) return@launch
                         loadHistory(existingId)
                         core.refreshMissionsQuietly()
                     } else {
                         val msgBody = mutableMapOf<String, Any?>(
                             "mission_id" to existingId,
                             "content" to finalPrompt,
-                            "client_message_id" to UUID.randomUUID().toString()
+                            "client_message_id" to clientId
                         )
                         val cyber = cyberAssertion ?: cyberSelection
                         if (rowBackend == "codex" && cyber != null) {
                             msgBody["cyber_access"] = cyber.mode.wire
                             if (!cyber.revision.isNullOrEmpty()) msgBody["cyber_revision"] = cyber.revision
                         }
-                        try {
-                            core.request(
-                                path = "/api/control/message",
-                                method = "POST",
-                                body = msgBody
-                            )
-                            loadHistory(existingId)
-                            core.refreshMissionsQuietly()
-                        } catch (e: Throwable) {
-                            if (isLocalOriginMission && row != null && e !is kotlinx.coroutines.CancellationException) {
-                                val updatedRow = OrbSideSystem.sendLocalFollowUp(
-                                    core = core,
-                                    mission = row,
-                                    prompt = finalPrompt,
-                                    model = desiredModel,
-                                    sessionId = localSessionId
-                                )
-                                currentMission = updatedRow
-                                core.upsertMissionInMemory(updatedRow)
-                                OrbReadCache.saveRowsMemoryOnly(messagesCacheKey, messages)
-                                errorMessage = null
-                            } else {
-                                throw e
-                            }
-                        }
+                        // An ambiguous Core reply never authorizes a second local dispatch.
+                        editor.post(core, editor.journal.prepare(sendToken, msgBody, continueAfter).await())
+                        if (!currentEditor()) return@launch
+                        loadHistory(existingId)
+                        core.refreshMissionsQuietly()
                     }
                 } else {
                     val slug = project.str("slug", "id") ?: project.id
@@ -2381,15 +2359,17 @@ fun OrbConversationPage(
                         )
                     } else {
                         val created = core.request("/api/control/missions", method = "POST", body = body)
-                        val dict = OrbJSON.dict(created) ?: OrbJSON.dict(OrbJSON.dict(created)?.get("mission"))
-                        dict?.let {
+                        val envelope = OrbJSON.dict(created)
+                        val dict = OrbJSON.dict(envelope?.get("mission")) ?: envelope
+                        dict?.takeIf { (it["id"] as? String)?.isNotBlank() == true }?.let {
                             val rawRow = OrbRow(it)
                             if (isCloudService && selectedModel.isNotBlank() && rawRow.str("model_override", "model", "model_id").isNullOrEmpty()) {
                                 OrbRow(rawRow.id, rawRow.raw + ("model_override" to selectedModel.trim()))
                             } else rawRow
                         }
                     }
-                    if (row != null) {
+                    if (row == null || row.id.isBlank()) throw OrbError("Mission creation unconfirmed. Your draft is kept.")
+                    if (currentEditor()) {
                         if (isCloudService) cloudState.adoptCreatedMission(row.id)
                         // Carry the optimistic user message across the null -> row.id
                         // remember(missionId) boundary in memory so it never disappears
@@ -2402,7 +2382,7 @@ fun OrbConversationPage(
                                 OrbRow("local-origin-${row.id}-$idx", h.raw + ("created_at" to ts))
                             }
                         } else {
-                            listOf(optimistic)
+                            listOf(optimistic.copy(raw = optimistic.raw + ("mission_id" to row.id)))
                         }
                         OrbReadCache.saveRowsMemoryOnly("mission_msgs_${row.id}", seededInitial)
                         if (launchedLocally) {
@@ -2410,7 +2390,20 @@ fun OrbConversationPage(
                             core.upsertMissionInMemory(row)
                             errorMessage = null
                         }
-                        adoptedNewMissionId = row.id
+                        val destination = OrbSendJournal(journalRoot, OrbSendScope(endpoint, sendAccount, row.id))
+                        // Creation has committed. A draft conflict must not invite a second launch.
+                        val moved = try {
+                            editor.adopt(destination, sendToken)
+                            true
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (currentEditor()) errorMessage = if (e is OrbError) e.message
+                                else "Mission created. Could not move the launch draft."
+                            false
+                        }
+                        if (!currentEditor()) return@launch
+                        if (moved && editor.draft.token != sendToken) adopted = destination.scope to editor.draft
                         currentMission = row
                         if (launchedLocally) {
                             historySettled = true
@@ -2422,6 +2415,7 @@ fun OrbConversationPage(
                     }
                 }
             } catch (e: Throwable) {
+                messages = messages.filterNot { it.id == "local-$clientId" }
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
                 isSending = false
@@ -2429,13 +2423,63 @@ fun OrbConversationPage(
         }
     }
 
-    fun sendTurn(rawInput: String? = null) {
+    fun sendTurn(rawInput: String? = null, continueAfter: String? = null) {
         if (isSending) return
+        val sendingDraft = editor.draft
         val text = (rawInput ?: inputText).trim()
-        if (text.isEmpty() && pendingAttachments.isEmpty()) return
+        if (text.isEmpty() && editor.visibleFiles.isEmpty()) return
+        // A queue PATCH edits text only. Never dispatch it as a slash command
+        // or reconcile it against an earlier ordinary send.
+        if (rawInput == null && missionId != null) {
+            sendingDraft.edit?.let { editQueued(it, text); return }
+        }
+        fun canSubmit(): Boolean {
+            if (!currentEditor()) return false
+            if (rawInput != null || editor.draft.token == sendingDraft.token) return true
+            errorMessage = "Draft changed while checking the send. Review it and send again."
+            return false
+        }
+        fun dispatch(cyber: OrbCyberSelection? = null) {
+            isSending = false
+            if (canSubmit()) performSendTurn(rawInput, cyber, continueAfter)
+        }
         isSending = true
         scope.launch {
             try {
+                if (rawInput == null && missionId != null) {
+                    val store = editor.journal
+                    val previous = store.previous(sendingDraft.token).await()
+                    if (previous != null && previous.id != continueAfter && sendingDraft.edit == null) {
+                        if (currentEditor()) separateSend = sendingDraft.token to previous.id
+                        isSending = false
+                        return@launch
+                    }
+                    val retry = store.current(sendingDraft.token).await()
+                    if (retry != null) {
+                        val original = checkNotNull(OrbJSON.dict(OrbJSON.parse(retry.json)))
+                        OrbCyberAccess.requireFollowUp(core, missionId, original["content"] as String)
+                        if (canSubmit()) {
+                            val receipt = editor.post(core, retry)
+                            if (!currentEditor()) {
+                                isSending = false
+                                return@launch
+                            }
+                            val content = original["content"] as String
+                            if (original["queue_followup"] == true) {
+                                val seq = lastMissionSequence(events, missionId)
+                                mState.followUps = mState.followUps.enqueue(retry.id, content, seq)
+                                applyQueueReceipt(receipt, retry.id, content, seq)
+                            } else if (messages.none { OrbSendEvidence(it.raw).echoId == retry.id }) {
+                                messages = messages + OrbConversationHistory.optimisticUser("local-${retry.id}", missionId, content, retry.id)
+                            }
+                            core.refreshMissionsQuietly()
+                            loadHistory(missionId)
+                            refreshFollowUps(missionId)
+                        }
+                        isSending = false
+                        return@launch
+                    }
+                }
                 if (remoteGoalTarget && (missionId != null || !defaultOpenCodeOnCore)) {
                     val goal = composeMode == OrbComposeMode.Goal || Regex("^/goal(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(text)
                     if (missionId == null) {
@@ -2455,13 +2499,11 @@ fun OrbConversationPage(
                     } else {
                         OrbCyberAccess.requireFollowUp(core, mission.id, composeMode.wrapPrompt(text))
                     }
-                    isSending = false
-                    performSendTurn(rawInput, cyber)
+                    dispatch(cyber)
                     return@launch
                 }
                 if (!OrbCyberAccess.nativeCodex(selectedBackend)) {
-                    isSending = false
-                    performSendTurn(rawInput)
+                    dispatch()
                     return@launch
                 }
                 val selection = selectedCyber
@@ -2478,13 +2520,28 @@ fun OrbConversationPage(
                     OrbCyberAccess.nativeGoal(backend, composeMode.wrapPrompt(text))) { path ->
                     OrbJSON.dict(core.request(path)) ?: emptyMap()
                 }
-                isSending = false
-                performSendTurn(rawInput)
+                dispatch()
             } catch (e: Exception) {
                 errorMessage = OrbCyberAccess.error(e)
                 isSending = false
             }
         }
+    }
+
+    separateSend?.let { (token, priorId) ->
+        AlertDialog(
+            onDismissRequest = { separateSend = null },
+            title = { Text("Send a separate message?") },
+            text = { Text("The previous message may already have arrived. Sending this draft could start another turn.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    separateSend = null
+                    if (editor.draft.token == token) sendTurn(continueAfter = priorId)
+                    else errorMessage = "Draft changed. Review it and send again."
+                }) { Text("Send separately") }
+            },
+            dismissButton = { TextButton(onClick = { separateSend = null }) { Text("Keep draft") } }
+        )
     }
 
     // Follow-ups now live in Core's durable queue: Core delivers them in order
@@ -2545,22 +2602,13 @@ fun OrbConversationPage(
      */
     fun sendQueuedNow(queueId: String) {
         val id = missionId ?: return
-        if (mState.editingQueuedId != null) return
+        if (editor.draft.edit != null) return
         val row = mState.followUps.row(queueId) ?: return
         if (row.sending) return
         val localId = "local-sendnow-$queueId"
         live.resetTurn()
         mState.followUps = mState.followUps.hide(queueId)
-        messages = messages + OrbRow(
-            localId,
-            mapOf(
-                "role" to "user",
-                "content" to OrbMessagePresentation.parse(row.content).text.trim(),
-                "created_at" to java.time.Instant.now().toString(),
-                "mission_id" to id,
-                "optimistic_local" to true
-            )
-        )
+        messages = messages + OrbConversationHistory.optimisticUser(localId, id, row.content)
         mState.handoff = OrbHandoff(queueId, System.currentTimeMillis())
         scope.launch {
             try {
@@ -2668,11 +2716,11 @@ fun OrbConversationPage(
         if (mState.dismissedPlanReviewKeys.contains(key)) null else key
     }
 
-    var speechTargetMissionId by remember { mutableStateOf(missionId) }
+    var speechTargetScope by remember { mutableStateOf(sendScope) }
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (speechTargetMissionId != composerDraftStore.activeMissionId) return@rememberLauncherForActivityResult
+        if (speechTargetScope != activeEditor.journal.scope) return@rememberLauncherForActivityResult
         if (result.resultCode == Activity.RESULT_OK) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
@@ -2701,7 +2749,7 @@ fun OrbConversationPage(
     }
 
     fun launchSystemSpeech() {
-        speechTargetMissionId = composerDraftStore.activeMissionId
+        speechTargetScope = activeEditor.journal.scope
         mState.dictationPhase = OrbAndroidDictationPhase.Listening
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -2716,22 +2764,22 @@ fun OrbConversationPage(
         }
     }
 
-    val sparkDictation = remember(sparkRecorder, core, missionId) {
+    val sparkDictation = remember(sparkRecorder, core, missionId, editor) {
         OrbSparkDictationSessionCoordinator(
             recorder = sparkRecorder,
             isSparkAvailable = { core.isConfigured },
             transcribeWav = { wav -> OrbSparkTranscriber.transcribe(core, wav, OrbDictationSettings.resolve()) },
             onPhaseChange = { phase ->
-                if (missionId == composerDraftStore.activeMissionId) mState.dictationPhase = phase
+                if (currentEditor()) mState.dictationPhase = phase
             },
             onAppendTranscript = { spoken ->
-                if (missionId == composerDraftStore.activeMissionId) appendTranscript(spoken)
+                if (currentEditor()) appendTranscript(spoken)
             },
             onFallbackSystemSpeech = {
-                if (missionId == composerDraftStore.activeMissionId) launchSystemSpeech()
+                if (currentEditor()) launchSystemSpeech()
             },
             onError = { message ->
-                if (missionId == composerDraftStore.activeMissionId) {
+                if (currentEditor()) {
                     errorMessage = message?.takeIf { it.isNotEmpty() }
                 }
             },
@@ -2750,7 +2798,7 @@ fun OrbConversationPage(
                 OrbElevenLabsRealtimeClient.archiveToSpark(core, wav, lang, transcript)
             },
             onLiveTranscriptChange = { live ->
-                if (missionId == composerDraftStore.activeMissionId) {
+                if (currentEditor()) {
                     dictationLiveTranscript = live
                     if (live.isNotEmpty()) {
                         inputText = OrbRealtimeTranscriptAccumulator.composeDraft(dictationBaseDraft, live)
@@ -2758,14 +2806,14 @@ fun OrbConversationPage(
                 }
             },
             onCancelRestoreDraft = {
-                if (missionId == composerDraftStore.activeMissionId) {
+                if (currentEditor()) {
                     inputText = dictationBaseDraft
                 }
             },
         )
     }
 
-    var permissionTargetMissionId by remember { mutableStateOf(missionId) }
+    var permissionTargetScope by remember { mutableStateOf(sendScope) }
 
     fun startSparkRecording() {
         dictationBaseDraft = inputText
@@ -2778,7 +2826,7 @@ fun OrbConversationPage(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (permissionTargetMissionId != composerDraftStore.activeMissionId) return@rememberLauncherForActivityResult
+        if (permissionTargetScope != activeEditor.journal.scope) return@rememberLauncherForActivityResult
         if (granted) {
             startSparkRecording()
         } else {
@@ -2794,7 +2842,7 @@ fun OrbConversationPage(
         if (granted) {
             startSparkRecording()
         } else {
-            permissionTargetMissionId = missionId
+            permissionTargetScope = sendScope
             micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -3289,7 +3337,7 @@ fun OrbConversationPage(
                                     .orbPressClickable(enabled = !isSending) {
                                         mState.dismissedPlanReviewKeys = mState.dismissedPlanReviewKeys + completedPlanTurnKey
                                         mState.isEditingPlanFeedback = false
-                                        composeMode = OrbComposeMode.Message
+                                        editor.update(editor.draft.copy(mode = OrbComposeMode.Message.name))
                                         sendTurn("Proceed with implementing the plan.")
                                     }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -3417,7 +3465,7 @@ fun OrbConversationPage(
             showModePicker = showModePicker,
             onShowModePickerChange = { showModePicker = it },
             composeMode = composeMode,
-            onComposeModeChange = { composeMode = it },
+            onComposeModeChange = { if (editor.draft.edit == null) editor.update(editor.draft.copy(mode = it.name)) },
             offersGoal = offersGoal,
             missionId = missionId,
             isParticipant = isParticipant,
@@ -3427,8 +3475,12 @@ fun OrbConversationPage(
             onRunMissionCommand = { cmd -> runMissionCommand(cmd, "") },
             commandBanner = uiFlags.commandBanner,
             followUps = mState.followUps,
-            editingQueuedId = mState.editingQueuedId,
-            onEditingQueuedIdChange = { mState.editingQueuedId = it },
+            editingQueuedId = editor.draft.edit,
+            onEditQueued = { rowId, text ->
+                if (editor.draft.edit == null) editor.editQueue(rowId, text)
+                else errorMessage = "Save or cancel the current edit first."
+            },
+            onCancelQueueEdit = editor::detachQueue,
             reducedMotion = reducedMotion,
             onSendQueuedNow = { id -> sendQueuedNow(id) },
             onRemoveQueued = { id -> removeQueued(id) },
@@ -3448,6 +3500,7 @@ fun OrbConversationPage(
             },
             onLaunchSpeech = { launchSpeech() },
             pendingAttachments = pendingAttachments,
+            onRemoveAttachment = { id -> editor.update(editor.draft.copy(files = editor.draft.files.filterNot { it.id == id })) },
             onLaunchPhotoPicker = { photoPickerLauncher.launch("image/*") },
             onLaunchFilePicker = { filePickerLauncher.launch("*/*") },
             selectedWorkspaceId = selectedWorkspaceId,
@@ -5121,7 +5174,8 @@ private fun OrbConversationComposerArea(
     commandBanner: String?,
     followUps: OrbFollowUpQueue,
     editingQueuedId: String?,
-    onEditingQueuedIdChange: (String?) -> Unit,
+    onEditQueued: (String, String) -> Unit,
+    onCancelQueueEdit: (String) -> Unit,
     reducedMotion: Boolean,
     onSendQueuedNow: (String) -> Unit,
     onRemoveQueued: (String) -> Unit,
@@ -5132,7 +5186,8 @@ private fun OrbConversationComposerArea(
     onFinishDictation: () -> Unit,
     onSendDictationNow: (() -> Unit)? = null,
     onLaunchSpeech: () -> Unit,
-    pendingAttachments: MutableList<OrbPendingAttachment>,
+    pendingAttachments: List<OrbPendingAttachment>,
+    onRemoveAttachment: (String) -> Unit,
     onLaunchPhotoPicker: () -> Unit,
     onLaunchFilePicker: () -> Unit,
     selectedWorkspaceId: String,
@@ -5259,8 +5314,7 @@ private fun OrbConversationComposerArea(
             editingId = editingQueuedId,
             reducedMotion = reducedMotion,
             onEdit = { row ->
-                onEditingQueuedIdChange(row.id)
-                onInputTextChange(OrbMessagePresentation.parse(row.content).text)
+                onEditQueued(row.id, OrbMessagePresentation.parse(row.content).text)
             },
             onSendNow = { row -> onSendQueuedNow(row.id) },
             onRemove = { row -> onRemoveQueued(row.id) }
@@ -5271,15 +5325,21 @@ private fun OrbConversationComposerArea(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Editing queued message", color = OrbStyle.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                val missing = followUps.row(editingQueuedId) == null
+                Text(if (missing) "Message no longer queued" else "Editing queued message",
+                    color = OrbStyle.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                if (missing) {
+                    val copyContext = LocalContext.current
+                    Text("Copy edit", color = Color.White, fontSize = 12.sp,
+                        modifier = Modifier.orbPressClickable { OrbStyle.copyToClipboard(copyContext, inputText) })
+                }
                 Text(
                     "Cancel",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.orbPressClickable {
-                        onEditingQueuedIdChange(null)
-                        onInputTextChange("")
+                        onCancelQueueEdit(editingQueuedId)
                     }
                 )
             }
@@ -5309,7 +5369,7 @@ private fun OrbConversationComposerArea(
                 if (pendingAttachments.isNotEmpty()) {
                     OrbAttachmentStrip(
                         items = pendingAttachments,
-                        onRemove = { id -> pendingAttachments.removeAll { it.id == id } }
+                        onRemove = onRemoveAttachment
                     )
                 }
 
@@ -5353,7 +5413,7 @@ private fun OrbConversationComposerArea(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .orbPressClickable { showAttachMenu = true }
+                                .orbPressClickable(enabled = editingQueuedId == null) { showAttachMenu = true }
                                 .padding(7.dp)
                                 .clip(CircleShape)
                                 .background(OrbStyle.card)
@@ -5368,7 +5428,7 @@ private fun OrbConversationComposerArea(
                             )
                         }
                         DropdownMenu(
-                            expanded = showAttachMenu,
+                            expanded = showAttachMenu && editingQueuedId == null,
                             onDismissRequest = { showAttachMenu = false },
                             containerColor = OrbStyle.elevated
                         ) {

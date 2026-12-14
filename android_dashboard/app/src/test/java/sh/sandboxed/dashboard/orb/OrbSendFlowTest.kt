@@ -160,6 +160,11 @@ class OrbSendFlowTest {
         assertEquals(setOf("c1"), next.delivered)
     }
 
+    @Test fun unrelatedKeyDoesNotRetireEqualText() {
+        val q = OrbFollowUpQueue().enqueue("mine", "yes", lastSequence = 20)
+        assertEquals(listOf("mine"), ids(q.reconciled(listOf(OrbDeliveredMessage("other", "yes", 21, hasSendIdentity = true)))))
+    }
+
     @Test fun contentFallbackDeliversOneRowPerEvent() {
         val q = OrbFollowUpQueue().enqueue("c1", "yes", lastSequence = 20)
             .enqueue("c2", "yes", lastSequence = 20)

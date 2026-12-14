@@ -18,6 +18,19 @@ internal fun OrbRow.messageSuccess(): Boolean? {
 
 /** Conversation messages reconcile together; raw tails never own older history. */
 object OrbConversationHistory {
+    // Keep the wire prompt for matching. Different attachments can have identical display text.
+    fun optimisticUser(localId: String, missionId: String?, content: String, clientId: String? = null) =
+        OrbRow(localId, buildMap<String, Any?> {
+            put("role", "user")
+            put("content", content.trim())
+            put("created_at", java.time.Instant.now().toString())
+            put("optimistic_local", true)
+            if (missionId != null) {
+                put("mission_id", missionId)
+                if (clientId != null) put("client_message_id", clientId)
+            }
+        })
+
     val eventTypes = setOf("user_message", "assistant_message", "assistant_message_canonical")
     fun forMission(rows: List<OrbRow>, missionId: String): List<OrbRow> =
         rows.filter { it.str("mission_id") == missionId }
@@ -33,22 +46,29 @@ object OrbConversationHistory {
      * event). Once [fetched] contains a matching user message after the previous authoritative
      * tail, the optimistic copy is dropped cleanly without duplicating it.
      */
-    fun preserveOptimistic(current: List<OrbRow>, fetched: List<OrbRow>): List<OrbRow> {
+    fun preserveOptimistic(current: List<OrbRow>, fetched: List<OrbRow>, targetMission: String? = null): List<OrbRow> {
         if (fetched.isEmpty()) return current
         val trailingOptimistic = current.takeLastWhile { isOptimisticLocal(it) }
         if (trailingOptimistic.isEmpty()) return fetched
         val authBeforeCount = current.size - trailingOptimistic.size
         val newFetchedTail = fetched.drop(minOf(authBeforeCount, fetched.size))
-        val deliveredUserContents = newFetchedTail
+        val deliveredUsers = newFetchedTail
             .filter { (it.str("role", "sender", "author") ?: "").lowercase() in setOf("user", "operator", "human") }
-            .map { (it.str("content", "text", "message") ?: "").trim() }
             .toMutableList()
         val stillPending = mutableListOf<OrbRow>()
         for (opt in trailingOptimistic) {
             val optContent = (opt.str("content", "text", "message") ?: "").trim()
-            val matchIdx = deliveredUserContents.indexOfFirst { it == optContent }
+            val intent = opt.raw["client_message_id"] as? String
+            val matchIdx = deliveredUsers.indexOfFirst { row ->
+                val evidence = OrbSendEvidence(row.raw)
+                val key = evidence.echoId
+                val scope = opt.raw["mission_id"] as? String ?: targetMission
+                if (scope != null && !evidence.matchesMission(scope)) false
+                else if (intent != null && (key != null || evidence.hasSendIdentity)) intent == key
+                else (row.str("content", "text", "message") ?: "").trim() == optContent
+            }
             if (matchIdx >= 0) {
-                deliveredUserContents.removeAt(matchIdx)
+                deliveredUsers.removeAt(matchIdx)
             } else {
                 stillPending.add(opt)
             }

@@ -545,7 +545,8 @@ object OrbSideAgent {
         events: List<OrbRow>,
         active: Boolean,
         history: List<OrbRow> = emptyList(),
-        previous: ParsedThread? = null
+        previous: ParsedThread? = null,
+        subject: String? = null
     ): ParsedThread {
         val ordered = events
             .mapIndexed { idx, ev -> eventSeq(ev, idx.toLong()) to ev }
@@ -594,19 +595,16 @@ object OrbSideAgent {
             when (type) {
                 "user_message" -> {
                     val queued = OrbJSON.bool(meta, "queued") == true || OrbJSON.bool(data, "queued") == true
-                    if (queued || isAutomaticUserEvent(rawContent, meta.ifEmpty { data })) continue
+                    val identity = OrbSendEvidence(ev.raw)
+                    if (queued || !identity.matchesMission(missionId) || !identity.delivered() ||
+                        isAutomaticUserEvent(rawContent, meta.ifEmpty { data })) continue
                     sawNonQueuedUser = true
-                    var primaryId: String? = null
-                    for (key in listOf("client_message_id", "message_id", "event_id")) {
-                        val cid = OrbJSON.str(meta, key) ?: OrbJSON.str(data, key) ?: ev.str(key)
-                        if (!cid.isNullOrEmpty()) {
-                            if (primaryId == null) primaryId = cid
-                            deliveredIds.add(cid)
-                        }
-                    }
                     if (question.isNotEmpty()) flush()
                     question = extractQuestion(rawContent)
-                    deliveredMessages[evSeq] = OrbDeliveredMessage(id = primaryId, content = question, sequence = evSeq)
+                    identity.queueDelivery(missionId, question, evSeq, subject)?.let { delivery ->
+                        delivery.id?.let(deliveredIds::add)
+                        deliveredMessages[evSeq] = delivery
+                    }
                     at = ev.str("timestamp", "created_at").orEmpty()
                     seq = evSeq
                     start = index + 1
@@ -996,7 +994,8 @@ fun OrbSideAgentSheet(
                                 events = evs,
                                 active = spec.isLive,
                                 history = historyRows,
-                                previous = spec.cached?.second
+                                previous = spec.cached?.second,
+                                subject = tokenSubject(core.token)
                             )
                             val next = if (tailMaxSeq > parsed.maxSequence) parsed.copy(maxSequence = tailMaxSeq) else parsed
                             ThreadFetchOutcome(

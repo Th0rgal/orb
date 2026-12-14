@@ -130,6 +130,11 @@ def resolve_export_models(manifest: dict[str, Any]) -> dict[str, str]:
 CONSUMER_SOURCES = {
     "orb_send_reconcile_step": {
         "orb/src/sendReconciliation.ts": "kernelAbi.orb_send_reconcile_step(",
+        "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbConversation.kt": "editor.post(core,",
+        "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendEditor.kt": "store.dispatch(intent)",
+        "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendJournal.kt": "OrbKernel.orbSendReconcileStep(",
+        "android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbKernelTest.kt": "OrbKernel.orbSendReconcileStep(",
+        "android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbSendJournalTest.kt": "wrongOrMalformedEvidenceDoesNotRetireIntent(",
         "orb/src/api.ts": "confirmsSend(",
         "orb/src/CloudAgents.tsx": "confirmsSend(",
         "orb/src/composer/Composer.tsx": "reconcileSend(",

@@ -1378,6 +1378,7 @@ object OrbWarmSyncCoordinator {
                 active = active,
                 history = nextBound?.rows("history").orEmpty(),
                 previous = prevParsed,
+                subject = tokenSubject(activeCore?.token),
             )
             val otherTurns = currentSnap.turns.filterNot { it.id.startsWith("btw:$missionId:") }
             val mergedTurns = OrbSideAgent.mergeTurns(listOf(otherTurns, nextParsed.turns))

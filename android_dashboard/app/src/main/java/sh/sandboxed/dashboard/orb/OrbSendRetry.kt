@@ -15,7 +15,7 @@ object OrbSendRetry {
     val CORE_RESTART_RETRY_MS = listOf(500L, 1000L, 2000L, 3000L, 5000L)
     const val CORE_RESTART_GIVE_UP_MS = 30_000L
     const val RESTARTING_NOTICE = "Orb is restarting, retrying…"
-    const val GAVE_UP = "Orb is restarting and did not answer in time. Your message was not sent; your draft is kept."
+    const val GAVE_UP = "Orb is restarting and did not answer in time. Delivery is unconfirmed. Your draft is kept."
 
     /**
      * Core is away (its proxy answers a gateway status with its own page or

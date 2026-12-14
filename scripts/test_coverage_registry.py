@@ -24,6 +24,15 @@ class CoverageRegistryTests(unittest.TestCase):
         symbol = "orb_send_reconcile_step"
         entry = next(e for e in self.value["entries"] if e["export"] == symbol)
         self.assertIn("orb/src/sendReconciliation.ts", entry["consumer_sources"])
+        for layer, name in (("main", "OrbConversation"), ("main", "OrbSendEditor"),
+                            ("main", "OrbSendJournal"), ("test", "OrbKernelTest"),
+                            ("test", "OrbSendJournalTest")):
+            path = f"android_dashboard/app/src/{layer}/java/sh/sandboxed/dashboard/orb/{name}.kt"
+            self.assertIn(path, entry["consumer_sources"])
+        journal = "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendJournal.kt"
+        with patch.dict(registry.CONSUMER_SOURCES[symbol], {journal: "absentAndroidCall("}):
+            with self.assertRaisesRegex(ValueError, "stale consumer reference"):
+                registry.build_registry()
         self.assertEqual(entry["status"], "unconnected")
         self.assertEqual(entry["authoritative_callers"], [])
         self.assertEqual(entry["adapter_tests"], [])
