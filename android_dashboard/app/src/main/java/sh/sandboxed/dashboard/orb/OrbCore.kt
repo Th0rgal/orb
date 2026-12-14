@@ -1936,6 +1936,30 @@ object OrbReadCache {
         }
     }
 
+    // Hold the writer lock from admission through publication. A newer save
+    // can still enter the LRU and be evicted, but its pending slot cannot be
+    // retired by a completed disk write until we have checked both sources.
+    private inline fun reconcileRows(
+        key: String, expectedAccount: String, expectedClearEpoch: Long,
+        prepare: () -> List<OrbRow>,
+        merge: (List<OrbRow>, List<OrbRow>) -> List<OrbRow>,
+    ): List<OrbRow> {
+        if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+        return synchronized(writeLocks.getOrPut(key) { Any() }) {
+            val loaded = loadRows(key)
+            val page = prepare()
+            if (page.isEmpty()) return emptyList()
+            synchronized(rowsByKey) {
+                if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) return emptyList()
+                val existing = rowsByKey[key] ?: rowWrites[key]?.takeIf { it.account == expectedAccount }?.rows ?: loaded
+                val merged = merge(existing, page)
+                rowsByKey[key] = merged
+                if (merged.isNotEmpty()) scheduleRowDiskWrite(key, merged, expectedAccount)
+                merged
+            }
+        }
+    }
+
     /** Atomically reconciles background-prefetched events against any newer live/warm-sync rows. */
     fun reconcilePrefetchedEvents(
         key: String,
@@ -1943,28 +1967,12 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        if (incoming.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
+        if (incoming.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming) }
+        ) { existing, page ->
+            bounded(key, if (existing.isEmpty()) page else OrbLiveEventReducer.mergeMissionEvents(page, existing))
         }
-        val normalizedIncoming = OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming)
-        if (normalizedIncoming.isEmpty()) return emptyList()
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty()
-            val merged = bounded(
-                key,
-                if (existing.isEmpty()) normalizedIncoming
-                else OrbLiveEventReducer.mergeMissionEvents(normalizedIncoming, existing)
-            )
-            rowsByKey[key] = merged
-            if (merged.isNotEmpty()) scheduleRowDiskWrite(key, merged, expectedAccount)
-            merged
-        }
-        return kept
     }
 
     /** Atomically reconciles complete background-prefetched conversation history without dropping newer live rows. */
@@ -1974,28 +1982,18 @@ object OrbReadCache {
         expectedAccount: String = OrbDisk.currentScope(),
         expectedClearEpoch: Long = clearEpoch()
     ): List<OrbRow> {
-        val incomingHist = OrbConversationHistory.merge(emptyList(), incomingEvents)
-        if (incomingHist.isEmpty() || expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-            return emptyList()
-        }
-        trackProjectKey(key)
-        loadRows(key)
-        val kept = synchronized(rowsByKey) {
-            if (expectedAccount != OrbDisk.currentScope() || expectedClearEpoch != clearEpoch()) {
-                return emptyList()
-            }
-            val existing = rowsByKey[key].orEmpty().filter { it.raw["inbox_preview"] != true }
-            val merged = when {
+        if (incomingEvents.isEmpty()) return emptyList()
+        return reconcileRows(key, expectedAccount, expectedClearEpoch,
+            prepare = { OrbConversationHistory.merge(emptyList(), incomingEvents) }
+        ) { rows, incomingHist ->
+            val existing = rows.filter { it.raw["inbox_preview"] != true }
+            when {
                 existing.isEmpty() -> incomingHist
                 existing.all { it.int("sequence") != null } && incomingHist.all { it.int("sequence") != null } ->
                     (incomingHist + existing).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
                 else -> OrbConversationHistory.merge(existing, incomingEvents)
             }
-            rowsByKey[key] = merged
-            if (merged.isNotEmpty()) scheduleRowDiskWrite(key, merged, expectedAccount)
-            merged
         }
-        return kept
     }
 
     fun prewarmRecentConversations(rows: List<OrbRow>, maxCount: Int = 8) {

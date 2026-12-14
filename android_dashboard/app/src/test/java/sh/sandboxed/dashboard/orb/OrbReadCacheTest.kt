@@ -226,6 +226,44 @@ class OrbReadCacheTest {
     }
 
     @Test
+    fun eventPrefetchRetainsEvictedConcurrentSave() = reconcileAcrossEviction(history = false)
+
+    @Test
+    fun historyPrefetchRetainsEvictedConcurrentSave() = reconcileAcrossEviction(history = true)
+
+    private fun reconcileAcrossEviction(history: Boolean) = runBlocking {
+        val target = (if (history) "mission_msgs_" else "mission_events_") + key
+        fun event(seq: Int, text: String) = OrbRow(mapOf(
+            "id" to seq, "sequence" to seq, "mission_id" to key,
+            "event_type" to "assistant_message", "content" to text
+        ))
+        val live = listOf(event(2, "live"), event(3, "newer"))
+        val newer = if (history) OrbConversationHistory.merge(emptyList(), live) else live
+        OrbDisk.write(target, listOf(event(2, "old").raw))
+        // Materializing the incoming page is the boundary between the base
+        // read and publication. Evict a concurrent writer exactly there.
+        var raced = false
+        val incoming = object : AbstractList<OrbRow>() {
+            override val size = 2
+            override fun get(index: Int): OrbRow {
+                if (!raced && OrbReadCache.hasRowsInMemory(target)) {
+                    raced = true
+                    OrbReadCache.saveRows(target, newer, debounceMs = 60_000)
+                    evict(target)
+                }
+                return event(index + 1, if (index == 0) "first" else "stale")
+            }
+        }
+        val result = if (history) OrbReadCache.reconcilePrefetchedHistory(target, incoming)
+            else OrbReadCache.reconcilePrefetchedEvents(target, incoming)
+        assertTrue("writer did not race the loaded base", raced)
+        val expected = listOf("first", "live", "newer")
+        assertEquals(expected, result.map { it.str("content") })
+        rowWriterJob(target)?.join()
+        assertEquals(expected, OrbJSON.dictList(OrbDisk.read(target)).map { it["content"] })
+    }
+
+    @Test
     fun prefetchedEventsAndHistoryReconcileWithoutOverwritingNewerWrites() {
         val mid = "m-prefetch-fence"
         val evKey = "mission_events_$mid"

@@ -936,6 +936,39 @@ class OrbAnswerRecoveryTest {
     }
 
     @Test
+    fun warmReopenChecksLiveNumbersAgainstTheActualCheckpointWireValues() = kotlinx.coroutines.runBlocking {
+        OrbDisk.setAccountScope("https://test.invalid", "warm-live-${System.nanoTime()}")
+        OrbReadCache.clearMemory()
+        val account = OrbDisk.currentScope()
+        val key = "mission_events_m"
+        try {
+            val live = OrbLiveEventReducer.streamFrameToStoredRow("m", "assistant_message",
+                mapOf("sequence" to 91, "content" to "earlier", "revision" to 3L))!!
+            OrbReadCache.saveRowsMemoryOnly(key, listOf(live))
+            val old = OrbReadCache.answerBase("m")
+            val result = OrbAnswerRecovery.recover(
+                account, "m", delivery(0, 94, listOf(saved)), null, null, old, emptyList(), { true }
+            ) { _, _ -> error("already covered") }!!
+            val rows = OrbLiveEventReducer.mergeMissionEvents(old, result.rows)
+            assertEquals(true, OrbReadCache.commitAnswer(account, "m", old, rows, result) { true })
+            val warm = OrbReadCache.loadRowsAsync(key)
+            val disk = OrbDisk.read(key)
+            assertEquals(91L, warm.first().raw["sequence"])
+            assertEquals(91, OrbJSON.dictList(disk).first()["sequence"])
+            val prior = OrbAnswerRecovery.restore(account, "m", warm, disk)
+            assertEquals(Action.RETRY, prior?.action)
+            assertEquals(94L, OrbAnswerRecovery.requestCursor(account, "m", prior, 91, false))
+            for (edit in listOf("sequence" to "91", "sequence" to 92L, "content" to "changed", "partial" to true)) {
+                val changed = listOf(OrbRow(live.raw + edit)) + warm.drop(1)
+                assertNull(OrbAnswerRecovery.restore(account, "m", changed, disk))
+            }
+        } finally {
+            OrbReadCache.clearMemory()
+            OrbDisk.clearCurrentScope()
+        }
+    }
+
+    @Test
     fun coldLiveCacheKeepsDistinctDisplayKeysWithoutFabricatingStoredIds() = kotlinx.coroutines.runBlocking {
         OrbDisk.setAccountScope("https://test.invalid", "live-${System.nanoTime()}")
         OrbReadCache.clearMemory()

@@ -183,6 +183,11 @@ internal object OrbAnswerRecovery {
         return visible.filterNot { it.raw["id"] == null && it.int("sequence", "seq") in persisted }
     }
 
+    // Live sequences can be Long while the disk parser returns small integers
+    // as Int. Preserve all wire fields and never coerce numeric strings.
+    private fun sameWireRow(row: OrbRow, other: Any?): Boolean =
+        row.raw == other || OrbJSON.toJsonElement(row.raw) == OrbJSON.toJsonElement(other)
+
     // Only the new /open events can attest body identity. Disk snapshots do not
     // retain the epoch. Check existing rows separately before replacing a preview.
     private fun compatible(base: List<OrbRow>, incoming: List<OrbRow>, history: Boolean = false, checkpoint: Boolean = false): Boolean {
@@ -193,10 +198,8 @@ internal object OrbAnswerRecovery {
             val type = row.raw["event_type"]
             // The merged cache also contains untouched live rows. They are
             // not a replacement or evidence of an authoritative answer.
-            // Live sequences are Long. Disk JSON reads small numbers as Int.
-            // Compare their wire values without coercing strings or dropping fields.
             if (checkpoint && old.raw["id"] == null && row.raw["id"] == null &&
-                (old.raw === row.raw || OrbJSON.toJsonElement(old.raw) == OrbJSON.toJsonElement(row.raw))
+                sameWireRow(old, row.raw)
             ) return@all true
             if (!stored(row)) return@all false
             val projection = history && old.raw["event_type"] == null
@@ -342,7 +345,7 @@ internal object OrbAnswerRecovery {
         val tail = data.lastOrNull() as? List<*> ?: return null
         if (tail.size != 5 || tail[0] != FORMAT || tail[1] != account || tail[2] != rows.size ||
             rows.isEmpty() || data.size != rows.size + 1 ||
-            rows.indices.any { rows[it].raw != data[it] || rows[it].raw["mission_id"] != id }) return null
+            rows.indices.any { !sameWireRow(rows[it], data[it]) || rows[it].raw["mission_id"] != id }) return null
         val through = word(tail[3])?.takeIf { it in 1uL..Int.MAX_VALUE.toULong() } ?: return null
         val ref = OrbJSON.dict(tail[4]) ?: return null
         val generation = word(ref["generation"])?.takeIf { it <= Long.MAX_VALUE.toULong() } ?: return null
