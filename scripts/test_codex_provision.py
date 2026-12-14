@@ -49,21 +49,41 @@ class CodexProvision(unittest.TestCase):
             tar.addfile(helper, io.BytesIO(host))
         self.pin = hashlib.sha256(self.archive.read_bytes()).hexdigest()
 
-    def stage(self, mode, response, success=True):
-        node = self.bin / 'sandboxed-node'
+    def stage(self, mode, response, success=True, prefix=None):
+        node = (self.bin if prefix is None else self.opt) / 'sandboxed-node'
         node.write_text('#!/bin/sh\n[ "$1 $2" = "--version --codex-probe" ] && '
                         '[ -x "$3/bin/codex" ] || exit 3\necho ' + response + '\n')
         node.chmod(0o755)
-        helper = SCRIPT[SCRIPT.index('verify_sha256()'):SCRIPT.index('case ${1:-}')]
+        helper = SCRIPT[SCRIPT.index('verify_sha256()'):SCRIPT.index('\nesac') + len('\nesac')]
         helper = helper.replace('/opt/orb/', '"$OPT"/orb/').replace('PATH=/usr/bin:/bin', 'PATH="$PATH"')
+        if prefix is not None:
+            # Exercise the early switches before enrollment with the probe
+            # fixture outside the initially empty /opt.
+            helper = helper.replace('"$bin/sandboxed-node"', '"$FIXTURE/sandboxed-node"')
         run = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c',
-                              'as_node() { "$@"; }\ncurl() { cp "$OPT/pinned.tgz" "${!#}"; }\n'
-                              + helper + 'stage_public_codex "$1"', 'fixture', mode],
+                              'as_node() { "$@"; }\ncurl() { cp "$FIXTURE/pinned.tgz" "${!#}"; }\n'
+                              + helper, 'fixture', f'--{mode}-codex'],
                              env={'PATH': os.environ['PATH'], 'CODEX_URL': 'fixture',
-                                  'OPT': str(self.opt), 'CODEX_EXE_SHA256': self.exe_hash,
+                                  'OPT': str(prefix or self.opt), 'FIXTURE': str(self.opt),
+                                  'CODEX_EXE_SHA256': self.exe_hash,
                                   'CODEX_HOST_SHA256': self.host_hash,
                                   'CODEX_SHA256': self.pin}, capture_output=True, timeout=10)
         self.assertEqual(run.returncode == 0, success, run.stderr)
+
+    def test_early_modes_create_only_missing_parents(self):
+        for mode in ('stage', 'activate'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                prefix = Path(tmp)
+                self.stage(mode, 'orb-codex-probe-v2 ' + self.digest, prefix=prefix)
+                root = prefix / 'orb'
+                self.assertTrue((root / 'codex' / self.digest / '.orb-probe').is_file())
+                self.assertEqual((root / 'bin/codex').exists(), mode == 'activate')
+                for directory in (root, root / 'bin'):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o755)
+                    directory.chmod(0o751)
+                self.stage(mode, 'orb-codex-probe-v2 ' + self.digest, prefix=prefix)
+                for directory in (root, root / 'bin'):
+                    self.assertEqual(directory.stat().st_mode & 0o777, 0o751)
 
     def test_failed_first_stage_never_marks_unmanaged_path(self):
         self.launcher.unlink()
