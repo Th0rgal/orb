@@ -10,39 +10,64 @@ import { startDiagnostics } from "./diagnostics";
 import { hydrateTranscriptFromDisk } from "./missionCache";
 import { loadPersistedSidebar } from "./persistentCache";
 import { historyScope } from "./resourceCache";
+import { installSelectionAutoscroll } from "./selectionAutoscroll";
 
 let viewportZoomGuarded = false;
 /**
  * WPE WebKit 2.54 under fractional `pageZoomFactor` (e.g. 1.6x Wayland HiDPI) scales
- * `Element.prototype.scrollBy` deltas differently between the composited paint layer and
- * `RenderBox.scrollTop`, desyncing `:hover` hit-testing on Copy buttons and scrolling the
- * painted layer past `y = 0` to blank black when scrolling up long `/btw` or transcript threads.
- * Routing instant `scrollBy` through `scrollLeft`/`scrollTop` keeps paint and layout aligned.
+ * `Element.prototype.scrollBy` / `scrollTo` deltas differently between the composited paint layer
+ * and `RenderBox.scrollTop`, desyncing `:hover` / selection hit-testing and scrolling the painted
+ * layer past `y = 0` to blank black when scrolling up long `/btw` or transcript threads.
+ * Routing instant `scrollBy` and `scrollTo` through `scrollLeft`/`scrollTop` keeps paint and layout aligned.
  */
-export function installWebKitZoomScrollByFix(proto?: { scrollBy?: typeof Element.prototype.scrollBy }, isWebKit?: boolean) {
+export function installWebKitZoomScrollByFix(
+  proto?: { scrollBy?: typeof Element.prototype.scrollBy; scrollTo?: typeof Element.prototype.scrollTo },
+  isWebKit?: boolean,
+) {
   const target = proto ?? (typeof Element !== "undefined" ? Element.prototype : undefined);
-  const orig = target?.scrollBy;
   const active = isWebKit ?? (typeof window !== "undefined" && ("webkit" in window || /AppleWebKit/i.test(navigator.userAgent)));
-  if (!target || !orig || !active || (orig as { __orbZoomSafe?: boolean }).__orbZoomSafe) return;
-  const patched = function (this: Element, a?: ScrollToOptions | number, b?: number) {
-    if (typeof a === "number") {
-      if (a) this.scrollLeft += a;
-      if (b) this.scrollTop += b;
-      return;
-    }
-    if (a && typeof a === "object" && a.behavior !== "smooth") {
-      if (a.left) this.scrollLeft += a.left;
-      if (a.top) this.scrollTop += a.top;
-      return;
-    }
-    if (a !== undefined) (orig as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
-  } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
-  patched.__orbZoomSafe = true;
-  target.scrollBy = patched;
+  if (!target || !active) return;
+  const origBy = target.scrollBy;
+  if (origBy && !(origBy as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+    const patchedBy = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+      if (typeof a === "number") {
+        if (a) this.scrollLeft += a;
+        if (b) this.scrollTop += b;
+        return;
+      }
+      if (a && typeof a === "object" && a.behavior !== "smooth") {
+        if (a.left) this.scrollLeft += a.left;
+        if (a.top) this.scrollTop += a.top;
+        return;
+      }
+      if (a !== undefined) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+    } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+    patchedBy.__orbZoomSafe = true;
+    target.scrollBy = patchedBy;
+  }
+  const origTo = target.scrollTo;
+  if (origTo && !(origTo as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+    const patchedTo = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+      if (typeof a === "number") {
+        this.scrollLeft = a;
+        if (b !== undefined) this.scrollTop = b;
+        return;
+      }
+      if (a && typeof a === "object" && a.behavior !== "smooth") {
+        if (a.left !== undefined) this.scrollLeft = a.left;
+        if (a.top !== undefined) this.scrollTop = a.top;
+        return;
+      }
+      if (a !== undefined) (origTo as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+    } as typeof Element.prototype.scrollTo & { __orbZoomSafe?: boolean };
+    patchedTo.__orbZoomSafe = true;
+    target.scrollTo = patchedTo;
+  }
 }
 
 function guardViewportPinchZoom() {
   installWebKitZoomScrollByFix();
+  installSelectionAutoscroll();
   if (viewportZoomGuarded || typeof window === "undefined") return;
   viewportZoomGuarded = true;
   // Keep unhandled trackpad pinch gestures from magnifying the app's visual viewport;
