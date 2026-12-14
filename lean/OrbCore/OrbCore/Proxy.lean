@@ -2824,30 +2824,65 @@ private def scanOversizedFrameChunk (chunk : ByteArray) : Bool × Bool × (Nat �
       non-tool-call frames immediately as well.
     - Leading SSE keepalive comments flush immediately without committing or
       disabling model recovery. -/
-private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool) : Nat × Bool × Bool := Id.run do
+private structure CommittingScanCursor where
+  frameStart   : Nat := 0
+  scannedBytes : Nat := 0
+  sawModel     : Bool := false
+  halted       : Bool := false
+  deriving Inhabited
+
+/-- Incremental O(1)-per-chunk step matching `committingPrefixBoundary` across growing SSE buffers:
+    each complete frame is sliced, UTF-8-validated, and classified at most once, and scanning stops
+    as soon as a hold frame (`tool` / `done` / invalid UTF-8) is reached. -/
+private def committingPrefixBoundaryStep
+    (body : ByteArray) (alreadyCommitted : Bool) (cur : CommittingScanCursor) :
+    Nat × Bool × Bool × CommittingScanCursor := Id.run do
+  if cur.halted then
+    return (0, false, cur.sawModel, cur)
   let mut flushEnd := 0
   let mut sawCommit := false
-  let mut sawModel := false
-  for (s, e) in sseCompleteFrameRanges body do
+  let mut sawModel := cur.sawModel
+  let mut nextFrameStart := cur.frameStart
+  let mut halted := false
+  for (s, e) in sseCompleteFrameRanges body (fromOffset := cur.frameStart) (scannedBytes := cur.scannedBytes) do
     let some frame := String.fromUTF8? (body.extract s e)
-      | break
+      | halted := true; break
     let signals := classifySseFrame frame
     if signals.commentOnly then
       if alreadyCommitted || sawCommit || flushEnd == s then
         flushEnd := e
+      nextFrameStart := e
       continue
     if signals.model || signals.pingOnly then sawModel := true
     -- `[DONE]` tells the client the reply is complete. It stays in the recovery buffer until the
     -- end-of-stream classification confirms a terminal finish, so a relay that closes a truncated
     -- reply with `[DONE]` cannot make the client accept partial output as a finished turn.
     if signals.tool || signals.done then
+      halted := true
       break
     if signals.visible then
       sawCommit := true
       flushEnd := e
     else if alreadyCommitted || sawCommit then
       flushEnd := e
-  return (flushEnd, sawCommit, sawModel)
+    nextFrameStart := e
+  let nextScanned := if halted then nextFrameStart else body.size
+  let nextCur : CommittingScanCursor :=
+    if flushEnd > 0 then
+      { frameStart := nextFrameStart - flushEnd
+        scannedBytes := nextScanned - flushEnd
+        sawModel := sawModel
+        halted := halted }
+    else
+      { frameStart := nextFrameStart
+        scannedBytes := nextScanned
+        sawModel := sawModel
+        halted := halted }
+  return (flushEnd, sawCommit, sawModel, nextCur)
+
+private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool) : Nat × Bool × Bool :=
+  let (flushEnd, sawCommit, sawModel, _) := committingPrefixBoundaryStep body alreadyCommitted {}
+  (flushEnd, sawCommit, sawModel)
 
 /-- The one SSE frame that tells a Chat Completions client its reply was cut. -/
 def streamCutErrorFrame (timedOut : Bool) : String :=
@@ -2981,8 +3016,10 @@ def recoverBufferedStream
         feedOversizedBytes work
         return
     if work.isEmpty then return
-    let combined := (← tailCarryRef.get) ++ work
-    let ranges := sseCompleteFrameRanges combined
+    let prevCarry ← tailCarryRef.swap ByteArray.empty
+    let scanned := prevCarry.size
+    let combined := prevCarry ++ work
+    let ranges := sseCompleteFrameRanges combined (scannedBytes := scanned)
     let mut consumed := 0
     for (s, e) in ranges do
       appendTailFrame (combined.extract s e)
@@ -3020,7 +3057,7 @@ def recoverBufferedStream
     let clientOpen ← emit piece
     if clientOpen && !piece.isEmpty then
       if !(← truncatedRef.get) then
-        let old ← emittedHeadRef.get
+        let old ← emittedHeadRef.swap ByteArray.empty
         if old.size + piece.size ≤ headCap then
           emittedHeadRef.set (old ++ piece)
         else
@@ -3034,6 +3071,7 @@ def recoverBufferedStream
     pure clientOpen
   while result.isNone do
     let bufferRef ← IO.mkRef ByteArray.empty
+    let scanCursorRef ← IO.mkRef ({} : CommittingScanCursor)
     let modeRef : IO.Ref (Option Bool) ← IO.mkRef none
     let downstreamOpenRef ← IO.mkRef true
     let firstAttempt := retriesUsed == 0
@@ -3051,7 +3089,7 @@ def recoverBufferedStream
           downstreamOpenRef.set clientOpen
           return clientOpen
         | _ =>
-          let buffered ← bufferRef.get
+          let buffered ← bufferRef.swap ByteArray.empty
           if buffered.size + piece.size > maxCopyBytes then
             -- Once the bounded analysis buffer is full, stop trying to recover this
             -- attempt. Flush it exactly once and relay the rest without duplication.
@@ -3066,7 +3104,10 @@ def recoverBufferedStream
             return clientOpen
           let nextBuffer := buffered ++ piece
           let alreadyCommitted ← committedRef.get
-          let (boundary, sawCommit, sawModel) := committingPrefixBoundary nextBuffer alreadyCommitted
+          let cur ← scanCursorRef.get
+          let (boundary, sawCommit, sawModel, nextCur) :=
+            committingPrefixBoundaryStep nextBuffer alreadyCommitted cur
+          scanCursorRef.set nextCur
           if sawModel || sawCommit then
             modeRef.set (some true)
           if sawCommit then
