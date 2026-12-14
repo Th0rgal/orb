@@ -1,0 +1,33 @@
+name: Isolated auto-merge check 20261214
+on:
+  pull_request:
+    branches: [probe/native-20261214-base]
+    types: [opened, synchronize]
+permissions: {}
+jobs:
+  verify:
+    name: Isolated readiness 20261214
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      CANDIDATE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      CANDIDATE_FILES: ${{ github.event.pull_request.changed_files }}
+      CANDIDATE_COMMITS: ${{ github.event.pull_request.commits }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Validate isolated fixture
+        run: |
+          set -euo pipefail
+          test "$GITHUB_BASE_REF" = probe/native-20261214-base
+          test "$GITHUB_HEAD_REF" = probe/native-20261214-head
+          test "$CANDIDATE_REPO" = "$GITHUB_REPOSITORY"
+          test "$CANDIDATE_FILES" = 1
+          echo "Fixture $CANDIDATE_COMMITS $BASE_SHA $HEAD_SHA $GITHUB_SHA"
+          if [[ "$CANDIDATE_COMMITS" = 1 ]]; then
+            echo "Deliberate isolated failure"
+            exit 1
+          fi
+          test "$CANDIDATE_COMMITS" = 2
+      - name: Keep the passing candidate pending while native auto-merge is armed
+        run: sleep 105
