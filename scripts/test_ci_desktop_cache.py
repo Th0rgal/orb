@@ -105,11 +105,12 @@ class DesktopPair(unittest.TestCase):
         self.assertEqual(job.count("ci_desktop_cache.py restore"), 2)
         self.assertIn("if: steps.desktop-plan.outputs.rebuild == 'true'", job)
         self.assertEqual(job.count("run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'"), 3)
-        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/master'", job)
-        save = job.split("actions/cache/save@v5", 1)[1]
+        save = job.split("Package verified desktop binaries", 1)[1].split("actions/cache/save@v5", 1)[1]
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/master'", save)
         self.assertIn("steps.desktop-bins.outputs.cache-hit != 'true'", save)
         self.assertNotIn("outputs.rebuild", save)
-        self.assertEqual(job.count("env.ORB_COLD_PROJECT != '1'"), 3)
+        self.assertIn("env.ORB_COLD_PROJECT != '1'", save)
+        self.assertEqual(job.split("id: desktop-plan", 1)[0].count("env.ORB_COLD_PROJECT != '1'"), 2)
         self.assertNotIn("tar -xf", job)
 
 
