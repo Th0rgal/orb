@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import {eventPage} from "./eventPageFixture";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -55,4 +56,33 @@ test("background-task wakes read as automatic status lines, not the user's messa
   await wakes.first().locator("summary").click();
   await expect(wakes.first()).toContainText("killed before it finished");
   await page.screenshot({ path: "/tmp/background-wake.png" });
+});
+
+test("unfocused WPE pauses looping activity without freezing message arrivals", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setContent(`
+    <div class="agent-task is-running"><span class="agent-task-icon"></span></div>
+    <div class="queue-sending"></div>
+    <div class="user sending">Sending</div>
+    <svg><circle class="mission-status-spin" r="4" /></svg>
+  `);
+  for (const style of ["styles.css", "sidebar-status.css"]) {
+    await page.addStyleTag({ path: fileURLToPath(new URL("../src/" + style, import.meta.url)) });
+  }
+  for (const focused of [true, false, true]) {
+    const state = focused ? "running" : "paused";
+    const states = await page.evaluate(focused => {
+      document.documentElement.dataset.windowFocused = String(focused);
+      return Array.from(document.querySelectorAll(".agent-task-icon, .queue-sending, .user, circle"), el => {
+        const css = getComputedStyle(el, el.classList.contains("agent-task-icon") ? "::after" : null);
+        return [css.animationName, css.animationPlayState];
+      });
+    }, focused);
+    expect(states).toEqual([
+      ["activity-spin", state], ["queue-spin", state],
+      ["user-arrive, user-sending", "running, " + state], ["mission-status-spin", state],
+    ]);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator(".mission-status-spin")).toHaveCSS("animation-name", "none");
 });

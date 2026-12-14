@@ -631,6 +631,46 @@ private def makeTestWav16kMono (sampleCount : Nat) (amp : UInt16) : ByteArray :=
     out := (out.push lo).push hi
   return out
 
+/-- Trigger failures make both write amplification and a torn multi-batch
+    replacement observable through the actual SQLite-backed RPC. -/
+private def checkTranscriptReplacement (st : IO.Ref LocaldState) (persistDir : String) : IO Bool := do
+  let put := fun (stamp start : Nat) (events : Array JVal) =>
+    dispatchRpcCommand st "ui_cache_put_transcript" (.obj #[
+      ("scope", .str "batch"), ("mission_id", .str "replace"), ("saved_at", .nat stamp),
+      ("start_idx", .nat start), ("head_raw", .str (toString stamp)), ("events_raw", .arr events)])
+  let sameTail := fun (stamp start : Nat) (events : Array JVal) => do
+    let .ok v ← dispatchRpcCommand st "ui_cache_get_tail" (.obj #[
+      ("scope", .str "batch"), ("mission_id", .str "replace"), ("tail_limit", .nat 500)])
+      | return false
+    return v.fieldNat? "saved_at" == some stamp && v.fieldStr? "head_raw" == some (toString stamp) &&
+      v.fieldNat? "start_idx" == some start && v.fieldNat? "total_events" == some (start + events.size) &&
+      v.fieldArr? "events_raw" == some events
+  let rows := (List.range 260).toArray.map fun i => JVal.str s!"event-{i}"
+  unless (← put 10 5 rows).isOk && (← sameTail 10 5 rows) do return false
+  let h ← OrbBin.Sqlite.sqliteOpenRaw (System.FilePath.mk persistDir / "ui-cache.sqlite3").toString
+  if h == 0 then return false
+  try
+    let .ok _ ← OrbBin.Sqlite.sqliteExecRaw h
+      ("CREATE TRIGGER keep_row BEFORE DELETE ON ui_transcript_events " ++
+       "WHEN OLD.record_key='batch::m:replace' AND OLD.idx=6 BEGIN SELECT RAISE(ABORT,'unchanged delete'); END;" ++
+       "CREATE TRIGGER skip_equal BEFORE UPDATE ON ui_transcript_events " ++
+       "WHEN OLD.record_key='batch::m:replace' AND OLD.event_json=NEW.event_json BEGIN SELECT RAISE(ABORT,'noop'); END;" ++
+       "CREATE TRIGGER abort_tail BEFORE INSERT ON ui_transcript_events " ++
+       "WHEN NEW.record_key='batch::m:replace' AND NEW.event_json='fail' BEGIN SELECT RAISE(ABORT,'later batch'); END;")
+      | return false
+    let trimmed := (rows.extract 0 258).set! 128 (.str "edited")
+    unless (← put 11 5 trimmed).isOk && (← sameTail 11 5 trimmed) do return false
+    let failing := (trimmed.set! 0 (.str "must roll back")).set! 256 (.str "fail")
+    unless !(← put 12 5 failing).isOk && (← sameTail 11 5 trimmed) do return false
+    let full := (Array.replicate 5 (JVal.str "prefix")) ++ trimmed
+    unless (← put 11 0 full).isOk && (← sameTail 11 0 full) do return false
+    unless (← put 10 0 #[]).isOk && (← sameTail 11 0 full) do return false
+    return (← put 12 7 #[]).isOk && (← sameTail 12 0 (full.extract 0 7))
+  finally
+    discard <| OrbBin.Sqlite.sqliteExecRaw h
+      "DROP TRIGGER IF EXISTS keep_row; DROP TRIGGER IF EXISTS skip_equal; DROP TRIGGER IF EXISTS abort_tail;"
+    OrbBin.Sqlite.sqliteCloseRaw h
+
 private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (validTok : String) : IO (Nat × Nat) := do
   let mut passed := 0
   let mut total := 0
@@ -958,6 +998,10 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
     isOkNull afterClearSb &&
     isOkNull afterClearTx
   if (← assertTrue "native_ui_cache_roundtrip_lru_and_clear" uiCacheOk) then passed := passed + 1
+
+  total := total + 1
+  if (← assertTrue "sqlite_transcript_batch_replacement" (← checkTranscriptReplacement stP1 persistDir)) then
+    passed := passed + 1
 
   -- D2. SQLite tail-sliced UI transcript cache (`ui_cache_put_transcript`, `ui_cache_get_tail`, `ui_cache_get_slice`)
   --     and origin-independent `ui_draft_*` persistence surviving `ui_cache_clear`
