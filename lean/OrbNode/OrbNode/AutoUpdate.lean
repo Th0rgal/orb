@@ -999,6 +999,64 @@ private def managedCodexTarget? (parent : System.FilePath) (launcher : String) :
       return some (generation, root / "bin" / "codex", digest)
   return none
 
+/-- Both node provisioners publish this wrapper outside the daemon's private
+    state. Recognize only their versioned vendor layout. Never evaluate shell. -/
+private def provisionedCodexVendor? (opt : System.FilePath) : IO (Option System.FilePath) := do
+  let launcher := opt / "orb" / "bin" / "codex"
+  let .ok info ← launcher.symlinkMetadata.toBaseIO | return none
+  if info.type != .file || info.byteSize > 8192 then return none
+  let .ok text ← (IO.FS.readFile launcher).toBaseIO | return none
+  let some assignment := (text.splitOn "\n").find? (·.startsWith "V=") | return none
+  let base := (opt / "sandboxed-tools" / "codex").toString ++ "/"
+  let value := (assignment.drop 2).toString
+  unless value.startsWith base do return none
+  let [version, "vendor", triple] := ((value.drop base.length).toString.splitOn "/") | return none
+  unless version.toList.any Char.isDigit && version.all (fun c => c.isDigit || c == '.') &&
+      (triple == "x86_64-unknown-linux-musl" || triple == "aarch64-unknown-linux-musl") do return none
+  return some (System.FilePath.mk value)
+
+/-- Resolve once for both Runner lanes. Never search or rewrite arbitrary
+    shell text. Binding in the command survives login and payload PATH changes. -/
+def bindCodexLauncher (stateDir command : String) (requested : Bool)
+    (confined : Bool := false) (opt : System.FilePath := "/opt") : IO (Except String String) := do
+  unless requested && !stateDir.isEmpty do return .ok command
+  unless command.startsWith codexLauncherPrelude do return .error "missing Codex launch prelude"
+  let launcher := System.FilePath.mk (managedToolsBinDir stateDir) / "codex"
+  let rest := (command.drop codexLauncherPrelude.length).toString
+  let bind (path : String) := "readonly orb_codex_launcher=" ++ shellSingleQuote path ++ " || exit 127; "
+  let provisioned := opt / "orb" / "bin" / "codex"
+  match ← launcher.symlinkMetadata.toBaseIO with
+  | .error (.noFileOrDirectory ..) =>
+    if (← (System.FilePath.mk (launcher.toString ++ ".prev")).pathExists) then
+      return .error "managed Codex launcher missing"
+    if (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+    return .ok command
+  | .error e => return .error s!"cannot inspect managed Codex launcher: {e}"
+  | .ok _ => pure ()
+  let launcher ← IO.FS.realPath launcher
+  let root := System.FilePath.mk stateDir / "tools" / "codex"
+  if ← root.pathExists then
+    if let some (_, exe, digest) ← managedCodexTarget? (← IO.FS.realPath root) launcher.toString then
+      -- Confined users cannot traverse /var/lib/orb-node (0750). Only use
+      -- their public installation when it has exactly the probed bytes.
+      let vendor? ← if confined then provisionedCodexVendor? opt else pure (exe.parent.bind (·.parent))
+      let some vendor := vendor? | return .error "managed Codex needs a matching public installation"
+      let selected := vendor / "bin" / "codex"
+      let .ok info ← selected.symlinkMetadata.toBaseIO | return .error "managed Codex target missing"
+      unless info.type == .file && (← sha256FileFast selected.toString) == some digest do
+        return .error "managed Codex target changed"
+      let helpers := shellSingleQuote (vendor / "codex-path").toString
+      return .ok (bind selected.toString ++ "export CODEX_MANAGED_BY_NPM=1 PATH=" ++ helpers ++ ":\"$PATH\"; " ++ rest)
+  -- Invalid metadata must not downgrade a tested installation to a legacy one.
+  let info ← launcher.metadata
+  if info.type != .file then return .error "invalid managed Codex launcher"
+  if info.byteSize <= 8192 then
+    if let .ok text ← (IO.FS.readFile launcher).toBaseIO then
+      if text.startsWith "#!/bin/sh\n# tested-sha256 " then return .error "invalid managed Codex metadata"
+  -- A pre-generation installation still has an explicit local launcher.
+  if confined && (← provisionedCodexVendor? opt).isSome then return .ok (bind provisioned.toString ++ rest)
+  return .ok (bind launcher.toString ++ rest)
+
 /-- The state directory belongs to a single Linux host. A job may still
     need the helper files of its launch generation after multiple upgrades.
     Only reclaim explicitly retired generations from a previous boot. An

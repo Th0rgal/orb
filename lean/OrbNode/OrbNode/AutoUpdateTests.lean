@@ -63,7 +63,7 @@ private def writeHttpChunkedResp (cfd : UInt32) (ctype : String) (chunks : Array
 private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   let root := tmpRoot ++ "/.candidate-test/codex install's fixture"
   let tools := root ++ "/tools"
-  let bin := root ++ "/bin"
+  let bin := tools ++ "/bin"
   let archive := root ++ "/candidate.tgz"
   let exe := root ++ "/package/bin/codex"
   let python := (← IO.Process.run { cmd := "python3", args := #["-I", "-c", "import sys; print(sys.executable)"] }).trimAscii.toString
@@ -122,11 +122,45 @@ if tag == 'late-crash':
   IO.FS.removeFile (initial.path / "bin" / "codex")
   check "first repair keeps old helpers until a later boot even without a backup"
     ((← install "first").isOk && (← initial.path.pathExists))
+  let shadow := root ++ "/shadow"
+  IO.FS.createDirAll shadow
+  IO.FS.writeFile (shadow ++ "/codex") "#!/bin/sh\necho shadow\n"
+  let _ ← chmod (shadow ++ "/codex") 0o755
+  let command := codexLauncherPrelude ++ "command -v \"$orb_codex_launcher\" >/dev/null && \"$orb_codex_launcher\" identity"
+  let .ok bound ← bindCodexLauncher root command true | throw (IO.userError "Codex binding failed")
+  let runShell (cmd : String) : IO String := do
+    let body := "PATH=" ++ shellSingleQuote shadow ++ ":\"$PATH\"; " ++ cmd
+    return (← IO.Process.run {cmd := "bash", args := #["-lc", body]}).trimAscii.toString
+  check "managed command wins even after login PATH reset"
+    ((← runShell command) == "shadow" && (← runShell bound) == "first")
+  let .ok raw ← bindCodexLauncher root command false | throw (IO.userError "raw binding")
+  let opt := System.FilePath.mk root / "opt"
+  let .ok absent ← bindCodexLauncher (root ++ "/other") command true false opt
+    | throw (IO.userError "unmanaged binding")
+  check "unmarked and unmanaged jobs unchanged" (raw == command && absent == command)
+  check "marked malformed command rejected" (!(← bindCodexLauncher root "echo codex" true).isOk)
+  check "confined cannot fall through to a shadow without provisioned binary"
+    (!(← bindCodexLauncher root command true true opt).isOk)
+  let publicBin := opt / "orb" / "bin"
+  let vendor := opt / "sandboxed-tools" / "codex" / "1.2.3" / "vendor" / "x86_64-unknown-linux-musl"
+  IO.FS.createDirAll publicBin
+  IO.FS.createDirAll (vendor / "bin")
+  let publicExe := vendor / "bin" / "codex"
+  IO.FS.writeFile (publicBin / "codex") s!"#!/bin/sh\nV={vendor}\n"
+  IO.FS.writeBinFile publicExe (← IO.FS.readBinFile exe)
+  let _ ← chmod publicExe.toString 0o755
+  let .ok confined ← bindCodexLauncher root command true true opt
+    | throw (IO.userError "matching confined Codex binding")
+  check "confined binds public copy by digest even with shadow PATH"
+    (confined.contains (shellSingleQuote publicExe.toString) && (← runShell confined) == "first")
+  IO.FS.writeFile publicExe "#!/bin/sh\necho 1.2.3\n"
+  check "confined rejects same version with different bytes"
+    (!(← bindCodexLauncher root command true true opt).isOk)
   let original ← IO.FS.readFile (bin ++ "/codex")
-  -- Keep the first launcher's resolved path as an already admitted job would.
-  let saved := root ++ "/admitted"
-  IO.FS.writeFile saved original
-  let _ ← chmod saved 0o755
+  IO.FS.writeFile (bin ++ "/codex") (original.replace "# generation " "# broken ")
+  check "invalid launcher metadata never downgrades to legacy"
+    (!(← bindCodexLauncher root command true).isOk)
+  IO.FS.writeFile (bin ++ "/codex") original
   let lock ← IO.FS.Handle.mk (bin ++ "/codex.install.lock") .append
   lock.lock
   try
@@ -141,13 +175,14 @@ if tag == 'late-crash':
   check "backup failure keeps original launcher" (!(← install "blocked").isOk && (← identity "") == "first")
   IO.FS.removeDir (bin ++ "/codex.prev")
   check "same-version valid candidate promoted" (← install "next").isOk
+  check "prepared command remains on tested generation" ((← runShell bound) == "first")
   check "previous launcher still executes original bytes" ((← identity "") == "next" && (← identity ".prev") == "first")
 
   check "third valid candidate promoted" (← install "third").isOk
   let parent := System.FilePath.mk tools / "codex"
   let entries ← parent.readDir
   check "an admitted job can still use its helper path after two promotions"
-    ((← IO.Process.run { cmd := saved, args := #["identity"] }).trimAscii.toString == "first" &&
+    ((← runShell bound) == "first" &&
       (← identity "") == "third" && (← identity ".prev") == "next")
   let some retired := entries.find? (fun e =>
       match e.fileName.splitOn "." with
@@ -183,6 +218,7 @@ if tag == 'late-crash':
   let launcher := System.FilePath.mk bin / "codex"
   let pruned ← pruneBrokenManagedWrapper launcher "codex"
   let missing ← IO.Process.output { cmd := launcher.toString, args := #["--version"] }
+  check "missing executable cannot launch" (!(← bindCodexLauncher root command true).isOk)
   check "missing tested target fails closed without pruning the launcher" (!pruned && missing.exitCode == 127)
   check "repair missing target without losing working rollback"
     ((← install "repair").isOk && (← identity "") == "repair" && (← identity ".prev") == "third")
@@ -196,6 +232,7 @@ if tag == 'late-crash':
     if tag == "changed" then IO.FS.writeFile target "changed" else
       IO.FS.removeFile target
       IO.FS.createDir target
+    check s!"{tag} executable cannot launch" (!(← bindCodexLauncher root command true).isOk)
     check s!"{tag} target never replaces known rollback"
       ((← install "restored").isOk && (← identity "") == "restored" && (← identity ".prev") == "third")
 
