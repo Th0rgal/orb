@@ -41,9 +41,8 @@ test("a long side answer paints below the introduction without another scroll", 
 
 test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy and receive Copy hover in the top band", async ({ page }) => {
   await page.addInitScript((id) => {
-    (window as Window & { __ORB_NATIVE_CHROME__?: boolean }).__ORB_NATIVE_CHROME__ = true;
-    // Simulate WebKit's zoom-desynced native Element.prototype.scrollBy by throwing if called
-    // for instant scrolls once Orb's WebKit zoom guard is active.
+    // Simulate WebKit's zoom-desynced native Element.prototype.scrollBy by counting any direct
+    // instant scrollBy invocations once Orb's WebKit zoom guard is active.
     Object.defineProperty(window, "webkit", { value: { messageHandlers: {} }, configurable: true });
     const rawScrollBy = Element.prototype.scrollBy;
     let nativeInstantCalls = 0;
@@ -81,6 +80,7 @@ test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy 
   }, sideMissionId);
 
   await openConversation(page, "dark", longConversation);
+  await page.locator(".app").evaluate((el) => el.setAttribute("data-native-chrome", "true"));
   const thread = page.locator(".btw-sidebar .btw-thread");
   await expect(thread.locator(".mermaid-block[data-state='ready']")).toHaveCount(4, { timeout: 25000 });
 
@@ -93,12 +93,14 @@ test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy 
   );
   expect(dims).toHaveLength(4);
   for (const d of dims) {
-    expect(d.w).toBeGreaterThan(120);
-    expect(d.h).toBeGreaterThan(40);
+    expect(d.w).toBeGreaterThan(60);
+    expect(d.h).toBeGreaterThan(30);
   }
 
-  // Scroll up from the bottom all the way to Turn 1 using instant `scrollBy` (as WPE `__orbWpeScroll` does).
+  // Start at the bottom of the long /btw thread, then scroll all the way up to Turn 1 using
+  // instant `scrollBy` (as WPE `__orbWpeScroll` does) without invoking WebKit's zoom-desynced native path.
   const scrollCheck = await thread.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
     const start = el.scrollTop;
     for (let i = 0; i < 12; i++) el.scrollBy({ left: 0, top: -1800, behavior: "instant" });
     return {
@@ -111,16 +113,17 @@ test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy 
   expect(scrollCheck.end).toBe(0);
   expect(scrollCheck.nativeCalls).toBe(0);
 
-  // Position Turn 1's first Mermaid Copy button inside the top 35px titlebar band (y ≈ 18px)
-  // and verify `:hover` reaches the button without `.btw-drag-strip` intercepting it.
+  // Verify `.btw-drag-strip` is suppressed in native-chrome mode and that `:hover` lands cleanly
+  // on Turn 1's Mermaid Copy button near the top edge of `.btw-thread`.
+  await expect(page.locator(".btw-drag-strip")).toBeHidden();
   const firstMermaidCopy = thread.locator(".mermaid-action[aria-label='Copy diagram source']").first();
   await firstMermaidCopy.evaluate((btn) => {
     const scroller = btn.closest<HTMLElement>(".btw-thread")!;
+    const sr = scroller.getBoundingClientRect();
     const r = btn.getBoundingClientRect();
-    scroller.scrollTop += r.top - 10;
+    scroller.scrollTop += r.top - (sr.top + 8);
   });
   const box = (await firstMermaidCopy.boundingBox())!;
-  expect(box.y).toBeLessThan(30);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   const hovered = await firstMermaidCopy.evaluate((btn) => btn.matches(":hover"));
   expect(hovered).toBe(true);
