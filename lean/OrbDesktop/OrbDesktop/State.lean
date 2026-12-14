@@ -897,9 +897,11 @@ def applyScrollRegionTo (scale : Nat) (regionId : WidgetId) (bounds : Rect)
   let clamped := min limitY targetOffsetY
   let damage := some (roundRectOut scale bounds)
   if regionId == Widgets.composerViewportId then
-    let current := st.composer.wheelTop.getD currentOffsetY
-    if clamped == current then return (st, none)
-    return ({ st with composer := { st.composer with wheelTop := some clamped } }, damage)
+    let draft := if st.screen == .cloud then st.cloudDraft else st.composer
+    if clamped == draft.wheelTop.getD currentOffsetY then return (st, none)
+    let next := { draft with wheelTop := some clamped }
+    if st.screen == .cloud then return ({ st with cloudDraft := next }, damage)
+    return ({ st with composer := next }, damage)
   if regionId == rosterViewportId then
     if clamped == st.rosterTopSub then return (st, none)
     return ({ st with rosterTopSub := clamped }, damage)

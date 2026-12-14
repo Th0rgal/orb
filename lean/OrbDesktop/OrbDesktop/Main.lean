@@ -990,10 +990,9 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
         let content := r.limitY + h
         let damage := some (roundRectOut scale r.bounds)
         if r.id == Widgets.composerViewportId then
-          let current := st.composer.wheelTop.getD r.offsetY
-          let top := scrollStep content h current dy
-          if top == current then return (st, none)
-          return ({ st with composer := { st.composer with wheelTop := some top } }, damage)
+          let draft := if st.screen == .cloud then st.cloudDraft else st.composer
+          let top := scrollStep content h (draft.wheelTop.getD r.offsetY) dy
+          return applyScrollRegionTo scale r.id r.bounds r.limitY r.offsetY top st
         if r.id == rosterViewportId then
           let top := scrollStep content h (min r.limitY st.rosterTopSub) dy
           if top == st.rosterTopSub then return (st, none)
@@ -2146,6 +2145,37 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let (typed, _) := reduce released (.text "B")
     return clicked.composer.cursorOffset == 6 && selected.composer.selectedText == "beta" &&
       !released.composerDragging && typed.composer.text == "alpha B gamma"
+  let cloudEditorOk ← show IO Bool from do
+    let longDraft := editing.cloudDraft.insertText (String.intercalate "\n" (List.replicate 20 "alpha beta gamma"))
+    let cloud := { editing with
+      screen := .cloud, liveData := true, connectionBinding := "test"
+      cloudMission := "test", cloudLines := some [], cloudActions := ["send"], cloudDraft := longDraft }
+    let ((_, _, _, hits, _), regions) ← renderDesktopView { rt with app := cloud }
+    let some r := regions.find? (·.id == Widgets.composerViewportId) | return false
+    unless longDraft.wheelTop.isNone && r.offsetY == r.limitY && r.offsetY > pxToSub 20 do return false
+    let reduce := desktopReducer { rt with app := cloud, hitRegions := hits, scrollRegions := regions }
+    let dy := (pxToSub 20 : Int) - r.offsetY
+    let (moved, _) := reduce cloud (.scroll (r.bounds.x + pxToSub 8) (r.bounds.y + pxToSub 8) 0 dy)
+    let ((_, _, _, hits, _), regions) ← renderDesktopView { rt with app := moved }
+    let some r := regions.find? (·.id == Widgets.composerViewportId) | return false
+    unless moved.cloudDraft.wheelTop == some (pxToSub 20) && r.offsetY == pxToSub 20 do return false
+    let rows := editorRows r.textLines longDraft.text.length
+    let some row := rows[1]? | return false
+    let some first := row.stops.find? (·.1 == 23) | return false
+    let some last := row.stops.find? (·.1 == 27) | return false
+    let reduce := desktopReducer { rt with app := moved, hitRegions := hits, scrollRegions := regions }
+    let left := r.bounds.x + pxToSub 2 + first.2
+    let right := r.bounds.x + pxToSub 2 + last.2
+    let y := r.bounds.y + row.top + pxToSub 8 - r.offsetY
+    let (clicked, _) := reduce moved (.pointerButton left y 0x110 true)
+    let (selected, _) := reduce clicked (.pointerMove right y)
+    let (released, _) := reduce selected (.pointerButton right y 0x110 false)
+    let (typed, _) := reduce released (.text "B")
+    let (bottom, _) := reduce moved (.scrollTo r.id (r.limitY + 1))
+    return clicked.cloudDraft.cursorOffset == 23 && selected.cloudDraft.selectedText == "beta" &&
+      !released.composerDragging && typed.cloudDraft.text.startsWith "alpha beta gamma\nalpha B gamma\n" &&
+      typed.cloudDraft.wheelTop.isNone && bottom.cloudDraft.wheelTop == some r.limitY &&
+      bottom.composer == editing.composer && bottom.scroll == editing.scroll
   -- An overlay owns the pointer, yet a running row beneath it keeps its spinner region.
   let running : DesktopState := { DesktopState.liveUnavailable cfg.darkTheme cfg.scale120 with
     expandedProjects := ["orb"], screen := .controlEmpty
@@ -2163,6 +2193,9 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
       if hitTest regions row.x row.y != some backdrop then
         overlayFault := some s!"{name} lets the pointer reach the row beneath it"
   Runtime.shutdownRuntime rt
+  unless cloudEditorOk do
+    IO.eprintln "orb-desktop self-test: cloud composer pointer or scroll isolation"
+    return 1
   unless editorOk do
     IO.eprintln "orb-desktop self-test: shaped composer click, drag, or replacement"
     return 1

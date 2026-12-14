@@ -1530,16 +1530,26 @@ def buildDesktopScreen (st : DesktopState) (availW availH : SubPx)
         let rawRuns := buildComposerInlineRuns theme { st.cloudDraft with placeholder }
         let runs := if hasText then buildComposerEditorRuns rawRuns else rawRuns
         let innerW := w - pxToSub 32
-        let editorH := max (pxToSub (if create then 74 else 50)) (min (pxToSub 150) ((wrapInlineRuns innerW (pxToSub 20) runs).2.2 + pxToSub 20))
+        let inset := Edges.xy (pxToSub 2) 0
+        let editorH := max (pxToSub (if create then 74 else 50)) (min (pxToSub 150) ((wrapInlineRuns (innerW - inset.horizontal) (pxToSub 20) runs).2.2 + pxToSub 20))
         let caretPos := ComposerBuffer.clampCursor st.cloudDraft.text st.cloudDraft.cursorOffset + st.cloudDraft.imePreeditText.length
         let caretLen := st.cloudDraft.text.length + st.cloudDraft.imePreeditText.length
         let caretSpec : Option TextCaretSpec :=
           some { owner := 1, pos := caretPos, length := caretLen, color := pal.textPrimary }
+        let reveal := if st.cloudDraft.wheelTop.isSome then none else some (caretPos, caretLen)
+        let textStyle := { BoxStyle.row 0 with
+          minWidth := innerW, maxWidth := innerW
+          padding := inset }
+        let editorViewport := WidgetNode.scrollClip
+          (BoxStyle.col 0 |>.withFixedSize innerW (editorH - pxToSub 20))
+          { revealCaret := reveal, offsetY := st.cloudDraft.wheelTop.getD 0 }
+          (WidgetNode.text textStyle (pxToSub 20) runs none caretSpec)
+          (some composerViewportId) (hitTestable := false)
         let fieldBg := if hoverRow == some 1 then pal.plusBg else pal.elevatedSurface
         let field := WidgetNode.focusable 1 <| WidgetNode.rrect
           (BoxStyle.col 0 |>.withPadding (Edges.xy (pxToSub 16) (pxToSub 10)) |>.withFixedSize w editorH)
           fieldBg (CornerRadii.uniform (pxToSub 12)) (BorderStyle.uniform theme.borderWidth pal.border)
-          [WidgetNode.text (BoxStyle.row 0 |>.withFixedSize innerW (editorH - pxToSub 20)) (pxToSub 20) runs none caretSpec]
+          [editorViewport]
           (some 1)
         [field] ++
           (if st.cloudDraft.text.trimAscii.isEmpty || !st.cloudDraft.imePreeditText.isEmpty then [] else [button 968 (w / 3) (if create then "Create cloud agent" else "Send")])
