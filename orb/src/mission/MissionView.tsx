@@ -1857,9 +1857,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const settleSource = (id: string) => {
     const scope = remoteSendScope(p.id);
     if (!scope) return;
-    void retireQueueTransferBySource(scope, id).then(retired => {
-      if (retired && !staleMission() && scope === remoteSendScope(p.id)) reloadTransfers(n => n + 1);
-    }).catch(swallow("mission.retireQueueTransfer"));
+    void retireQueueTransferBySource(scope, id).catch(swallow("mission.retireQueueTransfer"));
   };
   createEffect(() => {
     // Absence from the queue cannot prove what happened to a lost DELETE.

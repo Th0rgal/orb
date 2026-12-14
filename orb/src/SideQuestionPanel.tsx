@@ -835,9 +835,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
  const settleSource=(id:string)=>{
   const scope=sideScope();
   if(!scope)return;
-  void retireQueueTransferBySource(scope,id).then(retired=>{
-   if(retired&&!disposed&&scope===sideScope())refreshTransfers();
-  }).catch(swallow("btw.retireQueueTransfer"));
+  void retireQueueTransferBySource(scope,id).catch(swallow("btw.retireQueueTransfer"));
  };
  createEffect(()=>{
   const scope=sideScope();

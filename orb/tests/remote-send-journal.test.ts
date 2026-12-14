@@ -90,3 +90,19 @@ it("notifies only the current owner of the captured journal scope", () => {
     disposeForeign();
   }
 });
+
+it("refreshes a replacement observer only after a blocked source is retired", async () => {
+  const scope = remoteSendScope("m")!;
+  await prepareQueueTransfer(scope, "queued-id", "original", []);
+  const retiring = retireQueueTransferBySource(scope, "queued-id");
+  const refresh = vi.fn(() => recoverRemoteSends(scope));
+  const stop = observeQueueSettlement(scope, refresh);
+  try {
+    await retiring;
+    await retireQueueTransferBySource(scope, "queued-id");
+    expect(refresh).toHaveBeenCalledOnce();
+    await expect(refresh.mock.results[0].value).resolves.toEqual([]);
+  } finally {
+    stop();
+  }
+});

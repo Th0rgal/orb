@@ -78,7 +78,7 @@ export async function retireQueueTransferBySource(scope: string, sourceId: strin
     retired = next.length !== rows.length;
     return retired ? next : undefined;
   });
-  return retired;
+  if (retired) queueSettlementNotifier(scope)?.();
 }
 
 /** An edited queue row needs a new dispatch ID. Keep that ID stable across
