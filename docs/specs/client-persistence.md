@@ -115,6 +115,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSendJournal.kt` | scoped composer drafts, attachments, handoff markers and immutable send intents (noBackupFilesDir) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSideAgent.kt` | side-agent harness and model (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbTheme.kt` | theme settings (SharedPreferences) | no | - | - |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbTransferJournal.kt` | native transfer receipt scoped to account and source, including stopped version and fork identity (noBackupFilesDir) | no | - | - |
 
 A direct Antigravity report link can be opened and restored as a file tab.
 Its protected .gemini ancestors must never be auto-expanded or listed,
