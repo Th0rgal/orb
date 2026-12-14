@@ -31950,6 +31950,98 @@ return v___x_12757_;
 }
 }
 
+LEAN_EXPORT uint8_t orb_snapshot_admitted(uint8_t v_generation_12811_, uint8_t v_revision_12812_, uint8_t v_updated_12813_){
+_start:
+{
+uint8_t v___x_12814_; uint8_t v___x_12815_;
+v___x_12814_ = 2;
+v___x_12815_ = lean_uint8_dec_lt(v___x_12814_, v_generation_12811_);
+if (v___x_12815_ == 0)
+{
+uint8_t v___x_12816_;
+v___x_12816_ = lean_uint8_dec_lt(v___x_12814_, v_revision_12812_);
+if (v___x_12816_ == 0)
+{
+uint8_t v___x_12817_;
+v___x_12817_ = lean_uint8_dec_lt(v___x_12814_, v_updated_12813_);
+if (v___x_12817_ == 0)
+{
+uint8_t v___x_12818_; uint8_t v___x_12819_;
+v___x_12818_ = 0;
+v___x_12819_ = lean_uint8_dec_eq(v_generation_12811_, v___x_12818_);
+if (v___x_12819_ == 0)
+{
+uint8_t v___x_12820_;
+v___x_12820_ = lean_uint8_dec_eq(v_generation_12811_, v___x_12814_);
+if (v___x_12820_ == 0)
+{
+return v___x_12818_;
+}
+else
+{
+uint8_t v___x_12821_;
+v___x_12821_ = 1;
+return v___x_12821_;
+}
+}
+else
+{
+uint8_t v___x_12822_;
+v___x_12822_ = lean_uint8_dec_eq(v_revision_12812_, v___x_12818_);
+if (v___x_12822_ == 0)
+{
+uint8_t v___x_12823_;
+v___x_12823_ = lean_uint8_dec_eq(v_revision_12812_, v___x_12814_);
+if (v___x_12823_ == 0)
+{
+return v___x_12818_;
+}
+else
+{
+uint8_t v___x_12824_;
+v___x_12824_ = 1;
+return v___x_12824_;
+}
+}
+else
+{
+uint8_t v___x_12825_; uint8_t v___x_12826_;
+v___x_12825_ = 1;
+v___x_12826_ = lean_uint8_dec_eq(v_updated_12813_, v___x_12825_);
+if (v___x_12826_ == 0)
+{
+return v___x_12825_;
+}
+else
+{
+return v___x_12818_;
+}
+}
+}
+}
+else
+{
+uint8_t v___x_12827_;
+v___x_12827_ = 0;
+return v___x_12827_;
+}
+}
+else
+{
+uint8_t v___x_12828_;
+v___x_12828_ = 0;
+return v___x_12828_;
+}
+}
+else
+{
+uint8_t v___x_12829_;
+v___x_12829_ = 0;
+return v___x_12829_;
+}
+}
+}
+
 LEAN_EXPORT uint8_t leansys_verify_slice_bounds(uint64_t v_off_124_, uint64_t v_len_125_, uint64_t v_cap_126_){
 _start:
 {

@@ -106,7 +106,7 @@ export function linkSupersedeChains<M extends Linked>(rows: readonly M[], known:
   for (const page of known === rows ? [rows] : [known, rows]) {
     for (const m of page) {
       const prev = byId.get(m.id);
-      if (!prev || snapshotAdmitted(prev, m)) byId.set(m.id, m);
+      if (prev !== m && (!prev || snapshotAdmitted(prev, m))) byId.set(m.id, m);
     }
   }
   const versionSuccessor = (p: Linked): string | undefined => {

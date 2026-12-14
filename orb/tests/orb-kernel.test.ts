@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { kernelAbi, kernelArities } from "../src/orbKernelAbi";
 import { ensureKernelLinearScratch, kernelScratchBaseOffset } from "../src/orbKernelRuntime";
 import manifest from "../../shared/orb-spec/kernel_abi.json";
+import admission from "../../shared/orb-spec/fixtures/snapshot-admission.json";
 import measurements from "../../shared/orb-spec/fixtures/answer-measurement.json";
 import sends from "../../shared/orb-spec/fixtures/send-reconciliation.json";
 import recovery from "../../shared/orb-spec/fixtures/answer-recovery.json";
@@ -45,6 +46,13 @@ it("preserves every ABI signature when sharing parameter vectors", () => {
       bad[i] = -1;
       expect(() => call(...bad), fn.name).toThrow("Expected UInt" + param.type.slice(4, -2));
     }
+  }
+});
+
+it("checks snapshot priority and rejects malformed comparisons through shipped WASM", () => {
+  expect(admission.scalars).toHaveLength(64);
+  for (const { generation, revision, updated, admitted } of admission.scalars) {
+    expect(kernelAbi.orb_snapshot_admitted(generation, revision, updated)).toBe(Number(admitted));
   }
 });
 

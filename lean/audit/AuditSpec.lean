@@ -14,8 +14,8 @@
   - any of the 10 Universal Meta-Specs (`StickyFence`, `ClockDiscipline`, `ScopedAuthority`,
     `ConservedResource`, `ProjectionStability`, `EffectSafety`, `EffectLiveness`, `CostBound`,
     `ReplayIdempotence`, `GrammarConfinement`) or `MetaStepSpec` is missing from `Orb.Spec`;
-  - a kernel export lacks a specification reference. The send reconciliation
-    and measurement exports require their dedicated theorem statements. Other
+  - a kernel export lacks a specification reference. The send reconciliation,
+    snapshot admission and measurement exports require their dedicated theorem statements. Other
     exports require a declaration in Orb.Spec or Orb.RecoverySpec;
   - the built-in adversarial self-test fails to reject any of the 4 synthetic vacuous/reflexive
     theorem shapes (`bad_true_concl`, `bad_false_hyp`, `bad_refl_eq`, `bad_refl_beq`).
@@ -24,6 +24,7 @@ import Lean
 import Orb.Spec
 import Orb.RecoverySpec
 import Orb.LineageSpec
+import Orb.SnapshotAdmissionSpec
 import Orb.SendSpec
 import Orb.AnswerMeasurementWireSpec
 import Orb.MutantSuite
@@ -111,7 +112,8 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   runAdversarialSelfTest
   let env ← getEnv
   let kernel ← moduleConsts env `Orb.Kernel
-  let spec := (← moduleConsts env `Orb.Spec) ++ (← moduleConsts env `Orb.RecoverySpec)
+  let snapshotSpec ← moduleConsts env `Orb.SnapshotAdmissionSpec
+  let spec := (← moduleConsts env `Orb.Spec) ++ (← moduleConsts env `Orb.RecoverySpec) ++ snapshotSpec
   let send ← moduleConsts env `Orb.Send
   let measurement ← moduleConsts env `Orb.AnswerMeasurement
   let measurementSpec := (← moduleConsts env `Orb.AnswerMeasurementSpec) ++
@@ -159,10 +161,13 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for n in kernel do
     let some sym := getExportNameFor? env n | continue
     exports := exports + 1
-    if n == ``Orb.Kernel.sendReconcileStep || n == ``Orb.Kernel.measureAnswerStep then
+    if n == ``Orb.Kernel.sendReconcileStep || n == ``Orb.Kernel.measureAnswerStep ||
+        n == ``Orb.Kernel.snapshotAdmitted then
       -- A helper call or incidental use in a proof body cannot certify the ABI.
       let (proof, declarations) := if n == ``Orb.Kernel.sendReconcileStep then
           (`Orb.Send.send_reconcile_clear_iff, sendSpec)
+        else if n == ``Orb.Kernel.snapshotAdmitted then
+          (`Orb.Kernel.SnapshotProof.admits_iff, snapshotSpec)
         else (`Orb.AnswerMeasurement.Wire.wire_refines, measurementSpec)
       let covered := declarations.contains proof && match env.find? proof with
         | some (.thmInfo t) => t.type.getUsedConstants.contains n

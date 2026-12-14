@@ -1759,12 +1759,13 @@ enum class OrbInboxFilterMode(val title: String) {
 @Composable
 fun OrbInboxView(
     core: OrbCore,
+    inboxRows: List<OrbRow>,
+    chainedMissionsById: Map<String, OrbRow>?,
     onSelectMission: (mission: OrbRow, project: OrbRow) -> Unit,
     onSelectProject: (OrbRow) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val projects by core.projects.collectAsState()
-    val missions by core.missions.collectAsState()
     val scope = rememberCoroutineScope()
 
     var filterMode by remember { mutableStateOf(OrbInboxFilterMode.Unread) }
@@ -1791,9 +1792,9 @@ fun OrbInboxView(
             }
         }
     }
-    LaunchedEffect(missions, filterMode, OrbInboxSettings.inboxEnabled, OrbInboxSettings.aiSummary, OrbInboxSettings.summaryMode, OrbInboxSettings.model, OrbInboxSettings.includeAutonomous) {
+    LaunchedEffect(inboxRows, filterMode, OrbInboxSettings.inboxEnabled, OrbInboxSettings.aiSummary, OrbInboxSettings.summaryMode, OrbInboxSettings.model, OrbInboxSettings.includeAutonomous) {
         val accountScope = OrbDisk.currentScope()
-        val candidates = missions.filter { m ->
+        val candidates = inboxRows.filter { m ->
             val st = (m.str("status", "state") ?: "").lowercase()
             MissionState.of(st)?.unreadResponse == true && !OrbInboxModel.isSubagent(m)
         }.sortedByDescending { it.str("updated_at", "completed_at", "started_at", "created_at") ?: "" }
@@ -1852,7 +1853,7 @@ fun OrbInboxView(
 
     val allItems = remember(
         projects,
-        missions,
+        inboxRows,
         OrbInboxModel.revision,
         OrbMissionUnreadStore.revision,
         OrbInboxDigestStore.revision,
@@ -1860,11 +1861,11 @@ fun OrbInboxView(
         eventsVersion,
         answeredCallIds.size
     ) {
-        OrbInboxModel.build(projects, missions, answeredCallIds.keys)
+        OrbInboxModel.build(projects, inboxRows, answeredCallIds.keys)
     }
 
-    val workingMissions = remember(projects, missions, OrbInboxSettings.includeAutonomous) {
-        OrbInboxModel.workingMissions(projects, missions)
+    val workingMissions = remember(projects, inboxRows, OrbInboxSettings.includeAutonomous) {
+        OrbInboxModel.workingMissions(projects, inboxRows)
     }
 
     val hasLoaded by core.hasLoadedSuccessfully.collectAsState()
@@ -1921,13 +1922,8 @@ fun OrbInboxView(
         item.failedChildren.forEach { OrbMissionUnreadStore.markSeen(it.row) }
     }
 
-    val chainedMissionsById = remember(missions) {
-        OrbMissionTree.snapshotIndex(OrbMissionTree.linkSupersedeChains(missions))
-    }
-
     fun openLatestMission(mission: OrbRow, project: OrbRow) {
-        val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
-        val latest = chainedMissionsById[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+        val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
         val resolvedProject = if (latest.id != mission.id) OrbInboxModel.resolveProject(latest, projects) else project
         onSelectMission(latest, resolvedProject)
     }
@@ -1970,16 +1966,13 @@ fun OrbInboxView(
 
     LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, chainedMissionsById) {
         val target = OrbNotifications.pendingInboxFocus ?: return@LaunchedEffect
-        val latestTargetId = OrbMissionTree.latestVersionId(target.missionId) { chainedMissionsById[it] }
-        val matched = allItems.firstOrNull {
-            it.id.equals(latestTargetId, ignoreCase = true) ||
-                it.id.lowercase().startsWith(latestTargetId.lowercase()) ||
-                it.id.equals(target.missionId, ignoreCase = true) ||
-                it.id.lowercase().startsWith(target.missionId.lowercase())
-        } ?: return@LaunchedEffect
+        val id = OrbMissionTree.focusId(target.missionId, allItems.map { it.id }, chainedMissionsById)
+            ?: return@LaunchedEffect
+        val matched = allItems.firstOrNull { it.id == id } ?: return@LaunchedEffect
         OrbNotifications.consumeInboxFocus()
 
-        if (!matched.isUnread && filterMode == OrbInboxFilterMode.Unread) {
+        if ((!matched.isUnread && filterMode == OrbInboxFilterMode.Unread) ||
+            (!matched.isAttention && filterMode == OrbInboxFilterMode.Attention)) {
             filterMode = OrbInboxFilterMode.All
         }
         selectedProjectSlug = null
@@ -2118,6 +2111,9 @@ fun OrbInboxView(
             ) {
                 item(key = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (chainedMissionsById == null) {
+                            Text(OrbMissionTree.SNAPSHOT_ERROR, color = OrbStyle.error, fontSize = 12.sp)
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Include autonomous agents", fontSize = 12.sp, color = OrbStyle.textSecondary, modifier = Modifier.weight(1f))
                             androidx.compose.material3.Switch(checked = OrbInboxSettings.includeAutonomous, onCheckedChange = { OrbInboxSettings.update(newIncludeAutonomous = it) }, modifier = Modifier.testTag("inbox.includeAutonomous"))
@@ -2341,8 +2337,7 @@ fun OrbInboxView(
                                         .heightIn(min = 48.dp)
                                         .orbPressClickable(
                                             onPressDown = {
-                                                val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
-                                                val latest = chainedMissionsById[headId] ?: mission
+                                                val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
                                                 core.prefetchMissionSingle(
                                                     latest.id,
                                                     isCloud = latest.str("backend")?.startsWith("cloud_") == true

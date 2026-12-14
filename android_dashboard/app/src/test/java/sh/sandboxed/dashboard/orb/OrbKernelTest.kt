@@ -8,6 +8,26 @@ import org.junit.Test
 
 class OrbKernelTest {
     @Test
+    fun snapshotPriorityMatchesSharedFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/snapshot-admission.json")["scalars"])
+        assertEquals(64, cases.size)
+        for (c in cases) {
+            val result = OrbKernel.orbSnapshotAdmitted(
+                (c["generation"] as Number).toInt(),
+                (c["revision"] as Number).toInt(),
+                (c["updated"] as Number).toInt()
+            )
+            assertEquals(c.toString(), if (c["admitted"] as Boolean) 1L else 0L, result)
+        }
+        // Values that truncate to 2 or 0 must never become valid observations.
+        for (bad in listOf(258, -256)) {
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(bad, 0, 0))
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(2, bad, 0))
+            assertEquals(0L, OrbKernel.orbSnapshotAdmitted(2, 0, bad))
+        }
+    }
+
+    @Test
     fun measurementsMatchSharedLeanFixtures() {
         val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/answer-measurement.json")["cases"])
         assertTrue(cases.isNotEmpty())
