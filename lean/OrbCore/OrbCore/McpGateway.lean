@@ -2186,7 +2186,9 @@ def dispatchMcpToolCall
           match ← applyLateRemoteCancelFence store broadcastHub? mid pendingJobId "cancelled" "cancelled" "" nowIso preGen with
           | .error _ =>
             return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
-          | .ok true => pure "cancelled"
+          | .ok true =>
+            OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid pendingJobId
+            pure "cancelled"
           | .ok false =>
             let curSt :=
               match ← execParamQuery store.missionsDb "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
