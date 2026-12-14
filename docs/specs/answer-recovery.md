@@ -187,10 +187,14 @@ adb shell run-as md.thomas.orb.preview unlink files/answer-recovery-canary
 
 ## Accounting during remote recovery
 
-Saving an answer and settling its run can straddle a restart. A positive
-direct native sample can charge at most once per mission, job and generation.
+Saving an answer and settling its run can straddle a restart. For each
+mission, job and generation a replayed native counter adds only the increase
+above its previous maximum. A partial 4 followed by 14 and 14 adds 4, 10 and 0.
+Identified Antigravity conversations retain their cross-job cursor.
 Check the current owner and placement inside the write transaction. Cancellation
-requires the matching terminal run. Commit the receipt, any Antigravity
+requires the matching terminal run and reason. Poller cancellation commits
+usage before clearing the transaction that closes the run. A concurrent
+confirmed stop admits accounting only, never further mission changes. Commit the receipt, any Antigravity
 conversation cursor and the ledger change together. Failed inserts leave the
 sample retryable. Duplicate receipts allow answer recovery to continue.
 Zero samples leave the receipt free. Separate proxied requests retain their

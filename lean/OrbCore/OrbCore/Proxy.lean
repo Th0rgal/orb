@@ -4420,11 +4420,13 @@ private def insertUsageUnlocked (store : CoreStore) (nowEpochSec : UInt64) (mode
   let result ← execParamQueryUnlocked store.missionsDb
     ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents," ++
      "provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model,owner_user_id) " ++
-     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULLIF(?10,''),?11,NULLIF(?12,''),?13,?14,NULLIF(?15,''),?16);")
+     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULLIF(?10,''),?11,NULLIF(?12,''),?13,?14,NULLIF(?15,''),?16) RETURNING id;")
     #[formatEpochIso8601Utc nowEpochSec, model, toString u.input, toString u.output, toString u.cacheCreate, toString u.cacheRead,
       toString (estimateUsageCostCents u), provider, accountId, apiKeyId, apiKeyName, missionId, callerKind, toString u.reasoning,
       requestedModel, ownerUserId]
-  return result.map fun _ => ()
+  match result with
+  | .error e => return .error e
+  | .ok rows => if rows.size == 2 then return .ok () else return .error "native_usage_insert_missing"
 
 /-- Appends one `proxy_usage` row; calls that report no tokens are not recorded. -/
 def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)

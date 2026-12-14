@@ -309,6 +309,54 @@ private def verifyRemoteUsageReceipts (root : String) : IO Unit := do
     verifyRemoteUsageRollback resumed
   finally closeCoreStore resumed
 
+private def verifyAtomicCancelUsage (store : CoreStore) : IO Unit := do
+  let sql := usageFixtureSql store
+  sql "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='progress';"
+  sql ("INSERT INTO remote_log_offsets(job_id,published_offset,answer_checkpoint) " ++
+       "VALUES('progress',72,json_object('mission','partial','generation','3','job','progress','offset','72'));")
+  let cancel := applyLateRemoteCancelFence store none "partial" "progress" "cancelled" "cancelled" "" "t1" 3
+    (recordUsage := recordRemoteNativeUsageUnlocked store "progress" 3 true 123 "grok" "model" "partial" "" "" 17 3 2 "alice" "")
+  let state := cellOf store.missionsDb
+    ("SELECT m.status||':'||r.execution_state||':'||(o.answer_checkpoint<>'')||':'||" ++
+     "(SELECT COUNT(*) FROM mission_events WHERE mission_id='partial' AND event_type='mission_status_changed') " ++
+     "FROM missions m JOIN mission_runs r ON r.mission_id=m.id JOIN remote_log_offsets o ON o.job_id=r.remote_job_id " ++
+     "WHERE m.id='partial';")
+  sql "CREATE TRIGGER ignore_usage BEFORE INSERT ON proxy_usage BEGIN SELECT RAISE(IGNORE); END;"
+  let .error _ ← cancel | throw (IO.userError "ignored ledger insertion acknowledged cancellation")
+  check ((← state) == "active:running:1:0") "usage failure committed cancellation or lost checkpoint"
+  checkUsageTotals store "1:2:14:0:0"
+  sql "DROP TRIGGER ignore_usage;"
+  let .ok true ← cancel | throw (IO.userError "atomic cancellation retry failed")
+  check ((← state) == "cancelled:terminal:0:1") "cancellation did not settle run and clear checkpoint"
+  checkUsageTotals store "1:3:17:3:2"
+  let .ok false ← cancel | throw (IO.userError "cancellation applied twice")
+  check ((← state) == "cancelled:terminal:0:1") "duplicate cancellation notice"
+  checkUsageTotals store "1:3:17:3:2"
+
+private def verifyRemoteUsageProgress (root : String) : IO Unit := do
+  let data := s!"{root}/usage-progress"
+  let sample := fun (store : CoreStore) (n : Nat) =>
+    recordRemoteNativeUsage store "progress" 3 false 101 "grok" "model" "partial" "" "" n 0 0 "alice" ""
+  let .ok initial ← openCoreStore data | throw (IO.userError "progress fixture open failed")
+  try
+    let sql := usageFixtureSql initial
+    sql ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id) " ++
+         "VALUES('partial','active','grok','alice',3,'progress');")
+    sql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+         "VALUES('progress','partial','node','running',json_object('proxy_token_sha256',NULL));")
+    sql ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) " ++
+         "VALUES('rp','partial',3,'running','progress');")
+    let .ok () ← sample initial 4 | throw (IO.userError "partial usage failed")
+    checkUsageTotals initial "1:1:4:0:0"
+  finally closeCoreStore initial
+  let .ok resumed ← openCoreStore data | throw (IO.userError "progress fixture restart failed")
+  try
+    for n in [14, 4, 14] do
+      let .ok () ← sample resumed n | throw (IO.userError "usage replay failed")
+      checkUsageTotals resumed "1:2:14:0:0"
+    verifyAtomicCancelUsage resumed
+  finally closeCoreStore resumed
+
 private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
   let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
     | throw (IO.userError "remote poller run fixture")
@@ -1785,6 +1833,7 @@ def run : IO Unit := do
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
     verifyRemoteUsageReceipts root
+    verifyRemoteUsageProgress root
     startupRecovery root
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh" | throw (IO.userError "turn outcome store open failed")
     let sup ← newRemoteJobSupervisor "turn-outcome-fixture-secret" false

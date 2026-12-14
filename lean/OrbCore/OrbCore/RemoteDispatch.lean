@@ -1826,34 +1826,69 @@ private def checkAnswerOwner (store : CoreStore) (mid job : String) (gen : UInt6
 private def settledCancellationSql : String :=
   ("SELECT 1 FROM missions m JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
    "WHERE m.id=?1 AND m.run_generation=CAST(?2 AS INTEGER) AND m.placement_job_id=?3 " ++
-   "AND r.remote_job_id=?3 AND r.execution_state='terminal' AND m.status IN ('cancelled','interrupted','failed');")
+   "AND r.remote_job_id=?3 AND r.execution_state='terminal' AND " ++
+   "((m.status='cancelled' AND r.terminal_reason IN ('cancelled','remote_job_cancelled')) OR " ++
+   "(m.status='interrupted' AND r.terminal_reason='provider_error') OR " ++
+   "(m.status='failed' AND r.terminal_reason='harness_no_output'));")
 
 /-- The answer can already be durable while the run still needs recovery.
     Claim only positive native usage, in the same transaction as the ledger. -/
+def recordRemoteNativeUsageUnlocked (store : CoreStore) (job : String) (gen : UInt64) (cancelled : Bool)
+    (nowEpochSec : UInt64) (harness model missionId parentMissionId requestedModel : String)
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId conversationId : String) :
+    IO (Except String Unit) := do
+  if inputTokens + outputTokens + cacheReadTokens == 0 then return .ok ()
+  let query := execParamQueryUnlocked store.missionsDb
+  if cancelled then
+    match ← query settledCancellationSql #[missionId, toString gen, job] with
+    | .error e => return .error e
+    | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
+  else
+    if let .error e ← checkAnswerOwner store missionId job gen then return .error e
+  match ← query "SELECT 1 FROM missions WHERE id=?1 AND COALESCE(owner_user_id,'')=?2;" #[missionId, ownerUserId] with
+  | .error e => return .error e
+  | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
+  let key := #[missionId, job, toString gen]
+  let .ok prior ← query
+      "SELECT inp,outp,cached,conversation FROM remote_usage_receipts WHERE mission_id=?1 AND job_id=?2 AND generation=?3;"
+      key | return .error "remote_usage_read_failed"
+  let mut i := 0
+  let mut o := 0
+  let mut c := 0
+  let mut session := if ["agy","antigravity"].contains harness.trimAscii.toString.toLower then conversationId else ""
+  if let some row := prior[1]? then
+    let some pi := row[0]?.bind String.toNat? | return .error "invalid usage receipt"
+    let some po := row[1]?.bind String.toNat? | return .error "invalid usage receipt"
+    let some pc := row[2]?.bind String.toNat? | return .error "invalid usage receipt"
+    i := pi
+    o := po
+    c := pc
+    session := row[3]?.getD ""
+  -- A replay may finish reading a previously partial log. Only the increase
+  -- is new. Identified agy sessions already have a cross-job cursor.
+  let di := OrbCore.Proxy.agyIncrement i inputTokens
+  let dout := OrbCore.Proxy.agyIncrement o outputTokens
+  let dc := OrbCore.Proxy.agyIncrement c cacheReadTokens
+  if di + dout + dc == 0 then return .ok ()
+  let .ok saved ← query
+      ("INSERT INTO remote_usage_receipts(mission_id,job_id,generation,inp,outp,cached,conversation) " ++
+       "VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(mission_id,job_id,generation) DO UPDATE SET " ++
+       "inp=excluded.inp,outp=excluded.outp,cached=excluded.cached RETURNING generation;")
+      (key ++ #[toString (i+di), toString (o+dout), toString (c+dc), session])
+    | return .error "remote_usage_save_failed"
+  if saved.size != 2 then return .error "remote_usage_save_missing"
+  let cumulative := !session.isEmpty && ["agy","antigravity"].contains harness.trimAscii.toString.toLower
+  OrbCore.Proxy.recordNativeHarnessUsageUnlocked store nowEpochSec harness model missionId parentMissionId requestedModel
+    (if cumulative then i+di else di) (if cumulative then o+dout else dout) (if cumulative then c+dc else dc)
+    ownerUserId session
+
 def recordRemoteNativeUsage (store : CoreStore) (job : String) (gen : UInt64) (cancelled : Bool)
     (nowEpochSec : UInt64) (harness model missionId parentMissionId requestedModel : String)
     (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId conversationId : String) :
     IO (Except String Unit) := do
   if inputTokens + outputTokens + cacheReadTokens == 0 then return .ok ()
-  withImmediateTx store.missionsDb do
-    let query := execParamQueryUnlocked store.missionsDb
-    if cancelled then
-      match ← query settledCancellationSql #[missionId, toString gen, job] with
-      | .error e => return .error e
-      | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
-    else
-      if let .error e ← checkAnswerOwner store missionId job gen then return .error e
-    match ← query "SELECT 1 FROM missions WHERE id=?1 AND COALESCE(owner_user_id,'')=?2;" #[missionId, ownerUserId] with
-    | .error e => return .error e
-    | .ok rows => if rows.size != 2 then return .error "event_generation_fenced"
-    match ← query
-        ("INSERT INTO remote_usage_receipts(mission_id,job_id,generation) VALUES(?1,?2,?3) " ++
-         "ON CONFLICT(mission_id,job_id,generation) DO NOTHING RETURNING generation;")
-        #[missionId, job, toString gen] with
-    | .error e => return .error e
-    | .ok rows => if rows.size ≤ 1 then return .ok ()
-    OrbCore.Proxy.recordNativeHarnessUsageUnlocked store nowEpochSec harness model missionId parentMissionId
-      requestedModel inputTokens outputTokens cacheReadTokens ownerUserId conversationId
+  withImmediateTx store.missionsDb <| recordRemoteNativeUsageUnlocked store job gen cancelled nowEpochSec
+    harness model missionId parentMissionId requestedModel inputTokens outputTokens cacheReadTokens ownerUserId conversationId
 
 /-- Decimal strings preserve 64-bit identifiers. A replay after a crash can
     reuse only the same immutable answer for this exact generation and job. -/
@@ -2767,7 +2802,7 @@ def applyLateRemoteCancelFence
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId cancelJobId nextStatus reason finalText nowIso : String)
-    (cancelGen : Nat) : IO (Except String Bool) := do
+    (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ())) : IO (Except String Bool) := do
   let prepare : IO (Except String (Option String × Bool)) := do
     let row? ← match ← readMissionCancelFenceRowUnlocked store.missionsDb missionId with
       | .ok r => pure r
@@ -2792,6 +2827,7 @@ def applyLateRemoteCancelFence
       if let .error e ← revokeContinuationsUnlocked store missionId nowIso true then return .error e
     if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso true then
       return .error e
+    if let .error e ← recordUsage then return .error e
     -- Watchdog failures and provider interruptions also pass through this fence.
     -- Partial output on a cancelled turn is never an authoritative final answer.
     let outcome := if nextStatus == "cancelled" then "cancelled"
@@ -3591,6 +3627,32 @@ partial def spawnRemoteJobPoller
               if curRunGen != capturedGen then
                 if mRec?.isSome then discard <| closeRun
                 break
+              let writeUsage : Bool → IO (Except String Unit) := fun cancelled => do
+                unless usageRouteKnown && proxyTok.isEmpty do return .ok ()
+                let bLow := backend.trimAscii.toString.toLower
+                -- A partial agy page may precede the conversation identifier.
+                -- Do not commit its cumulative counters as an anonymous turn.
+                if ["agy","antigravity"].contains bLow && !finalDrained && (acc.sessionId?.getD "").isEmpty then
+                  return .ok ()
+                let normHarness := if bLow == "claude" then "claudecode" else bLow
+                let effModel :=
+                  (acc.model?.orElse fun _ =>
+                    (mRec?.map fun r => r.modelOverride.trimAscii.toString).filter (!·.isEmpty)).getD ""
+                recordRemoteNativeUsageUnlocked store jobId capturedGen cancelled nowSec normHarness effModel missionId
+                  ((mRec?.map MissionRecord.parentMissionId).getD "") ((mRec?.map MissionRecord.modelOverride).getD "")
+                  (acc.inputTokens?.getD 0).toNat (acc.outputTokens?.getD 0).toNat (acc.cacheReadTokens?.getD 0).toNat
+                  (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
+                  (conversationId := acc.sessionId?.getD "")
+              -- Charge before any non-cancel settlement. A concurrent MCP stop
+              -- may have closed this exact job while the terminal GET was in flight.
+              -- Its receipt admits accounting only, never further mission effects.
+              if turnState != "cancelled" && usageRouteKnown && proxyTok.isEmpty then
+                let charge := withImmediateTx store.missionsDb do
+                  match ← writeUsage false with
+                  | .error "event_generation_fenced" => writeUsage true
+                  | other => pure other
+                if let .error _ ← retryAnswerWrite charge then
+                  IO.eprintln "[orb-core] remote native usage write refused or failed"
               if turnState != "cancelled" then
                 match ← retryAnswerWrite (withImmediateTx store.missionsDb
                     (checkAnswerOwner store missionId jobId capturedGen)) with
@@ -3615,7 +3677,7 @@ partial def spawnRemoteJobPoller
                   nodeErr? == some "provider_error"
                 match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     (if provider then "interrupted" else "cancelled")
-                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat) with
+                    (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)) with
                 | .ok true => pure ()
                 | .ok false =>
                   -- MCP or startup can have already settled this exact job.
@@ -3624,6 +3686,8 @@ partial def spawnRemoteJobPoller
                       settledCancellationSql
                       #[missionId, toString capturedGen, jobId] | break
                   if settled.size != 2 then break
+                  if let .error _ ← retryAnswerWrite (withImmediateTx store.missionsDb (writeUsage true)) then
+                    IO.eprintln "[orb-core] already settled usage write refused or failed"
                 | .error _ =>
                   IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
                   break
@@ -3694,21 +3758,6 @@ partial def spawnRemoteJobPoller
                   interrupted      := turnState != "succeeded"
                 }
                 observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
-              if usageRouteKnown && proxyTok.isEmpty then
-                let bLow := backend.trimAscii.toString.toLower
-                let normHarness := if bLow == "claude" then "claudecode" else bLow
-                let effModel :=
-                  (acc.model?.orElse fun _ =>
-                    (mRec?.map fun r => r.modelOverride.trimAscii.toString).filter (!·.isEmpty)).getD ""
-                let usageResult ← retryAnswerWrite <| recordRemoteNativeUsage store jobId capturedGen
-                  (turnState == "cancelled") nowSec normHarness effModel missionId
-                  ((mRec?.map MissionRecord.parentMissionId).getD "") ((mRec?.map MissionRecord.modelOverride).getD "")
-                  (acc.inputTokens?.getD 0).toNat (acc.outputTokens?.getD 0).toNat (acc.cacheReadTokens?.getD 0).toNat
-                  (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
-                  (conversationId := acc.sessionId?.getD "")
-                if let .error _ := usageResult then
-                  IO.eprintln "[orb-core] remote native usage write refused or failed"
-
               if turnState == "cancelled" then break
               let nextQueued? ←
                 if !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
