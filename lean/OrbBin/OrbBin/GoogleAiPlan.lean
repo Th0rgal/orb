@@ -167,8 +167,10 @@ def classify? (err? : Option String) : Option (Status × String) :=
   | some e =>
     let l := e.trimAscii.toString.toLower
     let bare := if l.startsWith "error:" then (l.drop 6).toString.trimAscii.toString else l
-    if hasSub l "monthly" && hasSub l "allowance" &&
-        (hasSub l "reached" || hasSub l "exhausted" || hasSub l "used" || hasSub l "exceeded") then
+    -- Match the two provider refusals, not words occurring independently in
+    -- diagnostic text (even "refused" contains "used").
+    if hasSub l "you've reached your monthly google ai ultra allowance" ||
+        hasSub l "monthly google ai ultra allowance reached" then
       some (.monthly, resetHint e)
     else if hasSub l "sign-in is no longer valid" || hasSub l "sign-in expired" ||
         hasSub l "run /connect" || hasSub l "run /login" ||
@@ -405,7 +407,10 @@ def selfTest : IO Unit := do
       !matchesLocalGrant "m" "pi" "google-ai-ultra/gemini-4-carbon" grant do
     throw (IO.userError "GoogleAiPlan: local grant identity")
   for err in #["transport: socket not connected", "HTTP 407 Proxy authentication required",
-      "429 Too Many Requests", "503 could not read monthly allowance"] do
+      "429 Too Many Requests", "503 could not read monthly allowance",
+      "Connection refused while reading monthly Google AI Ultra allowance",
+      "Monthly Google AI Ultra allowance not reached",
+      "Monthly allowance used: 2%", "retry limit exceeded fetching monthly allowance"] do
     unless (classify? (some err)).isNone && !switchesAccount (some err) do
       throw (IO.userError "GoogleAiPlan: a transient failure must leave the plan sign-in alone")
   let oc := "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset."

@@ -46,6 +46,9 @@ structure Lease where
   mission : String
   account : String
   harness : String
+  /-- Remote job UUID or host run ID. An absent key never matches a remote
+      outcome, including on upgrade from a lease without job identity. -/
+  jobId : String := ""
   tokenSha : String
   startedAt : Nat
   expires : Nat
@@ -78,14 +81,15 @@ def Login.ofJson? (v : JVal) : Option Login := do
 def Lease.toJson (l : Lease) : JVal := .obj #[
   ("mission", .str l.mission), ("account", .str l.account), ("harness", .str l.harness),
   ("token_sha256", .str l.tokenSha), ("started_at", JVal.nat l.startedAt), ("expires", JVal.nat l.expires),
-  ("dir", .str l.dir), ("bin", .str l.bin), ("retired", .bool l.retired)]
+  ("dir", .str l.dir), ("bin", .str l.bin), ("retired", .bool l.retired), ("job_id", .str l.jobId)]
 
 def Lease.ofJson? (v : JVal) : Option Lease := do
   let mission ← v.fieldStr? "mission"
   let account ← v.fieldStr? "account"
   let harness ← v.fieldStr? "harness"
   let tokenSha ← v.fieldStr? "token_sha256"
-  return { mission, account, harness, tokenSha, startedAt := (v.fieldNat? "started_at").getD 0
+  return { mission, account, harness, tokenSha, jobId := (v.fieldStr? "job_id").getD ""
+           startedAt := (v.fieldNat? "started_at").getD 0
            expires := (v.fieldNat? "expires").getD 0, dir := (v.fieldStr? "dir").getD ""
            bin := (v.fieldStr? "bin").getD "", retired := (v.fieldBool? "retired").getD false }
 
@@ -264,23 +268,28 @@ def release (root mission token : String) : IO Unit :=
   update root fun st =>
     ({ st with leases := st.leases.filter (fun l => l.mission != mission || l.tokenSha != expected) }, ())
 
-/-- Lend the sign-in of `harness` on `account` to one turn of `mission` until `now + ttl`: the
+/-- Lend the sign-in of `harness` on `account` to one turn of `mission` for `ttl` seconds: the
     sign-in and the turn's write-back token. A newer turn of the same mission replaces its lease;
     while another mission's turn holds the sign-in it is refused. -/
-def lend (root mission account harness : String) (now : Nat) (dir bin : String := "")
-    (ttl : Nat := 6 * 3600) : IO (Except String (String × String)) := do
+def lend (root mission account harness : String) (clock : IO Nat) (dir bin : String := "")
+    (ttl : Nat := 6 * 3600) (jobId : String := "") : IO (Except String (String × String)) := do
   let token ← newToken
   -- Availability can change during VPN setup. Check again at the actual
   -- lending boundary. A refused replacement must preserve any existing turn.
   stateLock.atomically do
     let st ← load root
+    let now ← clock
+    -- A host callback still owns its per-mission directory until cleanup,
+    -- even if the user reconnected. Do not let a new setup overwrite it.
+    if st.leases.any (fun l => l.mission == mission && !l.dir.isEmpty && l.expires > now) then
+      return .error "google_ai_plan_login_in_use"
     let live := st.leases.filter fun l => l.expires > now && l.mission != mission
     let view := { st with leases := live }
     if leased view account harness now then return .error "google_ai_plan_login_in_use"
     unless usable view account harness now do return .error "google_ai_plan_login_unavailable"
     let .ok login ← OrbCore.Managed.openPlanLogin root (slotOf account harness)
       | return .error "google_ai_plan_login_unavailable"
-    let lease : Lease := { mission, account, harness, tokenSha := sha token, startedAt := now, expires := now + ttl, dir, bin }
+    let lease : Lease := { mission, account, harness, jobId, tokenSha := sha token, startedAt := now, expires := now + ttl, dir, bin }
     save root { st with leases := live.push lease }
     return .ok (login, token)
 
@@ -305,9 +314,9 @@ def storeBack (root : String) (lease : Lease) (raw : String) : IO (Except String
 /-- A turn of `mission` ended with `err?` (`none`: it succeeded): record what that says about the
     lent sign-in and end the lease. -/
 def finish (root mission : String) (err? : Option String) (now : Nat)
-    (expected? : Option Lease := none) : IO (Option Lease) :=
+    (expected? : Option Lease := none) (jobId : String := "") : IO (Option Lease) :=
   update root fun st =>
-    match st.leases.find? (fun l => l.mission == mission && expected?.all (·.tokenSha == l.tokenSha)) with
+    match st.leases.find? (fun l => l.mission == mission && l.jobId == jobId && expected?.all (·.tokenSha == l.tokenSha)) with
     | none => (st, none)
     | some lease =>
       let result := if lease.retired || lease.expires ≤ now then none else OrbBin.GoogleAiPlan.classify? err?
@@ -330,7 +339,7 @@ def handleTurnLogin (root token : String) (body : JVal) (now : Nat) : IO (Nat ×
       stored := (← storeBack root lease raw).isOk
   if body.fieldBool? "finished" == some true then
     let err? := (body.fieldStr? "error").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
-    discard <| finish root lease.mission err? now (some lease)
+    discard <| finish root lease.mission err? now (some lease) (jobId := lease.jobId)
   return (200, .obj #[("stored", .bool stored)])
 
 /-! ## Turns on Core's host -/
@@ -373,21 +382,23 @@ def harnessBinary? (harness : String) : IO (Except String String) := do
     directory (kept per mission for its sessions) with an `auth.json` holding only that sign-in, or
     a fresh OpenCode data directory with it imported. Returns the harness's environment;
     `finishHostTurn` reads the sign-in back and removes it. -/
-def prepareHostTurn (root mission account harness bin : String) (now : Nat) :
+def prepareHostTurn (root mission account harness bin : String) (clock : IO Nat) (generation : UInt64) :
     IO (Except String (Array (String × String))) := do
   let safe := safeSegment mission
   if safe.isEmpty then return .error "invalid_mission_id"
   let dir := s!"{root}/core-turns/google-ai-plan/{harness}/{safe}"
-  if harness == "opencode" then
-    try IO.FS.removeDirAll dir catch _ => pure ()
-  for d in #[dir, s!"{dir}/data", s!"{dir}/config", s!"{dir}/state", hostCacheDir root] do
-    if let .error _ ← OrbBin.PosixExt.ensurePrivateDir0700 d then return .error "google_ai_plan_dir_unavailable"
-  let (login, token) ← match ← lend root mission account harness now dir bin with
+  let (login, token) ← match ← lend root mission account harness clock dir bin
+      (jobId := s!"local-{mission}-{generation}") with
     | .ok l => pure l
     | .error e => return .error e
   let fail : String → IO (Except String (Array (String × String))) := fun e => do
     release root mission token
     return .error e
+  if harness == "opencode" then
+    try IO.FS.removeDirAll dir catch _ => pure ()
+  for d in #[dir, s!"{dir}/data", s!"{dir}/config", s!"{dir}/state", hostCacheDir root] do
+    if let .error _ ← OrbBin.PosixExt.ensurePrivateDir0700 d then
+      return ← fail "google_ai_plan_dir_unavailable"
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login | fail "google_ai_plan_login_unreadable"
   if harness == "pi" then
     if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (System.FilePath.mk dir / "auth.json") file.toUTF8 then
@@ -418,16 +429,22 @@ private def readBack (root : String) (lease : Lease) : IO (Option String) := do
 
 /-- After a turn on Core's host (any turn: a no-op without a plan lease): keep the sign-in the
     harness refreshed, remove it from the turn's directory, and record the turn's outcome. -/
-def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) : IO Bool := do
+def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) (generation : UInt64) : IO Bool := do
   let st ← load root
-  let some lease := st.leases.find? (·.mission == mission) | return false
+  let jobId := s!"local-{mission}-{generation}"
+  let some lease := st.leases.find? (fun l => l.mission == mission && l.jobId == jobId) | return false
   if lease.dir.isEmpty then return false
-  if let some raw ← readBack root lease then discard <| storeBack root lease raw
-  if lease.harness == "pi" then
-    try IO.FS.removeFile (System.FilePath.mk lease.dir / "auth.json") catch _ => pure ()
-  else
-    try IO.FS.removeDirAll lease.dir catch _ => pure ()
-  let ended? ← finish root mission err? now (some lease)
+  if !lease.retired && lease.expires > now then
+    if let some raw ← readBack root lease then discard <| storeBack root lease raw
+  -- Check identity again under the lending lock after the harness export.
+  -- Expiry can allow another generation to reuse the directory meanwhile.
+  stateLock.atomically do
+    if (← load root).leases.any (·.tokenSha == lease.tokenSha) then
+      if lease.harness == "pi" then
+        try IO.FS.removeFile (System.FilePath.mk lease.dir / "auth.json") catch _ => pure ()
+      else
+        try IO.FS.removeDirAll lease.dir catch _ => pure ()
+  let ended? ← finish root mission err? now (some lease) (jobId := jobId)
   return ended?.isSome
 
 /-! ## Signing in on Core -/

@@ -2360,13 +2360,15 @@ private def issueLocalPlanGrant (st : CoreAppState) (caller : CallerPrincipal) (
       (if host.isEmpty then "" else s!"https://{host}") (http := true) with
     | .ok e => pure e
     | .error e => return refuse 503 "antigravity_vpn_unavailable" s!"The account's VPN exit is unavailable ({e}). Try again in a minute."
-  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness now.toNat with
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) with
     | .ok r => pure r
     | .error e =>
       let current ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
-      let why := if OrbCore.GoogleAiPlanAccounts.usable current account harness now.toNat then
+      let observed ← OrbBin.PosixExt.nowEpoch
+      let why := if OrbCore.GoogleAiPlanAccounts.usable current account harness observed.toNat then
           "The Google AI Ultra plan sign-in could not be opened. Reconnect it in Inference."
-        else OrbCore.GoogleAiPlanAccounts.unavailableReason current #[account] harness now.toNat
+        else OrbCore.GoogleAiPlanAccounts.unavailableReason current #[account] harness observed.toNat
       return refuse 409 e why
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
     | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid token; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
@@ -3461,7 +3463,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
     let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
       (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
-      (← coreEpochSec).toNat
+      (← coreEpochSec).toNat finalSnap.generation
     let some owner ← getMission? st.store missionId | return
     if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
     let nowSec ← coreEpochSec
@@ -3616,7 +3618,7 @@ private def planVpnEnv (st : CoreAppState) (account : String)
     can run now (`GoogleAiPlanAccounts.choose`), lent to the turn in a private directory
     (`GoogleAiPlanAccounts.prepareHostTurn`), with that account's VPN exit. The model is the
     harness's own provider: Core's router is never involved. -/
-private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness model : String) (nowSec : UInt64)
+private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness model : String) (nowSec generation : UInt64)
     (allocate : String → AccountVpnRoutes.Preference → IO (Except String UInt16)) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let bin ← match ← OrbCore.GoogleAiPlanAccounts.harnessBinary? harness with
@@ -3634,7 +3636,8 @@ private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness mod
   let proxyEnv ← match ← planVpnEnv st account allocate with
     | .ok e => pure e
     | .error e => return .error e
-  match ← OrbCore.GoogleAiPlanAccounts.prepareHostTurn st.store.rootDir missionId account harness bin nowSec.toNat with
+  match ← OrbCore.GoogleAiPlanAccounts.prepareHostTurn st.store.rootDir missionId account harness bin
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) generation with
   | .error e => return .error e
   | .ok env => return .ok { env := env ++ proxyEnv, model := some model, bin? := some bin, accountId? := some account }
 
@@ -3747,7 +3750,8 @@ def resolveLocalCoreHarnessSetup
     (st : CoreAppState) (missionId ownerUserId rawHarness rawModel : String)
     (boundPort : UInt16) (nowSec : UInt64)
     (mintedProxyTokRef : IO.Ref (Option String))
-    (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none) :
+    (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none)
+    (generation : UInt64 := 0) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let hLow := rawHarness.trimAscii.toString.toLower
   let normHarness := if hLow == "claude" then "claudecode" else hLow
@@ -3759,10 +3763,10 @@ def resolveLocalCoreHarnessSetup
     return .error why
   let allocate := allocateVpn?.getD (defaultVpnAllocate st)
   if OrbBin.GoogleAiPlan.isPlanModel cleanModel then
-    return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec allocate
+    return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec generation allocate
   if normHarness == "pi" || normHarness == "opencode" then
     if let some promoted ← OrbCore.RemoteDispatch.resolveChainPlanModel? st.store st.cfg.workingDir ownerUserId normHarness cleanModel nowSec then
-      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec allocate with
+      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec generation allocate with
       | .ok setup => return .ok setup
       | .error _ => pure () -- Plan lease/VPN unavailable: fall through cleanly to Core's router (`builtin/smart`).
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
@@ -3989,6 +3993,7 @@ private def launchLocalCoreMissionTurn
     return .error err
   let setupRes : Except String OrbBin.HarnessProxy.HarnessProxySetup ← try
     resolveLocalCoreHarnessSetup st missionId mission.ownerUserId normHarness model boundPort nowSec mintedProxyTokRef
+      (generation := nextGen)
   catch e =>
     pure (.error s!"local harness setup failed: {e}")
   let setup ← match setupRes with
@@ -4017,7 +4022,7 @@ private def launchLocalCoreMissionTurn
         return .ok safeWt
     return .ok safeCwd
   | .error err =>
-    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
+    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) (← coreEpochSec).toNat nextGen
     failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)

@@ -100,8 +100,20 @@ each machine. Thomas accepted that risk on 10 December 2026.
 
 ## Grant recovery and route identity
 
-Core rechecks availability when the turn takes the grant, after the route
-probe. Reconnecting retires the prior leases for this account and harness,
+Core reads the clock again under the lending lock after the route probe.
+A turn selected before the pilot cutoff cannot borrow a sign-in at or after
+the cutoff. Remote completions must match the persisted job ID. A Core
+host callback must match its local run generation before it can touch the
+harness directory. A second grant for the same mission waits for that
+directory to be released or the host lease to expire. Pi retains its session
+directory between turns.
+
+On upgrade, drain active plan turns before switching Core. Leases from an
+older Core without a job ID remain readable but a poller or host callback
+cannot infer ownership by mission alone. An unmatched lease can block reuse
+until expiry. Roll back only after draining active turns as well.
+
+Reconnecting retires the prior leases for this account and harness,
 including a reconnect in the same second. Host cleanup can still finish.
 A retired turn cannot disable the replacement sign-in, and stale setup
 cleanup cannot release the replacement lease. These guarantees assume
@@ -111,8 +123,8 @@ An explicit model must be in the plan catalog under the correct harness
 namespace. The local daemon checks the returned mission, harness, model
 and account before staging a grant. A transient failure such as a
 disconnected socket, proxy challenge, burst limit or failed quota query
-leaves the sign-in eligible. A positive allowance-exhaustion message parks
-it. A provider sign-in refusal marks it for reconnection.
+leaves the sign-in eligible. Only the known Pi and OpenCode messages confirming the monthly allowance
+was reached park it. A refused quota query or partial usage report does not. A provider sign-in refusal marks it for reconnection.
 
 `GoogleAiPlanAccountsTests.replacement_usable` proves recovery for any
 previous state before the pilot deadline. `local_grant_identity` proves

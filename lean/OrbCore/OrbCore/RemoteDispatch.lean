@@ -1202,7 +1202,7 @@ def planVersionGuardShell (harness bin nodeId : String) (cleanup : String := "")
     sign-in's file (`ORB_PLAN_LOGIN_B64`), the lease and where to write back; the command stages
     and removes them (`planWriteBackShell`, `planUnsetShell`). The harness talks to Google itself. -/
 def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir : String)
-    (spec : RemoteTurnSpec) (harness apiBase : String) (nowSec : UInt64) :
+    (spec : RemoteTurnSpec) (harness apiBase jobId : String) (nowSec : UInt64) :
     IO (Except String (Array (String × String))) := do
   if apiBase.isEmpty then
     return .error "SANDBOXED_PUBLIC_URL must be configured for Google AI Ultra plan turns on other machines"
@@ -1216,7 +1216,8 @@ def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir
   let vpnEnv ← match ← resolveAntigravityVpnProxyEnvs store sup (some account) apiBase (http := true) with
     | .ok e => pure e
     | .error e => return .error e
-  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend root spec.missionId account harness nowSec.toNat with
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend root spec.missionId account harness
+      (OrbBin.PosixExt.nowEpoch.map UInt64.toNat) (jobId := jobId) with
     | .ok r => pure r
     | .error e => return .error e
   let some file := OrbBin.GoogleAiPlan.loginFile? harness login
@@ -1430,7 +1431,7 @@ def prepareRemoteHarnessCommand
     -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
     let mut planEnv : Array (String × String) := #[]
     if planTurn then
-      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase nowSec with
+      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase jobId nowSec with
       | .ok e => planEnv := e
       | .error e => return .error e
     let modelKey := if planTurn then "builtin/smart" else normalizePiModelKey spec.modelOverride
@@ -1499,7 +1500,7 @@ def prepareRemoteHarnessCommand
     return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
 
   else if harness == "opencode" && planTurn then
-    let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase nowSec with
+    let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase jobId nowSec with
       | .ok e => pure e
       | .error e => return .error e
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ openCodePlanCommand spec.modelOverride.trimAscii.toString isPlanPrompt effNodeId
@@ -3723,6 +3724,7 @@ partial def spawnRemoteJobPoller
               let planErr? := if turnState == "succeeded" then none
                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
               let endedPlanLease? ← OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
+                (jobId := jobId)
               -- Refused on its sign-in before any output: rerun at once on the next account (or
               -- fall through to the next routed model for a promoted chain like `builtin/smart`).
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
