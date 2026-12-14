@@ -1,5 +1,21 @@
 package sh.sandboxed.dashboard.orb
 
+/** Null or absent copies carry no claim. Reject malformed or conflicting
+ * flags, and preserve an explicit failure separately from an invalid row. */
+internal fun OrbRow.messageSuccess(): Boolean? {
+    val data = dict("data")
+    val top = raw["success"]
+    val nested = dict("metadata")?.get("success")
+    if (top == null && nested == null && data == null) return true
+    var known: Boolean? = null
+    for (value in listOf(top, nested, data?.get("success"), OrbJSON.dict(data?.get("metadata"))?.get("success"))) {
+        if (value == null) continue
+        if (value !is Boolean || (known != null && known != value)) return null
+        known = value
+    }
+    return known ?: true
+}
+
 /** Conversation messages reconcile together; raw tails never own older history. */
 object OrbConversationHistory {
     val eventTypes = setOf("user_message", "assistant_message", "assistant_message_canonical")
@@ -62,7 +78,7 @@ object OrbConversationHistory {
             val content = (event.raw["content"] as? String).orEmpty()
             val metadata = event.dict("metadata") ?: emptyMap()
             val sender = (event.str("sender_username") ?: OrbJSON.str(metadata, "sender_username"))?.trim()?.takeIf { it.isNotEmpty() }
-            if (type !in eventTypes || content.isBlank() || metadata["queued"] == true || metadata["success"] == false) null
+            if (type !in eventTypes || content.isBlank() || metadata["queued"] == true || event.messageSuccess() != true) null
             else OrbRow(event.id, event.raw + mapOf("role" to if (type == "user_message") "user" else "assistant", "content" to content,
                 "canonical" to (type == "assistant_message_canonical"),
                 "bubble_id" to (metadata["bubble_id"] ?: "text_delta_latest"), "revision" to (metadata["revision"] ?: 0)) +
@@ -90,6 +106,7 @@ object OrbConversationHistory {
             if (row.str("role") == "user") {
                 bubbles.clear(); native.clear(); result.add(row); continue
             }
+            if (row.messageSuccess() != true) continue
             val bubble = row.str("bubble_id") ?: "text_delta_latest"
             if (row.raw["canonical"] == true) {
                 val index = bubbles[bubble]

@@ -60,6 +60,10 @@ internal object OrbAnswerRecovery {
             if (source !is String) return null
             if (source == "partial_turn_interrupted") partial = true
         }
+        // Tool and status payloads need not use the assistant success schema.
+        val type = row.raw["event_type"]
+        if ((type == null || type == "assistant_message" || type == "assistant_message_canonical") &&
+            row.messageSuccess() == null) return null
         for (key in listOf("bubble_id", "revision", "success")) {
             val top = row.raw[key] ?: continue
             if (meta?.get(key) != null && top != meta[key]) return null
@@ -137,7 +141,7 @@ internal object OrbAnswerRecovery {
         val meta = row?.dict("metadata")
         val found = row != null && stored(row) && row.raw["event_type"] == "assistant_message" &&
             row.raw["mission_id"] == missionId && meta?.get("answer_generation") == ref["generation"] &&
-            meta?.get("answer_job") == scope.job && (meta["success"] ?: true) == true && preview(row) == false &&
+            meta?.get("answer_job") == scope.job && row.messageSuccess() == true && preview(row) == false &&
             !(row.raw["content"] as? String).isNullOrBlank()
         if (!OrbKernel.nativeLoaded) return refused
         // Every correction has a fresh sequence. Pass the bit pattern to JNI
@@ -217,9 +221,9 @@ internal object OrbAnswerRecovery {
                     return (old.raw[key] ?: value) == value && (before?.get(key) ?: value) == value
                 }
                 return@all matches("bubble_id", "text_delta_latest") && matches("revision", 0) &&
-                    matches("success", true) && (after?.get("success") ?: true) == true
+                    old.messageSuccess() == true && row.messageSuccess() == true
             }
-            (before?.get("success") ?: true) == (after?.get("success") ?: true) &&
+            old.messageSuccess() == row.messageSuccess() &&
                 before?.get("bubble_id") == after?.get("bubble_id") && before?.get("revision") == after?.get("revision")
         }
     }

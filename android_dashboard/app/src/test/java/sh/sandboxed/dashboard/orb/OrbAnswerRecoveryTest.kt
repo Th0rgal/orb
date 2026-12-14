@@ -30,6 +30,40 @@ class OrbAnswerRecoveryTest {
         )!!
 
     @Test
+    fun successRequiresEverySuppliedCopyInRecoveryAndOrdinaryHistory() = kotlinx.coroutines.runBlocking {
+        suspend fun matches(old: OrbDict, incoming: OrbDict, history: Boolean = false): Boolean {
+            val rows = listOf(OrbRow(old))
+            return OrbAnswerRecovery.anchor(
+                "account", "m", delivery(0, 94, listOf(incoming)), null, null,
+                if (history) emptyList() else rows, if (history) rows else emptyList(), { true }
+            ) { error("no reanchor") } != null
+        }
+        val projection = (saved - setOf("event_type", "metadata", "id")) + ("role" to "assistant")
+        for (top in listOf(null, true, false, "true", 1)) {
+            for (nested in listOf(null, true, false, "false", 0)) {
+                val label = OrbJSON.stringify(listOf(top, nested))
+                val raw = saved + mapOf("success" to top, "metadata" to metadata + ("success" to nested))
+                val row = OrbRow(raw)
+                val success = (top == null || top == true) && (nested == null || nested == true)
+                assertEquals(label, if (success) Action.COMPLETE else Action.FETCH_BODY, resume(sequenceOf(row)).action)
+                assertEquals(label, success, OrbConversationHistory.merge(emptyList(), listOf(row)).isNotEmpty())
+                assertEquals(label, success, OrbConversationHistory.visible(listOf(row)).isNotEmpty())
+                assertEquals(label, success, OrbTurnText.rows(listOf(row)).single().success)
+                val timeline = OrbTimelineBuilder.build(emptyList(), listOf(row), "", false, null)
+                assertEquals(label, success, timeline.any { it is OrbTurn.Assistant && it.text == "saved" })
+                assertEquals(label, success, matches(saved, raw))
+                assertEquals(label, success, matches(raw, saved))
+                assertEquals(label, success, matches(projection, raw, history = true))
+            }
+        }
+        val failed = saved + ("success" to false)
+        assertEquals(true, matches(failed, saved + ("metadata" to metadata + ("success" to false))))
+        assertEquals(false, matches(failed, failed + ("metadata" to metadata + ("success" to true))))
+        val malformed = saved + ("success" to "false")
+        assertEquals(false, matches(malformed, malformed))
+    }
+
+    @Test
     fun earlyNoticeThenRecovery() {
         assertEquals(Action.FETCH_PAGE, first?.action)
         assertEquals(Action.FETCH_BODY, resume(emptySequence()).action)

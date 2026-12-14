@@ -297,7 +297,7 @@ object OrbTimelineBuilder {
                     }
                     type == "assistant_message" || type == "assistant_message_canonical" -> {
                         val text = OrbJSON.str(data, "content", "text", "message") ?: ev.str("content", "text", "message") ?: ""
-                        if (OrbJSON.bool(data, "success") != false && OrbJSON.bool(meta, "success") != false) {
+                        if (ev.messageSuccess() == true) {
                             streamItems.add(OrbStreamItem.Text(itemKey, text))
                             assistantTexts[itemKey] = text
                         }

@@ -8,6 +8,22 @@ class OrbStreamTextTest {
     private val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/stream-commit.json")["cases"])
 
     @Test
+    fun failedOrMalformedMessagesCannotEraseAnActiveBubble() {
+        for (type in listOf("assistant_message", "assistant_message_canonical")) {
+            for (success in listOf(null, true, false, "true", 1)) {
+                val turn = OrbTurnText()
+                turn.applyTextDelta(mapOf("bubble_id" to "a", "delta" to "pending"))
+                val event = OrbRow(mapOf(
+                    "sequence" to 93, "event_type" to type, "bubble_id" to "a",
+                    "success" to success, "metadata" to mapOf("success" to null)
+                ))
+                turn.reconcileStored(OrbTurnText.rows(listOf(event)), working = true)
+                assertEquals(if (success == null || success == true) "" else "pending", turn.renderedText)
+            }
+        }
+    }
+
+    @Test
     fun commitPointsMatchLean() {
         check(cases.isNotEmpty())
         for (c in cases) {
