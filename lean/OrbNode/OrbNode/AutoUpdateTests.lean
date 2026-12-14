@@ -68,6 +68,8 @@ private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : 
   let exe := root ++ "/package/bin/codex"
   let python := (← IO.Process.run { cmd := "python3", args := #["-I", "-c", "import sys; print(sys.executable)"] }).trimAscii.toString
   IO.FS.createDirAll (root ++ "/package/bin")
+  IO.FS.createDirAll (root ++ "/tools-real")
+  let _ ← IO.Process.run { cmd := "ln", args := #["-s", "tools-real", tools] }
   -- Emulate the nonce contract of the real loopback probe. All candidates
   -- advertise the same version. The mutating candidate even passes the probe.
   let install (tag : String) : IO (Except String Unit) := do
@@ -115,6 +117,11 @@ if tag == 'late-crash':
   let identity (suffix : String) : IO String := do
     return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
   check "first Codex candidate promoted" (← install "first").isOk
+  let #[initial] := (← (System.FilePath.mk tools / "codex").readDir)
+    | throw (IO.userError "expected one generation")
+  IO.FS.removeFile (initial.path / "bin" / "codex")
+  check "first repair keeps old helpers until a later boot even without a backup"
+    ((← install "first").isOk && (← initial.path.pathExists))
   let original ← IO.FS.readFile (bin ++ "/codex")
   -- Keep the first launcher's resolved path as an already admitted job would.
   let saved := root ++ "/admitted"
@@ -142,7 +149,10 @@ if tag == 'late-crash':
   check "an admitted job can still use its helper path after two promotions"
     ((← IO.Process.run { cmd := saved, args := #["identity"] }).trimAscii.toString == "first" &&
       (← identity "") == "third" && (← identity ".prev") == "next")
-  let some retired := entries.find? (fun e => e.fileName.startsWith ".retired.")
+  let some retired := entries.find? (fun e =>
+      match e.fileName.splitOn "." with
+      | ["", "retired", id, _] => original.contains (".candidate-" ++ id)
+      | _ => false)
     | check "first generation marked for retirement" false; return
   let [_, _, id, boot] := retired.fileName.splitOn "."
     | check "retirement marker format" false; return
@@ -164,6 +174,30 @@ if tag == 'late-crash':
   check "later boot collects only the explicitly retired generation"
     ((← install "fourth").isOk && !(← first.pathExists) && (← pending.pathExists) &&
       (← identity "") == "fourth" && (← identity ".prev") == "third")
+
+  let entries ← parent.readDir
+  let active ← IO.FS.readFile (bin ++ "/codex")
+  let some current := entries.find? (fun entry => active.contains entry.fileName)
+    | throw (IO.userError "missing active generation")
+  IO.FS.removeFile (current.path / "bin" / "codex")
+  let launcher := System.FilePath.mk bin / "codex"
+  let pruned ← pruneBrokenManagedWrapper launcher "codex"
+  let missing ← IO.Process.output { cmd := launcher.toString, args := #["--version"] }
+  check "missing tested target fails closed without pruning the launcher" (!pruned && missing.exitCode == 127)
+  check "repair missing target without losing working rollback"
+    ((← install "repair").isOk && (← identity "") == "repair" && (← identity ".prev") == "third")
+
+  for tag in #["changed", "directory"] do
+    let repaired ← IO.FS.readFile (bin ++ "/codex")
+    let some repairedEntry := (← (System.FilePath.mk tools / "codex").readDir).find?
+        (fun entry => repaired.contains entry.fileName)
+      | throw (IO.userError "missing repaired generation")
+    let target := repairedEntry.path / "bin" / "codex"
+    if tag == "changed" then IO.FS.writeFile target "changed" else
+      IO.FS.removeFile target
+      IO.FS.createDir target
+    check s!"{tag} target never replaces known rollback"
+      ((← install "restored").isOk && (← identity "") == "restored" && (← identity ".prev") == "third")
 
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   testCodexCandidate check tmpRoot
