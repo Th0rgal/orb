@@ -5330,10 +5330,13 @@ def registerMissionEventListener
 /-- Prepare domain changes and their event under a single SQLite write lock.
     Only use unlocked database operations in `prepare`. Returning no payload
     rolls back the transaction and returns a previous result without notifying
-    listeners twice. Notifications are queued in commit order under the lock. -/
+    listeners twice. Client turns can commit preceding activity rows alongside
+    their final event. Notifications are queued in commit order under the lock. -/
 def appendPreparedMissionEvent {α : Type}
     (st : CoreStore) (missionId eventType createdAt : String)
-    (prepare : IO (Except String (Option String × α))) :
+    (prepare : IO (Except String (Option String × α)))
+    (clientFields? : Option (String × String) := none)
+    (preceding : Array (String × String) := #[]) :
     IO (Except String (UInt64 × String × α)) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
@@ -5367,10 +5370,24 @@ def appendPreparedMissionEvent {α : Type}
       let .ok srs := seqRes
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
-      let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let ins ← execParamQueryUnlocked st.missionsDb
-        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
-        #[missionId, s!"{nextSeq}", eventType, payloadJson, createdAt]
+      let mut nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
+      for (kind, body) in preceding do
+        if let .error e ← execParamQueryUnlocked st.missionsDb
+            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
+            #[missionId, toString nextSeq, kind, body, createdAt] then
+          discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error e
+        nextSeq := nextSeq + 1
+      let fields := #[missionId, s!"{nextSeq}", eventType, payloadJson, createdAt]
+      let ins ← match clientFields? with
+        | none =>
+          execParamQueryUnlocked st.missionsDb
+            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
+            fields
+        | some (eventId, content) =>
+          execParamQueryUnlocked st.missionsDb
+            "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp,event_id,content) VALUES(?1,?2,?2,?3,?4,?5,?5,?6,?7);"
+            (fields ++ #[eventId, content])
       match ins with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5381,13 +5398,12 @@ def appendPreparedMissionEvent {α : Type}
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
         | .ok () =>
-          let shouldSpawn ← enqueueNotice {
-            missionId := missionId
-            seq := nextSeq
-            eventType := eventType
-            payloadJson := payloadJson
-            createdAt := createdAt
-          }
+          let mut shouldSpawn := false
+          let mut seq := nextSeq - preceding.size.toUInt64
+          for (kind, body) in preceding do
+            if ← enqueueNotice ⟨missionId, seq, kind, body, createdAt⟩ then shouldSpawn := true
+            seq := seq + 1
+          if ← enqueueNotice ⟨missionId, nextSeq, eventType, payloadJson, createdAt⟩ then shouldSpawn := true
           return .ok (nextSeq, shouldSpawn, payloadJson, result)
   match txRes with
   | .error e => return .error e
@@ -5399,6 +5415,11 @@ def appendPreparedMissionEvent {α : Type}
         spawnMissionEventDrainer ref dMu
     | some ref, none =>
       let listeners ← ref.get
+      let mut seq := committedSeq - preceding.size.toUInt64
+      for (kind, body) in preceding do
+        for (_, cb) in listeners do
+          try cb missionId seq kind body createdAt catch _ => pure ()
+        seq := seq + 1
       for (_, cb) in listeners do
         try cb missionId committedSeq eventType payloadJson createdAt catch _ => pure ()
     | none, _ => pure ()

@@ -2680,33 +2680,161 @@ private def beginClientReceipt (db : SqliteDb) (mid rid clientId nowIso : String
     if updated.size != 2 then return .error "client_run_write_failed"
     return .ok gen
 
-/-- Only the current client run can settle an active mission. A duplicate
-    settlement of that same receipt and status is a read-only success. -/
-private def settleClientReceipt (db : SqliteDb) (mid rid : String) (gen : Nat)
-    (status nowIso : String) : IO (Except String Bool) :=
-  withImmediateTx db do
-    let .ok rows ← execParamQueryUnlocked db
-        ("SELECT m.status,m.terminal_reason,r.execution_state,r.terminal_reason FROM missions m " ++
-         "JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
-         "WHERE m.id=?1 AND r.id=?2 AND r.generation=CAST(?3 AS INTEGER) AND r.owner_actor_id='orb-client' " ++
-         "AND COALESCE(m.superseded_by_mission_id,'')='';") #[mid, rid, toString gen]
-      | return .error "client_run_lookup_failed"
-    let some row := rows[1]? | return .error "stale_receipt"
-    if row == #[status, "client_runner", "terminal", "client_runner"] then return .ok false
-    if row[0]? != some "active" || row[2]? != some "running" then return .error "stale_receipt"
-    let .ok run ← execParamQueryUnlocked db
-        ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?4 " ++
-         "WHERE mission_id=?1 AND id=?2 AND generation=CAST(?3 AS INTEGER) RETURNING id;")
-        #[mid, rid, toString gen, nowIso]
-      | return .error "client_run_write_failed"
-    if run.size != 2 then return .error "client_run_write_failed"
-    let .ok mission ← execParamQueryUnlocked db
+/-- A receipt names one client turn. Only a transcript posted with that exact
+    receipt can become its answer. Legacy messages are display-only. -/
+private structure ClientEvidence where
+  status : String
+  seq? : Option String
+  body : String
+
+private def clientEvidence (query : String → Array String → IO (Except String (Array (Array String))))
+    (mid rid : String) (gen : Nat) : IO (Except String ClientEvidence) := do
+  let .ok rows ← query
+      ("SELECT m.status, a.seq, a.content FROM missions m JOIN mission_runs r " ++
+       "ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+       "LEFT JOIN mission_events a ON a.mission_id=m.id AND a.event_type='assistant_message' AND a.seq>0 " ++
+       "AND CASE WHEN json_valid(a.payload) THEN json_extract(a.payload,'$.metadata.answer_source')='client' " ++
+       "AND json_extract(a.payload,'$.metadata.answer_job')=?2 AND json_extract(a.payload,'$.metadata.answer_generation')=?3 " ++
+       "AND json_extract(a.payload,'$.content')=a.content AND a.content<>'' END " ++
+       "WHERE m.id=?1 AND r.id=?2 AND r.generation=CAST(?3 AS INTEGER) AND r.owner_actor_id='orb-client' " ++
+       "AND m.placement_kind='client' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
+       "AND ((m.status='active' AND r.execution_state='running') OR (m.terminal_reason='client_runner' " ++
+       "AND m.status IN ('completed','awaiting_user','failed','interrupted') " ++
+       "AND r.execution_state='terminal' AND r.terminal_reason='client_runner')) LIMIT 2;") #[mid, rid, toString gen]
+    | return .error "client_run_lookup_failed"
+  if rows.size != 2 then return .error "stale_receipt"
+  let row := rows[1]!
+  return .ok { status := row[0]!, seq? := row[1]?.filter (!·.isEmpty), body := row[2]?.getD "" }
+
+/-- Status can overtake its body. Only repair the latest incomplete notice
+    for this exact receipt. A replay of a complete notice is read-only. -/
+private def settleClientReceipt (store : CoreStore) (hub : Option BroadcastHub)
+    (mid rid : String) (gen : Nat) (status nowIso : String) (cancelled : Bool := false) :
+    IO (Except String Unit) := do
+  let query := execParamQueryUnlocked store.missionsDb
+  let prepare : IO (Except String (Option String × Unit)) := do
+    let current ← match ← clientEvidence query mid rid gen with
+      | .ok c => pure c
+      | .error e => return .error e
+    let outcome := if status == "failed" then "failed"
+      else if status == "interrupted" then (if cancelled then "cancelled" else "incomplete")
+      else if current.seq?.isSome then "text" else "incomplete"
+    if current.status != "active" then
+      if current.status != status then return .error "stale_receipt"
+      if outcome == "incomplete" then return .ok (none, ())
+      let .ok prior ← query
+          ("SELECT payload FROM mission_events WHERE mission_id=?1 AND event_type='mission_status_changed' " ++
+           "AND seq>0 ORDER BY seq DESC,id DESC LIMIT 1;") #[mid]
+        | return .error "client_status_lookup_failed"
+      let some payload := prior[1]?.bind (·[0]?) | return .ok (none, ())
+      let .ok prev := OrbBin.Json.parse payload | return .ok (none, ())
+      let some evidence := prev.field? "metadata" | return .ok (none, ())
+      unless prev.fieldStr? "status" == some status && evidence.fieldStr? "answer_source" == some "client" &&
+          evidence.fieldStr? "answer_outcome" == some "incomplete" && evidence.fieldStr? "answer_job" == some rid &&
+          evidence.fieldStr? "answer_generation" == some (toString gen) do return .ok (none, ())
+    else
+      let .ok run ← query
+          ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?4 " ++
+           "WHERE mission_id=?1 AND id=?2 AND generation=CAST(?3 AS INTEGER) RETURNING id;")
+          #[mid, rid, toString gen, nowIso]
+        | return .error "client_run_write_failed"
+      if run.size != 2 then return .error "client_run_write_failed"
+    let .ok mission ← query
         ("UPDATE missions SET status=?2, terminal_reason='client_runner', updated_at=?3, state_revision=state_revision+1 " ++
-         "WHERE id=?1 AND status='active' AND run_generation=CAST(?4 AS INTEGER) RETURNING id;")
-        #[mid, status, nowIso, toString gen]
+         "WHERE id=?1 AND status=?5 AND run_generation=CAST(?4 AS INTEGER) RETURNING id;")
+        #[mid, status, nowIso, toString gen, current.status]
       | return .error "client_status_write_failed"
     if mission.size != 2 then return .error "client_status_write_failed"
-    return .ok true
+    let mut evidence := #[("answer_generation", JVal.str (toString gen)), ("answer_job", .str rid),
+      ("answer_source", .str "client"), ("answer_outcome", .str outcome)]
+    if outcome == "text" then evidence := evidence.push ("answer_sequence", .str (current.seq?.getD ""))
+    let payload := renderCompact (.obj #[("type", .str "mission_status_changed"), ("mission_id", .str mid),
+      ("status", .str status), ("updated_at", .str nowIso), ("metadata", .obj evidence)])
+    return .ok (some payload, ())
+  match ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare with
+  | .error e => return .error e
+  | .ok (seq, payload, _) =>
+    if seq != 0 && !(← isBroadcastHubBridged hub) then
+      publishControlEvent hub "mission_status_changed" payload (some mid) (some seq)
+    return .ok ()
+
+private def clientActivityEvents (activities : Array JVal) : Array (String × String) := Id.run do
+  let mut rows := #[]
+  for act in activities do
+    let kind := (act.fieldStr? "kind").getD "tool"
+    let aid := (act.fieldStr? "id").getD ""
+    if kind == "status" || aid == "antigravity:status" then
+      continue
+    if kind == "thinking" then
+      let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
+      if !detail.isEmpty then
+        let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
+        rows := rows.push ("thinking", p)
+    else
+      let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
+      let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
+      let argsV : JVal :=
+        match (act.field? "args").filter (!·.isNull) with
+        | some v => v
+        | none =>
+          match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
+          | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
+          | none => .obj #[]
+      let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
+      rows := rows.push ("tool_call", callPayload)
+      let failed := (act.fieldBool? "failed").getD false
+      let done_ := (act.fieldBool? "done").getD true
+      let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
+      if done_ || !resStr.isEmpty || failed then
+        let resPayload := renderCompact (.obj #[
+          ("tool_call_id", .str cid),
+          ("tool_name", .str tnm),
+          ("result", .str resStr),
+          ("done", .bool true),
+          ("success", .bool (!failed)),
+          ("status", .str (if failed then "failed" else "completed"))
+        ])
+        rows := rows.push ("tool_result", resPayload)
+  return rows
+
+/-- Never settle an active run from a transcript. Recheck ownership under
+    the event lock, then repair an already settled receipt if status won. -/
+private def saveClientAnswer (store : CoreStore) (hub : Option BroadcastHub)
+    (mid rid : String) (gen : Nat) (evId content nowIso : String)
+    (activities : Array (String × String)) : IO (Except String Unit) := do
+  let (eventType, preceding) := if content.isEmpty then
+      ((activities.back?.map Prod.fst).getD "", activities.pop)
+    else ("assistant_message", activities)
+  let prepare : IO (Except String (Option String × String)) := do
+    let query := execParamQueryUnlocked store.missionsDb
+    let current ← match ← clientEvidence query mid rid gen with
+      | .ok c => pure c
+      | .error e => return .error e
+    if current.seq?.isSome then
+      if !content.isEmpty && current.body != content then return .error "answer_conflict"
+      return .ok (none, current.status)
+    let .ok ids ← query "SELECT 1 FROM mission_events WHERE mission_id=?1 AND event_id=?2 LIMIT 1;" #[mid, evId]
+      | return .error "client_event_lookup_failed"
+    if content.isEmpty then
+      if ids.size > 1 then return .ok (none, current.status)
+      return .ok (activities.back?.map Prod.snd, current.status)
+    if ids.size > 1 then return .error "answer_conflict"
+    let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId),
+      ("metadata", .obj #[("answer_generation", .str (toString gen)), ("answer_job", .str rid),
+        ("answer_source", .str "client")])])
+    return .ok (some payload, current.status)
+  match ← appendPreparedMissionEvent store mid eventType nowIso prepare (some (evId, content)) preceding with
+  | .error e => return .error e
+  | .ok (seq, payload, status) =>
+    if seq != 0 && !(← isBroadcastHubBridged hub) then
+      let mut offset := seq - preceding.size.toUInt64
+      for (kind, body) in preceding do
+        publishControlEvent hub kind body (some mid) (some offset)
+        offset := offset + 1
+      publishControlEvent hub eventType payload (some mid) (some seq)
+    if status == "completed" || status == "awaiting_user" then
+      return ← settleClientReceipt store hub mid rid gen status nowIso
+    return .ok ()
 
 /-! ## Unified Dispatcher (`dispatchResourcesAndSystemRoute`) -/
 
@@ -3648,15 +3776,12 @@ def dispatchResourcesAndSystemRoute
         let some gen := reqJv.fieldNat? "generation" | return some (jsonErr 400 "Invalid client generation")
         if gen == 0 || gen > 0x7fffffffffffffff then return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
-        match ← settleClientReceipt store.missionsDb mid rid gen stVal nowIso with
+        let cancelled := reqJv.fieldBool? "cancelled" == some true
+        if cancelled && stVal != "interrupted" then return some (jsonErr 400 "Invalid cancellation status")
+        match ← settleClientReceipt store broadcastHub? mid rid gen stVal nowIso cancelled with
         | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
         | .error _ => return some (jsonErr 500 "client_status_write_failed")
-        | .ok false => pure ()
-        | .ok true =>
-          publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
-            ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str stVal), ("updated_at", .str nowIso)
-          ])) (some mid)
-        return some (jsonResp 200 (.obj #[("ok", .bool true)]))
+        | .ok () => return some (jsonResp 200 (.obj #[("ok", .bool true)]))
 
       if method == "POST" && segs.length == 5 && sub == "client-transcript" then
         let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
@@ -3673,7 +3798,22 @@ def dispatchResourcesAndSystemRoute
         if (role != "user" && role != "assistant") || (content.isEmpty && activities.isEmpty) then
           return some (jsonErr 400 "Valid role and non-empty content required")
         let evId ← match (reqJv.fieldStr? "id").bind parseUuidCanonical? with | some u => pure u | none => newUuidV4
+        let mut receipt? : Option (String × Nat) := none
+        if role == "assistant" && ((reqJv.field? "run_id").isSome || (reqJv.field? "generation").isSome) then
+          let some rid := (reqJv.fieldStr? "run_id").bind parseUuidCanonical?
+            | return some (jsonErr 400 "Invalid client run ID")
+          let some gen := reqJv.fieldNat? "generation" | return some (jsonErr 400 "Invalid client generation")
+          if gen == 0 || gen > 0x7fffffffffffffff then return some (jsonErr 400 "Invalid client generation")
+          receipt? := some (rid, gen)
         let dedupResp? ← hub.transcriptMu.atomically do
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          let events := clientActivityEvents activities
+          if let some (rid, gen) := receipt? then
+            match ← saveClientAnswer store broadcastHub? mid rid gen evId content nowIso events with
+            | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+            | .error "answer_conflict" => return some (jsonErr 409 "answer_conflict")
+            | .error _ => return some (jsonErr 500 "client_answer_write_failed")
+            | .ok () => return none
           let alreadyExists ← match ← execParamQuery store.missionsDb
             "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_id=?2;" #[mid, evId] with
             | .ok rows =>
@@ -3700,53 +3840,14 @@ def dispatchResourcesAndSystemRoute
             else pure false
           if sameTurnAssistantDup then
             return some (jsonResp 200 (.obj #[("ok", .bool true), ("deduplicated", .bool true)]))
-          let nowIso := formatEpochIso8601Utc (← nowEpoch)
           let mut anchoredEvId := false
-          for act in activities do
-            let kind := (act.fieldStr? "kind").getD "tool"
-            let aid := (act.fieldStr? "id").getD ""
-            if kind == "status" || aid == "antigravity:status" then
-              continue
-            if kind == "thinking" then
-              let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
-              if !detail.isEmpty then
-                let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
-                if let .ok seq := ← appendMissionEvent store mid "thinking" p nowIso then
-                  if content.isEmpty && !anchoredEvId then
-                    anchoredEvId := true
-                    let _ ← execParamStmt store.missionsDb
-                      "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
-                      #[mid, toString seq, evId]
-            else
-              let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
-              let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
-              let argsV : JVal :=
-                match (act.field? "args").filter (!·.isNull) with
-                | some v => v
-                | none =>
-                  match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
-                  | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
-                  | none => .obj #[]
-              let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
-              if let .ok seq := ← appendMissionEvent store mid "tool_call" callPayload nowIso then
-                if content.isEmpty && !anchoredEvId then
-                  anchoredEvId := true
-                  let _ ← execParamStmt store.missionsDb
-                    "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
-                    #[mid, toString seq, evId]
-              let failed := (act.fieldBool? "failed").getD false
-              let done_ := (act.fieldBool? "done").getD true
-              let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
-              if done_ || !resStr.isEmpty || failed then
-                let resPayload := renderCompact (.obj #[
-                  ("tool_call_id", .str cid),
-                  ("tool_name", .str tnm),
-                  ("result", .str resStr),
-                  ("done", .bool true),
-                  ("success", .bool (!failed)),
-                  ("status", .str (if failed then "failed" else "completed"))
-                ])
-                discard <| appendMissionEvent store mid "tool_result" resPayload nowIso
+          for (kind, payload) in events do
+            if let .ok seq ← appendMissionEvent store mid kind payload nowIso then
+              if content.isEmpty && !anchoredEvId then
+                anchoredEvId := true
+                discard <| execParamStmt store.missionsDb
+                  "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
+                  #[mid, toString seq, evId]
           if !content.isEmpty then
             let evType := if role == "user" then "user_message" else "assistant_message"
             let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId)])
