@@ -12,6 +12,32 @@ namespace OrbCore.GoogleAiPlanAccountsTests
 
 open OrbBin.Json OrbCore.GoogleAiPlanAccounts
 
+/-- Two local requests cannot reuse one grant for different missions,
+    harnesses or models. Normalize only the spelling that Core normalizes. -/
+theorem local_grant_identity (g : JVal) (m h model m' h' model' : String)
+    (first : OrbBin.GoogleAiPlan.matchesLocalGrant m h model g = true)
+    (second : OrbBin.GoogleAiPlan.matchesLocalGrant m' h' model' g = true) :
+    m = m' ∧ h.trimAscii.toString.toLower = h'.trimAscii.toString.toLower ∧
+      model.trimAscii.toString = model'.trimAscii.toString := by
+  simp only [OrbBin.GoogleAiPlan.matchesLocalGrant, Bool.and_eq_true, beq_iff_eq] at first second
+  exact ⟨Option.some.inj (first.1.1.1.symm.trans second.1.1.1),
+         Option.some.inj (first.1.1.2.symm.trans second.1.1.2),
+         Option.some.inj (first.1.2.symm.trans second.1.2)⟩
+
+/-- A new grant recovers immediately even after a blocked or leased
+    predecessor. Account order and other accounts' states are arbitrary. -/
+theorem replacement_usable (st : State) (a h : String) (now : Nat)
+    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch) :
+    usable (replacement st a h now) a h now = true := by
+  simp [usable, replacement, retireLogin, findLogin?, blocking, live, leased,
+    Array.find?_append]
+  intro i hi
+  split
+  · simp
+  · rename_i different
+    intro _ ha hh
+    exact (different ⟨ha, hh⟩).elim
+
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"google ai plan accounts: {label}")
 
@@ -69,6 +95,14 @@ private def choiceTests : IO Unit := do
   match ← choose st #["x", "y"] "opencode" now never with
   | .error e => check (hasSub e "No account") "no sign-in"
   | .ok _ => check false "no sign-in"
+  check (hasSub (unavailableReason st #["c"] "opencode" now) "eligible" &&
+    !hasSub (unavailableReason st #["c"] "opencode" now) "monthly") "ineligible is distinct from quota"
+  let probes ← IO.mkRef (#[] : Array String)
+  let pick ← choose st #["e", "b", "c", "a", "d"] "pi" now fun a => do
+    probes.modify (·.push a)
+    return false
+  check (okIs pick "c" && (← probes.get) == #["c"]) "no route effects for unavailable or later candidates"
+  check (!(← choose st #["c"] "pi" OrbBin.GoogleAiPlan.pilotEndEpoch never).isOk) "pilot end refuses a valid login"
   -- Outcomes.
   let l : Login := { account := "c", harness := "pi" }
   let monthly := applyOutcome l now (.monthly, "12 days")
@@ -93,10 +127,10 @@ private def lendTests (root : String) : IO Unit := do
   check (← connect root "acct-1" "opencode" "[{\"id\":\"c1\"}]" now).isOk "connect opencode"
   let stateText ← IO.FS.readFile (statePath root)
   check (!hasSub stateText "r1" && !hasSub stateText "secret-key") "the state file holds no credential"
-  let .ok (login, token) ← lend root "m1" "acct-1" "pi" (now + 10) | check false "lend"; return
+  let .ok (login, token) ← lend root "m1" "acct-1" "pi" (pure (now + 10)) | check false "lend"; return
   check (login == piKept "r1" && !login.isEmpty) "lend returns the kept sign-in"
-  check ((← lend root "m2" "acct-1" "pi" (now + 11)).isOk == false) "one turn per sign-in"
-  check ((← lend root "m2" "acct-1" "opencode" (now + 11)).isOk) "the other harness's sign-in is separate"
+  check ((← lend root "m2" "acct-1" "pi" (pure (now + 11))).isOk == false) "one turn per sign-in"
+  check ((← lend root "m2" "acct-1" "opencode" (pure (now + 11))).isOk) "the other harness's sign-in is separate"
   let st ← load root
   check (!hasSub (renderCompact st.toJson) token) "the state file holds only the lease token's hash"
   -- Write-back by lease token.
@@ -121,23 +155,82 @@ private def lendTests (root : String) : IO Unit := do
   check ((findLogin? st "acct-1" "opencode").map (·.status) == some "ok") "the other harness is untouched"
   check (!st.leases.any (·.mission == "m1")) "finishing ends the lease"
   check ((← handleTurnLogin root token body (now + 31)).1 == 401) "an ended lease cannot write back"
+  check (!(← lend root "m2" "acct-1" "pi" (pure (now + 31))).isOk &&
+    leased (← load root) "acct-1" "opencode" (now + 31))
+    "final eligibility check refuses a parked grant without ending another turn"
   -- A reconnect during a turn wins over that turn's write-back.
   discard <| finish root "m2" none (now + 35)
-  let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (now + 40) | check false "lend m3"; return
-  check ((← lend root "m3" "acct-1" "opencode" (now + 40)).isOk) "a newer turn of the same mission replaces its lease"
+  let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (pure (now + 40)) | check false "lend m3"; return
+  check ((← lend root "m3" "acct-1" "opencode" (pure (now + 40))).isOk) "a newer turn of the same mission replaces its lease"
   let st ← load root
   let some lease := st.leases.find? (·.mission == "m3") | check false "lease m3"; return
   discard <| connect root "acct-1" "opencode" "[{\"id\":\"c9\"}]" (now + 41)
   check (match ← storeBack root lease "[{\"id\":\"old\"}]" with | .error e => e == "google_ai_plan_login_replaced" | .ok _ => false) "reconnect wins"
   check ((← handleTurnLogin root t3 body (now + 42)).1 == 401) "the replaced lease token is dead"
+  let never : String → IO Bool := fun _ => pure false
+  check (okIs (← choose (← load root) #["acct-1"] "opencode" (now + 42) never) "acct-1")
+    "reconnection restores eligibility before the old turn finishes"
+  discard <| finish root "m3" (some "Provider not connected") (now + 43)
+  check (usable (← load root) "acct-1" "opencode" (now + 43))
+    "a late failure from a retired turn cannot poison a new grant"
+  let .ok (_, old) ← lend root "m6" "acct-1" "opencode" (pure (now + 44)) | check false "lend m6"; return
+  let some prior := leaseFor? (← load root) old (now + 44) | check false "lease m6"; return
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"new\"}]" (now + 44)
+  check ((leaseFor? (← load root) old (now + 44)).isNone) "same-second reconnect retires the prior lease"
+  let .ok (_, fresh) ← lend root "m6" "acct-1" "opencode" (pure (now + 44)) | check false "fresh m6"; return
+  release root "m6" old
+  check ((← finish root "m6" (some monthlyErr) (now + 45) (some prior)).isNone &&
+    (leaseFor? (← load root) fresh (now + 45)).isSome) "late completion cannot consume the replacement lease"
+  discard <| finish root "m6" (some "socket not connected") (now + 46)
+  check (usable (← load root) "acct-1" "opencode" (now + 46)) "transient failures preserve availability"
+  -- A delayed poller must not take the replacement job's lease by mission.
+  let lendJob := fun (job : String) =>
+    lend root "remote" "acct-1" "opencode" (pure (now + 47)) (jobId := job)
+  let .ok (_, originalToken) ← lendJob "job-old" | check false "first job"; return
+  discard <| connect root "acct-other" "opencode" "[{\"id\":\"second\"}]" (now + 47)
+  check (!(← lend root "remote" "acct-other" "opencode" (pure (now + 47)) (jobId := "busy")).isOk &&
+    (leaseFor? (← load root) originalToken (now + 47)).isSome &&
+    usable (← load root) "acct-other" "opencode" (now + 47)) "busy admission preserves original job and alternate slot"
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"new\"}]" (now + 47)
+  let .ok (_, replacementToken) ← lendJob "job-new" | check false "replacement job"; return
+  check ((← finish root "remote" (some monthlyErr) (now + 48) (jobId := "job-old")).isNone &&
+    (← finish root "remote" (some monthlyErr) (now + 48)).isNone &&
+    (leaseFor? (← load root) replacementToken (now + 48)).isSome) "job identity survives a reload"
+  check (← finish root "remote" none (now + 49) (jobId := "job-new")).isSome "current job can finish"
+  let .ok (_, pending) ← lendJob "job-pending" | check false "pending grant"; return
+  abandonRemoteTurn root "remote" "job-old"
+  check (leaseFor? (← load root) pending (now + 49)).isSome "stale refusal preserves pending grant"
+  abandonRemoteTurn root "remote" "job-pending"
+  check ((leaseFor? (← load root) pending (now + 49)).isNone &&
+    usable (← load root) "acct-1" "opencode" (now + 49)) "rejected admission releases only its own slot"
+  -- Keep the exact grant present until finish so neither check can pass
+  -- solely through a failed lookup after an intervening replacement.
+  let .ok _ ← lendJob "job-retired" | check false "retired job"; return
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"new\"}]" (now + 47)
+  check ((← finish root "remote" (some monthlyErr) (now + 48) (jobId := "job-retired")).isNone &&
+    usable (← load root) "acct-1" "opencode" (now + 48)) "retired job cannot settle"
+  let .ok _ ← lend root "remote" "acct-1" "opencode" (pure (now + 47)) (ttl := 1) (jobId := "job-expired")
+    | check false "expiring job"; return
+  check ((← finish root "remote" (some monthlyErr) (now + 48) (jobId := "job-expired")).isNone &&
+    usable (← load root) "acct-1" "opencode" (now + 48)) "expired job cannot settle"
+  -- Selection before a slow VPN probe cannot authorize a grant after cutoff.
+  let cutoff := OrbBin.GoogleAiPlan.pilotEndEpoch
+  let clock ← IO.mkRef (cutoff - 1)
+  check (usable (← load root) "acct-1" "opencode" (← clock.get)) "eligible before route setup"
+  let late := lend root "late" "acct-1" "opencode" clock.get
+  clock.set cutoff
+  check (!(← late).isOk && !(← load root).leases.any (·.mission == "late"))
+    "sample time at lending after the route probe"
   -- Success clears, reconnect marks, and a remote poller's finish without a lease is a no-op.
-  discard <| lend root "m4" "acct-1" "pi" (now + 50 + 4 * 86400)
+  discard <| lend root "m4" "acct-1" "pi" (pure (now + 50 + 4 * 86400))
   discard <| finish root "m4" none (now + 51 + 4 * 86400)
   check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "ok") "success clears"
-  discard <| lend root "m5" "acct-1" "pi" (now + 60 + 4 * 86400)
+  discard <| lend root "m5" "acct-1" "pi" (pure (now + 60 + 4 * 86400))
   discard <| finish root "m5" (some "Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.") (now + 61 + 4 * 86400)
   check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "reconnect") "reconnect"
   check ((← finish root "no-lease" none now).isNone) "finish without a lease"
+  check (!(← lend root "m7" "acct-1" "pi" (pure (now + 62 + 4 * 86400))).isOk)
+    "a sign-in requiring reconnection cannot be lent"
   clearStatus root "acct-1" "pi" now
   check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "ok") "clear"
   disconnect root "acct-1" "pi"
@@ -153,17 +246,17 @@ private def failoverTests (root : String) : IO Unit := do
   discard <| connect root "acct-b" "pi" (piKept "b1") now
   let candidates := #["acct-a", "acct-b"]
   check (okIs (← choose (← load root) candidates "pi" now never) "acct-a") "the turn starts on A"
-  discard <| lend root "m-fo" "acct-a" "pi" now
+  discard <| lend root "m-fo" "acct-a" "pi" (pure now)
   let monthly := "Monthly Google AI Ultra allowance reached (resets in 2d). Use a Gemini API key until then."
   check (OrbBin.GoogleAiPlan.switchesAccount (some monthly)) "a monthly refusal switches accounts"
   discard <| finish root "m-fo" (some monthly) (now + 1)
   check (okIs (← choose (← load root) candidates "pi" (now + 2) never) "acct-b") "the rerun runs on B"
-  discard <| lend root "m-fo" "acct-b" "pi" (now + 2)
+  discard <| lend root "m-fo" "acct-b" "pi" (pure (now + 2))
   discard <| finish root "m-fo" none (now + 3)
   let st ← load root
   check ((findLogin? st "acct-b" "pi").map (·.status) == some "ok" &&
     (findLogin? st "acct-a" "pi").map (·.status) == some "monthly_used") "B succeeded, A stays parked"
-  discard <| lend root "m-fo" "acct-b" "pi" (now + 4)
+  discard <| lend root "m-fo" "acct-b" "pi" (pure (now + 4))
   discard <| finish root "m-fo" (some monthly) (now + 5)
   let st ← load root
   check (!candidates.any (usable st · "pi" (now + 6))) "no account left"
@@ -175,16 +268,106 @@ private def failoverTests (root : String) : IO Unit := do
 private def hostTurnTests (root tmp : String) : IO Unit := do
   let now := 1797000000
   discard <| connect root "acct-2" "pi" (piKept "h1") now
-  let .ok env ← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" now | check false "prepare pi"; return
+  let .ok env ← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 2 | check false "prepare pi"; return
   let some dir := (env.find? (·.1 == "PI_CODING_AGENT_DIR")).map (·.2) | check false "pi env"; return
   let auth := s!"{dir}/auth.json"
   check ((← mode auth) == 0o600 && (← mode dir) == 0o700) "Pi's lent auth.json is 0600 in a 0700 directory"
   check ((OrbBin.GoogleAiPlan.piLogin? (← IO.FS.readFile auth)).bind (·.fieldStr? "refresh") == some "h1") "Pi reads the lent sign-in"
+  check (!(← finishHostTurn root "mission-pi" (some "Provider not connected") (now + 2) 1) &&
+    (← System.FilePath.pathExists auth)) "earlier generation cannot clean up the current Pi grant"
   IO.FS.writeFile auth (piLogin "h2")
-  check (← finishHostTurn root "mission-pi" none (now + 5)) "finishHostTurn reports Pi lease ended"
+  check (← finishHostTurn root "mission-pi" none (now + 5) 2) "finishHostTurn reports Pi lease ended"
   check (!(← System.FilePath.pathExists auth)) "the lent sign-in leaves the host"
   let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "pi") | check false "sealed pi"
   check (hasSub sealed "\"h2\"") "Pi's refreshed sign-in is kept"
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 3).isOk "prepare rejected host launch"
+  abandonHostTurn root "mission-pi" 2
+  check (← System.FilePath.pathExists auth) "older pre-start refusal cannot abandon current grant"
+  abandonHostTurn root "mission-pi" 3
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "matching pre-start refusal cleans files and releases grant"
+  -- Stop removes the group from the reader before it can call onTurnFinished.
+  -- Exercise real one-shot children and the host directory, not only the lease API.
+  let mgr ← OrbBin.ClaudeControl.newWarmHarnessManager
+  let mid := "mission-pi"
+  let sleeper := s!"{tmp}/sleeping-pi"
+  writeExec sleeper "#!/bin/sh\nexec sleep 30\n"
+  let run := fun (gen : UInt64) (bin : String) (fenceOnExit : Bool) => do
+    let .ok env ← prepareHostTurn root mid "acct-2" "pi" bin (pure now) gen
+      | check false "prepare cancellable Pi"; return
+    let spawned ← IO.mkRef false
+    let result ← OrbBin.ClaudeControl.startHarnessTurn mgr mid "pi" bin tmp "fixture"
+      (generation := gen) (callbacks := { oneShotSpawned? := some spawned }) (extraEnv := env)
+      (launchAllowed := do return !fenceOnExit || !(← spawned.get))
+      (afterOneShotReap := do
+        abandonHostTurn root mid gen
+        if gen == 4 then throw (IO.userError "injected cleanup failure"))
+    check (result.isOk && (← spawned.get)) "registered Pi child"
+  run 4 sleeper false
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 5
+  check (← mgr.stoppingGroupsRef.get).isEmpty "throwing finalizer left a pending group"
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "Stop returns the Pi grant before its six-hour expiry"
+  run 5 sleeper false
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 0
+  OrbBin.ClaudeControl.stopHarnessBefore mgr mid 5
+  abandonHostTurn root mid 4
+  let alive := (← OrbBin.ClaudeControl.getRunState? mgr mid).any (fun r => r.generation == 5 && !r.done) &&
+    (← System.FilePath.pathExists auth) && !usable (← load root) "acct-2" "pi" now
+  OrbBin.ClaudeControl.stopHarnessRunThrough mgr mid (some 5)
+  check alive "a delayed Stop cannot kill the immediate replacement"
+  -- With a stale epoch after spawn the callback is skipped without an explicit Stop.
+  let fast := s!"{tmp}/fast-pi"
+  writeExec fast "#!/bin/sh\nexit 0\n"
+  run 6 fast true
+  for _ in [:200] do
+    if usable (← load root) "acct-2" "pi" now then break
+    IO.sleep 25
+  check (!(← System.FilePath.pathExists auth) && usable (← load root) "acct-2" "pi" now)
+    "reader fenced after spawn releases its grant"
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure now) 7).isOk "prepare expiring grant"
+  IO.FS.writeFile s!"{dir}/session" "keep"
+  let later := now + 6 * 3600
+  let .ok (_, t) ← lend root "other" "acct-2" "pi" (pure later) | check false "expired slot"; return
+  check (!(← System.FilePath.pathExists auth) && (← System.FilePath.pathExists s!"{dir}/session"))
+    "expiry sweep removes only Pi sign-in, preserving sessions"
+  release root "other" t
+  -- A directory at the auth file path forces unlink to fail, even as root.
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure later) 8).isOk "prepare failed cleanup"
+  IO.FS.removeFile auth
+  IO.FS.createDir auth
+  let failure := some "Provider not connected"
+  check (← finishHostTurn root "mission-pi" failure later 8) "failed cleanup must still settle"
+  let ended ← load root
+  check ((findLogin? ended "acct-2" "pi").any (·.status == "reconnect") &&
+    ended.leases.any (fun l => l.dir == dir && l.retired && l.expires ≤ later)) "failed cleanup retains only cleanup"
+  clearStatus root "acct-2" "pi" later
+  check (!(← finishHostTurn root "mission-pi" failure later 8) && usable (← load root) "acct-2" "pi" later)
+    "cleanup retry cannot replay the outcome"
+  let .ok (_, remote) ← lend root "mission-pi" "acct-2" "pi" (pure later) (jobId := "remote-job")
+    | check false "failed host cleanup cannot block a remote grant"; return
+  check ((← load root).leases.any (·.dir == dir)) "failed expiry sweep must retain cleanup"
+  release root "mission-pi" remote
+  check (!(← prepareHostTurn root "m/ission-pi" "acct-2" "pi" "pi" (pure later) 9).isOk &&
+    !(← load root).leases.any (·.mission == "m/ission-pi"))
+    "same sanitized directory remains blocked"
+  IO.FS.removeDir auth
+  let .ok (_, swept) ← lend root "other" "acct-2" "pi" (pure later) | check false "retry cleanup"; return
+  check (!(← load root).leases.any (·.dir == dir)) "successful sweep releases blocked directory"
+  release root "other" swept
+  check (← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" (pure later) 10).isOk "prepare cancelled grant"
+  IO.FS.removeFile auth
+  IO.FS.createDir auth
+  abandonHostTurn root "mission-pi" 10
+  let cancelled ← load root
+  check (usable cancelled "acct-2" "pi" later &&
+    cancelled.leases.any (fun l => l.dir == dir && l.retired && l.expires ≤ later))
+    "failed cancellation cleanup releases the slot without dropping cleanup"
+  IO.FS.removeDir auth
+  let .ok (_, retryToken) ← lend root "mission-pi" "acct-2" "pi" (pure later) (jobId := "after-stop")
+    | check false "post-cancellation grant"; return
+  check (!(← load root).leases.any (·.dir == dir)) "next grant retries cancellation cleanup"
+  release root "mission-pi" retryToken
   -- OpenCode, with a fake OpenCode 2.5.1 that stores the import in its data directory.
   let fake := s!"{tmp}/opencode-v2"
   writeExec fake ("#!/bin/sh\ncase \"$1 $2\" in\n" ++
@@ -194,12 +377,48 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
     "printf '[{\"id\":\"c1\",\"refresh\":\"o3\"}]' > \"$XDG_DATA_HOME/opencode/cred.json\"; echo '{\"type\":\"text\"}';;\n" ++
     "  *) echo 'opencode v2.5.1';;\nesac\n")
   discard <| connect root "acct-2" "opencode" "[{\"id\":\"c1\",\"refresh\":\"o1\"}]" now
-  let .ok ocEnv ← prepareHostTurn root "mission-oc" "acct-2" "opencode" fake now | check false "prepare opencode"; return
+  let broken := s!"{tmp}/broken-import"
+  writeExec broken "#!/bin/sh\nmkdir -p \"$XDG_DATA_HOME/opencode\"; touch \"$XDG_DATA_HOME/opencode/cred.json\"; exit 1\n"
+  check (!(← prepareHostTurn root "mission-oc" "acct-2" "opencode" broken (pure now) 2).isOk &&
+    !(← System.FilePath.pathExists s!"{root}/core-turns/google-ai-plan/opencode/mission-oc") &&
+    usable (← load root) "acct-2" "opencode" now) "failed import removes private files and releases grant"
+  -- Pause a real import after it has started writing, then advance only
+  -- the test clock. Neither expiry nor abandonment may race those writes.
+  let checkImport := fun (generation : UInt64) (cancel : Bool) => do
+    let delayed := s!"{tmp}/delayed-import-{generation}"
+    writeExec delayed ("#!/bin/sh\nset -e\ntouch \"$0.entered\"\ni=0\n" ++
+      "while ! test -f \"$0.resume\"; do i=$((i+1)); test \"$i\" -lt 250; sleep 0.02; done\n" ++
+      "mkdir -p \"$XDG_DATA_HOME/opencode\"; touch \"$XDG_DATA_HOME/opencode/cred.json\"\n")
+    let clock ← IO.mkRef now
+    let preparing ← IO.asTask (prio := .dedicated)
+      (prepareHostTurn root "slow" "acct-2" "opencode" delayed clock.get generation)
+    for _ in [:200] do
+      if ← System.FilePath.pathExists s!"{delayed}.entered" then break
+      IO.sleep 20
+    check (← System.FilePath.pathExists s!"{delayed}.entered") "slow import entered"
+    let refused ← if cancel then do
+        abandonHostTurn root "slow" generation
+        pure true
+      else do
+        clock.set later
+        let takeover ← lend root "new" "acct-2" "opencode" clock.get (jobId := "new")
+        pure (!takeover.isOk)
+    let occupied ← System.FilePath.pathExists s!"{root}/core-turns/google-ai-plan/opencode/slow/login.json"
+    IO.FS.writeFile s!"{delayed}.resume" ""
+    let .ok result := preparing.get | check false "slow import threw"; return
+    check (refused && occupied) "in-flight import keeps its files and grant"
+    check (!result.isOk && !(← System.FilePath.pathExists s!"{root}/core-turns/google-ai-plan/opencode/slow") &&
+      usable (← load root) "acct-2" "opencode" (← clock.get)) "stale import cannot publish or leave unleased files"
+  checkImport 11 false
+  checkImport 12 true
+  let .ok ocEnv ← prepareHostTurn root "mission-oc" "acct-2" "opencode" fake (pure now) 3 | check false "prepare opencode"; return
   let some data := (ocEnv.find? (·.1 == "XDG_DATA_HOME")).map (·.2) | check false "opencode env"; return
   check (hasSub (← IO.FS.readFile s!"{data}/opencode/cred.json") "o1") "OpenCode imported the lent sign-in"
+  check (!(← prepareHostTurn root "mission-oc" "acct-2" "opencode" fake (pure (now + 1)) 4).isOk &&
+    (← System.FilePath.pathExists s!"{data}/opencode/cred.json")) "refused setup leaves the active directory intact"
   check (ocEnv.any (· == ("OPENCODE_CONFIG_CONTENT", "{}"))) "no router configuration"
   IO.FS.writeFile s!"{data}/opencode/cred.json" "[{\"id\":\"c1\",\"refresh\":\"o2\"}]"
-  check (← finishHostTurn root "mission-oc" (some "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days.") (now + 5)) "finishHostTurn reports OpenCode lease ended"
+  check (← finishHostTurn root "mission-oc" (some "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days.") (now + 5) 3) "finishHostTurn reports OpenCode lease ended"
   check (!(← System.FilePath.pathExists data)) "OpenCode's turn directory is removed"
   let .ok ocSealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "opencode") | check false "sealed opencode"
   check (hasSub ocSealed "o2") "OpenCode's refreshed sign-in is kept"

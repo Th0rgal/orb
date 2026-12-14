@@ -97,3 +97,67 @@ each machine. Thomas accepted that risk on 10 December 2026.
 - A sign-in made with another Google account than the Antigravity account's is not detected.
 - The Gmail account's own VPN route also carries the sign-in on Core; an account on Direct signs
   in and runs from the machine's own address.
+
+## Grant recovery and route identity
+
+Core reads the clock again under the lending lock after the route probe.
+A turn selected before the pilot cutoff cannot borrow a sign-in at or after
+the cutoff. Remote completions must match the persisted job ID. A Core
+host callback must match its local run generation before it can touch the
+harness directory. A second grant for the same mission waits for that
+directory to be released or the host lease to expire. Pi retains its session
+directory between turns.
+
+A busy or stale remote submission cannot replace a live job grant.
+A definite rejection releases only that submission's grant. An ambiguous
+POST retains it because the node may already be running. Reconciliation
+releases a pending grant only after its exact job commits terminal evidence.
+A missing job needs a node-specific 404 after the admission lease and 30 s
+grace, or permanent loss under T8. An empty cancellation acknowledgement,
+an unrelated job, or a request still in progress leaves the grant pending.
+A probe that lost the race to attachment cannot retire the poller’s grant.
+A retry requires
+a matching live completion, and the continuation insert rechecks the
+generation, active or pending status and remote job in the same statement.
+Failed host imports and rejected starts remove temporary sign-in files.
+Stopping a Core-host plan turn releases that generation’s grant after its
+child is reaped, even if a stop fence suppressed the completion callback.
+An older Stop cannot remove the replacement’s grant. This cleanup records
+no provider outcome. A stop during setup leaves cleanup to the launcher.
+The next successful grant also sweeps expired host grants, keeping Pi
+sessions and retaining failed cleanups for another attempt.
+
+On upgrade, drain active plan turns before switching Core. Leases from an
+older Core without a job ID remain readable but a poller or host callback
+cannot infer ownership by mission alone. An unmatched lease can block reuse
+until expiry. Roll back only after draining active turns as well.
+
+Reconnecting retires the prior leases for this account and harness,
+including a reconnect in the same second. Host cleanup can still finish.
+A retired turn cannot disable the replacement sign-in, and stale setup
+cleanup cannot release the replacement lease. These guarantees assume
+successful writes to the state and sealed stores.
+
+If removing files fails at completion or cancellation, Core releases the
+slot and keeps a cleanup obligation. Completion still records the eligible
+outcome once. Cancellation records no outcome. Only reuse of the affected
+directory is blocked, including under a different mission ID mapping to
+that directory. A later grant retries cleanup.
+
+A host import or export in progress keeps its directory across expiry.
+The account lock is released while the external command runs. On return,
+an expired or retired import is discarded before launch. This fence covers
+the file operation, not a harness continuing past its turn deadline.
+
+An explicit model must be in the plan catalog under the correct harness
+namespace. The local daemon checks the returned mission, harness, model
+and account before staging a grant. A transient failure such as a
+disconnected socket, proxy challenge, burst limit or failed quota query
+leaves the sign-in eligible. Only the known Pi and OpenCode messages confirming the monthly allowance
+was reached park it. A refused quota query or partial usage report does not. A provider sign-in refusal marks it for reconnection.
+
+`GoogleAiPlanAccountsTests.replacement_usable` proves recovery for any
+previous state before the pilot deadline. `local_grant_identity` proves
+one accepted response cannot identify two distinct normalized requests.
+The Core and local daemon tests cover placement, receipt handling,
+reconnection and delayed outcomes using synthetic data.
