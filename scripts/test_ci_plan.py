@@ -1219,7 +1219,10 @@ class MergeCandidateTest(unittest.TestCase):
         self.assertNotIn("needs:", release)
         self.assertNotIn("continue-on-error", checks)
         self.assertNotIn(":app:lintDebug", checks)
-        self.assertIn(":app:lintDebug", (w / "android-lint.yml").read_text())
+        advisory = (w / "android-lint.yml").read_text()
+        self.assertIn(":app:lintDebug", advisory)
+        self.assertIn("gradle-home-cache-excludes: caches/build-cache-1", advisory)
+        self.assertNotIn("gradle-home-cache-excludes", checks)
         for caller in ["ci.yml", "android-apk.yml"]:
             body = (w / caller).read_text()
             lint = body.split("\n  android-lint:\n")[1].split("\n\n")[0]
