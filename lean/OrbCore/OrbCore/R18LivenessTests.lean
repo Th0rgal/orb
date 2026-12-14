@@ -1918,7 +1918,7 @@ def testTransferSourceStop (root : String) : IO Unit := do
     let exec (sql : String) (params : Array String) : IO Unit := do
       discard <| require (← execParamQuery db sql params)
     let mid := "transfer-stop"
-    let path := s!"/api/control/missions/{mid}/cancel"
+    let path := s!"/api/control/missions/{mid}/transfer-stop"
     missionSql db mid "active" "managed" 9
     exec "UPDATE missions SET owner_user_id=?1,state_revision=60 WHERE id='transfer-stop';" #[adminId]
     addRun db "stop-run" mid "9" "running"
@@ -1930,7 +1930,7 @@ def testTransferSourceStop (root : String) : IO Unit := do
         (← queryCell db "SELECT state FROM remote_node_jobs WHERE job_id='stop-job';") == "running" &&
         (← queryCell db "SELECT state FROM mac_tether_requests WHERE id='stop-lease';") == "approved" &&
         (← mgr.stopEpochs.get).getD mid 0 == 0) "refused stop leaves execution, jobs, tethers and warm launch alone"
-    for body in #["{\"expected_state_revision\":60}", "{\"expected_run_generation\":9}",
+    for body in #["{}", "{\"expected_state_revision\":60}", "{\"expected_run_generation\":9}",
                   "{\"expected_state_revision\":null,\"expected_run_generation\":9}",
                   "{\"expected_state_revision\":60,\"expected_run_generation\":\"9\"}"] do
       let (code, _) ← sendRest app jwt "POST" path body
@@ -2040,7 +2040,11 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "refused requests leave the source unchanged"
     let revision ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
     let generation ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
-    let transfer := fun (rev gen : String) => sendRest app jwt "POST" statusPath
+    let transferPath := "/api/control/missions/t-src/transfer-archive"
+    let (missing, _) ← sendRest app jwt "POST" transferPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (missing == 400) "the transfer-specific route always requires both version fields"
+    let transfer := fun (rev gen : String) => sendRest app jwt "POST" transferPath
       ("{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\",\"expected_state_revision\":" ++
        rev ++ ",\"expected_run_generation\":" ++ gen ++ "}")
     let notices ← IO.mkRef (#[] : Array String)

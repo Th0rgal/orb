@@ -7218,7 +7218,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       return .ok (← handleLocalWakeupDiscard st caller cid nowEpochSec reqOrigin?)
 
   -- Hosted Stop / Cancel vs Local Interrupt (`POST /api/control/missions/:id/stop`, `/cancel`, `/interrupt`, `SM-07`)
-  if let some params := (matchRoutePattern? "/api/control/missions/:id/stop" rawTarget).orElse
+  let transferStop? := matchRoutePattern? "/api/control/missions/:id/transfer-stop" rawTarget
+  if let some params := (transferStop?.orElse (fun _ => matchRoutePattern? "/api/control/missions/:id/stop" rawTarget)).orElse
        (fun _ => matchRoutePattern? "/api/control/missions/:id/cancel" rawTarget) then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
@@ -7226,6 +7227,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson cCode cBody)
       let .ok expected? := parseStopFence req.bodySlice.toByteArray
         | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if transferStop?.isSome && expected?.isNone then
+        return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let remoteGoal := ((← getMission? st.store mid).map (·.goalMode)).getD false
       if !remoteGoal && expected?.isNone then
@@ -7298,7 +7301,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
 
   -- Client status change (`POST /api/control/missions/:id/status`): archive (`acknowledged`),
   -- reopen (`paused`, `awaiting_user`) or mark a stopped mission. Never applied over a live run.
-  if let some params := matchRoutePattern? "/api/control/missions/:id/status" rawTarget then
+  let transferArchive? := matchRoutePattern? "/api/control/missions/:id/transfer-archive" rawTarget
+  if let some params := transferArchive?.orElse (fun _ => matchRoutePattern? "/api/control/missions/:id/status" rawTarget) then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid true) then
@@ -7313,7 +7317,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let transfer := !successorId.isEmpty
       let revision? := jv.fieldNat? "expected_state_revision"
       let generation? := jv.fieldNat? "expected_run_generation"
-      if (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
+      if transferArchive?.isSome || (jv.field? "expected_state_revision").isSome || (jv.field? "expected_run_generation").isSome then
         if !transfer || revision?.isNone || generation?.isNone then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       if transfer then

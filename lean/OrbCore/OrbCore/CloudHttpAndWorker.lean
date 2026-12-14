@@ -2191,11 +2191,12 @@ def dispatchCloudHttpRoute
           return some (jsonErr 502 "Hermes approval request failed")
       | _ => return some (jsonErr 502 "Hermes approval request failed")
 
-    if method == "POST" && segs.length == 6 && segs[5]? == some "cancel" then
+    if method == "POST" && segs.length == 6 && (segs[5]? == some "cancel" || segs[5]? == some "transfer-stop") then
       let wrAllowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
       if !wrAllowed then
         return some (jsonErr 403 "Write access required")
       let .ok fence? := parseStopFence bodyBytes | return some (jsonErr 400 "invalid_transfer_fence")
+      if segs[5]? == some "transfer-stop" && fence?.isNone then return some (jsonErr 400 "invalid_transfer_fence")
       let turns := (execJv.fieldArr? "turns").getD #[]
       let some idx := turns.findIdx? (fun t => !isPhaseTerminal ((t.fieldStr? "phase").getD "response_complete"))
         | return some (jsonErr 400 "No active run")

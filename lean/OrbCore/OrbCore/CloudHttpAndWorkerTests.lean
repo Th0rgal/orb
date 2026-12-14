@@ -499,7 +499,7 @@ def run : IO Unit := do
       check (memCanc == 404) s!"member cancel expected 404, got {memCanc}"
 
       let staleCancel := "{\"expected_state_revision\":0,\"expected_run_generation\":90000000}"
-      let cancelPath := s!"/api/control/missions/{missionId}/cloud/cancel"
+      let cancelPath := s!"/api/control/missions/{missionId}/cloud/transfer-stop"
       let some (staleCode, _, _) ← dispatchCloudHttpRoute hub store none 3000 "POST" cancelPath cancelPath
           staleCancel.toUTF8 "u-admin" "admin" "u-admin" true false
         | throw (IO.userError "stale cloud cancel not dispatched")
