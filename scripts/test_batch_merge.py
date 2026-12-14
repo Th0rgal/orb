@@ -1,4 +1,5 @@
 """Use actual Git trees with a local bare remote. Never contact GitHub."""
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -76,11 +77,12 @@ class BatchTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "missing member receipt"):
             self.verify()
 
-    def simulate_land(self, *, changed=False, wrong_tree=False, strict=True):
+    def simulate_land(self, *, changed=False, wrong_tree=False, strict=True, extra=()):
         head = self.git("rev-parse", "HEAD")
         self.git("push", "origin", "HEAD:refs/pull/10/head")
         info = dict(self.member, title="Batch: #7", headRefOid=head)
-        statuses = [dict(name="CI OK", state="SUCCESS", bucket="pass")]
+        statuses = [dict(name="CI OK", workflow="CI", state="SUCCESS", bucket="pass",
+                         link="https://github.com/Th0rgal/orb/actions/runs/123/job/456"), *extra]
         real = batch.run
         closed = []
 
@@ -99,6 +101,9 @@ class BatchTests(unittest.TestCase):
                 return real(*args, **kwargs)
 
         def response(*args):
+            if args[0] == "api" and args[1].endswith("/actions/runs/123"):
+                return dict(path=".github/workflows/ci.yml", event="pull_request",
+                            head_sha=head, pull_requests=[dict(number=10)])
             if args[0] == "api":
                 return [{"type": "required_status_checks", "parameters": {
                     "strict_required_status_checks_policy": strict,
@@ -111,6 +116,49 @@ class BatchTests(unittest.TestCase):
                 patch.object(batch, "gh_json", side_effect=response), patch.object(batch, "run", side_effect=intercept):
             batch.land(10)
         return closed
+
+    def test_advisory_jobs_do_not_block(self):
+        extra = [
+            dict(workflow="CI", name="Orb performance (advisory)", state="FAILURE", bucket="fail"),
+            dict(workflow="CI", name="android-lint / Android lint (advisory)", state="IN_PROGRESS", bucket="pending"),
+        ]
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            self.assertEqual(self.simulate_land(extra=extra), ["7"])
+        for check in extra:
+            self.assertIn(f"Advisory: {check['name']} {check['state']}", log.getvalue())
+
+    def test_unrecognized_failures_stay_blocking(self):
+        for workflow, name in [("Other", "Orb performance (advisory)"),
+                               ("CI", "Orb performance"), ("CI", "Test (advisory)"),
+                               ("CI", "android-apk / Verify unsigned release")]:
+            with self.subTest(workflow=workflow, name=name):
+                with self.assertRaisesRegex(SystemExit, "not green"):
+                    self.simulate_land(extra=[dict(workflow=workflow, name=name, state="FAILURE", bucket="fail")])
+
+    def test_wrong_workflow_cannot_supply_required_gate(self):
+        self.member["title"] = "Batch: #7"
+        checks = [dict(workflow="Other", name="CI OK", state="SUCCESS", bucket="pass")]
+        with patch.object(batch, "gh_json", return_value=checks):
+            with self.assertRaisesRegex(SystemExit, "missing successful CI OK"):
+                batch.land(10)
+
+    def test_batch_review_is_required(self):
+        for decision in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+            with patch.dict(self.member, reviewDecision=decision):
+                with self.assertRaisesRegex(SystemExit, "review is outstanding"):
+                    self.simulate_land()
+
+    def test_wrong_candidate_or_gate_path(self):
+        check = dict(link="https://github.com/Th0rgal/orb/actions/runs/123/job/456")
+        valid = dict(path=".github/workflows/ci.yml", event="pull_request",
+                     head_sha=self.sha, pull_requests=[dict(number=10)])
+        for mutation in [dict(path="other.yml"), dict(head_sha="stale"), dict(event="push"),
+                         dict(pull_requests=[]), dict(pull_requests=[dict(number=11)])]:
+            with self.subTest(mutation=mutation), patch.object(batch, "gh_json", return_value=valid | mutation):
+                with self.assertRaisesRegex(SystemExit, "does not match"):
+                    batch.verify_gate_run(check, 10, self.sha)
+        with self.assertRaisesRegex(SystemExit, "unrecognized"):
+            batch.verify_gate_run(dict(link="https://example.org/actions/runs/123/job/456"), 10, self.sha)
 
     def test_missing_strict_rule(self):
         with self.assertRaisesRegex(SystemExit, "strict GitHub Actions"):
