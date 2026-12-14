@@ -97,9 +97,7 @@ jobs:
       - name: Install desktop and capture dependencies
         run: |
           set -euo pipefail
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          ./scripts/ci_harden_ubuntu_apt.sh \
             libssl-dev libsqlite3-dev zstd \
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev \
             libfontconfig-dev weston fonts-inter fonts-dejavu-core unzip \

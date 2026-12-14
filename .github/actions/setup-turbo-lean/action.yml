@@ -65,9 +65,7 @@ runs:
         arch_name="$(uname -m)"
         if [[ "$os_name" == "Linux" ]]; then
           if ! command -v bwrap >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-            ./scripts/ci_harden_ubuntu_apt.sh
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends bubblewrap zstd
+            ./scripts/ci_harden_ubuntu_apt.sh bubblewrap zstd
           fi
           if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -230,9 +228,7 @@ runs:
         [[ -x /usr/bin/clang ]] || missing+=(clang)
         if (( ${#missing[@]} )); then
           cc_cache=miss
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          ./scripts/ci_harden_ubuntu_apt.sh "${missing[@]}"
         fi
         bash .github/actions/setup-turbo-lean/linux-compiler.sh
         {
