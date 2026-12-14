@@ -995,6 +995,7 @@ structure WakeupClaim where
   id : String
   requestId : String
   generation : UInt64
+  companions : Array (String × String)
   deriving Repr
 
 /-- A new turn is starting at `nextGen`. "An ordinary follow-up does not cancel the next

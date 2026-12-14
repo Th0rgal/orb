@@ -2078,6 +2078,15 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let outcome := if accepted then "" else if canRetry then "launch_failed" else "wakeup_claim_fenced"
   if let .error e ← query ("UPDATE mission_continuations SET phase=4, error=?4, updated_at=?5 WHERE " ++ fence ++ ";")
     (args ++ #[outcome, iso]) then return .error e
+  -- Adoption may follow a lost ACK. Use the submitted identities even if
+  -- carryArmedWakeupsForward has advanced their generation in this transaction.
+  if accepted then
+    for (oid, oreq) in claim.companions do
+      if let .error e ← query
+          ("UPDATE mission_continuations SET phase=4,error=?3,updated_at=?4 " ++
+           "WHERE id=?1 AND request_id=?2 AND mission_id=?5 AND phase=1 AND dispatch_job_id='' " ++
+           "AND trigger_kind IN ('child_mission_terminal','child_mission');")
+          #[oid, oreq, s!"coalesced:{claim.id}", iso, mid] then return .error e
   let acceptedGen := if jobId.isEmpty then generation else nextGen.toNat
   if accepted && recurring && !replaced && status != "acknowledged" && ownerTerminalOfStatus status == 0 && ownerGen == acceptedGen then
     let nextId ← newUuidV4
@@ -4064,6 +4073,8 @@ partial def submitRemoteMissionTurn
     ("wakeup_claim", spec.wakeupClaim?.map (fun c => .str c.id) |>.getD .null),
     ("wakeup_request", spec.wakeupClaim?.map (fun c => .str c.requestId) |>.getD .null),
     ("wakeup_generation", spec.wakeupClaim?.map (fun c => JVal.uint64 c.generation) |>.getD .null),
+    ("wakeup_companions", spec.wakeupClaim?.map (fun c => .arr (c.companions.map fun (id, req) =>
+      .obj #[("id", .str id), ("request", .str req)])) |>.getD .null),
     ("wakeup_lease_expires", if spec.wakeupClaim?.isSome then JVal.uint64 leaseExpires else .null),
     ("proxy_token_sha256", if proxyTokSha.isEmpty then .null else .str proxyTokSha),
     ("prompt_bytes", JVal.nat spec.prompt.utf8ByteSize)
@@ -4385,8 +4396,16 @@ def reconcileUncertainRemoteSubmissions
     let backend := (metaJv.fieldStr? "backend").getD "codex"
     let goalGen? := metaJv.fieldUInt64? "goal_generation"
     let completedGoal := (metaJv.fieldUInt64? "completed_goal_generation").isSome
+    let companionRows := (metaJv.fieldArr? "wakeup_companions").getD #[]
+    let companions : Array (String × String) := companionRows.filterMap fun row => do
+      return (← row.fieldStr? "id", ← row.fieldStr? "request")
+    -- A malformed child is not evidence to retire it. It must not block
+    -- reconciliation of the primary or other independently identified children.
+    if companions.size != companionRows.size ||
+        (!(metaJv.fieldOrNull "wakeup_companions").isNull && (metaJv.fieldArr? "wakeup_companions").isNone) then
+      IO.eprintln "[orb-core] ignoring malformed wake-up companion metadata"
     let wakeup? : Option WakeupClaim := do
-      return ⟨← metaJv.fieldStr? "wakeup_claim", ← metaJv.fieldStr? "wakeup_request", ← metaJv.fieldUInt64? "wakeup_generation"⟩
+      return ⟨← metaJv.fieldStr? "wakeup_claim", ← metaJv.fieldStr? "wakeup_request", ← metaJv.fieldUInt64? "wakeup_generation", companions⟩
     let initialGoal := metaJv.fieldStr? "goal_claim" == some ""
     let proxyTokSha := (metaJv.fieldStr? "proxy_token_sha256").getD ""
     -- A receipt settled `lost` closes its projects-ledger row too and leaves a durable receipt
@@ -5433,7 +5452,6 @@ def tickContinuationScheduler
     let requestId := cell r 9
     let recoverClaim := cellNat r 10 == 2
     let tries := wakeupRetryCount rowErr
-    let claim : WakeupClaim := ⟨cid, requestId, cGen⟩
     let isChildTrigKind := trigKind == "child_mission_terminal" || trigKind == "child_mission"
     let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job" || isChildTrigKind
     let mut jobDue := !isJobTrigKind || dueEp ≤ nowSec
@@ -5546,6 +5564,7 @@ def tickContinuationScheduler
                    "WHERE id=?1 AND request_id=?2 AND run_generation=CAST(?3 AS INTEGER) AND phase=2 AND dispatch_job_id='';")
                   #[cid, requestId, toString cGen, nowIso]
                 continue
+            let claim : WakeupClaim := ⟨cid, requestId, cGen, companions.map fun c => (c.1, c.2.1)⟩
             consumed := consumed ++ companions.map (·.1)
 
             -- One transcript entry per wake-up, not one per launch attempt.
@@ -5644,13 +5663,6 @@ def tickContinuationScheduler
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
-              -- The folded notices were delivered by this turn. Not fenced by generation:
-              -- the launch may already have carried them into the new one.
-              if launchedOk then
-                for (oid, oreq, _) in companions do
-                  discard <| execParamQuery store.missionsDb
-                    "UPDATE mission_continuations SET phase=4, error=?3, updated_at=?4 WHERE id=?1 AND request_id=?2 AND phase=1;"
-                    #[oid, oreq, s!"coalesced:{cid}", nowIso]
               if let some dispErr := transientErr? then
                 let rearmed : Bool ← match ← execParamQuery store.missionsDb
                     "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
