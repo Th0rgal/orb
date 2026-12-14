@@ -36,6 +36,12 @@ CUT_RATE_MIN_REQUESTS = 10
 CUT_STATUSES = ("stream_incomplete", "upstream_idle_timeout", "idle_timeout")
 CUT_MARKERS = ("stream_incomplete", "upstream_idle_timeout", "idle_timeout", "stream cut", "stream_cut")
 THRESHOLDS = DEFAULT_THRESHOLDS.copy()
+PROC_ROOT = "/proc"
+HEALTH_SLOW_MS = 1000
+RUNAWAY_CPU_SECS = 15 * 60
+RUNAWAY_WALL_SECS = 30 * 60
+RUNAWAY_SLICE_MARKER = "/user.slice/user-0.slice/"
+PREVIOUS_INFO = {}
 
 
 def ro(db):
@@ -67,13 +73,21 @@ def load_thresholds():
     return DEFAULT_THRESHOLDS | values
 
 
-def check_health(problems, info):
+def check_health(problems, info, previous_info=None):
+    prev_info = PREVIOUS_INFO if previous_info is None else (previous_info or {})
     for name, port in SERVICES.items():
+        started = time.monotonic()
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as r:
                 body = json.load(r)
+            elapsed_ms = round((time.monotonic() - started) * 1000)
+            info[f"health_ms:{name}"] = elapsed_ms
             if body.get("status") != "ok":
                 problems[f"health:{name}"] = f"{name} Core health is {body.get('status')!r}"
+            elif elapsed_ms >= HEALTH_SLOW_MS and int(prev_info.get(f"health_ms:{name}") or 0) >= HEALTH_SLOW_MS:
+                problems[f"health:{name}-slow"] = (
+                    f"{name} Core /api/health responded slowly ({elapsed_ms} ms, previous {prev_info.get(f'health_ms:{name}')} ms)"
+                )
             info[f"build:{name}"] = body.get("build", "?")
         except Exception as exc:
             problems[f"health:{name}"] = f"{name} Core does not answer /api/health ({type(exc).__name__})"
@@ -173,6 +187,62 @@ def check_builds(problems):
     longest = max([int(l.split()[0]) for l in out.splitlines() if l.split()[1:] == ["lake"]] or [0])
     if longest > THRESHOLDS["long_build_minutes"] * 60:
         problems["build:long"] = f"a lake build has been running for {longest // 60} min"
+
+
+def check_runaway_processes(problems):
+    """Flag CPU-spinning ad-hoc SSH processes in user-0.slice before they starve Core.
+
+    Reads only /proc/<pid>/cgroup and /proc/<pid>/stat (comm, state, ppid,
+    utime+stime, starttime), never /proc/<pid>/cmdline, so arguments or secrets
+    can never appear in alerts.
+    """
+    try:
+        with open(os.path.join(PROC_ROOT, "uptime")) as f:
+            uptime_secs = float(f.read().split()[0])
+        entries = os.listdir(PROC_ROOT)
+    except (OSError, ValueError, IndexError):
+        return
+    try:
+        clk_tck = int(os.sysconf("SC_CLK_TCK"))
+    except (AttributeError, ValueError, OSError):
+        clk_tck = 100
+    if clk_tck <= 0:
+        clk_tck = 100
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        proc_dir = os.path.join(PROC_ROOT, entry)
+        try:
+            with open(os.path.join(proc_dir, "cgroup")) as f:
+                cgroup = f.read()
+            if RUNAWAY_SLICE_MARKER not in cgroup or "/session-" not in cgroup:
+                continue
+            with open(os.path.join(proc_dir, "stat")) as f:
+                raw_stat = f.read()
+        except OSError:
+            continue
+        lparen = raw_stat.find("(")
+        rparen = raw_stat.rfind(")")
+        if lparen < 0 or rparen <= lparen:
+            continue
+        comm = raw_stat[lparen + 1 : rparen]
+        fields = raw_stat[rparen + 2 :].split()
+        if len(fields) < 20 or fields[0] == "Z":
+            continue
+        try:
+            ppid = int(fields[1])
+            cpu_secs = (int(fields[11]) + int(fields[12])) / clk_tck
+            wall_secs = max(0.0, uptime_secs - (int(fields[19]) / clk_tck))
+        except ValueError:
+            continue
+        if cpu_secs >= RUNAWAY_CPU_SECS and wall_secs >= RUNAWAY_WALL_SECS:
+            m = re.search(r"(session-[A-Za-z0-9_.-]+\.scope)", cgroup)
+            scope = m.group(1) if m else "user-0.slice"
+            orphan = " (orphaned, PPID=1)" if ppid == 1 else ""
+            problems[f"runaway:{entry}"] = (
+                f"runaway process {comm} (PID {entry} in {scope}){orphan} "
+                f"consumed {int(cpu_secs // 60)} CPU min over {int(wall_secs // 60)} min"
+            )
 
 
 def _cut_rate_key(provider, model):
@@ -482,7 +552,9 @@ def main():
     except (OSError, sqlite3.Error, ValueError, TypeError):
         THRESHOLDS.update(DEFAULT_THRESHOLDS)
         problems["config:monitor"] = "cannot read valid monitor thresholds; using defaults"
-    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
+    global PREVIOUS_INFO
+    PREVIOUS_INFO = (prev or {}).get("info") or {}
+    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_runaway_processes, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
         try:
             check(problems, info) if check is check_health else check(problems)
         except Exception as exc:  # a broken check is itself a problem, never a crash

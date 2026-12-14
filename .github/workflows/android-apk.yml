@@ -18,6 +18,11 @@ on:
       - "shared/orb-spec/mission-states.json"
       - "shared/orb-spec/svg-images.json"
   workflow_dispatch:
+    inputs:
+      use_lean_runners:
+        description: Use lean.ci runners (also requires ORB_LEAN_RUNNERS=true)
+        type: boolean
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -32,8 +37,11 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       run: ${{ steps.plan.outputs.run_wf_android_apk }}
+      release_tag: ${{ steps.release-tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -45,21 +53,47 @@ jobs:
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
             --head "${{ github.sha }}" \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - id: release-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PLAN_RUN: ${{ steps.plan.outputs.run_wf_android_apk }}
+        run: |
+          set -euo pipefail
+          tag=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/${DEFAULT_BRANCH}" && "${PLAN_RUN}" == "true" ]]; then
+            ver="$(sed -n 's/^orbVersionName=//p' android_dashboard/gradle.properties | tr -d '[:space:]')"
+            if [[ -n "${ver}" ]]; then
+              candidate="android-v${ver}"
+              status="$(gh api -i "repos/${GITHUB_REPOSITORY}/releases/tags/${candidate}" 2>/dev/null | head -n 1 | awk '{print $2}' || true)"
+              if [[ "${status}" == "404" ]]; then
+                tag="${candidate}"
+              fi
+            fi
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
   build-debug-apk:
     needs: plan
     if: ${{ !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.run == 'true' }}
     uses: ./.github/workflows/android-debug.yml
+    with:
+      use_lean_runners: ${{ github.event_name == 'workflow_dispatch' && inputs.use_lean_runners || false }}
 
   android-lint:
     needs: plan
     if: ${{ !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.run == 'true' }}
     uses: ./.github/workflows/android-lint.yml
+    with:
+      use_lean_runners: ${{ github.event_name == 'workflow_dispatch' && inputs.use_lean_runners || false }}
 
   build-release-apk:
     name: Build Release APK
-    runs-on: ubuntu-latest
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: plan
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && (github.event_name == 'push' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.ref_type == 'tag') || github.event_name == 'workflow_dispatch' && inputs.use_lean_runners) && 'lean-auto-max8c-max20g-ubuntu-2604' || 'ubuntu-latest' }}
+    if: ${{ startsWith(github.ref, 'refs/tags/') || needs.plan.outputs.release_tag != '' }}
     permissions:
       contents: read
     defaults:
@@ -73,6 +107,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - uses: ./.github/actions/setup-android-sdk
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -123,7 +159,10 @@ jobs:
           fi
 
           python3 TestsSupport/check_apk_kernel.py "${apk_path}"
-          cp "${apk_path}" "../release/sandboxed-dashboard-${GITHUB_REF_NAME}.apk"
+          release_tag="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          cp "${apk_path}" "../release/sandboxed-dashboard-${release_tag}.apk"
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v7
@@ -135,11 +174,15 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: build-release-apk
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: [plan, build-release-apk]
+    if: ${{ startsWith(github.ref, 'refs/tags/') || needs.plan.outputs.release_tag != '' }}
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
       - name: Download release APK artifact
         uses: actions/download-artifact@v8
         with:
@@ -149,15 +192,29 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
         run: |
           set -euo pipefail
+          tag="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          python3 scripts/android_release_notes.py \
+            --tag "${tag}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --sha "${GITHUB_SHA}" \
+            --output "${notes_file}"
 
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist/*.apk --repo "${GITHUB_REPOSITORY}" --clobber
-          else
-            gh release create "${GITHUB_REF_NAME}" dist/*.apk \
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${tag}" dist/*.apk --repo "${GITHUB_REPOSITORY}" --clobber
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            gh release create "${tag}" dist/*.apk \
               --repo "${GITHUB_REPOSITORY}" \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes \
+              --title "${tag}" \
+              --notes-file "${notes_file}" \
               --verify-tag
+          else
+            gh release create "${tag}" dist/*.apk \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${tag}" \
+              --notes-file "${notes_file}" \
+              --target "${GITHUB_SHA}"
           fi
