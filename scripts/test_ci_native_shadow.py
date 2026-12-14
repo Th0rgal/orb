@@ -22,6 +22,17 @@ class ShadowTest(unittest.TestCase):
         self.assertTrue(result["shadow_only"])
         return result
 
+    def test_delayed_draft_cannot_cancel_ready_prediction(self):
+        # A synchronized draft and ready_for_review can share a head SHA.
+        # The skipped draft must never acquire the ready run's concurrency slot.
+        workflow = (shadow.ROOT / ".github/workflows/native-impact.yml").read_text()
+        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\njobs:", 1)[0]
+        self.assertIn("ready_for_review", workflow.split("permissions:", 1)[0])
+        self.assertIn("if: github.event_name != 'pull_request' || !github.event.pull_request.draft", workflow)
+        group, = (line.strip() for line in concurrency.splitlines() if line.strip().startswith("group:"))
+        self.assertIn("${{ github.event.pull_request.number || github.run_id }}", group)
+        self.assertIn("${{ github.event.pull_request.draft && 'draft' || 'ready' }}", group)
+
     def test_import_syntax_and_nested_comments(self):
         text = "/- /- nested -/ import Wrong -/\nmodule\npublic import A.B\nimport C -- D\ndef x := 1\nimport fake"
         self.assertEqual(list(shadow.imports(text)), ["A.B", "C"])

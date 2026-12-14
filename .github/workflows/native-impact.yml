@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-impact-${{ github.event.pull_request.number || github.run_id }}
+  # A late draft synchronize can otherwise cancel the ready report and then skip itself.
+  group: native-impact-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.draft && 'draft' || 'ready' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
