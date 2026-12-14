@@ -3,7 +3,7 @@ import { followProjectFolder, seedDelivered, seededPrompt } from "./localFolder"
 import { invokeNative } from "./native";
 import { useNow } from "./time";
 import { missionAssignedNode } from "./machines/nodes";
-import { isLive } from "./missionStatus";
+import { isLive, statusEventPatch } from "./missionStatus";
 import { swallow } from "./log";
 import { ErrorToast, dismissToast, notify } from "./toast";
 import {
@@ -1207,7 +1207,7 @@ export function InboxPage(p: {
                     const curM = untrack(() => currentItem().mission);
                     p.onMissionUpdated?.({
                       ...curM,
-                      status: nextStatus,
+                      ...statusEventPatch(nextStatus, ev.data.reason, curM.remote_job),
                       status_message:
                         typeof ev.data?.summary === "string"
                           ? ev.data.summary
