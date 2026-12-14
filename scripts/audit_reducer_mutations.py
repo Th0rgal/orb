@@ -7,10 +7,12 @@ import subprocess
 import tempfile
 
 LEAN = Path(__file__).resolve().parents[1] / "lean"
-# Production module, proof module, witness, exact replacement.
+# Executable module, proof module, witness, exact replacement.
 CASES = [
     ("Kernel", "RecoverySpec", "rejects_max_seen",
      "through > covered && after != covered", "through > covered && false"),
+    ("Kernel", "SendSpec", "wire_preserves_replacement",
+     "draftInScope == 1 && revision == draftRevision", "draftInScope == 1"),
     ("Send", "SendSpec", "kill_content_match",
      "| .unkeyed => { phase }", "| .unkeyed => { phase := .accepted }"),
     ("Lineage", "LineageSpec", "as_of_source_revision",
@@ -40,7 +42,9 @@ def audit(root):
         for name in (module, spec):
             path = name + ".lean"
             (orb / path).write_bytes((LEAN / "Orb" / path).read_bytes())
+    for module in dict.fromkeys(case[0] for case in CASES):
         check(root, module, emit=True)
+    for spec in dict.fromkeys(case[1] for case in CASES):
         errors = check(root, spec)
         if errors:
             raise RuntimeError(f"Broken control {spec}: {errors[0]}")

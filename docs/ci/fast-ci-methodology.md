@@ -94,8 +94,10 @@ They describe the intended checks. Verify enforcement in the live repository.
 ### Reducer mutation audit
 
 Every Wednesday at 05:29 UTC the advisory Reducer mutation audit recompiles
-the original Lean modules and then changes one production decision at a time
-in a temporary directory. A compiler failure, timeout or unrelated broken proof
+the original Lean modules and then changes one decision at a time in a
+temporary directory. Recovery and draft replacement exercise exported
+kernel functions. Unkeyed echoes and lineage ceilings exercise executable
+models. Model results alone cannot establish client wiring. A compiler failure, timeout or unrelated broken proof
 does not count as detecting the regression. Each designated witness must
 evaluate to false. Run locally with the pinned Lean on PATH using
 `python3 scripts/audit_reducer_mutations.py`.

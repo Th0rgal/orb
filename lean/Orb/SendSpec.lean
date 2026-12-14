@@ -126,6 +126,11 @@ theorem send_reconcile_clear_iff
 
 namespace Regression
 
+/-- An echo for an earlier submission can confirm it without clearing the
+replacement draft. Adjacent revisions above 2^53 must remain distinct. -/
+theorem wire_preserves_replacement :
+    Orb.Kernel.sendReconcileStep 1 0 1 1 1 1 9007199254740992 9007199254740993 = 3 := by decide
+
 private def a : Intent := ⟨⟨"account/mission", "a"⟩, 9007199254740992⟩
 private def b : Intent := ⟨⟨"account/mission", "b"⟩, 9007199254740993⟩
 
