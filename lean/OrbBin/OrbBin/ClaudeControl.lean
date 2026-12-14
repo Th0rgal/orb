@@ -959,6 +959,8 @@ def scanInstalledHarnesses (overrides : JVal := .obj #[]) (homeOverride? : Optio
 
 /-- Callbacks fired asynchronously as a live harness session emits text deltas, activities, interactive requests, or turn completion. -/
 structure HarnessCallbacks where
+  -- One-shot launchers may only abandon their grant before process creation.
+  oneShotSpawned?    : Option (IO.Ref Bool) := none
   onOutputEvent      : JVal → IO Unit := fun _ => pure ()
   onControlRequest   : PendingControlRequest → IO Unit := fun _ => pure ()
   onStructuredEvent  : String → JVal → IO Unit := fun _ _ => pure () -- `(eventType, payload)` for Core `mission_events`
@@ -3395,7 +3397,9 @@ def startHarnessTurn
       mgr.activeGroupsRef.set ((pids.filter (fun (k, _) => k != id)).push (id, g))
     let spawnRegistered : IO SpawnedPgrp → IO HarnessProcessGroup := fun spawn => mgr.registration.atomically do
       if !(← launchAllowed) then throw <| IO.userError "launch_fenced"
-      let sp ← ownGroup (← spawn)
+      let child ← spawn
+      if let some flag := callbacks.oneShotSpawned? then flag.set true
+      let sp ← ownGroup child
       registerGroup sp
       return sp
     let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef trackRef true
