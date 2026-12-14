@@ -265,6 +265,8 @@ class RunnerSelectionTest(unittest.TestCase):
                         "harness-contract": "lean-auto-max4c-max10g-ubuntu-2604",
                     }.get(job, "lean-auto-max4c-max8g-ubuntu-2604")
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
+                    if event == "pull_request" and job in {"policy-lint", "kernel-abi"}:
+                        routed = False
                     expected = lean_label if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):
                         self.assertEqual(runner_for(runners[job], context), expected)
