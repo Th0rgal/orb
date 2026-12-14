@@ -90,3 +90,21 @@ They describe the intended checks. Verify enforcement in the live repository.
 - **Release.** Verify the tested artifacts on affected targets, including real
   JNI execution for Android changes. Check upgrade, canary health and rollback
   before wider rollout. Hold promotion for relevant unresolved failures.
+
+### Reducer mutation audit
+
+Every Wednesday at 05:29 UTC the advisory Reducer mutation audit recompiles
+the original Lean modules and then changes one decision at a time in a
+temporary directory. Recovery and draft replacement exercise exported
+kernel functions. Unkeyed echoes and lineage ceilings exercise executable
+models. Neither check establishes client wiring through the native ABI. A compiler failure, timeout or unrelated broken proof
+does not count as detecting the regression. Each designated witness must
+evaluate to false. Run locally with the pinned Lean on PATH using
+`python3 scripts/audit_reducer_mutations.py`.
+
+The Orb CI maintainer triages failed scheduled audits. Record the run, SHA
+and witness, rerun on the last passing revision and identify the first bad
+change. Route a surviving mutation to the reducer owner and pause rollout of
+the affected behavior until the required proof or test catches it. Refresh
+a moved mutation site only after checking that it still changes the same
+decision. The ordinary required proof checks continue to run on affected PRs.
