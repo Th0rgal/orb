@@ -21,6 +21,7 @@ import OrbCore.PreviewsTests
 import OrbCore.ManagedProvisioningTests
 import OrbCore.ManagedResumeTests
 import OrbCore.WakeupRestartTests
+import OrbCore.RemoteProxyLeaseTests
 import OrbCore.TurnOutcomeTests
 import OrbCore.RemoteGoalTests
 import OrbCore.ManagedAccessTests
@@ -118,6 +119,7 @@ set_option maxHeartbeats 800000 in
 set_option maxRecDepth 4000 in
 def runSuite (emitLogPath? : Option String) : IO UInt32 := do
   try
+    OrbCore.RemoteProxyLeaseTests.run
     OrbCore.WakeupRestartTests.run
     OrbCore.NodeLoginSyncTests.run
     OrbCore.GoogleAiPlanAccountsTests.run
