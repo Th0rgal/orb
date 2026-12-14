@@ -40,6 +40,44 @@ export function transferScope(sourceId: string): string {
   return "orb.handoff.v1:" + JSON.stringify([getApiUrl(), mode, account ?? null, sourceId]);
 }
 
+const transferBusy = () => new Error("Transfer already in progress. Reopen this menu to check the saved transfer.");
+
+// Use the same primitive even if only one window has Web Locks. A version
+// upgrade waits for all older connections to close, and exactly one opener
+// of the new version receives upgradeneeded. The winner holds its connection
+// until the operation finishes. The database contains no account or job data.
+export async function withTransferLock(run: () => Promise<void>) {
+  if (typeof indexedDB === "undefined") throw new Error("Transfer unavailable. This browser cannot coordinate multiple windows.");
+  const name = "orb-transfer-mutex";
+  // A blocked upgrade stays queued even after its caller gives up. Bound
+  // both opens, discarding late connections without running their actions.
+  const open = (version?: number) => new Promise<IDBDatabase>((resolve, reject) => {
+    const next = indexedDB.open(name, version);
+    let upgraded = false, expired = false;
+    const busy = () => { expired = true; clearTimeout(timer); reject(transferBusy()); };
+    const timer = setTimeout(busy, 2000);
+    next.onblocked = busy;
+    next.onupgradeneeded = () => {
+      if (expired) next.transaction!.abort();
+      else upgraded = true;
+    };
+    next.onerror = () => {
+      clearTimeout(timer);
+      reject(next.error?.name === "VersionError" ? transferBusy() : next.error);
+    };
+    next.onsuccess = () => {
+      clearTimeout(timer);
+      if (!expired && (version === undefined || upgraded)) resolve(next.result);
+      else { next.result.close(); reject(transferBusy()); }
+    };
+  });
+  const probe = await open();
+  const version = probe.version;
+  probe.close();
+  const db = await open(version + 1);
+  try { await run(); } finally { db.close(); }
+}
+
 // A reconnect may rehydrate durable requests, but never an in-flight promise.
 function liveKey(id: string) {
   return connectionVersion() + ":" + transferScope(id);
@@ -238,7 +276,7 @@ async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => v
       }
       // Only a matching hosted stop receipt plus fresh detail can advance
       // the saved version. Never adopt the version from a conflict read.
-      const stopped = await stopSource(sourceId, source);
+      const stopped = await stopSource(sourceId, source, requireCurrent);
       requireCurrent();
       fence = transferFence(stopped);
       persistStop(fence);
@@ -411,7 +449,7 @@ export function isDefinitiveRefusal(error: unknown): boolean {
 }
 
 /** Stops a conversation that another version replaces, if it is still running. */
-export async function stopSource(id: string, snapshot?: Mission): Promise<Mission> {
+export async function stopSource(id: string, snapshot?: Mission, check?: () => void): Promise<Mission> {
   const read = () => getMission(id, { fresh: true, includeHistory: false, coreOnly: true });
   const version = connectionVersion();
   let current = snapshot ?? await read();
@@ -419,6 +457,7 @@ export async function stopSource(id: string, snapshot?: Mission): Promise<Missio
   if (current.id !== id || current.superseded_by_mission_id) throw new Error("The original conversation changed. Refresh before continuing.");
   if (localBinding(id)) {
     const before = transferFence(current);
+    check?.();
     await stopLocal(id);
     if (version !== connectionVersion()) throw new Error("Connection changed.");
     await flushClientLink(id).catch(() => {});
@@ -438,6 +477,7 @@ export async function stopSource(id: string, snapshot?: Mission): Promise<Missio
     current = after;
   }
   if (sourceStopped(current)) return current;
+  check?.();
   const receipt = await cancelTransferSource(current);
   for (let i = 0; i < 20; i++) {
     if (version !== connectionVersion()) throw new Error("Connection changed.");

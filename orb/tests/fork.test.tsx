@@ -1,9 +1,10 @@
+import * as transfer from "../src/forkTransfer";
 import * as forkApi from "../src/forkApi";
 import * as localAgents from "../src/localAgents";
 import * as clientLink from "../src/clientLink";
 import fixtures from "../../shared/orb-spec/fixtures/fork-context.json";
 import { render, fireEvent, waitFor, screen, cleanup } from "@solidjs/testing-library";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ForkMission, destinationStartupOutcome, observeTransferDestination, resetTransfersForTest, stopSource, transferForSource } from "../src/ForkMission";
 import { forkContext } from "../src/forkContext";
 import { clearToasts } from "../src/toast";
@@ -15,6 +16,11 @@ const choices = [
   { backend: { id: "codex", name: "Codex" }, models: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }] },
   { backend: { id: "opencode", name: "OpenCode" }, models: [{ value: "builtin/smart", label: "Smart (Default)" }] },
 ] as api.HarnessChoice[];
+
+// jsdom lacks IndexedDB. Browser tests exercise real cross-window locking.
+beforeEach(() => {
+  vi.spyOn(transfer, "withTransferLock").mockImplementation(run => run());
+});
 
 afterEach(() => {
   cleanup();
@@ -681,4 +687,52 @@ it.each(["deleted", "ready", "failed", "snapshot", "archive"])("keeps a newer st
     expect(localStorage.getItem(key)).toBe(newer);
     expect(transferForSource(mission.id)?.conflict).not.toBe(true);
   } finally { vi.useRealTimers(); }
+});
+
+it.each(["before stop", "after stop"])("a concurrent receipt %s cannot be replaced by a first fork", async when => {
+  const { transferScope } = await import("../src/forkTransfer");
+  const key = transferScope(mission.id);
+  const stopped = { ...mission, status: "interrupted", state_revision: 22, run_generation: 5 };
+  const cancel = vi.spyOn(forkApi, "cancelTransferSource").mockResolvedValue(api.transferFence(stopped));
+  const fork = vi.spyOn(forkApi, "forkMission");
+  vi.spyOn(api, "getMission").mockImplementation(async () => {
+    if (when === "before stop" || cancel.mock.calls.length) localStorage.setItem(key, "newer");
+    return cancel.mock.calls.length ? stopped : mission;
+  });
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await screen.findByText(/Saved transfer changed/);
+  expect(cancel).toHaveBeenCalledTimes(when === "before stop" ? 0 : 1);
+  expect(fork).not.toHaveBeenCalled();
+  expect(localStorage.getItem(key)).toBe("newer");
+});
+
+it("does not start a transfer when no cross-window lock can be obtained", async () => {
+  vi.mocked(transfer.withTransferLock).mockRestore();
+  const read = vi.spyOn(api, "getMission");
+  const fork = vi.spyOn(forkApi, "forkMission");
+  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  await waitFor(() => expect(screen.getAllByText(/cannot coordinate multiple windows/).length).toBeGreaterThan(0));
+  expect(read).not.toHaveBeenCalled();
+  expect(fork).not.toHaveBeenCalled();
+});
+
+it("a disposed menu cannot start a transfer when its pending lock arrives", async () => {
+  let resume!: () => Promise<void>;
+  vi.mocked(transfer.withTransferLock).mockImplementationOnce(run => new Promise(resolve => {
+    resume = async () => { await run(); resolve(); };
+  }));
+  const read = vi.spyOn(api, "getMission");
+  const fork = vi.spyOn(forkApi, "forkMission");
+  const ui = render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Grok Build" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Grok 4.6/ }));
+  ui.unmount();
+  await resume();
+  expect(read).not.toHaveBeenCalled();
+  expect(fork).not.toHaveBeenCalled();
+  expect(transferForSource(mission.id)).toBeUndefined();
 });
