@@ -1879,6 +1879,12 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
         "C2: matching cancel never closes a different job"
       check ((← queryCell store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id='job-c2-live';").isEmpty)
         "C2: committed cancellation clears its checkpoint"
+      check (!(← held "job-c2-live") && (← held "job-c2-other"))
+        "C2: committed cancellation releases only its own loan"
+      -- A later reservation belongs to a distinct job on this same mission.
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-next") }, ())
+      check (← held "job-c2-next") "C2: replacement loan present before stale completion"
       -- The stale completion can arrive after the current turn already settled.
       discard <| require (← execParamQuery store.missionsDb
         ("CREATE TRIGGER c2_close_fail BEFORE UPDATE ON mission_runs WHEN OLD.id='c2-other' " ++
@@ -1888,7 +1894,7 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_close_fail;" #[])
       for _ in [:2] do
         require (← retire)
-        check (!(← held "job-c2-other") && (← held "job-c2-live"))
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
           "C2: stale generation closes and releases its own job exactly once"
       -- A previous process may already have committed a terminal receipt.
       for phase in #["completed", "failed", "aborted"] do
@@ -1897,10 +1903,12 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
         OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
           ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-other") }, ())
         require (← retire)
-        check (!(← held "job-c2-other") && (← held "job-c2-live"))
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
           s!"C2: exact {phase} receipt releases the orphan loan"
       let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!repeated) "C2: replay of settled cancellation is inert"
+      check (!(← held "job-c2-live") && (← held "job-c2-next"))
+        "C2: replay of settled cancellation preserves the replacement loan"
       check ((← queryCell store.missionsDb
         ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed' " ++
          "AND json_extract(payload,'$.metadata.answer_generation')='2' AND json_extract(payload,'$.metadata.answer_job')='job-c2-live' " ++
