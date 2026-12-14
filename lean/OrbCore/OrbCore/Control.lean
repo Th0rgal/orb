@@ -3437,10 +3437,62 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
       recorded := recorded + 1
   return recorded
 
+/-- The host reserves a single local-core row before launching a harness.
+    Recheck it under the event transaction even after a successful preflight. -/
+private def hostTurnOwnerSql : String :=
+  "SELECT 1 FROM missions m JOIN mission_runs r ON m.id=r.mission_id AND m.run_generation=r.generation " ++
+  "WHERE m.id=?1 AND m.status='active' AND m.run_generation=CAST(?2 AS INTEGER) AND COALESCE(m.owner_user_id,'')=?3 " ++
+  "AND r.id=?4 AND r.owner_actor_id='local-core' AND r.remote_job_id='' AND r.execution_state='running' " ++
+  "AND NOT EXISTS (SELECT 1 FROM mission_runs other WHERE other.mission_id=m.id AND other.generation=r.generation " ++
+  "AND other.id<>r.id AND other.execution_state='running');"
+
+private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : MissionRecord)
+    (snap : OrbBin.ClaudeControl.LocalRunState) (nextStatus reason ts : String) (nowSec : UInt64)
+    (directCodex : Bool) : IO Bool := do
+  let gen := toString snap.generation
+  let rid := s!"local-{missionId}-{gen}"
+  let sid := (snap.sessionId?.getD "").trimAscii.toString
+  let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str snap.text)])
+  let prepare : IO (Except String (Option String × Bool)) := do
+    let query := execParamQueryUnlocked st.store.missionsDb
+    let .ok rows ← query hostTurnOwnerSql #[missionId, gen, owner.ownerUserId, rid]
+      | return .error "host_owner_read_failed"
+    if rows.size != 2 then return .ok (none, false)
+    let .ok changed ← query
+        ("UPDATE missions SET status=?3,terminal_reason=?4,state_revision=state_revision+1,updated_at=?5," ++
+         "session_id=CASE WHEN ?6='' THEN session_id ELSE ?6 END,resumable=CASE WHEN ?6='' THEN resumable ELSE 1 END " ++
+         "WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active' RETURNING id;")
+        #[missionId,gen,nextStatus,reason,ts,sid] | return .error "host_status_write_failed"
+    if changed.size != 2 then return .error "host_status_missing"
+    let .ok closed ← query
+        ("UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?4 " ++
+         "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND id=?5 AND execution_state='running' " ++
+         "AND owner_actor_id='local-core' AND remote_job_id='' RETURNING id;")
+        #[missionId,gen,nextStatus,ts,rid] | return .error "host_closure_failed"
+    if closed.size != 2 then return .error "host_run_missing"
+    let h := snap.harness.trimAscii.toString.toLower
+    if h == "antigravity" || h == "grok" || (h == "codex" && directCodex) then
+      if let .error e ← recordNativeHarnessUsageUnlocked st.store nowSec h
+          (snap.model?.getD owner.modelOverride) missionId owner.parentMissionId owner.modelOverride
+          (snap.inputTokens?.getD 0).toNat (snap.outputTokens?.getD 0).toNat (snap.cacheReadTokens?.getD 0).toNat
+          owner.ownerUserId sid then return .error e
+    if let .error e ← query "UPDATE mission_proxy_tokens SET revoked=1 WHERE mission_id=?1;" #[missionId] then
+      return .error e
+    return .ok (some payload, true)
+  match ← OrbCore.RemoteDispatch.retryAnswerWrite
+      (appendPreparedMissionEvent st.store missionId "mission_status_changed" ts prepare) with
+  | .error _ =>
+    IO.eprintln "[orb-core] host completion transaction failed"
+    return false
+  | .ok (seq, _, applied) =>
+    if applied && !(← isBroadcastHubBridged st.broadcastHub?) then
+      publishControlEvent st.broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
+    return applied
+
 /-- Map structured `HarnessCallbacks` from `OrbBin.ClaudeControl` onto persisted `mission_events` rows
     and record pending `control_request` call IDs so `POST /api/control/tool_result` can route answers cleanly. -/
 def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generation? : Option UInt64 := none)
-    (directCodex : Bool := false) : OrbBin.ClaudeControl.HarnessCallbacks := {
+    (directCodex : Bool := false) (launchOwner? : Option String := none) : OrbBin.ClaudeControl.HarnessCallbacks := {
   onStructuredEvent := fun evType payload => do
     let nowSec ← coreEpochSec
     if let some mgr := st.warmMgr? then
@@ -3460,17 +3512,18 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
+    let some owner ← getMission? st.store missionId | return
+    if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
+    if generation?.any (· != finalSnap.generation) || launchOwner?.any (· != owner.ownerUserId) then return
+    let .ok rows ← execParamQuery st.store.missionsDb hostTurnOwnerSql
+        #[missionId,toString finalSnap.generation,owner.ownerUserId,s!"local-{missionId}-{finalSnap.generation}"] | return
+    if rows.size != 2 then return
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
     let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
       (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
       (← coreEpochSec).toNat finalSnap.generation
-    let some owner ← getMission? st.store missionId | return
-    if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
     let nowSec ← coreEpochSec
     let ts := formatEpochIso8601Utc nowSec
-    if let some sid := finalSnap.sessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET session_id=?2, resumable=1 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER);" #[missionId, sid, s!"{finalSnap.generation}"]
     let isErr := finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0
     let mut armedWakeups : Nat := 0
     let mut decisionArmed := false
@@ -3531,21 +3584,10 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     if isErr && transientVerdict?.isNone then
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
         discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str errText)])) ts generation?
-    if let some (_, tReason) := transientVerdict? then
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending');"
-        #[missionId, nextStatus, tReason, ts, s!"{finalSnap.generation}"]
-    else
-      discard <| execParamQuery st.store.missionsDb
-        "UPDATE missions SET status=?2,terminal_reason='',state_revision=state_revision+1,updated_at=?3 WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending');"
-        #[missionId, nextStatus, ts, s!"{finalSnap.generation}"]
-    discard <| execParamQuery st.store.missionsDb
-      ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?3, updated_at=?4 " ++
-       "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-      #[missionId, s!"{finalSnap.generation}", nextStatus, ts]
-    revokeMissionProxyTokensForMission st.store missionId
+    let reason := (transientVerdict?.map (·.2)).getD ""
+    unless ← settleHostTurn st missionId owner finalSnap nextStatus reason ts nowSec directCodex do return
     if let some tSink := st.telemetrySink? then
-      let mRec? ← getMission? st.store missionId
+      let mRec? := some owner
       let bLow := finalSnap.harness.trimAscii.toString.toLower
       let normHarness := if bLow == "claude" then "claudecode" else bLow
       let effModel? :=
@@ -3566,22 +3608,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         interrupted      := isErr || emptyVerdict?.isSome
       }
       observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
-    let bLow := finalSnap.harness.trimAscii.toString.toLower
-    let normHarness := if bLow == "claude" then "claudecode" else bLow
-    if normHarness == "antigravity" || normHarness == "grok" || (normHarness == "codex" && directCodex) then
-      let mRec? ← getMission? st.store missionId
-      let effModel :=
-        (finalSnap.model?.orElse fun _ =>
-          (mRec?.map (·.modelOverride.trimAscii.toString)).filter (!·.isEmpty)).getD ""
-      recordNativeHarnessUsage st.store nowSec normHarness effModel missionId
-        ((mRec?.map (·.parentMissionId)).getD "") ((mRec?.map (·.modelOverride)).getD "")
-        (finalSnap.inputTokens?.getD 0).toNat (finalSnap.outputTokens?.getD 0).toNat (finalSnap.cacheReadTokens?.getD 0).toNat
-        (ownerUserId := (mRec?.map (·.ownerUserId)).getD "")
-        (conversationId := finalSnap.sessionId?.getD "")
-    let stPl := renderCompact (.obj #[("status", .str nextStatus), ("content", .str finalSnap.text)])
-    discard <| appendMissionEvent st.store missionId "mission_status_changed" stPl ts
-    if !(← isBroadcastHubBridged st.broadcastHub?) then
-      publishControlEvent st.broadcastHub? "mission_status_changed" stPl (some missionId)
+
 }
 
 /-- Resolve a confined git workspace directory for a non-client mission under `st.cfg.workingDir`. -/
@@ -3947,7 +3974,8 @@ private def launchLocalCoreMissionTurn
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
     carryArmedWakeupsForward query missionId nextGen.toNat ts
     let changed ← query ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), state_revision=state_revision+1, updated_at=?3 " ++
-      "WHERE id=?1 AND status!='acknowledged' AND run_generation=CAST(?4 AS INTEGER) RETURNING id;") #[missionId, s!"{nextGen}", ts, s!"{dbGen}"]
+      "WHERE id=?1 AND status!='acknowledged' AND run_generation=CAST(?4 AS INTEGER) AND COALESCE(owner_user_id,'')=?5 RETURNING id;")
+      #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
       if rows.size ≤ 1 then return .error "launch_generation_fenced"
     -- A registered one-shot must finish or be stopped, never be displaced.
@@ -4013,6 +4041,7 @@ private def launchLocalCoreMissionTurn
     | .ok s => pure s
     | .error err => return ← failLaunch err
   let cbs := buildCoreHarnessCallbacks st missionId (some nextGen) (directCodex := setup.directCodex)
+    (launchOwner? := some mission.ownerUserId)
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride

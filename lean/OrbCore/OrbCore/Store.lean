@@ -5369,13 +5369,16 @@ def appendPreparedMissionEvent {α : Type}
           return .error "mission_events_seq_failed"
       let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
       let ins ← execParamQueryUnlocked st.missionsDb
-        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5);"
+        "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload,created_at,timestamp) VALUES(?1,?2,?2,?3,?4,?5,?5) RETURNING seq;"
         #[missionId, s!"{nextSeq}", eventType, payloadJson, createdAt]
       match ins with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
         return .error e
-      | .ok _ =>
+      | .ok inserted =>
+        if inserted.size != 2 || (inserted[1]?.bind (·[0]?)) != some (toString nextSeq) then
+          discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error "mission_event_insert_missing"
         match ← sqliteExecRaw st.missionsDb.handle "COMMIT;" with
         | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
