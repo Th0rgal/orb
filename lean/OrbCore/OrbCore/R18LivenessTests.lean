@@ -2104,12 +2104,23 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "a delayed fenced request cannot undo the committed reopen"
     exec "UPDATE missions SET status='acknowledged' WHERE id='t-src';" #[]
     let archived := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
-    let (relinked, _) ← sendRest app jwt "POST" statusPath
+    -- The plain ancestor archive followed all children except the confirmed
+    -- successor. The earlier competing fork is therefore no longer eligible.
+    let (retired, retiredBody) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (retired == 409 && retiredBody.contains "successor_archived" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-other';") == "acknowledged" &&
+        (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat? == archived &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "")
+      s!"an archived fork cannot become the successor (got {retired}: {retiredBody})"
+    missionSql db "t-fresh" "awaiting_user" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1,parent_mission_id='t-src',tags=?2 WHERE id='t-fresh';" #[adminId, forkTags]
+    let (relinked, relinkBody) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-fresh\"}"
     let linked := (← cellOf "SELECT state_revision FROM missions WHERE id='t-src';").toNat?
     check (relinked == 200 && archived.isSome && linked == archived.map (· + 1) &&
-        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-other")
-      "a new handoff on an already acknowledged source advances its revision once"
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "t-fresh")
+      s!"a new handoff on an already acknowledged source advances its revision once (got {relinked}: {relinkBody}, {archived} → {linked})"
     -- Wait for the ordered dispatcher, so the exact sequence also detects
     -- notifications leaked from the rollback, replays or fenced refusal.
     emitMissionPresentationNotice store "t-barrier" "mission_updated"
@@ -2117,7 +2128,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       if (← notices.get).contains "t-barrier" then break
       IO.sleep 10
     stopNotices
-    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst", "t-src", "t-other", "t-barrier"])
+    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst", "t-src", "t-fresh", "t-barrier"])
       s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
 
