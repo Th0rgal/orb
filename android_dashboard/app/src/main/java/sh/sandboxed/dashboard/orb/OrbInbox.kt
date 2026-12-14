@@ -1757,8 +1757,13 @@ enum class OrbInboxFilterMode(val title: String) {
 
 /** LazyColumn has one header, optionally one working block, then a
  * section heading before each nonempty set of cards. */
-internal fun inboxFocusIndex(target: String, needs: List<String>, finished: List<String>, working: Boolean): Int? {
-    val firstCard = if (working) 3 else 2
+internal fun inboxFocusId(target: String, cards: List<String>, working: List<OrbRow>, byId: Map<String, OrbRow>?): String? =
+    OrbMissionTree.focusId(target, cards + working.map { it.id }, byId)
+
+internal fun inboxFocusIndex(target: String, needs: List<String>, finished: List<String>, working: List<String>): Int? {
+    val workingIndex = working.indexOf(target)
+    if (workingIndex >= 0) return 2 + workingIndex
+    val firstCard = 2 + if (working.isEmpty()) 0 else 1 + working.size
     val needsIndex = needs.indexOf(target)
     if (needsIndex >= 0) return firstCard + needsIndex
     val finishedIndex = finished.indexOf(target)
@@ -1976,10 +1981,17 @@ fun OrbInboxView(
         }
     }
 
-    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, chainedMissionsById) {
+    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, workingMissions, chainedMissionsById) {
         val target = OrbNotifications.pendingInboxFocus ?: return@LaunchedEffect
-        val id = OrbMissionTree.focusId(target.missionId, allItems.map { it.id }, chainedMissionsById)
+        val id = inboxFocusId(target.missionId, allItems.map { it.id }, workingMissions, chainedMissionsById)
             ?: return@LaunchedEffect
+        if (workingMissions.any { it.id == id }) {
+            showRunningSection = true
+            highlightedItemId = id
+            focusEpoch += 1
+            OrbNotifications.consumeInboxFocus()
+            return@LaunchedEffect
+        }
         val matched = allItems.firstOrNull { it.id == id } ?: return@LaunchedEffect
         OrbNotifications.consumeInboxFocus()
 
@@ -2009,9 +2021,11 @@ fun OrbInboxView(
     val focusItem = highlightedItemId
     LaunchedEffect(focusEpoch) {
         val target = focusItem ?: return@LaunchedEffect
-        val index = inboxFocusIndex(target, needsInputItems.map { it.id }, finishedItems.map { it.id },
-            showRunningSection && workingMissions.isNotEmpty())
-        if (index != null) launch { listState.animateScrollToItem(index) }
+        val index = inboxFocusIndex(
+            target, needsInputItems.map { it.id }, finishedItems.map { it.id },
+            if (showRunningSection) workingMissions.map { it.id } else emptyList()
+        )
+        if (index != null) launch { listState.animateScrollToItem(index) }.join()
         delay(2600L)
         highlightedItemId = null
     }
@@ -2321,76 +2335,72 @@ fun OrbInboxView(
 
                 if (showRunningSection && workingMissions.isNotEmpty()) {
                     item(key = "working_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OrbInboxSectionHeader(
-                                title = "Working in background",
-                                count = workingMissions.size
+                        OrbInboxSectionHeader(title = "Working in background", count = workingMissions.size)
+                    }
+                    items(workingMissions, key = { "working-${it.id}" }) { mission ->
+                        val project = OrbInboxModel.resolveProject(mission, projects)
+                        val pName = project.str("title", "name", "slug") ?: "Project"
+                        val updated = mission.str("updated_at", "started_at", "created_at")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (highlightedItemId == mission.id) OrbStyle.elevated else Color.Transparent)
+                                .drawBehind { drawLine(OrbStyle.border, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) }
+                                .heightIn(min = 48.dp)
+                                .orbPressClickable(
+                                    onPressDown = {
+                                        val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
+                                        core.prefetchMissionSingle(
+                                            latest.id,
+                                            isCloud = latest.str("backend")?.startsWith("cloud_") == true
+                                        )
+                                    }
+                                ) { openLatestMission(mission, project) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OrbRunningDots(color = Color.White, dotSize = 2.1.dp, spacing = 1.9.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(OrbProjectAppearance.color(project))
                             )
-                            workingMissions.forEach { mission ->
-                                val project = OrbInboxModel.resolveProject(mission, projects)
-                                val pName = project.str("title", "name", "slug") ?: "Project"
-                                val updated = mission.str("updated_at", "started_at", "created_at")
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .drawBehind { drawLine(OrbStyle.border, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) }
-                                        .heightIn(min = 48.dp)
-                                        .orbPressClickable(
-                                            onPressDown = {
-                                                val latest = OrbMissionTree.latestFromIndex(mission, chainedMissionsById)
-                                                core.prefetchMissionSingle(
-                                                    latest.id,
-                                                    isCloud = latest.str("backend")?.startsWith("cloud_") == true
-                                                )
-                                            }
-                                        ) { openLatestMission(mission, project) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    OrbRunningDots(color = Color.White, dotSize = 2.1.dp, spacing = 1.9.dp)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(OrbProjectAppearance.color(project))
-                                    )
-                                    Text(
-                                        text = pName,
-                                        color = OrbStyle.textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 110.dp)
-                                    )
-                                    Text(
-                                        text = "·",
-                                        color = OrbStyle.textMuted,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Text(
-                                        text = OrbInboxModel.missionHeadline(mission),
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = OrbJSON.relative(updated),
-                                        color = OrbStyle.textMuted,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
+                            Text(
+                                text = pName,
+                                color = OrbStyle.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 110.dp)
+                            )
+                            Text(
+                                text = "·",
+                                color = OrbStyle.textMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = OrbInboxModel.missionHeadline(mission),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = OrbJSON.relative(updated),
+                                color = OrbStyle.textMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }

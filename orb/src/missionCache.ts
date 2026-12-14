@@ -11,6 +11,7 @@ function connectionVersionSafe(): number {
 }
 import { historyScope } from "./resourceCache";
 import { isOptimisticMissionId } from "./missionHierarchy";
+import { statusEventPatch } from "./missionStatus";
 import { isAutomaticUserEvent } from "./messagePresentation";
 import {
   MAX_WARM_MISSIONS,
@@ -144,6 +145,7 @@ export type WarmMissionSettingsPatch = Partial<
 >;
 
 export type WarmMissionPatch = WarmMissionSettingsPatch & {
+  terminal_reason?: string | null;
   status?: string;
   status_message?: string;
 };
@@ -163,6 +165,7 @@ type WarmMissionSub = {
   unfocusedDirty?: boolean;
   cursor?: number;
   lastStatus?: string;
+  lastStatusReason?: string | null;
   lastStatusSummary?: string;
   lastStatusAtMs?: number;
   lastSettingsPatch?: WarmMissionSettingsPatch;
@@ -175,6 +178,8 @@ const liveMissionIds = new Map<string, string>();
 const cachedScopes = new Set<string>();
 const active = new Map<string, { refs: number; snapshot?: TranscriptSnap }>();
 const warmSubs = new Map<string, WarmMissionSub>();
+const detailGaps = new Map<string, number>();
+let detailGapGeneration = 0;
 const dirtyMissions = new Set<string>();
 let warmBtwProvider: (() => WarmBtwTargets) | undefined;
 let warmReconcileListeners = new Set<() => void>();
@@ -467,6 +472,7 @@ function cleanupStaleConnectionState(nextVer: number) {
     pendingPersistSnapshots,
     hydratingFromDisk,
     lastNetworkFetchAt,
+    detailGaps,
     dirtyMissions,
     recentlyOpened,
     liveMissionIds,
@@ -732,6 +738,13 @@ export function applyLiveEventsToTranscriptCache(
   });
 }
 
+export function pendingMissionDetailRefresh(id: string): (() => void) | undefined {
+  const scope = key(id);
+  const gap = detailGaps.get(scope);
+  if (gap === undefined) return;
+  return () => { if (detailGaps.get(scope) === gap) detailGaps.delete(scope); };
+}
+
 export function isMissionWarmLive(id: string): boolean {
   const scope = key(id);
   const sub = warmSubs.get(scope);
@@ -751,12 +764,12 @@ export function isMissionDirtyWhileUnfocused(id: string): boolean {
 
 export function peekWarmMissionStatus(
   id: string,
-): { status: string; summary?: string } | undefined {
+): { status: string; reason?: string | null; summary?: string } | undefined {
   const sub = warmSubs.get(key(id));
   if (!sub || sub.connVer !== connectionVersionSafe() || !sub.healthy || !sub.caughtUp || !sub.lastStatus) {
     return undefined;
   }
-  return { status: sub.lastStatus, summary: sub.lastStatusSummary };
+  return { status: sub.lastStatus, reason: sub.lastStatusReason, summary: sub.lastStatusSummary };
 }
 
 export function peekWarmMissionPatch(id: string): WarmMissionPatch | undefined {
@@ -765,7 +778,7 @@ export function peekWarmMissionPatch(id: string): WarmMissionPatch | undefined {
   if (!sub.lastStatus && !sub.lastSettingsPatch) return undefined;
   return {
     ...(sub.lastSettingsPatch ?? {}),
-    ...(sub.lastStatus ? { status: sub.lastStatus } : {}),
+    ...(sub.lastStatus ? { status: sub.lastStatus, terminal_reason: sub.lastStatusReason } : {}),
     ...(sub.lastStatusSummary !== undefined ? { status_message: sub.lastStatusSummary } : {}),
   };
 }
@@ -801,7 +814,7 @@ export function applyWarmMissionPatch(
   return {
     ...mission,
     ...(applySettings ? sub.lastSettingsPatch : {}),
-    ...(applyStatus && sub.lastStatus ? { status: sub.lastStatus } : {}),
+    ...(applyStatus && sub.lastStatus ? statusEventPatch(sub.lastStatus, sub.lastStatusReason, mission.remote_job, mission.execution) : {}),
     ...(applyStatus && sub.lastStatusSummary !== undefined
       ? { status_message: sub.lastStatusSummary }
       : {}),
@@ -908,6 +921,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     if (ev.type === "mission_status_changed" || ev.type === "status") {
       if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
         sub.lastStatus = ev.data.status;
+        sub.lastStatusReason = typeof ev.data.reason === "string" ? ev.data.reason : null;
         sub.lastStatusSummary =
           typeof ev.data?.summary === "string" ? ev.data.summary : undefined;
         const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;
@@ -929,10 +943,18 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     handleBatch([ev]);
   };
 
+  const clearStatus = () => {
+    detailGaps.set(scope, ++detailGapGeneration);
+    sub.lastStatus = undefined;
+    sub.lastStatusReason = undefined;
+    sub.lastStatusSummary = undefined;
+    sub.lastStatusAtMs = undefined;
+  };
   sub.stop = streamModule.streamMission(
     id,
     handleEvent,
     () => {
+      clearStatus();
       sub.unfocusedDirty = true;
       sub.caughtUp = false;
       dirtyMissions.add(scope);
@@ -962,9 +984,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     () => {
       sub.healthy = false;
       sub.caughtUp = false;
-      sub.lastStatus = undefined;
-      sub.lastStatusSummary = undefined;
-      sub.lastStatusAtMs = undefined;
+      clearStatus();
       sub.lastSettingsPatch = undefined;
       sub.lastSettingsAtMs = undefined;
       dirtyMissions.add(scope);
@@ -1858,6 +1878,7 @@ export function forgetPrefetchPauses(){
   lastNetworkFetchAt.clear();
   for (const [, sub] of warmSubs) sub.stop();
   warmSubs.clear();
+  detailGaps.clear();
   dirtyMissions.clear();
   recentlyOpened.clear();
   liveMissionIds.clear();

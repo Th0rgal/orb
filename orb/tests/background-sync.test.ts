@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearConnection, setConnection } from "../src/api";
+import { remoteGoalPhase } from "../src/remoteGoal";
 import {
   createBackgroundSyncMonitorState,
   evaluateBackgroundSync,
@@ -36,6 +37,7 @@ import {
   noteMissionPresentationHint,
   peekReadyTranscript,
   peekWarmMissionPatch,
+  peekWarmMissionStatus,
   prefetchTranscript,
   putTranscript,
   retainTranscript,
@@ -167,6 +169,41 @@ describe("shared background-sync-policy.json conformance", () => {
 });
 
 describe("warm background sync & off-mode quickness", () => {
+  it.each([
+    ["awaiting_wakeup", "remote_goal_blocked", "blocked"],
+    ["remote_goal_blocked", "awaiting_wakeup", "active"],
+  ])("replaces %s with %s while unfocused", async (before, reason, phase) => {
+    setConnection("http://warm-goal.test", "jwt-tok");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket);
+    const id = "warm-goal";
+    putTranscript(id, { items: [], stream: [], cursor: 1 });
+    const detach = attachMissionStream(id, {
+      onEvent: vi.fn(), onBatch: vi.fn(), onReady: vi.fn(), onDisconnected: vi.fn(), onLagged: vi.fn(),
+    }, { initialSinceSeq: 1 });
+    await vi.waitFor(() => expect(isMissionWarmLive(id)).toBe(true));
+    const socket = FakeSyncSocket.instances[0];
+    const send = (reason?: string) => socket.onmessage?.({ data: JSON.stringify({
+      type: "mission_status_changed", mission_id: id, status: "awaiting_user", reason,
+    }) });
+    send(before);
+    noteLiveMissionIds([id]);
+    detach();
+    expect(isMissionWarmLive(id)).toBe(true);
+    send(reason);
+    const stale = { id, status: "awaiting_user", title: null, history: [], created_at: "", updated_at: "",
+      terminal_reason: before, execution: { terminal_reason: before, generation: 1 } };
+    expect(peekWarmMissionStatus(id)?.reason).toBe(reason);
+    expect(peekWarmMissionPatch(id)?.terminal_reason).toBe(reason);
+    const warm = applyWarmMissionPatch(stale)!;
+    expect(warm.terminal_reason).toBe(reason);
+    expect(remoteGoalPhase(warm.status, warm.terminal_reason)).toBe(phase);
+    send();
+    expect(applyWarmMissionPatch(stale)).toMatchObject({ terminal_reason: null, execution: { terminal_reason: null, generation: 1 } });
+    socket.close();
+    expect(peekWarmMissionStatus(id)).toBeUndefined();
+  });
+
   it("keeps unfocused missions WarmLive in Auto mode and sheds them automatically on high RTT", async () => {
     setConnection("http://warm.test", "jwt-tok");
     setMultiplexSyncEnabledForTest(true);
