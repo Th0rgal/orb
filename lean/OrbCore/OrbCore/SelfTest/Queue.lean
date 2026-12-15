@@ -338,8 +338,8 @@ def runR3cdQueueAndContinuationTests
     return (← failWith s!"awaiting_wakeup between-wave projection mismatch:\ndetail={bWaitDet}\nlist={bWaitList}")
   let _ ← execParamQuery store.missionsDb
     "UPDATE missions SET status='active', terminal_reason='' WHERE id='m-r3d-cont';" #[]
-  let _ ← execParamQuery store.missionsDb
-    "INSERT OR REPLACE INTO mission_runs(run_id,id,mission_id,generation,execution_state,updated_at) VALUES('run-live-w1','run-live-w1','m-r3d-cont',1,'running','2026-12-15T00:00:00Z');" #[]
+  let .ok _ ← insertMissionRun store.missionsDb "run-live-w1" "m-r3d-cont" "1" "running" "" "" "2026-12-15T00:00:00Z" true
+    | return (← failWith "insertMissionRun for active+live+wakeup health failed")
   let .ok (_, bLiveHlth) ← sendTestHttp appSt validJwt "GET" "/api/control/missions/m-r3d-cont/health" "" nowSec | return (← failWith "active+live+wakeup health")
   let _ ← execParamQuery store.missionsDb "DELETE FROM mission_runs WHERE mission_id='m-r3d-cont';" #[]
   let _ ← execParamQuery store.missionsDb "UPDATE missions SET status='paused', goal_mode=0 WHERE id='m-r3d-cont';" #[]
