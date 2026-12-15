@@ -148,6 +148,7 @@ export type WarmMissionPatch = WarmMissionSettingsPatch & {
   terminal_reason?: string | null;
   status?: string;
   status_message?: string;
+  terminal_reason?: string | null;
 };
 
 export type WarmBtwTargets = {
@@ -778,7 +779,8 @@ export function peekWarmMissionPatch(id: string): WarmMissionPatch | undefined {
   if (!sub.lastStatus && !sub.lastSettingsPatch) return undefined;
   return {
     ...(sub.lastSettingsPatch ?? {}),
-    ...(sub.lastStatus ? { status: sub.lastStatus, terminal_reason: sub.lastStatusReason } : {}),
+    ...(sub.lastStatus ? { status: sub.lastStatus, terminal_reason: sub.lastStatusReason ?? null } : {}),
+    ...(!sub.lastStatus && sub.lastStatusReason !== undefined ? { terminal_reason: sub.lastStatusReason } : {}),
     ...(sub.lastStatusSummary !== undefined ? { status_message: sub.lastStatusSummary } : {}),
   };
 }
@@ -921,7 +923,8 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     if (ev.type === "mission_status_changed" || ev.type === "status") {
       if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
         sub.lastStatus = ev.data.status;
-        sub.lastStatusReason = typeof ev.data.reason === "string" ? ev.data.reason : null;
+        sub.lastStatusReason =
+          typeof ev.data?.reason === "string" ? ev.data.reason : null;
         sub.lastStatusSummary =
           typeof ev.data?.summary === "string" ? ev.data.summary : undefined;
         const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;

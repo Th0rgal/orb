@@ -600,7 +600,9 @@ def launchAccounts (store : CoreStore) (coreWorkDir : String) (ownerUserId : Str
         id := hp.id, provider := hp.providerType,
         vpn := match route with | .vpn _ => true | .direct _ => false
         enabled := hp.enabled && isUserProviderEnabled prefs hp.id
-        hasLogin := !hp.boundOauthFile.isEmpty }
+        hasLogin := !hp.boundOauthFile.isEmpty
+        reserveOnly := hp.reserveOnly
+        softCap := (hp.maxConcurrency?.map UInt32.toNat).getD Orb.LaunchAdmission.defaultAntigravitySoftCap }
   if !out.any (·.vpn) then
     match ← OrbCore.AccountVpnRoutes.anyVpnConfigured store.missionsDb with
     | .error e => return .error e
@@ -1080,11 +1082,19 @@ def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeH
     caller still resolves the route and fails closed. The rule is `Orb.LaunchAdmission.chooseAccount`,
     which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
-    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "") :
-    IO (Option HydratedProvider) :=
-  Orb.LaunchAdmission.chooseAccount candidates (fun h => !h.boundOauthFile.isEmpty)
+    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "")
+    (missionId : String := "") :
+    IO (Option HydratedProvider) := do
+  let (activeLoad, preferred?) ← snapshotAntigravityLoad hub? nowSec missionId
+  let choice ← Orb.LaunchAdmission.chooseAccountWaterfill candidates
+    (fun h => !h.boundOauthFile.isEmpty)
+    (fun h => h.reserveOnly)
+    (fun h => (h.maxConcurrency?.map UInt32.toNat).getD Orb.LaunchAdmission.defaultAntigravitySoftCap)
+    (fun h => activeLoad h.id)
+    (fun h => preferred? == some h.id)
     (fun hp => antigravityAccountUsable store hub? hp nowSec model)
     (fun hp => vpnBlocked hp.id)
+  return choice.account?
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
@@ -1111,7 +1121,7 @@ def adminDirectAntigravityStaticTarget?
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
     (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
     (vpnBlocked : String → IO Bool := fun _ => pure false)
-    (model : String := "") : IO (Option String) := do
+    (model : String := "") (missionId : String := "") : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1154,7 +1164,7 @@ def adminDirectAntigravityStaticTarget?
     fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
-  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model
+  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model missionId
   return some ((chosen?.map (·.boundOauthFile)).getD "")
 
 /-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
@@ -1760,7 +1770,7 @@ def prepareRemoteHarnessCommand
         adminDirectAntigravityStaticTarget? store coreWorkDir effNodeId spec.ownerUserId bootstrapAdminId bound? rollout holder?.isSome staticNodes sup.providerHub? nowSec mc?
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
-          (model := spec.modelOverride)
+          (model := spec.modelOverride) (missionId := spec.missionId)
     let mut loginSlot? : Option String := none
     let mut selectedId? := bound?
     let mut needsVpn := false
@@ -1769,6 +1779,7 @@ def prepareRemoteHarnessCommand
           hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile && !oauthFile.isEmpty)
         | return .error "antigravity_login_unavailable"
       selectedId? := some account.id
+      recordAntigravityTurnStart sup.providerHub? spec.missionId account.id nowSec 1800
       let slot := antigravityLoginSlot account.id
       if slot.isEmpty then return .error "antigravity_login_unavailable"
       match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb account.id with
@@ -2189,6 +2200,13 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let status := cell r 6
   let replaced := cellNat r 7 != 0
   let canRetry := generation == ownerGen && !replaced && status != "acknowledged" && ownerTerminalOfStatus status == 0 && ownerBusyOfStatus status == 0
+  if !accepted && jobId.isEmpty && !claim.companions.isEmpty then
+    match ← verifyWakeupCompanionsOwnedUnlocked store.missionsDb mid generation.toUInt64 claim.companions with
+    | .error e => return .error e
+    | .ok false =>
+      return (← query ("UPDATE mission_continuations SET phase=3, error='wakeup_delivery_uncertain', updated_at=?4 WHERE " ++ fence ++ ";")
+        (args ++ #[iso])).map (fun _ => ())
+    | .ok true => pure ()
   if !accepted && canRetry && (recurring || tries + 1 < maxWakeupLaunchTries) then
     let delay := if recurring then 60 else Nat.min 900 (60 * 2 ^ (Nat.min tries 4))
     return (← query ("UPDATE mission_continuations SET phase=1, dispatch_job_id='', due_epoch=CAST(?4 AS INTEGER), error=?5, updated_at=?6 WHERE " ++ fence ++ ";")
@@ -2196,6 +2214,15 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let outcome := if accepted then "" else if canRetry then "launch_failed" else "wakeup_claim_fenced"
   if let .error e ← query ("UPDATE mission_continuations SET phase=4, error=?4, updated_at=?5 WHERE " ++ fence ++ ";")
     (args ++ #[outcome, iso]) then return .error e
+  -- Adoption may follow a lost ACK. Use the submitted identities even if
+  -- carryArmedWakeupsForward has advanced their generation in this transaction.
+  if accepted then
+    for (oid, oreq) in claim.companions do
+      if let .error e ← query
+          ("UPDATE mission_continuations SET phase=4,error=?3,updated_at=?4 " ++
+           "WHERE id=?1 AND request_id=?2 AND mission_id=?5 AND phase=1 AND dispatch_job_id='' " ++
+           "AND trigger_kind IN ('child_mission_terminal','child_mission');")
+          #[oid, oreq, s!"coalesced:{claim.id}", iso, mid] then return .error e
   let acceptedGen := if jobId.isEmpty then generation else nextGen.toNat
   if accepted && recurring && !replaced && status != "acknowledged" && ownerTerminalOfStatus status == 0 && ownerGen == acceptedGen then
     let nextId ← newUuidV4
@@ -4210,6 +4237,8 @@ partial def spawnRemoteJobPoller
                     | some e => some e
                     | none =>
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
+                if backend == "antigravity" then
+                  clearAntigravityTurn sup.providerHub? missionId
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
@@ -4358,6 +4387,8 @@ partial def submitRemoteMissionTurn
     ("wakeup_claim", spec.wakeupClaim?.map (fun c => .str c.id) |>.getD .null),
     ("wakeup_request", spec.wakeupClaim?.map (fun c => .str c.requestId) |>.getD .null),
     ("wakeup_generation", spec.wakeupClaim?.map (fun c => JVal.uint64 c.generation) |>.getD .null),
+    ("wakeup_companions", spec.wakeupClaim?.map (fun c => .arr (c.companions.map fun (id, req) =>
+      .obj #[("id", .str id), ("request", .str req)])) |>.getD .null),
     ("wakeup_lease_expires", if spec.wakeupClaim?.isSome then JVal.uint64 leaseExpires else .null),
     ("proxy_token_sha256", if proxyTokSha.isEmpty then .null else .str proxyTokSha),
     ("prompt_bytes", JVal.nat spec.prompt.utf8ByteSize)
@@ -4402,6 +4433,10 @@ partial def submitRemoteMissionTurn
         let activeJobId := if liveWake.size > 1 then (cell liveWake[1]! 0).trimAscii.toString else ""
         if !Orb.LifecycleEffectFence.admitRemoteDispatch mStatus activeJobId mGen claim.generation.toNat then
           return .error "wakeup_claim_fenced"
+        match ← verifyWakeupCompanionsOwnedUnlocked store.missionsDb spec.missionId claim.generation claim.companions with
+        | .error e => return .error e
+        | .ok false => return .error "wakeup_claim_fenced"
+        | .ok true => pure ()
         let .ok rows ← query
           ("UPDATE mission_continuations SET dispatch_job_id=?5 WHERE id=?1 AND request_id=?2 AND mission_id=?3 " ++
            "AND phase=2 AND run_generation=CAST(?4 AS INTEGER) AND dispatch_job_id='' " ++
@@ -4605,7 +4640,8 @@ def fenceInterruptedRemoteSubmissions (store : CoreStore) : IO (Except String Un
   let nowIso := formatEpochIso8601Utc (← nowEpoch)
   let result ← execParamQuery store.missionsDb
     "UPDATE remote_node_jobs SET state='uncertain', updated_at=?1 WHERE state='submitting';" #[nowIso]
-  return result.map (fun _ => ())
+  if let .error e := result then return .error e
+  recoverSchedulerClaims store
 
 /-- How long an `uncertain` receipt may go without its node answering a probe before it is
     settled `lost` (counted from its submission, `created_at`). Far beyond every submission
@@ -4660,8 +4696,16 @@ def reconcileUncertainRemoteSubmissions
     let backend := (metaJv.fieldStr? "backend").getD "codex"
     let goalGen? := metaJv.fieldUInt64? "goal_generation"
     let completedGoal := (metaJv.fieldUInt64? "completed_goal_generation").isSome
+    let companionRows := (metaJv.fieldArr? "wakeup_companions").getD #[]
+    let companions : Array (String × String) := companionRows.filterMap fun row => do
+      return (← row.fieldStr? "id", ← row.fieldStr? "request")
+    -- A malformed child is not evidence to retire it. It must not block
+    -- reconciliation of the primary or other independently identified children.
+    if companions.size != companionRows.size ||
+        (!(metaJv.fieldOrNull "wakeup_companions").isNull && (metaJv.fieldArr? "wakeup_companions").isNone) then
+      IO.eprintln "[orb-core] ignoring malformed wake-up companion metadata"
     let wakeup? : Option WakeupClaim := do
-      return ⟨← metaJv.fieldStr? "wakeup_claim", ← metaJv.fieldStr? "wakeup_request", ← metaJv.fieldUInt64? "wakeup_generation"⟩
+      return ⟨← metaJv.fieldStr? "wakeup_claim", ← metaJv.fieldStr? "wakeup_request", ← metaJv.fieldUInt64? "wakeup_generation", companions⟩
     let initialGoal := metaJv.fieldStr? "goal_claim" == some ""
     let proxyTokSha := (metaJv.fieldStr? "proxy_token_sha256").getD ""
     -- A receipt settled `lost` closes its projects-ledger row too and leaves a durable receipt
@@ -5464,6 +5508,17 @@ def interruptHungRemoteTurns
       (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
   return interrupted
 
+/-- The global due page and the lookup of previously recorded children must
+    use the same columns and eligibility rules. -/
+private def schedulerColumnsSql : String :=
+  "SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
+  "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
+  schedulerSavedPromptSql ++ " AS saved_prompt "
+
+private def dueChildSql : String :=
+  "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
+  "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++ settledChildContinuationSql "c" ++ ")))"
+
 /-- The other armed child-completion notices of `mid` in the scheduler page `rows`
     (`tickContinuationScheduler`'s column order, header row first) that are due with the
     turn being launched for continuation `primary`: same generation, not yet folded into
@@ -5478,8 +5533,28 @@ def coalescableChildNotices (rows : Array (Array String)) (primary mid : String)
       else cell o 5
     if oid != primary && !consumed.contains oid && (cell o 1).trimAscii.toString == mid &&
         (cellNat o 2).toUInt64 == gen && (kind == "child_mission_terminal" || kind == "child_mission") &&
-        cellNat o 10 == 1 && wakeupRetryCount (cell o 8).trimAscii.toString == 0 && cell o 6 != "remote_goal"
+        cellNat o 10 == 1 && (cell o 11).isEmpty && wakeupRetryCount (cell o 8).trimAscii.toString == 0 && cell o 6 != "remote_goal"
     then some (oid, cell o 9, prompt) else none
+
+/-- A saved turn must reconstruct exactly. An old prompt has child IDs only,
+    so require its full text too. Fresh notices need their own transcript entry. -/
+private def wakeupDelivery? (basePrompt : String) (saved? : Option JVal)
+    (eligible : Array (String × String × String)) :
+    Option (String × Array (String × String × String)) := do
+  let build := fun (xs : Array (String × String × String)) =>
+    String.intercalate "\n\n" (basePrompt :: (xs.map (·.2.2)).toList)
+  let some saved := saved? | return (build eligible, eligible)
+  let ids := (saved.fieldArr? "coalesced_continuation_ids").getD #[]
+  let requests? := saved.fieldArr? "coalesced_request_ids"
+  let mut matched := #[]
+  for i in [:ids.size] do
+    let id ← ids[i]!.asStr?
+    let child ← eligible.find? fun c => c.1 == id &&
+      requests?.all (fun reqs => (reqs[i]?.bind JVal.asStr?) == some c.2.1)
+    matched := matched.push child
+  let content ← saved.fieldStr? "content"
+  guard (content == build matched)
+  return (content, matched)
 
 /-- Evaluate due `mission_continuations` (`time` and `durable_job_terminal`) and wake idle missions. -/
 def tickContinuationScheduler
@@ -5548,8 +5623,7 @@ def tickContinuationScheduler
   -- whose generation still matches stay armed without consuming page slots, so even
   -- hundreds of blocked owners or non-terminal durable jobs cannot starve idle work (`RUN-11`).
   let dueRes ← execParamQuery store.missionsDb
-    ("SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
-     "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase " ++
+    (schedulerHeldSql "c.phase IN (1,2)" ++ schedulerColumnsSql ++
      "FROM mission_continuations c LEFT JOIN missions m ON m.id=c.mission_id " ++
      "WHERE (c.phase = 1 AND (COALESCE(m.placement_kind,'') <> 'client' " ++
      "OR COALESCE(m.status,'') IN ('cancelled','failed','not_feasible','acknowledged') " ++
@@ -5562,14 +5636,15 @@ def tickContinuationScheduler
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
      "       OR (" ++ projTermClause ++ "))))) OR " ++
-     "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
-     "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++ settledChildContinuationSql "c" ++ ")))" ++
+     dueChildSql ++
+     " AND NOT EXISTS(SELECT 1 FROM held h WHERE h.mission_id=c.mission_id AND h.run_generation=c.run_generation " ++
+     "AND h.id=c.id AND h.request_id=c.request_id)" ++
      ")) OR (c.phase=2 AND c.reason='remote_goal' AND COALESCE(c.job_id,'')='' " ++
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++
      "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
      "AND j.state IN ('submitting','uncertain') AND instr(j.payload_json,'\"goal_generation\":'||c.run_generation||',')>0)) " ++
-     "ORDER BY c.due_epoch ASC, c.id ASC LIMIT 256;")
+     "ORDER BY saved_prompt IS NOT NULL DESC, c.due_epoch ASC, c.id ASC LIMIT 256;")
     (#[s!"{nowSec}", s!"{nowSec}"] ++ projTerminalJobIds ++ #[s!"{nowSec}"])
   let .ok rows := dueRes | return 0
   if rows.size ≤ 1 then return 0
@@ -5594,7 +5669,6 @@ def tickContinuationScheduler
     let requestId := cell r 9
     let recoverClaim := cellNat r 10 == 2
     let tries := wakeupRetryCount rowErr
-    let claim : WakeupClaim := ⟨cid, requestId, cGen⟩
     let isChildTrigKind := trigKind == "child_mission_terminal" || trigKind == "child_mission"
     let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job" || isChildTrigKind
     let mut jobDue := !isJobTrigKind || dueEp ≤ nowSec
@@ -5666,38 +5740,147 @@ def tickContinuationScheduler
             discard <| execParamQuery store.missionsDb
               "UPDATE mission_continuations SET due_epoch=CAST(?2 AS INTEGER) WHERE id=?1 AND phase=1 AND request_id=?3 AND run_generation=CAST(?4 AS INTEGER);"
               #[cid, s!"{nowSec}", requestId, s!"{cGen}"]
-          match ← (if recoverClaim then pure (.ok (.ok mid))
-            else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen))) with
-          | .ok (.ok _) =>
-            let mut resumeSid? : Option String := none
-            if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
-              if sRows.size > 1 then
-                let s := (cell sRows[1]! 0).trimAscii.toString
-                if !s.isEmpty then resumeSid? := some s
+          let mut resumeSid? : Option String := none
+          if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
+            if sRows.size > 1 then
+              let s := (cell sRows[1]! 0).trimAscii.toString
+              if !s.isEmpty then resumeSid? := some s
 
-            let basePrompt :=
-              if !rawPrompt.trimAscii.toString.isEmpty then rawPrompt
-              else if isJobTrigKind && !jobId.isEmpty then
-                s!"Durable job `{jobId}` has reached a terminal state. Inspect its result and continue."
-              else "Scheduled wakeup triggered. Inspect current status and continue."
-            -- Child-completion notices that piled up while the mission was busy ride along in
-            -- this one turn instead of each costing a turn of its own.
-            let companions := if reason == "remote_goal" then #[] else
-              coalescableChildNotices rows cid mid cGen consumed
-            consumed := consumed ++ companions.map (·.1)
-            let effPrompt := String.intercalate "\n\n" (basePrompt :: (companions.map (·.2.2)).toList)
+          let basePrompt :=
+            if !rawPrompt.trimAscii.toString.isEmpty then rawPrompt
+            else if isJobTrigKind && !jobId.isEmpty then
+              s!"Durable job `{jobId}` has reached a terminal state. Inspect its result and continue."
+            else "Scheduled wakeup triggered. Inspect current status and continue."
 
-            -- One transcript entry per wake-up, not one per launch attempt.
-            if tries == 0 && reason != "remote_goal" then
-              emitMissionEventAndBroadcast store broadcastHub? mid "user_message"
-                (renderCompact (.obj #[
+          let prepared? : Option (String × WakeupClaim) ←
+            if reason == "remote_goal" then
+              match ← (if recoverClaim then pure (.ok (.ok mid))
+                else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true)) with
+              | .ok (.ok _) => pure (some (basePrompt, ⟨cid, requestId, cGen, #[]⟩))
+              | _ => pure none
+            else if tries == 0 && (cell r 11).isEmpty then
+              -- B-01/B-02/B-03: Claim the primary, query live eligible phase-1 companions under
+              -- the write lock, and persist the durable `user_message` receipt atomically in one
+              -- SQLite transaction. If persistence fails, the entire claim rolls back cleanly.
+              let prepareFirst : IO (Except String (Option String × Option (String × WakeupClaim × Array String))) := do
+                let .ok pRows ← execParamQueryUnlocked store.missionsDb
+                    ("SELECT c.phase, COALESCE(c.dispatch_job_id,''), COALESCE(c.error,''), COALESCE(" ++
+                     schedulerSavedPromptSql ++ ",'') FROM mission_continuations c " ++
+                     "WHERE c.id=?1 AND c.request_id=?2 AND c.run_generation=CAST(?3 AS INTEGER) LIMIT 1;")
+                    #[cid, requestId, toString cGen]
+                  | return .error "wakeup_primary_read_failed"
+                if pRows.size ≤ 1 then return .ok (none, none)
+                let pRow := pRows[1]!
+                let curPhase := cellNat pRow 0
+                let curDisp := (cell pRow 1).trimAscii.toString
+                let curErr := (cell pRow 2).trimAscii.toString
+                let curSavedRaw := cell pRow 3
+                if !curSavedRaw.isEmpty || wakeupRetryCount curErr > 0 then
+                  return .ok (none, none)
+                if recoverClaim then
+                  unless curPhase == 2 && curDisp.isEmpty do return .ok (none, none)
+                else
+                  match ← actOnContinuationUnlocked store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true) with
+                  | .ok (.ok _) => pure ()
+                  | _ => return .ok (none, none)
+                let .ok liveChildren ← execParamQueryUnlocked store.missionsDb
+                    (schedulerHeldSql "c.phase IN (1,2)" ++ schedulerColumnsSql ++
+                     "FROM mission_continuations c WHERE c.mission_id=? AND c.run_generation=CAST(? AS INTEGER) " ++
+                     "AND c.phase=1 AND COALESCE(c.dispatch_job_id,'')='' AND c.id<>? AND " ++ dueChildSql ++
+                     " AND NOT EXISTS(SELECT 1 FROM held h WHERE h.mission_id=c.mission_id AND h.run_generation=c.run_generation " ++
+                     "AND h.id=c.id AND h.request_id=c.request_id) " ++
+                     "ORDER BY saved_prompt IS NOT NULL DESC, c.due_epoch ASC, c.id ASC;")
+                    #[mid, toString cGen, cid, toString nowSec]
+                  | return .error "wakeup_live_companions_read_failed"
+                let eligible := coalescableChildNotices liveChildren cid mid cGen #[]
+                let some (effPrompt, companions) := wakeupDelivery? basePrompt none eligible
+                  | return .ok (none, none)
+                let claim : WakeupClaim := ⟨cid, requestId, cGen, companions.map fun c => (c.1, c.2.1)⟩
+                let payload := renderCompact (.obj #[
                   ("type", .str "user_message"),
                   ("content", .str effPrompt),
                   ("source", .str "wakeup"),
-                  ("continuation_id", .str cid),
-                  ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1))
-                ])) nowIso
+                  ("continuation_id", .str cid), ("wakeup_request_id", .str requestId),
+                  ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1)),
+                  ("coalesced_request_ids", .arr (companions.map fun c => JVal.str c.2.1))
+                ])
+                return .ok (some payload, some (effPrompt, claim, companions.map (·.1)))
+              match ← appendPreparedMissionEvent store mid "user_message" nowIso prepareFirst with
+              | .error _ =>
+                parkedMissions := parkedMissions.push mid
+                pure none
+              | .ok (_, _, none) => pure none
+              | .ok (seq, payload, some (effPrompt, claim, compIds)) =>
+                if !(← isBroadcastHubBridged broadcastHub?) then
+                  publishControlEvent broadcastHub? "user_message" payload (some mid) (some seq)
+                consumed := consumed ++ compIds
+                pure (some (effPrompt, claim))
+            else do
+              if !(cell r 11).isEmpty then
+                parkedMissions := parkedMissions.push mid
+              let txRes ← withImmediateTx store.missionsDb do
+                let .ok pRows ← execParamQueryUnlocked store.missionsDb
+                    ("SELECT c.phase, COALESCE(c.dispatch_job_id,''), COALESCE(" ++
+                     schedulerSavedPromptSql ++ ",'') FROM mission_continuations c " ++
+                     "WHERE c.id=?1 AND c.request_id=?2 AND c.run_generation=CAST(?3 AS INTEGER) LIMIT 1;")
+                    #[cid, requestId, toString cGen]
+                  | return .error "wakeup_saved_primary_read_failed"
+                if pRows.size ≤ 1 then return .ok none
+                let pRow := pRows[1]!
+                let curPhase := cellNat pRow 0
+                let curDisp := (cell pRow 1).trimAscii.toString
+                let curSavedRaw := cell pRow 2
+                let liveSaved? := if curSavedRaw.isEmpty then none else some ((OrbBin.Json.parse curSavedRaw).toOption.getD .null)
+                if recoverClaim then
+                  unless curPhase == 2 && curDisp.isEmpty do return .ok none
+                else
+                  match ← actOnContinuationUnlocked store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true) with
+                  | .ok (.ok _) => pure ()
+                  | _ => return .ok none
+                let children ←
+                  match liveSaved? with
+                  | some saved =>
+                    let ids := (saved.fieldArr? "coalesced_continuation_ids").getD #[]
+                    if ids.isEmpty then pure #[]
+                    else do
+                      let .ok ch ← execParamQueryUnlocked store.missionsDb
+                          (schedulerColumnsSql ++ "FROM mission_continuations c WHERE c.mission_id=? " ++
+                           "AND c.run_generation=CAST(? AS INTEGER) AND c.phase=1 AND COALESCE(c.dispatch_job_id,'')='' " ++
+                           "AND c.id IN (SELECT value FROM json_each(?) WHERE type='text') AND " ++ dueChildSql ++
+                           " ORDER BY saved_prompt IS NOT NULL DESC, c.due_epoch ASC, c.id ASC;")
+                          #[mid, toString cGen, renderCompact (.arr ids), toString nowSec]
+                        | return .error "wakeup_saved_companions_read_failed"
+                      pure ch
+                  | none =>
+                    let .ok ch ← execParamQueryUnlocked store.missionsDb
+                        (schedulerHeldSql "c.phase IN (1,2)" ++ schedulerColumnsSql ++
+                         "FROM mission_continuations c WHERE c.mission_id=? AND c.run_generation=CAST(? AS INTEGER) " ++
+                         "AND c.phase=1 AND COALESCE(c.dispatch_job_id,'')='' AND c.id<>? AND " ++ dueChildSql ++
+                         " AND NOT EXISTS(SELECT 1 FROM held h WHERE h.mission_id=c.mission_id AND h.run_generation=c.run_generation " ++
+                         "AND h.id=c.id AND h.request_id=c.request_id) " ++
+                         "ORDER BY saved_prompt IS NOT NULL DESC, c.due_epoch ASC, c.id ASC;")
+                        #[mid, toString cGen, cid, toString nowSec]
+                      | return .error "wakeup_retry_companions_read_failed"
+                    pure ch
+                let eligible := coalescableChildNotices children cid mid cGen #[]
+                match wakeupDelivery? basePrompt liveSaved? eligible with
+                | none =>
+                  -- Never replay a cancelled notice or silently shrink a stored turn.
+                  discard <| execParamQueryUnlocked store.missionsDb
+                    ("UPDATE mission_continuations SET phase=3,error='wakeup_delivery_uncertain',updated_at=?4 " ++
+                     "WHERE id=?1 AND request_id=?2 AND run_generation=CAST(?3 AS INTEGER) AND phase=2 AND dispatch_job_id='';")
+                    #[cid, requestId, toString cGen, nowIso]
+                  return .ok none
+                | some (effPrompt, companions) =>
+                  let claim : WakeupClaim := ⟨cid, requestId, cGen, companions.map fun c => (c.1, c.2.1)⟩
+                  return .ok (some (effPrompt, claim, companions.map (·.1)))
+              match txRes with
+              | .ok (some (effPrompt, claim, compIds)) =>
+                consumed := consumed ++ compIds
+                pure (some (effPrompt, claim))
+              | _ => pure none
 
+          if let some (effPrompt, claim) := prepared? then
             let mut launchedOk := false
             let mut goalDispatchError := "remote_goal_node_missing"
             let mut transientErr? : Option String := none
@@ -5755,6 +5938,10 @@ def tickContinuationScheduler
                       let curSt := (cell sRows[1]! 0).trimAscii.toString
                       let curTr := (cell sRows[1]! 1).trimAscii.toString
                       stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curSt == "acknowledged" || curSt == "cancelled"
+                  if !stoppedOrArchived && !claim.companions.isEmpty then
+                    let companionOk ← withImmediateTx store.missionsDb do
+                      verifyWakeupCompanionsOwnedUnlocked store.missionsDb mid claim.generation claim.companions
+                    if let .ok false := companionOk then stoppedOrArchived := true
                   if !stoppedOrArchived then
                     emitMissionEventAndBroadcast store broadcastHub? mid "error"
                       (renderCompact (.obj #[("message", .str "Wakeup launch failed")])) nowIso
@@ -5782,13 +5969,6 @@ def tickContinuationScheduler
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
-              -- The folded notices were delivered by this turn. Not fenced by generation:
-              -- the launch may already have carried them into the new one.
-              if launchedOk then
-                for (oid, oreq, _) in companions do
-                  discard <| execParamQuery store.missionsDb
-                    "UPDATE mission_continuations SET phase=4, error=?3, updated_at=?4 WHERE id=?1 AND request_id=?2 AND phase=1;"
-                    #[oid, oreq, s!"coalesced:{cid}", nowIso]
               if let some dispErr := transientErr? then
                 let rearmed : Bool ← match ← execParamQuery store.missionsDb
                     "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
@@ -5799,7 +5979,6 @@ def tickContinuationScheduler
                 else
                   emitMissionEventAndBroadcast store broadcastHub? mid "error"
                     (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
-          | _ => pure ()
       else
         discard <| execParamQuery store.missionsDb
           "UPDATE mission_continuations SET phase=4, error='mission_not_found', updated_at=?2 WHERE id=?1 AND phase=1;"

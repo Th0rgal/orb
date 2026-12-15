@@ -861,10 +861,15 @@ source (`Th0rgal/colab-api`):
 - The service tries each requested accelerator in turn before it answers, so
   the per-candidate wait is divided to keep the whole create call near seven
   minutes; the 900 s readiness deadline, which starts before the call, covers it.
-- A runtime is ready for commands only once its worker tunnel URL is published;
-  a record that is connected but has no tunnel URL yet is not ready.
-  The worker is called at that URL with a per-runtime token from the notebook
-  record; a URL that is not HTTPS is refused.
+- On notebook lookup, readiness requires the same worker details as execution.
+  A connected record, a URL without a token, or a URL rejected by the worker
+  client keeps Core polling within the original deadline. Once the record has
+  an HTTPS URL without whitespace and a nonempty token, bootstrap can proceed.
+  The list's `connected` flag remains a summary only.
+- A 401, 403 or 404 during readiness lookup ends bootstrap before guest delivery
+  with `provider_bootstrap_unavailable`. Core logs the lookup status and attempts
+  cleanup. The failed action's `http_status` of 400 is assigned by Core.
+  A transient 502 can recover on the next poll.
 - Commands are `POST /exec` on the worker (`bash -lc`, working directory
   `/content`). A timed-out command has no exit code and is a failure. An answer
   from the tunnel edge (502, 503, 530) is retried once after re-reading the

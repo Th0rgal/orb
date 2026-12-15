@@ -218,28 +218,41 @@ export function WorktreeLaunchPicker(p: {
   );
 }
 
-/** "Core accounts / Local login" for a new mission on this computer. Where Antigravity cannot
- * use Core accounts (macOS) it offers only its local login and says why. */
-export function LocalAccountPicker(p: { harness?: string | null; onChange?: () => void }) {
+/** "Core accounts / Local login" for a mission on this computer (drafts and existing local
+ * conversations). Where Antigravity cannot use Core accounts (macOS) it offers only its local
+ * login and says why. */
+export function LocalAccountPicker(p: {
+  harness?: string | null;
+  value?: LocalAccountSource;
+  coreAccount?: string | null;
+  disabled?: boolean;
+  compact?: boolean;
+  onSelectSource?: (source: LocalAccountSource) => void;
+  onChange?: () => void;
+}) {
   const [open, setOpen] = createSignal(false);
   const coreCapable = () => supportsCoreAccounts(p.harness);
-  const value = () => localAccountSource(p.harness);
+  const value = () => p.value ?? localAccountSource(p.harness);
+  const buttonTitle = () => {
+    if (!coreCapable() && value() !== "core") return ANTIGRAVITY_LINUX_ONLY;
+    const base = "Whose provider accounts this mission uses: Orb Core's, or this computer's own login";
+    return value() === "core" && p.coreAccount ? `${base} (last turn: ${p.coreAccount})` : base;
+  };
   return (
-    <Show when={coreCapable() || p.harness === "antigravity"}>
-      <span class="picks-sep">·</span>
+    <Show when={coreCapable() || p.harness === "antigravity" || value() === "core"}>
+      <span class={p.compact ? "under-sep" : "picks-sep"} aria-hidden={p.compact ? "true" : undefined}>·</span>
       <div class="under-model-wrap model-wrap">
         <button
           type="button"
-          class={`model under-model ${open() ? "on" : ""}`}
+          class={`${p.compact ? "under-model" : "model under-model"} ${open() ? "on" : ""}`}
+          disabled={p.disabled}
           aria-label={`Accounts: ${localAccountLabel(value())}`}
           aria-haspopup="listbox"
           aria-expanded={open()}
-          title={coreCapable()
-            ? "Whose provider accounts this mission uses: Orb Core's, or this computer's own login"
-            : ANTIGRAVITY_LINUX_ONLY}
-          onClick={() => setOpen(!open())}
+          title={buttonTitle()}
+          onClick={() => !p.disabled && setOpen(!open())}
         >
-          {localAccountLabel(value())} <Ic.ChevronDown size={12} />
+          {localAccountLabel(value())} <Ic.ChevronDown size={p.compact ? 10 : 12} />
         </button>
         <Show when={open()}>
           <Picker
@@ -252,7 +265,9 @@ export function LocalAccountPicker(p: { harness?: string | null; onChange?: () =
                 id: "core",
                 label: "Core accounts",
                 description: coreCapable()
-                  ? "Runs here on the provider accounts Orb Core holds; models come from Core"
+                  ? p.coreAccount
+                    ? `Runs here on Orb Core's provider accounts (last turn: ${p.coreAccount})`
+                    : "Runs here on the provider accounts Orb Core holds; models come from Core"
                   : ANTIGRAVITY_LINUX_ONLY,
                 disabled: !coreCapable(),
               },
@@ -265,7 +280,10 @@ export function LocalAccountPicker(p: { harness?: string | null; onChange?: () =
             onClose={() => setOpen(false)}
             onSelect={(val) => {
               setOpen(false);
-              if (p.harness) setLocalAccountSource(p.harness, val as LocalAccountSource);
+              const next = val as LocalAccountSource;
+              if (next === value()) return;
+              if (p.onSelectSource) p.onSelectSource(next);
+              else if (p.harness) setLocalAccountSource(p.harness, next);
               p.onChange?.();
             }}
           />

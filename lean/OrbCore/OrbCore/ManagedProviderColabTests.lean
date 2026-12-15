@@ -24,7 +24,7 @@ def run : IO Unit := do
   let notebooks ← IO.mkRef (#[] : Array JVal)
   let eligible ← IO.mkRef #["T4", "L4"]
   let tunnelUp ← IO.mkRef true
-  let connectedOnly ← IO.mkRef false
+  let partialWorker ← IO.mkRef (none : Option (JVal × JVal))
   let workerBlips ← IO.mkRef (0 : Nat)
   let healthBlips ← IO.mkRef (0 : Nat)
   let sleeps ← IO.mkRef (#[] : Array UInt32)
@@ -51,8 +51,8 @@ def run : IO Unit := do
       if (← notebooks.get).isEmpty then return .ok (404, .obj #[("error", .str "HTTP 404")])
       if !(← tunnelUp.get) then return .ok (502, .obj #[("error", .str "no connection info")])
       -- The record can exist and be connected before its tunnel is published.
-      if ← connectedOnly.get then
-        return .ok (200, .obj #[("id", .str notebookId), ("connected", .bool true), ("worker_url", .null), ("worker_token", .null)])
+      if let some (url, token) ← partialWorker.get then
+        return .ok (200, .obj #[("id", .str notebookId), ("connected", .bool true), ("worker_url", url), ("worker_token", token)])
       return .ok (200, .obj #[("id", .str notebookId), ("name", .str "orb-managed-dev-t"),
         ("worker_url", .str "https://unit-test.trycloudflare.com/"), ("worker_token", .str "per-runtime-token")])
     if req.path == "/notebooks/rt-1~a0%40example.com/delete" && req.method == "POST" then
@@ -121,11 +121,17 @@ def run : IO Unit := do
   tunnelUp.set false
   check (!(← provider.get notebookId).isOk && !(← provider.exec notebookId "true" 30).isOk) "no tunnel yet: neither ready nor executable"
   tunnelUp.set true
-  connectedOnly.set true
-  let .ok early ← provider.get notebookId | throw (IO.userError "connected-only get failed")
-  check (!provider.isReady early.state && !(← provider.exec notebookId "true" 30).isOk)
-    "connected without a tunnel URL is not ready"
-  connectedOnly.set false
+  let validUrl := JVal.str "https://unit-test.trycloudflare.com/"
+  let validToken := JVal.str "per-runtime-token"
+  for details in #[(JVal.null, JVal.null), (validUrl, .null), (validUrl, .str ""),
+      (.str "https://", validToken), (.str "http://unit-test.invalid", validToken), (.str "https://bad host", validToken)] do
+    partialWorker.set (some details)
+    let .ok early ← provider.get notebookId | throw (IO.userError "incomplete worker lookup failed")
+    check (!provider.isReady early.state && !(← provider.exec notebookId "true" 30).isOk &&
+      (← workerRequests.get).isEmpty) "incomplete worker details cannot start bootstrap or reach the worker"
+  partialWorker.set none
+  let .ok complete ← provider.get notebookId | throw (IO.userError "complete worker lookup failed")
+  check (provider.isReady complete.state) "publishing valid worker details unblocks the same notebook"
   sleeps.set #[]
   healthBlips.set 2
   let healthBefore := (← workerRequests.get).size

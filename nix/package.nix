@@ -98,6 +98,10 @@
     '';
     installPhase = ''
       runHook preInstall
+      # Drop Lean's bundled static OpenSSL archives so Nix's bintools-wrapper
+      # (-L.../lib from nativeBuildInputs) cannot shadow Nix's dynamic OpenSSL
+      # in buildInputs.
+      rm -f "$out/lib/libcrypto.a" "$out/lib/libssl.a"
       test -x "$out/bin/lean"
       test -x "$out/bin/lake"
       runHook postInstall
@@ -115,13 +119,13 @@
     owner = "Th0rgal";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-yZjBqppfPAvV0GSQta4Og2kvqDr9D3mWWpkXZIp3QVg=";
+    hash = "sha256-ZBiLH94O0Y0tHcwS7ETLYL2umRWygNCnRbpb86vQw0Q=";
   };
 
   resolvedTurboLean =
     if turbo-lean != null
     then turbo-lean
-    else callPackage ./turbo-lean.nix {inherit leanToolchain;};
+    else callPackage ./turbo-lean.nix {};
 
   # The Lean build is split into one derivation per Lake package layer, so Nix
   # caches each layer and a change rebuilds only the packages that depend on it:
@@ -146,6 +150,7 @@
     ../lean/OrbNetLeaf
     ../lean/OrbBin
     ../scripts/build_orb_bins.sh
+    ../scripts/orb_release.py
     ../scripts/turbo_lean.sh
     ../scripts/ensure_lean_sys.sh
   ];
@@ -170,7 +175,7 @@
     export TURBO_LEAN_NO_DAEMON=1
     export TURBO_LEAN_TELEMETRY=off
     export CPATH="${lib.makeSearchPathOutput "dev" "include" [openssl sqlite]}''${CPATH:+:$CPATH}"
-    export LIBRARY_PATH="${leanToolchain}/lib:${lib.makeLibraryPath [openssl sqlite]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    export LIBRARY_PATH="${lib.makeLibraryPath [openssl sqlite]}:${leanToolchain}/lib''${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
     # Stage pinned `lean-sys` inside `lean/OrbNetLeaf/.lake/packages/lean-sys` so
     # `turbo-lean` and Lake 4.36 build strictly offline inside the Nix sandbox

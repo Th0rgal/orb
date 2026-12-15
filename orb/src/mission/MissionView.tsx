@@ -4,6 +4,8 @@ import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFa
 import { errorText, log, swallow } from "../log";
 import { flushClientLink } from "../clientLink";
 import {CodexSpeedPicker, missionSpeed} from '../CodexSpeedPicker';
+import { LocalAccountPicker } from "../ClaudePermissionPicker";
+import { setLocalAccountSource, type LocalAccountSource } from "../localAccounts";
 import { ConfirmDialog } from "../Dialog";
 import { Picker } from "../Picker";
 import { Popover } from "../Popover";
@@ -24,7 +26,7 @@ import { localRunKnown } from "../localAgents";
 const ChangeMachine = lazy(() => import("../ChangeMachine").then(module => ({ default: module.ChangeMachine })));
 const preloadMachineDestinations = (id: string) => { void import("../ChangeMachine").then(m => m.preloadMachineDestinations(id)); };
 import { adoptTransferredWorkspace } from "../machineTransfer";
-import { NativeInteraction } from "../NativeInteraction";
+const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
@@ -76,6 +78,7 @@ import { pollWhileVisible } from "../poll";
 import { contextPct, contextWindow, estimateTokens, formatTokens } from "../missionContext";
 import {
   localBinding,
+  rememberBinding,
   localLiveText,
   localActivities,
   localFailure,
@@ -87,6 +90,7 @@ import {
   listMissionCheckpoints,
   restoreMissionCheckpoint,
   type CheckpointMeta,
+  type LocalBinding,
 } from "../localAgents";
 import { timed } from "../diagnostics";
 import {
@@ -452,13 +456,50 @@ function MissionDock(p: {
       p.onError?.(e instanceof Error && e.message.includes("409") ? "Stop the current turn before switching effort." : launchError(e));
     } finally { setSaving(false); }
   };
+  const pickAccountSource = async (source: LocalAccountSource) => {
+    const m = p.mission;
+    const cur = binding();
+    if (!m || !cur || saving() || participant()) return;
+    const currentSource: LocalAccountSource = cur.accountSource === "core" ? "core" : "local";
+    if (source === currentSource) return;
+    const nextBinding: LocalBinding = { ...cur };
+    if (source === "core") {
+      nextBinding.accountSource = "core";
+    } else {
+      delete nextBinding.accountSource;
+      delete nextBinding.coreAccount;
+    }
+    // Core-account Antigravity turns execute inside a private per-mission HOME; switching
+    // between Core accounts and Local login cannot resume the other home's CLI session ID.
+    if (m.backend === "antigravity") {
+      delete nextBinding.sessionId;
+    }
+    setLocalAccountSource(cur.harness, source);
+    try {
+      await rememberBinding(m.id, nextBinding);
+      refreshDestinationCatalog("local", source);
+      const nextChoice = harnessChoices("local", source).find(c => c.backend.id === m.backend);
+      if (
+        nextChoice?.models.length &&
+        !nextChoice.models.some(x => x.value === modelId() || (m.backend === "antigravity" && antigravityBaseModel(x.value) === modelId()))
+      ) {
+        const first = modelPickerItems(nextChoice.models, nextChoice.backend.id)[0]?.id ?? nextChoice.models[0]?.value;
+        if (first) {
+          await rememberBinding(m.id, { ...nextBinding, model: first });
+          await pickModel(first);
+        }
+      }
+    } catch (e) {
+      p.onError?.(launchError(e));
+    }
+  };
   // Warm the machine list once the conversation is idle so the menu opens filled.
   // A memo, not a bare accessor: `on` re-runs whenever its source re-runs, and
   // `p.mission` is replaced by every refresh even when the id is unchanged.
   const missionId = createMemo(() => p.mission?.id);
   createEffect(on(missionId, id => {
     if (!id || participant()) return;
-    refreshDestinationCatalog(catalogMachine());
+    refreshDestinationCatalog(catalogMachine(), binding()?.accountSource);
     const timer = setTimeout(() => preloadMachineDestinations(id), 1500);
     onCleanup(() => clearTimeout(timer));
   }));
@@ -520,7 +561,7 @@ function MissionDock(p: {
                 const opening = !modelOpen();
                 setModelOpen(opening);
                 if (opening && isConnected()) void refreshHarnessChoices();
-                if (opening) refreshDestinationCatalog(catalogMachine());
+                if (opening) refreshDestinationCatalog(catalogMachine(), binding()?.accountSource);
               }}
             >
               <span class="model-label">{modelLabel()}</span> <Ic.ChevronDown size={10} />
@@ -533,6 +574,16 @@ function MissionDock(p: {
             </Show>
           </Show>
         </div>
+        <Show when={binding() && !participant()}>
+          <LocalAccountPicker
+            compact
+            harness={p.mission?.backend}
+            value={binding()?.accountSource === "core" ? "core" : "local"}
+            coreAccount={binding()?.coreAccount}
+            disabled={saving() || p.active}
+            onSelectSource={source => void pickAccountSource(source)}
+          />
+        </Show>
         <Show when={efforts().length > 0}>
           <span class="under-sep" aria-hidden="true">·</span>
           <div class="under-effort-wrap under-model-wrap">
@@ -1448,7 +1499,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const remoteGoal = createMemo(() => {
     const m = mission();
     if (!m?.goal_mode || clientPlaced() || !missionNode(m)) return;
-    const phase = remoteGoalPhase(m.status, goalReason());
+    const hasPendingWork =
+      (m.continuation?.count ?? 0) > 0 ||
+      Boolean(m.continuation?.items?.length) ||
+      (m.live_children_count ?? 0) > 0;
+    const phase = remoteGoalPhase(m.status, goalReason(), hasPendingWork);
     const live = liveGoal();
     const replaced = Boolean(live?.objective && m.goal_objective && live.objective !== m.goal_objective);
     const objective = replaced ? live!.objective : (m.goal_objective ?? live?.objective ?? "");
@@ -2191,7 +2246,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             <Show when={clientPlaced() && localActivities(p.id).some(a => a.background || a.id.startsWith("task:"))}>
               <AgentActivity items={localActivities(p.id).filter(a => a.background || a.id.startsWith("task:"))} running={localRunActive(p.id)} completed={activityShouldCollapse(mission()?.status, localRunActive(p.id))} />
             </Show>
-            <NativeInteraction mission={p.id} active={clientPlaced() ? localRunActive(p.id) : busy()} remote={!clientPlaced()} items={viewItems()} onSend={text => sendMsg(text, [], [])} />
+            <Suspense><NativeInteraction mission={p.id} active={clientPlaced() ? localRunActive(p.id) : busy()} remote={!clientPlaced()} items={viewItems()} onSend={text => sendMsg(text, [], [])} /></Suspense>
             <Show when={!sendError()}>
               <MissionFailure mission={mission()} active={busy() || localQueueActive() || working() || !!sentOverStop() || (awaiting() && mission()?.status_message === "Model error") || (!clientPlaced() && !hasMissionFailure() && (remoteQueuedIds().length > 0 || items().some(i => i.kind === "user" && i.queued)))} error={clientPlaced() ? localFailure(p.id) : undefined} localLogin={clientPlaced() && localBinding(p.id)?.accountSource !== "core"} onResume={goalRecovery() ? undefined : resume} onOpenSource={openOriginalSource()} failureInTranscript={visibleViewItems().some(item => item.kind === "error")} />
             </Show>

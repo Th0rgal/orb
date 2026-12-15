@@ -44,7 +44,12 @@ selection. Discover available accounts/models through `list_cloud_accounts`
 and `list_cloud_models`; owner account quotas remain enforced. Credentials
 are supplied by the trusted launcher. Never request Core's signing secret or
 copy the operator's login token into a harness. Executor access covers its
-own mission and direct children; Core supplies the parent identity.
+own mission and direct children; Core supplies the parent identity. When
+delegating from a local or coordinator MCP session whose `get_capabilities`
+reports `identity.mission_id = null`, pass `parent_mission_id` (from
+`$SANDBOXED_SH_MISSION_ID`) on `start_mission` and `consult_model`, and confirm
+the first created child records `parent_mission_id` via `get_mission` before
+fanning out a wave so subagents never land as unparented top-level project rows.
 
 This is **not** the same as delegating to a CLI coding agent (Claude Code, Codex, OpenCode) via the `terminal` tool. The MCP runs an entire conversation loop inside the container; the CLI agents are interactive programs you spawn in a single `terminal()` call. Use this skill for isolated multi-step research/coding, or work that needs a specific pre-baked workspace (e.g. `tailscale-ubuntu`, `minecraft`, `dgx-spark`).
 

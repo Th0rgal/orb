@@ -165,9 +165,39 @@ def run : IO Unit := do
         failures := failures.push s!"regression #{(r.fieldNat? "pr").getD 0} {c.label}: expected {expect}, code {got}, rules {byRule}"
     | .error e => failures := failures.push s!"regression {c.label}: {e}"
   if cells < 600 then failures := failures.push s!"matrix too small: {cells} cells"
+  -- Priority-order waterfilling + reserve-only exclusion tests.
+  let wfAccounts : Array Account := #[
+    { id := "a0", provider := "antigravity", vpn := true, enabled := true, hasLogin := true, reserveOnly := false, softCap := 2 },
+    { id := "a1", provider := "antigravity", vpn := true, enabled := true, hasLogin := true, reserveOnly := false, softCap := 2 },
+    { id := "res", provider := "antigravity", vpn := false, enabled := true, hasLogin := true, reserveOnly := true, softCap := 2 }
+  ]
+  let pickWf (loads : String → Nat) (pref? : Option String) (usable : String → Bool) (blocked : String → Bool) : Option String :=
+    (ready? (chooseAccountWaterfill (m := Id) wfAccounts (·.hasLogin) (·.reserveOnly) (·.softCap)
+      (fun a => loads a.id) (fun a => pref? == some a.id) (fun a => usable a.id) (fun a => blocked a.id))).map (·.id)
+  -- 1. Priority order when under softCap: a0 gets turns 1 and 2 before touching a1.
+  if pickWf (fun _ => 0) none (fun _ => true) (fun _ => false) != some "a0" then
+    failures := failures.push "waterfill: empty loads must pick a0"
+  if pickWf (fun id => if id == "a0" then 1 else 0) none (fun _ => true) (fun _ => false) != some "a0" then
+    failures := failures.push "waterfill: a0 at load 1 (< cap 2) must still pick a0"
+  -- 2. Spill to a1 once a0 reaches softCap = 2.
+  if pickWf (fun id => if id == "a0" then 2 else 0) none (fun _ => true) (fun _ => false) != some "a1" then
+    failures := failures.push "waterfill: a0 at cap 2 must spill to a1"
+  -- 3. Overflow (>= softCap on all non-reserve): pick least-loaded non-reserve, NEVER reserve.
+  if pickWf (fun id => if id == "a0" then 3 else if id == "a1" then 2 else 0) none (fun _ => true) (fun _ => false) != some "a1" then
+    failures := failures.push "waterfill: overflow must pick least-loaded non-reserve (a1), not reserve"
+  if pickWf (fun id => if id == "a0" then 4 else if id == "a1" then 4 else 0) none (fun _ => true) (fun _ => false) != some "a0" then
+    failures := failures.push "waterfill: tied overflow must break ties by priority (a0), never reserve"
+  -- 4. Sticky affinity: keep a1 when preferred and under softCap, even if a0 is also under softCap.
+  if pickWf (fun _ => 0) (some "a1") (fun _ => true) (fun _ => false) != some "a1" then
+    failures := failures.push "waterfill: sticky affinity must keep preferred a1 when under cap"
+  -- 5. Reserve-only fallback: only used when every non-reserve account is unusable or VPN-blocked.
+  if pickWf (fun _ => 0) none (fun id => id == "res") (fun _ => false) != some "res" then
+    failures := failures.push "waterfill: must fall back to reserve when all non-reserve accounts are unusable"
+  if pickWf (fun _ => 0) none (fun _ => true) (fun id => id != "res") != some "res" then
+    failures := failures.push "waterfill: must fall back to reserve when all non-reserve accounts are VPN-blocked"
   unless failures.isEmpty do
     throw (IO.userError (s!"launch admission matrix: {failures.size} failure(s):\n" ++
       String.intercalate "\n" (failures.toList.take 40)))
-  IO.println s!"launch admission matrix: {cells} cells, {rules.size} rules OK"
+  IO.println s!"launch admission matrix: {cells} cells, {rules.size} rules + waterfill OK"
 
 end OrbCore.LaunchAdmissionTests

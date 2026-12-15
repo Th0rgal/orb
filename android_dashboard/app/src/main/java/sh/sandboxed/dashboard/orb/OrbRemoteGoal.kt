@@ -14,12 +14,31 @@ object OrbRemoteGoal {
 
     const val UNSUPPORTED = "Goal mode is unavailable for this remote harness because it cannot continue the objective safely. Choose OpenCode or send a standard turn."
 
-    fun phase(status: String?, reason: String?): String = when {
+    fun phase(status: String?, reason: String?, hasPendingWork: Boolean = false): String = when {
         reason == "remote_goal_complete" -> "complete"
-        reason == "remote_goal_stopped" || status == "cancelled" -> "stopped"
-        status == "active" || status == "pending" || reason == "remote_goal_continuation" || reason == "awaiting_wakeup" -> "active"
+        reason == "remote_goal_stopped" || status == "cancelled" || status == "canceled" -> "stopped"
         status == "paused" -> "paused"
+        status == "active" || status == "pending" || status == "waiting_background" || status == "awaiting_wakeup" ||
+            reason == "remote_goal_continuation" || reason == "awaiting_wakeup" -> "active"
+        hasPendingWork &&
+            reason != "remote_goal_budget_limited" &&
+            reason != "remote_goal_blocked" &&
+            status != "failed" &&
+            status != "interrupted" &&
+            status != "not_feasible" &&
+            status != "blocked" -> "active"
         else -> "blocked"
+    }
+
+    fun hasPendingWork(raw: Map<*, *>?): Boolean {
+        if (raw == null) return false
+        val children = (raw["live_children_count"] as? Number)?.toInt() ?: 0
+        if (children > 0) return true
+        val cont = raw["continuation"] as? Map<*, *> ?: return false
+        val count = (cont["count"] as? Number)?.toInt() ?: 0
+        if (count > 0) return true
+        val items = cont["items"] as? List<*>
+        return !items.isNullOrEmpty()
     }
 
     fun label(phase: String, iteration: Int): String = when {

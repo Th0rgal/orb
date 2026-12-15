@@ -602,10 +602,12 @@ private def uiDraftsSqlitePath? (st : LocaldState) : Option System.FilePath :=
 private def maxUiCacheRawBytes : Nat := 8388608
 private def hotUiCacheTranscripts : Nat := 32
 private def maxUiCacheTranscripts : Nat := 250
+private def maxUiSidebarScopes : Nat := 8
 private def maxUiDraftRawBytes : Nat := 16777216
 private def maxUiDraftEntries : Nat := 512
 
 private def uiCacheSchemaSql : String :=
+  "PRAGMA auto_vacuum = INCREMENTAL;" ++
   "CREATE TABLE IF NOT EXISTS ui_sidebar (scope_key TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, payload_json TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS ui_transcript_raw (record_key TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, tier TEXT NOT NULL DEFAULT 'hot', payload_json TEXT NOT NULL);" ++
   "CREATE INDEX IF NOT EXISTS idx_ui_transcript_raw_saved_at ON ui_transcript_raw(saved_at);" ++
@@ -647,6 +649,19 @@ private def ensurePrivateSqliteHandle
   | .ok db =>
     let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle
       "ALTER TABLE ui_transcript_raw ADD COLUMN tier TEXT NOT NULL DEFAULT 'hot';"
+    -- Migrate pre-existing `auto_vacuum = 0` caches that accumulated ≥16 MiB and ≥50% free pages
+    -- (e.g. from historical session-token scope churn) to `INCREMENTAL` once on open.
+    if let (.ok avRows, .ok pcRows, .ok flRows) :=
+        (← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA auto_vacuum;" #[],
+         ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA page_count;" #[],
+         ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle "PRAGMA freelist_count;" #[]) then
+      let firstNat (rows : Array (Array String)) : Nat :=
+        if rows.size ≥ 2 && rows[1]!.size ≥ 1 then rows[1]![0]!.trimAscii.toString.toNat?.getD 0 else 0
+      let av := firstNat avRows
+      let pc := firstNat pcRows
+      let fl := firstNat flRows
+      if av == 0 && fl > 4096 && fl * 2 ≥ pc then
+        let _ ← OrbBin.Sqlite.sqliteExecRaw db.handle "PRAGMA auto_vacuum = INCREMENTAL; VACUUM;"
     discard <| OrbBin.PosixExt.chmod dbPathStr 0o600
     for suf in #["-wal", "-shm"] do
       let side := dbPathStr ++ suf
@@ -693,6 +708,9 @@ private def replaceTranscriptSlice (h : UInt64) (key scope mission head : String
 
 private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
+    "DELETE FROM ui_sidebar WHERE scope_key NOT IN (SELECT scope_key FROM ui_sidebar ORDER BY saved_at DESC, scope_key DESC LIMIT ?1);"
+    #[s!"{maxUiSidebarScopes}"]
+  let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_raw WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
@@ -701,6 +719,7 @@ private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_meta WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_meta ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
+  let _ ← OrbBin.Sqlite.sqliteExecRaw h "PRAGMA incremental_vacuum(256);"
   match ← OrbBin.Sqlite.sqliteQueryRowsRaw h
       "SELECT record_key FROM ui_transcript_raw WHERE tier = 'hot' AND record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1) ORDER BY saved_at ASC;"
       #[s!"{hotUiCacheTranscripts}"] with
@@ -3903,6 +3922,21 @@ private def syncLocalOriginToCore (stRef : IO.Ref LocaldState) (missionId : Stri
   if shouldRetryNext then
     syncLocalOriginToCore stRef missionId apiUrl tok remainingPasses
 
+/-- VPN-exit-allocating Core grant endpoints (`/antigravity-grant`, `/google-ai-plan-grant`)
+    may cold-start and dual-stack-verify an AirVPN WireGuard tunnel after a Core deploy
+    (`AirVpnTunnel.startVerified`, 15–35 s). Give them a 60 s stream deadline instead of 15 s. -/
+def corePostTimeoutMs (subPath : String) : UInt32 :=
+  if subPath.endsWith "/antigravity-grant" || subPath.endsWith "/google-ai-plan-grant" then
+    60000
+  else
+    15000
+
+/-- A stream deadline expiry on a long-timeout grant POST means TCP/TLS/HTTP2 reached Core and Core
+    is still inside `AccountVpnPool.allocate`. Retrying alternate hostnames for the same Core would
+    only queue duplicate tunnel allocations behind the first one. -/
+def shouldRetryNextCoreOrigin (timeoutMs : UInt32) (err : String) : Bool :=
+  !(timeoutMs ≥ 45000 && err.contains "stream deadline exceeded")
+
 private def postCoreJson
     (st : LocaldState)
     (apiUrl : String)
@@ -3922,6 +3956,7 @@ private def postCoreJson
     ("Authorization", s!"Bearer {tok}"),
     ("Content-Type", "application/json")
   ] ++ extraHdrs
+  let timeoutMs := corePostTimeoutMs subPath
   let origins := candidateOriginsFor apiUrl
   let mut lastNetErr := "no candidate HTTPS origin"
   for orig in origins do
@@ -3930,14 +3965,16 @@ private def postCoreJson
       let res ←
         match st.h2Pool? with
         | some pool =>
-          match ← pool.request 1 "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 8000 15000 with
+          match ← pool.request 1 "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 8000 timeoutMs with
           | .ok pooled => pure (.ok pooled.response)
           | .error e => pure (.error e)
         | none =>
-          OrbNetLeaf.TlsHttp.httpsRequest "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true 15000
+          OrbNetLeaf.TlsHttp.httpsRequest "POST" host port relPath reqHdrs reqBody (2 * 1024 * 1024) true timeoutMs
       match res with
       | .ok up => return .ok (up.status, up.body)
-      | .error e => lastNetErr := e
+      | .error e =>
+        lastNetErr := e
+        if !shouldRetryNextCoreOrigin timeoutMs e then break
   return .error s!"error sending request ({subPath}): {lastNetErr}"
 
 private def getCoreJson
@@ -4573,6 +4610,56 @@ private def beginCoreClientRunIfSupported
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
 
+/-- Extract `(host, port)` from a proxy URL (`socks5h://user:pass@10.88.0.1:8318`, `http://[::1]:8080`)
+    without exposing any credentials from the userinfo segment. -/
+def parseProxyHostPort? (proxyUrl : String) : Option (String × UInt16) :=
+  let raw := proxyUrl.trimAscii.toString
+  if raw.isEmpty then none
+  else
+    let afterScheme := match raw.splitOn "://" with
+      | _ :: rest =>
+        if rest.isEmpty then raw else String.intercalate "://" rest
+      | [] => raw
+    let authority := ((afterScheme.splitOn "/").headD afterScheme).trimAscii.toString
+    let hostPort := ((authority.splitOn "@").getLastD authority).trimAscii.toString
+    if hostPort.isEmpty then none
+    else if hostPort.startsWith "[" then
+      match hostPort.splitOn "]:" with
+      | [h, pStr] =>
+        let host := (h.drop 1).trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
+    else
+      match hostPort.splitOn ":" with
+      | [hostRaw, pStr] =>
+        let host := hostRaw.trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
+
+/-- Fast TCP preflight on Core's account VPN relay (`HTTPS_PROXY` / `ALL_PROXY`, typically
+    `10.88.0.1:8318` on `wg-leanmesh0`) before spawning `agy` or a Google AI Plan CLI turn.
+    Prevents a 15s hang and opaque `"authentication failed or timed out"` (and avoids reporting a
+    false account failure to `/antigravity-outcome`) when the laptop's mesh tunnel is unreachable. -/
+def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt32 := 1500) :
+    IO (Except String Unit) := do
+  let proxy? :=
+    (env.find? (fun (k, v) =>
+      let ku := k.toUpper
+      (ku == "HTTPS_PROXY" || ku == "ALL_PROXY" || ku == "HTTP_PROXY") && !v.trimAscii.toString.isEmpty)).map Prod.snd
+  let some rawProxy := proxy? | return .ok ()
+  let some (host, port) := parseProxyHostPort? rawProxy
+    | return .error "Core accounts: Orb Core returned an invalid account VPN relay address."
+  match ← OrbNetLeaf.TlsHttp.tcpConnectTimed host port timeoutMs with
+  | .ok fd =>
+    discard <| LeanSys.Posix.closeFd fd
+    return .ok ()
+  | .error _ =>
+    return .error s!"Core accounts: cannot reach Orb Core's account VPN relay ({host}:{port}) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login."
+
 /-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
     mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 private def prepareCoreAccountsTurn
@@ -4596,7 +4683,18 @@ private def prepareCoreAccountsTurn
     | none =>
       let h := if st.homeDir.trimAscii.toString.isEmpty then "/tmp" else st.homeDir.trimAscii.toString
       s!"{h}/.orb/core-accounts"
-  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId harnessBin clientBuild
+  let post : CorePost := fun path body => postCoreJson st apiUrl tok path body
+  match ← coreAccountsSetup post harness model apiUrl stateRoot missionId harnessBin clientBuild with
+  | .error e => return .error e
+  | .ok setup =>
+    match ← verifyCoreProxyReachable setup.env with
+    | .ok () => return .ok setup
+    | .error msg =>
+      if let some home := setup.loginHome? then
+        removeAntigravityLogin home
+      if setup.planLease?.isSome then
+        finishCorePlanTurn post harness setup (some msg)
+      return .error msg
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
     failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
@@ -5033,7 +5131,7 @@ def resumeWithHistoryPrompt (hist : Array JVal) : String := Id.run do
 
 private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal) :
     IO (Except String JVal) := do
-  ensurePersistedBindingsLoaded stRef
+  ensurePersistedBindingsLoaded stRef true
   ensurePersistedOriginsLoaded stRef
   let curSt ← stRef.get
   let reqObj := (args.field? "request").getD args
@@ -5885,7 +5983,11 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
             match ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
                 "INSERT INTO ui_sidebar (scope_key, saved_at, payload_json) VALUES (?1, ?2, ?3) ON CONFLICT(scope_key) DO UPDATE SET saved_at = excluded.saved_at, payload_json = excluded.payload_json WHERE excluded.saved_at >= ui_sidebar.saved_at;"
                 #[key, s!"{savedAt}", rawJson] with
-            | .ok _ => return .ok .null
+            | .ok _ =>
+              let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
+                "DELETE FROM ui_sidebar WHERE scope_key NOT IN (SELECT scope_key FROM ui_sidebar ORDER BY saved_at DESC, scope_key DESC LIMIT ?1);"
+                #[s!"{maxUiSidebarScopes}"]
+              return .ok .null
             | .error e => return .error e
           else
             if let .ok erows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
