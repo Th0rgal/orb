@@ -127,4 +127,35 @@ test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy 
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   const hovered = await firstMermaidCopy.evaluate((btn) => btn.matches(":hover"));
   expect(hovered).toBe(true);
+
+  // Drag-selecting downward from Turn 2's tall code block into the floating `.btw-composer-dock`
+  // must autoscroll `.btw-thread` smoothly and extend the selection incrementally instead of
+  // hit-testing `.btw-composer-dock` and snapping selection to the very end of the thread.
+  const tallCode = thread.locator("pre code", { hasText: "Step 1: verify end-to-end semantic preservation" }).first();
+  await tallCode.evaluate((el) => {
+    const scroller = el.closest<HTMLElement>(".btw-thread")!;
+    const sr = scroller.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    scroller.scrollTop += r.top - (sr.top + 72);
+  });
+  const beforeDragTop = await thread.evaluate((el) => el.scrollTop);
+  const startBox = (await tallCode.boundingBox())!;
+  const dockBox = (await page.locator(".btw-sidebar .btw-composer-dock").boundingBox())!;
+
+  await page.mouse.move(startBox.x + 2, startBox.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(startBox.x + 80, dockBox.y + 24, { steps: 10 });
+  await expect
+    .poll(() => thread.evaluate((el) => el.scrollTop), { timeout: 4000 })
+    .toBeGreaterThan(beforeDragTop + 40);
+  const dragResult = await thread.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    selected: window.getSelection()?.toString() ?? "",
+  }));
+  await page.mouse.up();
+
+  expect(dragResult.scrollTop).toBeGreaterThan(beforeDragTop + 40);
+  expect(dragResult.selected).toContain("1: verify end-to-end semantic preservation");
+  expect(dragResult.selected).toContain("Step 2:");
+  expect(dragResult.selected).not.toContain("Step 420:");
 });

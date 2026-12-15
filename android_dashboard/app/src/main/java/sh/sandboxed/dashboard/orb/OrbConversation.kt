@@ -983,7 +983,7 @@ fun OrbConversationPage(
     }
     val isCloudComposer = isCloudMission || selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes") || selectedBackend.startsWith("cloud_")
     val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && (it.str("backend") == "opencode" || it.str("backend") == "pi") }
-        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason")) }
+        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
     val effectiveProjectSlug = remember(currentMission, project) {
         currentMission?.str("project")?.takeIf { it.isNotEmpty() } ?: project.str("slug", "id") ?: project.id
     }

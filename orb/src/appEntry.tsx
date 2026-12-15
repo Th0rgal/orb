@@ -14,35 +14,100 @@ import { historyScope } from "./resourceCache";
 let viewportZoomGuarded = false;
 /**
  * WPE WebKit 2.54 under fractional `pageZoomFactor` (e.g. 1.6x Wayland HiDPI) scales
- * `Element.prototype.scrollBy` deltas differently between the composited paint layer and
- * `RenderBox.scrollTop`, desyncing `:hover` hit-testing on Copy buttons and scrolling the
- * painted layer past `y = 0` to blank black when scrolling up long `/btw` or transcript threads.
- * Routing instant `scrollBy` through `scrollLeft`/`scrollTop` keeps paint and layout aligned.
+ * `Element.prototype.scrollBy` / `scrollTo` deltas differently between the composited paint layer
+ * and `RenderBox.scrollTop`, desyncing `:hover` / selection hit-testing and scrolling the painted
+ * layer past `y = 0` to blank black when scrolling up long `/btw` or transcript threads.
+ * Routing instant `scrollBy` and `scrollTo` through `scrollLeft`/`scrollTop` keeps paint and layout aligned.
  */
-export function installWebKitZoomScrollByFix(proto?: { scrollBy?: typeof Element.prototype.scrollBy }, isWebKit?: boolean) {
+export function installWebKitZoomScrollByFix(
+  proto?: { scrollBy?: typeof Element.prototype.scrollBy; scrollTo?: typeof Element.prototype.scrollTo },
+  isWebKit?: boolean,
+) {
   const target = proto ?? (typeof Element !== "undefined" ? Element.prototype : undefined);
-  const orig = target?.scrollBy;
   const active = isWebKit ?? (typeof window !== "undefined" && ("webkit" in window || /AppleWebKit/i.test(navigator.userAgent)));
-  if (!target || !orig || !active || (orig as { __orbZoomSafe?: boolean }).__orbZoomSafe) return;
-  const patched = function (this: Element, a?: ScrollToOptions | number, b?: number) {
-    if (typeof a === "number") {
-      if (a) this.scrollLeft += a;
-      if (b) this.scrollTop += b;
-      return;
+  if (!target || !active) return;
+  const remainders = new WeakMap<object, { rx: number; ry: number; lx: number; ly: number; sx: number; sy: number }>();
+  const stepAxis = (el: Element, axis: "x" | "y", delta: number) => {
+    if (!delta) return;
+    const sign = delta > 0 ? 1 : -1;
+    let rem = remainders.get(el);
+    if (!rem) {
+      rem = { rx: 0, ry: 0, lx: el.scrollLeft, ly: el.scrollTop, sx: 0, sy: 0 };
+      remainders.set(el, rem);
     }
-    if (a && typeof a === "object" && a.behavior !== "smooth") {
-      if (a.left) this.scrollLeft += a.left;
-      if (a.top) this.scrollTop += a.top;
-      return;
+    if (axis === "y") {
+      const cur = el.scrollTop;
+      if (Math.abs(cur - rem.ly) > 0.01 || (rem.sy !== 0 && rem.sy !== sign)) rem.ry = 0;
+      rem.sy = sign;
+      const total = rem.ry + delta;
+      el.scrollTop = cur + total;
+      const next = el.scrollTop;
+      const sh = (el as HTMLElement).scrollHeight;
+      const ch = (el as HTMLElement).clientHeight;
+      const hitEdge =
+        (delta < 0 && next <= 0) ||
+        (delta > 0 && typeof sh === "number" && typeof ch === "number" && sh > 0 && next + ch >= sh - 0.5);
+      rem.ry = hitEdge ? 0 : total - (next - cur);
+      rem.ly = next;
+    } else {
+      const cur = el.scrollLeft;
+      if (Math.abs(cur - rem.lx) > 0.01 || (rem.sx !== 0 && rem.sx !== sign)) rem.rx = 0;
+      rem.sx = sign;
+      const total = rem.rx + delta;
+      el.scrollLeft = cur + total;
+      const next = el.scrollLeft;
+      const sw = (el as HTMLElement).scrollWidth;
+      const cw = (el as HTMLElement).clientWidth;
+      const hitEdge =
+        (delta < 0 && next <= 0) ||
+        (delta > 0 && typeof sw === "number" && typeof cw === "number" && sw > 0 && next + cw >= sw - 0.5);
+      rem.rx = hitEdge ? 0 : total - (next - cur);
+      rem.lx = next;
     }
-    if (a !== undefined) (orig as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
-  } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
-  patched.__orbZoomSafe = true;
-  target.scrollBy = patched;
+  };
+  const origBy = target.scrollBy;
+  if (origBy && !(origBy as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+    const patchedBy = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+      if (typeof a === "number") {
+        if (a) stepAxis(this, "x", a);
+        if (b) stepAxis(this, "y", b);
+        return;
+      }
+      if (a && typeof a === "object" && a.behavior !== "smooth") {
+        if (a.left) stepAxis(this, "x", a.left);
+        if (a.top) stepAxis(this, "y", a.top);
+        return;
+      }
+      if (a !== undefined) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+    } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+    patchedBy.__orbZoomSafe = true;
+    target.scrollBy = patchedBy;
+  }
+  const origTo = target.scrollTo;
+  if (origTo && !(origTo as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+    const patchedTo = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+      if (typeof a === "number") {
+        this.scrollLeft = a;
+        if (b !== undefined) this.scrollTop = b;
+        remainders.delete(this);
+        return;
+      }
+      if (a && typeof a === "object" && a.behavior !== "smooth") {
+        if (a.left !== undefined) this.scrollLeft = a.left;
+        if (a.top !== undefined) this.scrollTop = a.top;
+        remainders.delete(this);
+        return;
+      }
+      if (a !== undefined) (origTo as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+    } as typeof Element.prototype.scrollTo & { __orbZoomSafe?: boolean };
+    patchedTo.__orbZoomSafe = true;
+    target.scrollTo = patchedTo;
+  }
 }
 
 function guardViewportPinchZoom() {
   installWebKitZoomScrollByFix();
+  void import("./selectionAutoscroll").then((m) => m.installSelectionAutoscroll());
   if (viewportZoomGuarded || typeof window === "undefined") return;
   viewportZoomGuarded = true;
   // Keep unhandled trackpad pinch gestures from magnifying the app's visual viewport;

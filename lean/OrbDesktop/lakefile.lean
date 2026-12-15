@@ -7,7 +7,7 @@ package «orb-desktop-native» where
 
 require «orb-spec» from ".."
 require «lean-ui» from git
-  "https://github.com/Th0rgal/lean-ui.git" @ "771dc68213dad4764b869e338d77e25f7fc4e3be" / "lean"
+  "https://github.com/Th0rgal/lean-ui.git" @ "e795403afdc2da85310b4ed642d4ef5dc7fbb327" / "lean"
 
 @[default_target]
 lean_lib «OrbDesktop» where
@@ -16,7 +16,7 @@ lean_lib «OrbDesktop» where
 
 /-- Proof shards and replayed-event checks. Built by `scripts/build_orb_bins.sh` with the binary. -/
 lean_lib «OrbDesktopSpec» where
-  roots := #[`OrbDesktop.Spec.ComposerDamage, `OrbDesktop.Spec.StreamDamage, `OrbDesktop.Spec.ChromeGeometry, `OrbDesktop.Spec.RasterParity, `OrbDesktop.Spec.InputU6]
+  roots := #[`OrbDesktop.Spec.ComposerDamage, `OrbDesktop.Spec.StreamDamage, `OrbDesktop.Spec.ChromeGeometry, `OrbDesktop.Spec.RasterParity, `OrbDesktop.Spec.InputU6, `OrbDesktop.Spec.WpeSelectionScroll]
   precompileModules := false
 
 lean_exe «orb-desktop-native» where

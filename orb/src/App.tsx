@@ -500,11 +500,17 @@ export default function App() {
       const statusNewer = authoritative || Number.isNaN(prevTs) || Number.isNaN(nextTs) || nextTs >= prevTs;
       const nextUpdatedAt = authoritative ? (next.updated_at ?? row.updated_at) : (statusNewer ? (next.updated_at || row.updated_at) : row.updated_at);
       const nextStatus = statusNewer ? next.status : row.status;
+      const nextTerminalReason = statusNewer && next.terminal_reason !== undefined ? next.terminal_reason : row.terminal_reason;
+      const nextContinuation = statusNewer && next.continuation !== undefined ? next.continuation : row.continuation;
+      const nextLiveChildren = statusNewer && next.live_children_count !== undefined ? next.live_children_count : row.live_children_count;
       const nextRemoteJob = statusNewer && next.remote_job !== undefined ? next.remote_job : row.remote_job;
       const nextQueueWait = statusNewer && next.queue_wait !== undefined ? next.queue_wait : row.queue_wait;
       const nextExecution = statusNewer && next.execution !== undefined ? next.execution : row.execution;
       if (
         row.status === nextStatus &&
+        row.terminal_reason === nextTerminalReason &&
+        row.continuation === nextContinuation &&
+        row.live_children_count === nextLiveChildren &&
         row.remote_job === nextRemoteJob &&
         row.queue_wait === nextQueueWait &&
         row.execution === nextExecution &&
@@ -522,6 +528,9 @@ export default function App() {
       return {
         ...row,
         status: nextStatus,
+        ...(nextTerminalReason !== undefined ? { terminal_reason: nextTerminalReason } : {}),
+        ...(nextContinuation !== undefined ? { continuation: nextContinuation } : {}),
+        ...(nextLiveChildren !== undefined ? { live_children_count: nextLiveChildren } : {}),
         ...(nextRemoteJob !== undefined ? { remote_job: nextRemoteJob } : {}),
         ...(nextQueueWait !== undefined ? { queue_wait: nextQueueWait } : {}),
         ...(nextExecution !== undefined ? { execution: nextExecution } : {}),

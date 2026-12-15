@@ -122,3 +122,37 @@ it('routes instant Element.scrollBy through scrollTop/scrollLeft on WebKit while
  box.scrollBy({ top: -50, behavior: 'smooth' });
  expect(smoothCalls).toBe(1);
 });
+
+it('accumulates subpixel scrollBy deltas on integer-quantized WebKit textarea scrollTop', () => {
+ const proto = {
+  scrollBy() {},
+  scrollTo() {},
+ } as unknown as { scrollBy: typeof Element.prototype.scrollBy; scrollTo: typeof Element.prototype.scrollTo };
+ installWebKitZoomScrollByFix(proto, true);
+ let quantizedTop = 100;
+ const ta = {
+  scrollLeft: 0,
+  clientHeight: 200,
+  scrollHeight: 600,
+  get scrollTop() {
+   return quantizedTop;
+  },
+  set scrollTop(v: number) {
+   quantizedTop = Math.max(0, Math.min(400, Math.round(v)));
+  },
+  scrollBy: proto.scrollBy,
+  scrollTo: proto.scrollTo,
+ };
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(100);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(98);
+ ta.scrollBy({ top: 0.6, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+});

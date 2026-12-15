@@ -75,7 +75,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   };
   /** Put the anchor back where the reader saw it. A folded-away anchor falls back to its turn. */
   const restore = (fromKeeper = false) => {
-    if (jumping || isHiddenEl(scroller)) return;
+    if (jumping || selectingText || isHiddenEl(scroller)) return;
     const el = scroller;
     if (!el) return;
     // User scroll that landed before its DOM `scroll` event ran owns the new position;
@@ -121,7 +121,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   };
   /** Bring the position back in line with the contract after any layout change. */
   const settle = () => {
-    if (!scroller || isHiddenEl(scroller)) return;
+    if (!scroller || selectingText || isHiddenEl(scroller)) return;
     if (pinned()) { if (held) reserve(0); if (!scroller.querySelector(".user.editing")) syncBottom(scroller); }
     else restore(true);
   };
@@ -316,9 +316,9 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
         || Math.abs(el.clientHeight - lastClientHeight) >= 1
         || (!!content && content.offsetHeight !== lastColHeight);
       const effectiveTop = top > lastTop - 0.5 ? Math.max(top, lastTop) : top;
-      const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent(), resized, el.scrollHeight, el.clientHeight, effectiveTop);
+      const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent() || selectingText, resized, el.scrollHeight, el.clientHeight, effectiveTop);
       if (next.pinned !== pinned()) setPinned(next.pinned);
-      if (next.pinned && (held || (!dragging && gap >= 0.5 && !el.querySelector(".user.editing")))) {
+      if (next.pinned && (held || (!dragging && !selectingText && gap >= 0.5 && !el.querySelector(".user.editing")))) {
         if (held) reserve(0);
         syncBottom(el);
         return;

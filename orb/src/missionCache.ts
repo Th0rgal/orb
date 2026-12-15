@@ -146,6 +146,7 @@ export type WarmMissionSettingsPatch = Partial<
 export type WarmMissionPatch = WarmMissionSettingsPatch & {
   status?: string;
   status_message?: string;
+  terminal_reason?: string | null;
 };
 
 export type WarmBtwTargets = {
@@ -163,6 +164,7 @@ type WarmMissionSub = {
   unfocusedDirty?: boolean;
   cursor?: number;
   lastStatus?: string;
+  lastStatusReason?: string | null;
   lastStatusSummary?: string;
   lastStatusAtMs?: number;
   lastSettingsPatch?: WarmMissionSettingsPatch;
@@ -766,6 +768,7 @@ export function peekWarmMissionPatch(id: string): WarmMissionPatch | undefined {
   return {
     ...(sub.lastSettingsPatch ?? {}),
     ...(sub.lastStatus ? { status: sub.lastStatus } : {}),
+    ...(sub.lastStatusReason !== undefined ? { terminal_reason: sub.lastStatusReason } : {}),
     ...(sub.lastStatusSummary !== undefined ? { status_message: sub.lastStatusSummary } : {}),
   };
 }
@@ -802,6 +805,9 @@ export function applyWarmMissionPatch(
     ...mission,
     ...(applySettings ? sub.lastSettingsPatch : {}),
     ...(applyStatus && sub.lastStatus ? { status: sub.lastStatus } : {}),
+    ...(applyStatus && sub.lastStatusReason !== undefined
+      ? { terminal_reason: sub.lastStatusReason }
+      : {}),
     ...(applyStatus && sub.lastStatusSummary !== undefined
       ? { status_message: sub.lastStatusSummary }
       : {}),
@@ -908,6 +914,8 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     if (ev.type === "mission_status_changed" || ev.type === "status") {
       if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
         sub.lastStatus = ev.data.status;
+        sub.lastStatusReason =
+          typeof ev.data?.reason === "string" ? ev.data.reason : null;
         sub.lastStatusSummary =
           typeof ev.data?.summary === "string" ? ev.data.summary : undefined;
         const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;
