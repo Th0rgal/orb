@@ -80,7 +80,7 @@ describe("mission status truth event replay", () => {
     expect(phase.failed).toBeUndefined();
     expect(phase.label).toBe(`4 child agents running · ${expectedWake}`);
     expect(phase.detail).not.toContain("stopped");
-    expect(phase.detail).toContain("resumes automatically");
+    expect(phase.detail).toContain("will resume automatically");
   });
 
   it("distinguishes user input, completion, failure and actual execution", () => {

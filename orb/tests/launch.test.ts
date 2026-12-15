@@ -46,6 +46,10 @@ describe("mission launch projection",()=>{
  });
  it.each(["completed","awaiting_user","active"])("presents background work without startup animation after %s turn ends",status=>{
   const m=mission({status,live_children_count:2,remote_job:{phase:"finished",node_state:"succeeded",exit_code:0}});
+  expect(missionPhase(m,true)).toMatchObject({label:"2 child agents running",moving:false});
+ });
+ it("presents generic background work label when status is waiting_background without child count",()=>{
+  const m=mission({status:"waiting_background",remote_job:{phase:"finished",node_state:"succeeded",exit_code:0}});
   expect(missionPhase(m,true)).toMatchObject({label:"Background work running",moving:false});
  });
  it("explains an older server that requires a remote command",()=>{

@@ -350,11 +350,11 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
       (mission.terminal_reason ?? mission.execution?.terminal_reason) === "awaiting_wakeup";
     const detail = run.reason === "background"
       ? children > 0 && hasWakeup
-        ? "Waiting on active child agents between turns; resumes automatically when its scheduled wake-up fires."
+        ? "Waiting on active child agents between turns; will resume automatically when its scheduled wake-up fires."
         : children > 0
           ? "Waiting on active child agents between turns."
           : "Background work is running between turns."
-      : "Paused between turns; resumes automatically when its scheduled wake-up is delivered.";
+      : "Paused between turns; will resume automatically when its scheduled wake-up is delivered.";
     return {
       label: missionPresentation(mission).label,
       moving: false,

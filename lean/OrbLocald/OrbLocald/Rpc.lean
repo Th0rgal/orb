@@ -4610,34 +4610,35 @@ private def beginCoreClientRunIfSupported
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
 
-/-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
-    mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 /-- Extract `(host, port)` from a proxy URL (`socks5h://user:pass@10.88.0.1:8318`, `http://[::1]:8080`)
     without exposing any credentials from the userinfo segment. -/
-def parseProxyHostPort? (proxyUrl : String) : Option (String × UInt16) := do
+def parseProxyHostPort? (proxyUrl : String) : Option (String × UInt16) :=
   let raw := proxyUrl.trimAscii.toString
   if raw.isEmpty then none
-  let afterScheme := match raw.splitOn "://" with
-    | _ :: rest =>
-      if rest.isEmpty then raw else String.intercalate "://" rest
-    | [] => raw
-  let authority := ((afterScheme.splitOn "/").headD afterScheme).trimAscii.toString
-  let hostPort := ((authority.splitOn "@").getLastD authority).trimAscii.toString
-  if hostPort.isEmpty then none
-  if hostPort.startsWith "[" then
-    match hostPort.splitOn "]:" with
-    | [h, pStr] =>
-      let host := (h.drop 1).trimAscii.toString
-      let p ← pStr.trimAscii.toString.toNat?
-      if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
-    | _ => none
   else
-    match hostPort.splitOn ":" with
-    | [hostRaw, pStr] =>
-      let host := hostRaw.trimAscii.toString
-      let p ← pStr.trimAscii.toString.toNat?
-      if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
-    | _ => none
+    let afterScheme := match raw.splitOn "://" with
+      | _ :: rest =>
+        if rest.isEmpty then raw else String.intercalate "://" rest
+      | [] => raw
+    let authority := ((afterScheme.splitOn "/").headD afterScheme).trimAscii.toString
+    let hostPort := ((authority.splitOn "@").getLastD authority).trimAscii.toString
+    if hostPort.isEmpty then none
+    else if hostPort.startsWith "[" then
+      match hostPort.splitOn "]:" with
+      | [h, pStr] =>
+        let host := (h.drop 1).trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
+    else
+      match hostPort.splitOn ":" with
+      | [hostRaw, pStr] =>
+        let host := hostRaw.trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
 
 /-- Fast TCP preflight on Core's account VPN relay (`HTTPS_PROXY` / `ALL_PROXY`, typically
     `10.88.0.1:8318` on `wg-leanmesh0`) before spawning `agy` or a Google AI Plan CLI turn.
@@ -4659,6 +4660,8 @@ def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt3
   | .error _ =>
     return .error s!"Core accounts: cannot reach Orb Core's account VPN relay ({host}:{port}) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login."
 
+/-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
+    mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 private def prepareCoreAccountsTurn
     (stRef : IO.Ref LocaldState) (cmd missionId harness model apiUrlRaw tokenRaw : String)
     (harnessBin : String := "") (clientBuild : String := "") :
