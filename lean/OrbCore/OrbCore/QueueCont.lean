@@ -1598,7 +1598,7 @@ def missionDetailJson
       s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++
       s!"\"autonomous_decisions\":{cell r 52},\"remote_job\":{cell r 53}," ++
       s!"\"goal_mode\":{if goalMode then "true" else "false"},\"goal_objective\":{jsonEscape goalObjective},\"goal_iteration\":{cellNat r 51}" ++
-      (if goalMode || (!mReason.isEmpty && (status == "interrupted" || status == "failed" || status == "cancelled" || status == "canceled" || status == "not_feasible"))
+      (if goalMode || (!mReason.isEmpty && (status == "interrupted" || status == "failed" || status == "cancelled" || status == "canceled" || status == "not_feasible" || (status == "awaiting_user" && mReason == "awaiting_wakeup")))
        then s!",\"terminal_reason\":{jsonEscape mReason}" else "") ++ "}"))
 
 def ensureQueueContSchema (st : CoreStore) : IO (Except String Unit) := do

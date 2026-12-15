@@ -4610,6 +4610,56 @@ private def beginCoreClientRunIfSupported
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
 
+/-- Extract `(host, port)` from a proxy URL (`socks5h://user:pass@10.88.0.1:8318`, `http://[::1]:8080`)
+    without exposing any credentials from the userinfo segment. -/
+def parseProxyHostPort? (proxyUrl : String) : Option (String × UInt16) :=
+  let raw := proxyUrl.trimAscii.toString
+  if raw.isEmpty then none
+  else
+    let afterScheme := match raw.splitOn "://" with
+      | _ :: rest =>
+        if rest.isEmpty then raw else String.intercalate "://" rest
+      | [] => raw
+    let authority := ((afterScheme.splitOn "/").headD afterScheme).trimAscii.toString
+    let hostPort := ((authority.splitOn "@").getLastD authority).trimAscii.toString
+    if hostPort.isEmpty then none
+    else if hostPort.startsWith "[" then
+      match hostPort.splitOn "]:" with
+      | [h, pStr] =>
+        let host := (h.drop 1).trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
+    else
+      match hostPort.splitOn ":" with
+      | [hostRaw, pStr] =>
+        let host := hostRaw.trimAscii.toString
+        match pStr.trimAscii.toString.toNat? with
+        | some p => if !host.isEmpty && 1 ≤ p && p ≤ 65535 then some (host, UInt16.ofNat p) else none
+        | none => none
+      | _ => none
+
+/-- Fast TCP preflight on Core's account VPN relay (`HTTPS_PROXY` / `ALL_PROXY`, typically
+    `10.88.0.1:8318` on `wg-leanmesh0`) before spawning `agy` or a Google AI Plan CLI turn.
+    Prevents a 15s hang and opaque `"authentication failed or timed out"` (and avoids reporting a
+    false account failure to `/antigravity-outcome`) when the laptop's mesh tunnel is unreachable. -/
+def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt32 := 1500) :
+    IO (Except String Unit) := do
+  let proxy? :=
+    (env.find? (fun (k, v) =>
+      let ku := k.toUpper
+      (ku == "HTTPS_PROXY" || ku == "ALL_PROXY" || ku == "HTTP_PROXY") && !v.trimAscii.toString.isEmpty)).map Prod.snd
+  let some rawProxy := proxy? | return .ok ()
+  let some (host, port) := parseProxyHostPort? rawProxy
+    | return .error "Core accounts: Orb Core returned an invalid account VPN relay address."
+  match ← OrbNetLeaf.TlsHttp.tcpConnectTimed host port timeoutMs with
+  | .ok fd =>
+    discard <| LeanSys.Posix.closeFd fd
+    return .ok ()
+  | .error _ =>
+    return .error s!"Core accounts: cannot reach Orb Core's account VPN relay ({host}:{port}) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login."
+
 /-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
     mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 private def prepareCoreAccountsTurn
@@ -4633,7 +4683,18 @@ private def prepareCoreAccountsTurn
     | none =>
       let h := if st.homeDir.trimAscii.toString.isEmpty then "/tmp" else st.homeDir.trimAscii.toString
       s!"{h}/.orb/core-accounts"
-  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId harnessBin clientBuild
+  let post : CorePost := fun path body => postCoreJson st apiUrl tok path body
+  match ← coreAccountsSetup post harness model apiUrl stateRoot missionId harnessBin clientBuild with
+  | .error e => return .error e
+  | .ok setup =>
+    match ← verifyCoreProxyReachable setup.env with
+    | .ok () => return .ok setup
+    | .error msg =>
+      if let some home := setup.loginHome? then
+        removeAntigravityLogin home
+      if setup.planLease?.isSome then
+        finishCorePlanTurn post harness setup (some msg)
+      return .error msg
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
     failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
@@ -5070,7 +5131,7 @@ def resumeWithHistoryPrompt (hist : Array JVal) : String := Id.run do
 
 private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal) :
     IO (Except String JVal) := do
-  ensurePersistedBindingsLoaded stRef
+  ensurePersistedBindingsLoaded stRef true
   ensurePersistedOriginsLoaded stRef
   let curSt ← stRef.get
   let reqObj := (args.field? "request").getD args

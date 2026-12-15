@@ -25,8 +25,8 @@ import { type RemoteSupport } from "../missionLaunch";
 import { absorbGoalPrefix, goalDraft, composerModes, filterSlash, slashQuery, modePrompt, ModeChip, type ComposerMode } from "../goal";
 import { filterSkills, insertSkill, removeSkill, selectedSkillNames, skillPreview, skillQuery, validateSkillSelection, type SkillChoice } from "../skillSlash";
 import { getSkillDelivery } from "../skillsApi";
-import { localInvocableSkills, localBinding, localWorkspace } from "../localAgents";
-import { localAccountSource } from "../localAccounts";
+import { localInvocableSkills, localBinding, localWorkspace, rememberBinding } from "../localAgents";
+import { localAccountSource, setLocalAccountSource, type LocalAccountSource } from "../localAccounts";
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
 const Lightbox = lazy(() => import("../Lightbox").then(m => ({ default: m.Lightbox })));
@@ -1106,23 +1106,30 @@ export function Composer(p: {
 
             </Show>
           </div>
-          <Show when={p.uploadTarget === "local" && !p.missionId}>
-            <LocalAccountPicker harness={pick()?.backend} onChange={() => {
-              // The model list follows the account source (Core's catalog or this computer's CLI).
-              const cur = pick(); const c = choice();
-              if (cur && c && !c.models.some(m => m.value === cur.model)) {
-                const first = modelPickerItems(c.models, c.backend.id)[0]?.id ?? c.models[0]?.value;
-                if (first) setHarnessPick({...cur, model: first});
-              }
-            }} />
-          </Show>
-          <Show when={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}>
-            {account => <>
-              <span class="picks-sep">·</span>
-              <span class="model under-model" title="Core account of the last turn">
-                {account()}
-              </span>
-            </>}
+          <Show when={p.uploadTarget === "local" && (!p.missionId || !!localBinding(p.missionId))}>
+            <LocalAccountPicker
+              harness={pick()?.backend}
+              value={p.missionId ? (localBinding(p.missionId)?.accountSource === "core" ? "core" : "local") : undefined}
+              coreAccount={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}
+              onSelectSource={p.missionId ? ((source: LocalAccountSource) => {
+                const curBind = localBinding(p.missionId!);
+                if (!curBind) return;
+                const nextBind = { ...curBind };
+                if (source === "core") nextBind.accountSource = "core";
+                else { delete nextBind.accountSource; delete nextBind.coreAccount; }
+                if (nextBind.harness === "antigravity") delete nextBind.sessionId;
+                setLocalAccountSource(curBind.harness, source);
+                void rememberBinding(p.missionId!, nextBind);
+              }) : undefined}
+              onChange={() => {
+                // The model list follows the account source (Core's catalog or this computer's CLI).
+                const cur = pick(); const c = choice();
+                if (cur && c && !c.models.some(m => m.value === cur.model)) {
+                  const first = modelPickerItems(c.models, c.backend.id)[0]?.id ?? c.models[0]?.value;
+                  if (first) setHarnessPick({...cur, model: first});
+                }
+              }}
+            />
           </Show>
           {/* Effort, after harness and model. Only rendered for a harness the
               core actually accepts an effort for — everything else has

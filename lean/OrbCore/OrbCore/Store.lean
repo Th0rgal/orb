@@ -1620,10 +1620,16 @@ def deriveMissionHealthVerdict
       | "waiting_rate_limit" => "waiting_rate_limit"
       | "pending" => "pending"
       | "interrupted" => "interrupted"
-      | "awaiting_user" => "awaiting_user"
+      | "awaiting_user" =>
+        if wakeupArmed || terminalReason == "awaiting_wakeup" then
+          let stepCode := Orb.Kernel.missionStep 1 0 0 1 1 0 3 0 10 0
+          if stepCode == 4 then "paused_wakeup" else "awaiting_user"
+        else "awaiting_user"
       | "active" =>
-        let stepCode := Orb.Kernel.missionStep 1 0 0 (if wakeupArmed then 1 else 0) 1 0 3 0 10 0
-        if stepCode == 4 then "paused_wakeup" else "healthy"
+        if hasLiveRun || runningInActor then "healthy"
+        else
+          let stepCode := Orb.Kernel.missionStep 1 0 0 (if wakeupArmed then 1 else 0) 1 0 3 0 10 0
+          if stepCode == 4 then "paused_wakeup" else "healthy"
       | _ => "unknown"
 
 private def isRawJsonCol (col : String) : Bool :=
@@ -2794,7 +2800,7 @@ def listMissionsJson
     "COALESCE(m.resumable,0) AS resumable," ++
     liveChildrenCountSql ++ " AS live_children_count," ++
     autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation," ++
-    missionLineageSql (callerUserId?.map fun _ => 1) ++ " " ++
+    missionLineageSql (callerUserId?.map fun _ => 1) ++ ",COALESCE(m.goal_mode,0) AS goal_mode " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++ missionRemoteJobJoinSql ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
@@ -2973,6 +2979,10 @@ def listMissionsJson
           let tagsOut :=
             if rawTags.startsWith "[" then rawTags
             else projectCompatibilityTagsJson authMode placeKind superBy orphAt diskGib.toUInt64
+          let goalMode := ((r[48]?.bind String.toNat?).getD 0) != 0
+          let termReasonField :=
+            if goalMode || (!mTermReason.isEmpty && (c2 == "interrupted" || c2 == "failed" || c2 == "cancelled" || c2 == "canceled" || c2 == "not_feasible" || (c2 == "awaiting_user" && mTermReason == "awaiting_wakeup")))
+            then s!",\"terminal_reason\":{jsonEscape mTermReason}" else ""
           items := items.push (
             s!"\{\"id\":{jsonEscape c0},\"title\":{jsonEscape c1},\"status\":{jsonEscape c2},\"backend\":{jsonEscape c3}," ++
             s!"\"model_override\":{jsonEscape c4},\"model_effort\":{jsonEscape c5},\"working_directory\":{jsonEscape c6}," ++
@@ -2988,7 +2998,8 @@ def listMissionsJson
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
             s!"\"autonomous_decisions\":{r[44]?.getD "[]"},\"remote_job\":{r[45]?.getD "null"},\"run_generation\":{(r[46]?.bind String.toNat?).getD 1}," ++
-            s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}}"
+            s!"\"goal_mode\":{if goalMode then "true" else "false"}," ++
+            s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}{termReasonField}}"
           )
     return "[" ++ String.intercalate "," items.toList ++ "]"
   return .ok outStr

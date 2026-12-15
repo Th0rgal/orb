@@ -277,6 +277,32 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
         | .error e => e == "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb."
         | .ok _ => false) &&
        !(← (antigravityLoginFile s!"{root}/agy-home/m-2").pathExists)))) then passed := passed + 1
+
+  -- Fast TCP preflight on Core's account VPN relay parses credentials out of userinfo and fails
+  -- immediately with actionable "Local login" guidance when the relay is unreachable.
+  let parsedOk :=
+    parseProxyHostPort? "socks5h://antigravity%2Facct-b:secret-mac@10.88.0.1:8318" == some ("10.88.0.1", 8318) &&
+    parseProxyHostPort? "http://user:p@ss@[::1]:8080/" == some ("::1", 8080) &&
+    parseProxyHostPort? "socks5h://bad" == none
+  let proxyProbeOk ← do
+    match ← LeanSys.Posix.tcpListen "127.0.0.1" 0 4 with
+    | .error _ => pure false
+    | .ok (lfd, lport) =>
+      let liveEnv := #[("HTTPS_PROXY", s!"socks5h://acct:secret-pw@127.0.0.1:{lport}")]
+      let liveRes ← verifyCoreProxyReachable liveEnv 500
+      discard <| LeanSys.Posix.closeFd lfd
+      let deadRes ← verifyCoreProxyReachable liveEnv 250
+      let noProxyRes ← verifyCoreProxyReachable #[("HOME", "/tmp")] 250
+      pure (liveRes.isOk && noProxyRes.isOk &&
+        (match deadRes with
+         | .error msg =>
+           (msg.splitOn "Local login").length > 1 &&
+           (msg.splitOn s!"127.0.0.1:{lport}").length > 1 &&
+           (msg.splitOn "secret-pw").length == 1
+         | .ok () => false))
+  total := total + 1
+  if (← assertTrue "core_accounts_proxy_preflight_parses_credentials_safely_and_fails_fast_when_unreachable"
+      (parsedOk && proxyProbeOk)) then passed := passed + 1
   return (passed, total)
 
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do
