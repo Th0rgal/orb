@@ -408,6 +408,19 @@ class PlanTest(unittest.TestCase):
             path = f"orb/src/{name}.json"
             self.assertTrue({"orb-unit", "orb-browser", "orb-desktop-shell",
                              "wf:leanui-parity"} <= jobs([path]), path)
+        self.assertIn("test", jobs(["orb/src/modelSuccessors.json"]))
+        rules_path = ROOT / "orb/src/modelSuccessors.json"
+        digest = ci_plan.hashlib.sha256(rules_path.read_bytes()).hexdigest()[:16]
+        lifecycle_lean = (ROOT / "lean/OrbCore/OrbCore/ModelLifecycle.lean").read_text()
+        self.assertIn(f"-- modelSuccessors.json sha256: {digest}", lifecycle_lean)
+        rules = ci_plan.json.loads(rules_path.read_text())
+        for provider, mapping in rules["modelSuccessors"].items():
+            for src in mapping:
+                seen, cur = {src}, src
+                while cur in mapping:
+                    cur = mapping[cur]
+                    self.assertNotIn(cur, seen, f"cycle in modelSuccessors[{provider}] at {src}")
+                    seen.add(cur)
 
     def test_docs_only_runs_only_fmt(self):
         self.assertEqual(jobs(["docs/ci/refactor-proposal.md", "README.md"]), {"fmt"})
