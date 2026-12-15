@@ -1,5 +1,5 @@
 import { createStore, produce, type SetStoreFunction } from "solid-js/store";
-import { hasNativeInvoke, nativeInvoke } from "./native";
+import { nativeInvoke } from "./native";
 import { cleanRelativePath, cleanUploadName, isSourceUnavailable, softLimitForDestination, type ResumableTransferOptions, type UploadedFile, type UploadSource } from "./uploads";
 
 /** Folder and multi-file uploads: one batch directory, bounded parallelism, per-file retry. */
@@ -83,10 +83,11 @@ export async function sourcesFromDataTransfer(
   if (!entries.some(entry => entry?.isDirectory)) {
     const directFiles = Array.from(data.files ?? []).map(file => ({ name: file.name, file }));
     if (directFiles.length) return directFiles;
-    if (hasNativeInvoke() && typeof data.getData === "function") {
+    const invoke = nativeInvoke();
+    if (invoke && typeof data.getData === "function") {
       const { filePaths } = extractUriListEntries(data.getData("text/uri-list"));
       if (filePaths.length) {
-        try { await nativeInvoke("grant_upload_files", { paths: filePaths }); } catch {}
+        try { await invoke("grant_upload_files", { paths: filePaths }); } catch {}
         return filePaths.map(localPath => ({
           name: localPath.split(/[\\/]/).filter(Boolean).at(-1) ?? "file",
           localPath,

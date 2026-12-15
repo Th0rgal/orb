@@ -92,7 +92,8 @@ const ShareMissionDialog=lazy(()=>import("./ShareMissionDialog").then(module=>({
 import { SETTINGS_PAGE_IDS, SETTINGS_SECTIONS, settingsAttention, settingsPageId, settingsSectionFor, skillPageName } from "./settingsNav";
 const SkillPage = lazy(() => import("./SkillPage").then(module => ({ default: module.SkillPage })));
 import { ProviderLogo } from "./ProviderLogo";
-import { SessionPreview, type SessionPreviewData } from "./SessionPreview";
+import type { SessionPreviewData } from "./SessionPreview";
+const SessionPreview = lazy(() => import("./SessionPreview").then(m => ({ default: m.SessionPreview })));
 let routingConfirmLeave: ((onDiscard?: () => void) => boolean) | null = null;
 const confirmLeaveRouting = (onDiscard: () => void = () => {}) =>
   routingConfirmLeave ? routingConfirmLeave(onDiscard) : true;
@@ -2274,15 +2275,17 @@ export default function App() {
                 return (
                   <>
                     <Show when={sessionPreview().destination === "Paloma"}><ProviderLogo type="hermes" /></Show>
-                    <SessionPreview
-                      data={sessionPreview()}
-                      plan={previewPlan()?.id === id() ? previewPlan()?.data : undefined}
-                      goal={!!missionGoal(activeM())}
-                      participant={isMissionParticipant(activeM())}
-                      ownerUsername={activeM()?.owner_username}
-                      onOpenSettings={isConnected() ? () => open(`ms:${id()}`) : undefined}
-                      onShare={canShareTitle() ? () => setTitleShareMission(activeM()!) : undefined}
-                    />
+                    <Suspense fallback={<span class="session-title"><span class="session-title-text">{sessionPreview().title}</span></span>}>
+                      <SessionPreview
+                        data={sessionPreview()}
+                        plan={previewPlan()?.id === id() ? previewPlan()?.data : undefined}
+                        goal={!!missionGoal(activeM())}
+                        participant={isMissionParticipant(activeM())}
+                        ownerUsername={activeM()?.owner_username}
+                        onOpenSettings={isConnected() ? () => open(`ms:${id()}`) : undefined}
+                        onShare={canShareTitle() ? () => setTitleShareMission(activeM()!) : undefined}
+                      />
+                    </Suspense>
                   </>
                 );
               }}
