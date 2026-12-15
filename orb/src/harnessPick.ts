@@ -67,11 +67,11 @@ export async function refreshNodeAntigravityModels(machine: string) {
 }
 /** Refresh the Antigravity/CLI catalog for a destination (local CLIs + Core's
  * Antigravity models when local Antigravity uses Core accounts). */
-export function refreshDestinationCatalog(machine?: string) {
+export function refreshDestinationCatalog(machine?: string, accountSourceOverride?: LocalAccountSource) {
   if (!machine || machine === "side") return;
   if (machine === "local") {
     void refreshLocalAgents(false);
-    if (localAccountSource("antigravity") === "core") void refreshNodeAntigravityModels("core");
+    if ((accountSourceOverride ?? localAccountSource("antigravity")) === "core") void refreshNodeAntigravityModels("core");
   } else {
     void refreshNodeAntigravityModels(machine);
   }

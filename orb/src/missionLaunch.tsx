@@ -342,12 +342,23 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
   }
   const run = missionActivity(mission);
   if (mission && (run.reason === "awaiting_wakeup" || run.reason === "background")) {
+    const children = mission.live_children_count ?? 0;
+    const hasWakeup =
+      mission.status === "awaiting_wakeup" ||
+      (mission.continuation?.count ?? 0) > 0 ||
+      Boolean(mission.continuation?.items.length) ||
+      (mission.terminal_reason ?? mission.execution?.terminal_reason) === "awaiting_wakeup";
+    const detail = run.reason === "background"
+      ? children > 0 && hasWakeup
+        ? "Waiting on active child agents between turns; resumes automatically when its scheduled wake-up fires."
+        : children > 0
+          ? "Waiting on active child agents between turns."
+          : "Background work is running between turns."
+      : "Paused between turns; resumes automatically when its scheduled wake-up is delivered.";
     return {
       label: missionPresentation(mission).label,
       moving: false,
-      detail: run.reason === "background"
-        ? "Background work is still running. The foreground turn has stopped."
-        : "The foreground turn has stopped and will resume when its wake-up is delivered.",
+      detail,
     };
   }
   if (["completed","done"].includes(status)) return { label:"Completed", moving:false, detail:activity ? "" : "The mission completed without transcript output." };

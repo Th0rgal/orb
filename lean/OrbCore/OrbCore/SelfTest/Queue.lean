@@ -321,6 +321,31 @@ def runR3cdQueueAndContinuationTests
      (bDet.splitOn "\"reason\":\"updated reason\"").length != 2 then
     return (← failWith s!"SM-01/SM-07 projection mismatch:\ndetail={bDet}\nhealth={bHlth}")
 
+  -- Between-wave coordinator parked in `awaiting_user` with `terminal_reason='awaiting_wakeup'` + armed continuation
+  -- projects `health_verdict='paused_wakeup'` and preserves `terminal_reason` in BOTH detail and list;
+  -- conversely, an `active` turn with a live `mission_runs` row projects `healthy` even while a wakeup is armed.
+  let _ ← execParamQuery store.missionsDb
+    "UPDATE missions SET status='awaiting_user', terminal_reason='awaiting_wakeup', goal_mode=1 WHERE id='m-r3d-cont';" #[]
+  let .ok (_, bWaitDet) ← sendTestHttp appSt validJwt "GET" "/api/control/missions/m-r3d-cont" "" nowSec | return (← failWith "awaiting_wakeup detail")
+  let .ok (_, bWaitHlth) ← sendTestHttp appSt validJwt "GET" "/api/control/missions/m-r3d-cont/health" "" nowSec | return (← failWith "awaiting_wakeup health")
+  let .ok (_, bWaitList) ← sendTestHttp appSt validJwt "GET" "/api/control/missions" "" nowSec | return (← failWith "awaiting_wakeup list")
+  if (bWaitDet.splitOn "\"health_verdict\":\"paused_wakeup\"").length != 2 ||
+     (bWaitHlth.splitOn "\"health_verdict\":\"paused_wakeup\"").length != 2 ||
+     (bWaitList.splitOn "\"health_verdict\":\"paused_wakeup\"").length != 2 ||
+     (bWaitDet.splitOn "\"terminal_reason\":\"awaiting_wakeup\"").length != 2 ||
+     (bWaitList.splitOn "\"terminal_reason\":\"awaiting_wakeup\"").length != 2 ||
+     (bWaitList.splitOn "\"goal_mode\":true").length != 2 then
+    return (← failWith s!"awaiting_wakeup between-wave projection mismatch:\ndetail={bWaitDet}\nlist={bWaitList}")
+  let _ ← execParamQuery store.missionsDb
+    "UPDATE missions SET status='active', terminal_reason='' WHERE id='m-r3d-cont';" #[]
+  let _ ← execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO mission_runs(run_id,id,mission_id,generation,execution_state,updated_at) VALUES('run-live-w1','run-live-w1','m-r3d-cont',1,'running','2026-12-15T00:00:00Z');" #[]
+  let .ok (_, bLiveHlth) ← sendTestHttp appSt validJwt "GET" "/api/control/missions/m-r3d-cont/health" "" nowSec | return (← failWith "active+live+wakeup health")
+  let _ ← execParamQuery store.missionsDb "DELETE FROM mission_runs WHERE mission_id='m-r3d-cont';" #[]
+  let _ ← execParamQuery store.missionsDb "UPDATE missions SET status='paused', goal_mode=0 WHERE id='m-r3d-cont';" #[]
+  if (bLiveHlth.splitOn "\"health_verdict\":\"healthy\"").length != 2 then
+    return (← failWith s!"active mission with live run + armed wakeup must be healthy, got: {bLiveHlth}")
+
   -- Local runner interrupt (`POST /interrupt`) MUST preserve armed continuation (`phase=1`)
   let .ok (sInt, _) ← sendTestHttp appSt validJwt "POST" "/api/control/missions/m-r3d-cont/interrupt" "{}" nowSec
     | return (← failWith "local interrupt")
