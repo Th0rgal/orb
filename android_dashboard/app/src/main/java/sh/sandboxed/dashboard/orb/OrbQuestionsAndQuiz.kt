@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
@@ -777,9 +779,12 @@ fun OrbRemoteLog(
     title: String,
     log: String?,
     onRetry: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     Column(
         modifier = modifier
@@ -805,7 +810,7 @@ fun OrbRemoteLog(
                 color = OrbStyle.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -822,12 +827,12 @@ fun OrbRemoteLog(
                     Icon(
                         imageVector = Icons.Default.Replay,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = OrbStyle.textPrimary,
                         modifier = Modifier.size(11.dp)
                     )
                     Text(
                         text = "Retry",
-                        color = Color.White,
+                        color = OrbStyle.textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -857,20 +862,63 @@ fun OrbRemoteLog(
                     )
                 }
             }
+            if (onDismiss != null) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss error",
+                    tint = OrbStyle.textMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .orbPressClickable { onDismiss() }
+                )
+            }
         }
 
         if (expanded && !log.isNullOrEmpty()) {
-            Text(
-                text = log,
-                color = OrbStyle.textSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+            val scrollState = androidx.compose.foundation.rememberScrollState()
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.4f))
-                    .padding(9.dp)
-            )
+                    .background(OrbStyle.background)
+                    .border(1.dp, OrbStyle.border, RoundedCornerShape(8.dp))
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (copied) "Copied" else "Copy log",
+                        color = if (copied) OrbStyle.success else OrbStyle.textMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.orbPressClickable {
+                            OrbStyle.copyToClipboard(context, log)
+                            copied = true
+                        }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 176.dp)
+                        .verticalScroll(scrollState)
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            text = log,
+                            color = OrbStyle.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -911,11 +959,11 @@ fun OrbAccountVerifyCard(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(OrbStyle.textPrimary)
                     .orbPressClickable(onClick = onVerify)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Text("Verify with Google", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Text("Verify with Google", color = OrbStyle.background, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
             if (onRetry != null) {
                 Row(
@@ -927,7 +975,7 @@ fun OrbAccountVerifyCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(imageVector = Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                    Icon(imageVector = Icons.Default.Replay, contentDescription = null, tint = OrbStyle.textPrimary, modifier = Modifier.size(12.dp))
                     Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }

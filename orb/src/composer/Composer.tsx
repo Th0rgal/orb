@@ -15,7 +15,7 @@ import {MentionPicker} from "../MentionPicker";
 import { nativeComposerDrop } from "../composerDrop";
 import { backgroundUploads, cancelBackgroundUpload, encoded, formatFileSize, HARD_MAX_BYTES, hasNativePicker, pauseBackgroundUpload, pickNativeFiles, pickNativeFolder, grantFolderSources, prepareUploads, resumeBackgroundUpload, softLimitForDestination, startBackgroundUpload, statUploadSource, transferFile, uploadToken, type UploadedFile, type UploadSource } from "../uploads";
 import { readComposerDraft, saveComposerDraft } from "../composerDrafts";
-import { BATCH_MAX_BYTES, BATCH_MAX_FILES, BATCH_WARN_BYTES, BATCH_WARN_FILES, batchTotals, createFolderUpload, localFolderPath, folderPathFromResults, sourcesFromDataTransfer, splitSources, type FolderUpload } from "../uploadBatch";
+import { BATCH_MAX_BYTES, BATCH_MAX_FILES, BATCH_WARN_BYTES, BATCH_WARN_FILES, batchTotals, createFolderUpload, extractUriListEntries, localFolderPath, folderPathFromResults, sourcesFromDataTransfer, splitSources, type FolderUpload } from "../uploadBatch";
 const FolderUploadChip = lazy(() => import("./FolderUploadChip").then(m => ({ default: m.FolderUploadChip })));
 import { readImagePaste, IMAGE_COUNT, type DraftImage } from "../imageAttachments";
 import { ConfirmDialog } from "../Dialog";
@@ -270,10 +270,60 @@ export function Composer(p: {
     else for (const file of done) insertUploadedFile(file.result!); // The machine flattened the tree (older node).
   };
   let composerElement:HTMLDivElement|undefined;
+  let internalTextareaDrag = false;
+  const insertDroppedText = (chunk: string, smartSpacing = false) => {
+    if (!chunk || sendingLocked()) return;
+    const current = ta ? (ta.selectionStart ?? text().length) : text().length;
+    const end = ta ? (ta.selectionEnd ?? current) : current;
+    const next = smartSpacing
+      ? insertAtCaret(text(), current, end, chunk)
+      : (() => {
+          const before = text().slice(0, current);
+          const after = text().slice(end);
+          const head = before + chunk;
+          return { value: head + after, caret: head.length };
+        })();
+    write(next.value);
+    setCaret(next.caret);
+    if (ta?.isConnected) {
+      ta.focus({ preventScroll: true });
+      ta.setSelectionRange(next.caret, next.caret);
+      resize(true);
+    }
+  };
+  const isAcceptedComposerDrag = (data: DataTransfer | null | undefined): boolean => {
+    if (!data) return false;
+    const types = Array.from(data.types ?? []);
+    if (!types.length) return false;
+    if (types.includes("application/x-orb-account-rank") || types.includes("application/x-orb-routing-index")) return false;
+    return types.some(t =>
+      t === "Files" ||
+      t === "application/x-orb-mention" ||
+      t === "text/uri-list" ||
+      t === "text/html" ||
+      t === "text/plain" ||
+      t === "text" ||
+      t === "URL" ||
+      t === "public.file-url",
+    );
+  };
+  onMount(() => {
+    const el = composerElement;
+    if (!el) return;
+    const onSidebarMentionDrop = (event: Event) => {
+      const tokens = (event as CustomEvent<{ tokens?: string[] }>).detail?.tokens ?? [];
+      if (!tokens.length || p.imagesOnly) return;
+      insertDroppedText(tokens.join(" ") + " ", true);
+    };
+    el.addEventListener("orb:composer-mention-drop", onSidebarMentionDrop);
+    onCleanup(() => el.removeEventListener("orb:composer-mention-drop", onSidebarMentionDrop));
+  });
   nativeComposerDrop(()=>composerElement, async sources=>{
     if(sendingLocked()||uploading()||readingImages()) { setUploadError("Please wait for the current attachment or message to finish, then drop your files again."); return; }
     if (p.imagesOnly || p.directFileUpload) await attachMixed(sources);
     else await attachSources(sources);
+  }, undefined, (droppedText) => {
+    insertDroppedText(droppedText, false);
   });
   const attachMixed = async (sources: UploadSource[]) => {
     // Never drop files silently: say why this destination can't take them.
@@ -1339,12 +1389,71 @@ export function Composer(p: {
   );
   return (<>
     <Show when={!p.onPending && pendingSend()}>{pending=><OptimisticMessage draft={pending()} />}</Show>
-    <div ref={composerElement} class={`composer ${p.tall || images().length || multiline() ? "tall" : ""} ${voiceActive() ? "voice-on" : ""} ${mode() || p.editingQueued ? "has-mode" : ""} ${selectedSkills().length ? "has-skills" : ""}`} data-mode={mode() ?? ""}
+    <div ref={composerElement} class={`composer ${p.tall || images().length || multiline() ? "tall" : ""} ${voiceActive() ? "voice-on" : ""} ${mode() || p.editingQueued ? "has-mode" : ""} ${selectedSkills().length ? "has-skills" : ""}`} data-mode={mode() ?? ""} data-orb-accepts-mentions={!p.imagesOnly ? "true" : undefined}
       onPointerMove={e => { if (e.pointerType !== "touch") { thumbPtr = { x: e.clientX, y: e.clientY }; updateThumbHover(); } }}
       onPointerLeave={() => { thumbPtr = null; updateThumbHover(); }}
-      onDragOver={e=>{if(Array.from(e.dataTransfer?.types??[]).includes("Files")){e.preventDefault();e.stopPropagation();if(e.dataTransfer)e.dataTransfer.dropEffect="copy";e.currentTarget.classList.add("drop-active");}}}
-      onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))e.currentTarget.classList.remove("drop-active");}}
-      onDrop={e=>{e.preventDefault();e.stopPropagation();e.currentTarget.classList.remove("drop-active");if(sendingLocked()||uploading()||readingImages())return;const data=e.dataTransfer;if(!data)return;void sourcesFromDataTransfer(data).then(sources=>sources.some(source=>source.relativePath)?attachSources(sources):attachMixed(sources)).catch(error=>setUploadError(error instanceof Error?error.message:String(error)));}}
+      onDragEnter={e => {
+        if (!isAcceptedComposerDrag(e.dataTransfer)) return;
+        e.currentTarget.classList.add("drop-active");
+      }}
+      onDragOver={e => {
+        if (!isAcceptedComposerDrag(e.dataTransfer)) return;
+        if (internalTextareaDrag && e.target === ta) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        e.currentTarget.classList.add("drop-active");
+      }}
+      onDragLeave={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) e.currentTarget.classList.remove("drop-active");
+      }}
+      onDrop={e => {
+        e.currentTarget.classList.remove("drop-active");
+        const data = e.dataTransfer;
+        if (!data || !isAcceptedComposerDrag(data)) return;
+        if (internalTextareaDrag && e.target === ta) {
+          internalTextareaDrag = false;
+          return;
+        }
+        internalTextareaDrag = false;
+        e.preventDefault();
+        e.stopPropagation();
+        if (sendingLocked() || uploading() || readingImages()) {
+          setUploadError("Please wait for the current attachment or message to finish, then drop again.");
+          return;
+        }
+        const mention = typeof data.getData === "function" ? data.getData("application/x-orb-mention").trim() : "";
+        if (mention) {
+          if (p.imagesOnly) { setImageError("Use a PNG, JPEG, WebP or GIF image."); return; }
+          insertDroppedText(mention + " ", true);
+          return;
+        }
+        const html = typeof data.getData === "function" ? data.getData("text/html") : "";
+        const rawUriList = typeof data.getData === "function" ? data.getData("text/uri-list") : "";
+        const plainFromData = typeof data.getData === "function" ? data.getData("text/plain") : "";
+        const droppedOutsideTextarea = e.target !== ta;
+        void sourcesFromDataTransfer(data).then(async sources => {
+          if (sources.length) {
+            if (sources.some(source => source.relativePath)) await attachSources(sources);
+            else await attachMixed(sources);
+            return;
+          }
+          const { urls } = extractUriListEntries(rawUriList);
+          const plain = plainFromData || urls.join("\n");
+          if (!p.textOnly && /<img\b|data-proton-embedded\s*=/i.test(html)) {
+            const syntheticClipboard = {
+              files: [] as unknown as FileList,
+              getData: (fmt: string) => (fmt === "text/html" ? html : fmt === "text/plain" ? plain : ""),
+            };
+            await pasteImages({ clipboardData: syntheticClipboard, preventDefault() {} } as unknown as ClipboardEvent);
+            return;
+          }
+          if (plain) {
+            const needsSmartSpace = droppedOutsideTextarea && text().length > 0 && !/\s$/.test(text()) && !/^\s/.test(plain);
+            insertDroppedText(plain, needsSmartSpace);
+          }
+        }).catch(error => setUploadError(error instanceof Error ? error.message : String(error)));
+      }}
       onClick={e => {
         if (voiceActive() || thumbDragging || performance.now() < suppressFocusClickUntil) return;
         if (e.target instanceof Element && e.target.closest(".composer-scroll-track, .composer-scroll-thumb")) return;
@@ -1440,6 +1549,8 @@ export function Composer(p: {
           ref={ta}
           class={text() ? "has-value" : undefined}
           aria-label={p.inputLabel}
+          onDragStart={() => { internalTextareaDrag = true; }}
+          onDragEnd={() => { internalTextareaDrag = false; }}
           onPaste={event => {
             const others = Array.from(event.clipboardData?.files ?? []).filter(file => !file.type.startsWith("image/"));
             if (others.length && !p.textOnly && !p.imagesOnly) { event.preventDefault(); void attachMixed(Array.from(event.clipboardData!.files).map(file => ({ name: file.name, file }))); return; }
