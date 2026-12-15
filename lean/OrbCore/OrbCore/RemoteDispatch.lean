@@ -3567,11 +3567,15 @@ private def verifiedManagedWorkerLoss (mc? : Option ManagedComputeStore) (node :
   let (_, staticNodes) ← loadStaticRemoteNodes
   return !staticNodes.any (·.id == node)
 
+private def runningProxyReceipt (mid jid : String) (view : JVal) : Bool :=
+  view.fieldStr? "job_id" == some jid && view.fieldStr? "mission_id" == some mid &&
+    (view.fieldStr? "state").any (fun state => state.trimAscii.toString.toLower == "running")
+
 /-- A follow-up accepted after Goal completion must still own that terminal generation,
 including when the first proof of acceptance is a recovery GET. Both callers hold the
 mission transaction, so a refused transfer also rolls back its new mission_runs row. -/
-private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : String)
-    (recovering : Bool) : IO (Except String (Array (Array String))) := do
+private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : String) (nowSec : UInt64)
+    (recovery? : Option JVal) : IO (Except String (Array (Array String))) := do
   let .ok changed ← execParamQueryUnlocked store.missionsDb
     ("WITH origin AS (SELECT json_extract(payload_json,'$.completed_goal_generation') AS gen, " ++
      "COALESCE(json_extract(payload_json,'$.terminal_goal_reason'),'remote_goal_complete') AS reason, " ++
@@ -3583,9 +3587,12 @@ private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : 
      "(status='interrupted' AND terminal_reason='remote_goal_stopped')) AND run_generation=(SELECT gen FROM origin) " ++
      "AND placement_job_id=(SELECT job FROM origin) ELSE COALESCE(terminal_reason,'') NOT IN ('remote_goal_stopped','remote_goal_complete') " ++
      "AND (?5='direct' OR status NOT IN ('cancelled','completed','failed')) END RETURNING id;")
-    #[mid, jid, gen, nowIso, if recovering then "recovery" else "direct"]
+    #[mid, jid, gen, nowIso, if recovery?.isSome then "recovery" else "direct"]
     | return .error "remote_run_activation_failed"
   if changed.size ≤ 1 then return .error "remote_goal_dispatch_fenced"
+  if let .error err ← execParamQueryUnlocked store.missionsDb observeRemoteProxySql
+      #[mid, jid, gen, if recovery?.all (runningProxyReceipt mid jid) then toString nowSec else "0"] then
+    return .error err
   return .ok changed
 
 /-- The first-output clock starts with the first confirmed running receipt.
@@ -3640,6 +3647,41 @@ private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComp
     "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
     #[jid, ts]
 
+/-- The durable submission writes null for a native job and a digest for
+    a proxied one. No evidence (legacy or unreadable intent) is neither:
+    continue monitoring but do not add an unauditable second usage row. -/
+private def savedPollerProxyRef? (intent : JVal) : Option String :=
+  match intent.field? "proxy_token_sha256" with
+  | some .null => some ""
+  | some (.str digest) =>
+    if digest.length == 64 && digest.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then
+      some ("sha256:" ++ digest)
+    else none
+  | _ => none
+
+/-- Recover accounting provenance even if a restart preceded the first log page. -/
+def remotePollResume (store : CoreStore) (missionId jobId : String) : IO (Nat × Option String) := do
+  let rows ← IO.ofExcept (← execParamQuery store.missionsDb
+    ("SELECT COALESCE((SELECT published_offset FROM remote_log_offsets WHERE job_id=?1),0)," ++
+     "COALESCE((SELECT payload_json FROM remote_node_jobs WHERE job_id=?1 AND mission_id=?2),'');")
+    #[jobId, missionId])
+  let some row := rows[1]? | throw (IO.userError "remote_poll_resume_missing_row")
+  return (cellNat row 0, (OrbBin.Json.parse (cell row 1)).toOption.bind savedPollerProxyRef?)
+
+def observePolledProxy (store : CoreStore) (mid jid : String) (gen nowSec : UInt64)
+    (view : JVal) (route? : Option String) (nextObservation : UInt64) : IO (Option String × UInt64) := do
+  if nowSec < nextObservation || route? == some "" || !runningProxyReceipt mid jid view then
+    return (route?, nextObservation)
+  let resolved? ← match route? with
+    | some _ => pure route?
+    | none => do
+      let .ok (_, loaded?) ← (remotePollResume store mid jid).toBaseIO | return (none, nextObservation)
+      pure loaded?
+  if resolved?.any (!·.isEmpty) then
+    if let .error _ ← execParamQuery store.missionsDb observeRemoteProxySql
+        #[mid, jid, toString gen, toString nowSec] then return (resolved?, nextObservation)
+  return (resolved?, nowSec + 60)
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -3675,6 +3717,7 @@ partial def spawnRemoteJobPoller
   let initialMission? ← getMission? store missionId
   let retryTurn : RetryTurn := ⟨capturedGen, (initialMission?.map (·.ownerUserId)).getD "", jobId⟩
   discard <| IO.asTask (prio := .dedicated) do
+    let mut proxyRoute? := if usageRouteKnown then some proxyTok else none
     let pollerOwnsGeneration : IO Bool := do
       let .ok gRows ← execParamQuery store.missionsDb
           ("SELECT COALESCE(run_generation,1) FROM missions m WHERE id=?1 " ++
@@ -3713,6 +3756,7 @@ partial def spawnRemoteJobPoller
     -- Only fresh turns are watched: a poller resumed mid-turn may be inside a long tool call.
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
     let mut firstOutputDeadline? : Option UInt64 := none
+    let mut nextProxyObservation : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -3817,7 +3861,7 @@ partial def spawnRemoteJobPoller
             IO.sleep 2000
             continue
           if changed then
-            if !proxyTok.isEmpty then revokeSingleMissionProxyToken store proxyTok
+            if let some ref := proxyRoute? then revokeSingleMissionProxyToken store ref
             emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
               (renderCompact (.obj #[("status", .str "interrupted"), ("reason", .str reason)])) nowIso
           break
@@ -3872,6 +3916,8 @@ partial def spawnRemoteJobPoller
               else if rawJState == "completed" || rawJState == "terminal" then "succeeded"
               else rawJState
             let terminal := ["succeeded", "failed", "cancelled", "lost"].contains jState
+            if terminal then
+              if let some ref := proxyRoute? then revokeSingleMissionProxyToken store ref
             let mut finalDrained := false
             let ownsNow ← pollerOwnsGeneration
             if terminal && ownsNow then
@@ -3917,6 +3963,7 @@ partial def spawnRemoteJobPoller
             -- Do not overwrite durable `cancel_requested` with `running` while a cancel retry is still pending.
             discard <| execParamQuery store.missionsDb
               ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 " ++
+               "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') " ++
                "AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             discard <| execParamQuery store.projectsDb
@@ -3925,6 +3972,10 @@ partial def spawnRemoteJobPoller
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            if confirmedRunning && ownsNow then
+              let (route?, next) ← observePolledProxy store missionId jobId capturedGen nowSec jv proxyRoute? nextProxyObservation
+              proxyRoute? := route?
+              nextProxyObservation := next
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
@@ -3936,8 +3987,6 @@ partial def spawnRemoteJobPoller
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
               keepRunning := false
-              if !proxyTok.isEmpty then
-                revokeSingleMissionProxyToken store proxyTok
               -- Older Pi nodes exit zero even when agent_end reports an empty output-limit stop.
               -- The job ledger above records the process receipt; the turn follows the harness outcome.
               let piLimit := backend == "pi" && acc.lastError? == some OrbBin.ClaudeControl.piOutputLimitError
@@ -3966,7 +4015,7 @@ partial def spawnRemoteJobPoller
                 discard <| retire
                 break
               let writeUsage : Bool → IO (Except String Unit) := fun cancelled => do
-                unless usageRouteKnown && proxyTok.isEmpty do return .ok ()
+                unless proxyRoute? == some "" do return .ok ()
                 let bLow := backend.trimAscii.toString.toLower
                 -- A partial agy page may precede the conversation identifier.
                 -- Do not commit its cumulative counters as an anonymous turn.
@@ -3985,7 +4034,7 @@ partial def spawnRemoteJobPoller
               -- may have closed this exact job while the terminal GET was in flight.
               -- Its receipt admits accounting only, never further mission effects.
               let mut usageFenced := false
-              if turnState != "cancelled" && usageRouteKnown && proxyTok.isEmpty then
+              if turnState != "cancelled" && proxyRoute? == some "" then
                 let charge := withImmediateTx store.missionsDb do
                   match ← writeUsage false with
                   | .error "event_generation_fenced" => writeUsage true
@@ -4574,7 +4623,7 @@ partial def submitRemoteMissionTurn
       if let .error e ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jobId, nowIso] then return .error e
       carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso
-      let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso false
+      let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso nowSec none
       if let .error e := result then return .error e
       if let some claim := spec.wakeupClaim? then
         if let .error e ← settleWakeupClaimUnlocked store claim jobId true nextGen.toUInt64 nowSec then return .error e
@@ -4609,28 +4658,6 @@ partial def submitRemoteMissionTurn
 end
 
 /-! ## Startup Re-Attachment of Live Remote Jobs -/
-
-/-- The durable submission writes null for a native job and a digest for
-    a proxied one. No evidence (legacy or unreadable intent) is neither:
-    continue monitoring but do not add an unauditable second usage row. -/
-private def savedPollerProxyRef? (intent : JVal) : Option String :=
-  match intent.field? "proxy_token_sha256" with
-  | some .null => some ""
-  | some (.str digest) =>
-    if digest.length == 64 && digest.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then
-      some ("sha256:" ++ digest)
-    else none
-  | _ => none
-
-/-- Recover accounting provenance even if a restart preceded the first log page. -/
-def remotePollResume (store : CoreStore) (missionId jobId : String) : IO (Nat × Option String) := do
-  let .ok rows ← execParamQuery store.missionsDb
-    ("SELECT COALESCE((SELECT published_offset FROM remote_log_offsets WHERE job_id=?1),0)," ++
-     "COALESCE((SELECT payload_json FROM remote_node_jobs WHERE job_id=?1 AND mission_id=?2),'');")
-    #[jobId, missionId] | return (0, none)
-  if rows.size ≤ 1 then return (0, none)
-  let row := rows[1]!
-  return (cellNat row 0, (OrbBin.Json.parse (cell row 1)).toOption.bind savedPollerProxyRef?)
 
 /-- Run after acquiring listen ownership and before admitting any new work.
     Mark ALL orphaned `submitting` rows as `uncertain`, including ordinary turns
@@ -4780,8 +4807,10 @@ def reconcileUncertainRemoteSubmissions
       if retired then recordLostReceipt jid node lostReason?
     else if 200 ≤ status && status < 300 then
       -- A generic proxy 200 is not an attachment receipt.
-      if (view? >>= (·.fieldStr? "job_id")) != some jid then continue
-      if (view? >>= (·.fieldStr? "mission_id")).any (· != mid) then continue
+      let some view := view? | continue
+      if view.fieldStr? "job_id" != some jid then continue
+      if (view.fieldStr? "mission_id").any (· != mid) then continue
+      let observedAt ← match nowOverride? with | some t => pure t | none => nowEpoch
       let runId ← newUuidV4
       let txRes ← withImmediateTx store.missionsDb do
         let .ok pending ← execParamQueryUnlocked store.missionsDb
@@ -4814,10 +4843,10 @@ def reconcileUncertainRemoteSubmissions
         if let .error e ← insertMissionRunUnlocked
           store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
           s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
-        let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso true
-        if let .error e := result then return .error e
         if let .error e ← execParamQueryUnlocked store.missionsDb
           "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jid, nowIso] then return .error e
+        let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso observedAt (some view)
+        if let .error e := result then return .error e
         if let some claim := wakeup? then
           if let .error e ← settleWakeupClaimUnlocked store claim jid true nextGen.toUInt64 nowSec then return .error e
         return .ok nextGen.toUInt64
@@ -4954,7 +4983,7 @@ def reattachActiveRemoteJobsOnStartup
         let effNode ← match ← resolveConcreteRemoteTargetNode mc? rawNode (some (store, mid)) with
           | .ok n => pure n
           | .error _ => pure rawNode
-        let (startOff, ref?) ← remotePollResume store mid jobId
+        let (startOff, ref?) := (← (remotePollResume store mid jobId).toBaseIO).toOption.getD (0, none)
         spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend effNode jobId
           (ref?.getD "") startOff rowGen (usageRouteKnown := ref?.isSome)
         count := count + 1
