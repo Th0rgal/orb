@@ -1,4 +1,5 @@
 import { createStore, produce, type SetStoreFunction } from "solid-js/store";
+import { hasNativeInvoke, nativeInvoke } from "./native";
 import { cleanRelativePath, cleanUploadName, isSourceUnavailable, softLimitForDestination, type ResumableTransferOptions, type UploadedFile, type UploadSource } from "./uploads";
 
 /** Folder and multi-file uploads: one batch directory, bounded parallelism, per-file retry. */
@@ -40,10 +41,60 @@ export function splitSources(sources: UploadSource[], destination = ""): SplitSo
 
 type Entry = { isFile: boolean; isDirectory: boolean; name: string; file?: (ok: (file: File) => void, fail: (error: unknown) => void) => void; createReader?: () => { readEntries: (ok: (entries: Entry[]) => void, fail: (error: unknown) => void) => void } };
 
+/** Decode a single `file://` URI into a local filesystem path, or null if not a `file:` URI. */
+export function filePathFromFileUri(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "file:") return null;
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== "localhost") return null;
+    const decoded = decodeURIComponent(parsed.pathname);
+    if (!decoded) return null;
+    // Windows `file:///C:/path` decodes pathname as `/C:/path`.
+    return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
+  } catch {
+    return null;
+  }
+}
+
+/** Split an RFC 2483 `text/uri-list` payload into local `file://` paths and non-file URLs. */
+export function extractUriListEntries(uriList: string): { filePaths: string[]; urls: string[] } {
+  const filePaths: string[] = [];
+  const urls: string[] = [];
+  for (const rawLine of (uriList ?? "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const filePath = filePathFromFileUri(line);
+    if (filePath) filePaths.push(filePath);
+    else urls.push(line);
+  }
+  return { filePaths, urls };
+}
+
 /** Files and whole folders from a browser drop or paste. Folders are walked recursively. */
-export async function sourcesFromDataTransfer(data: Pick<DataTransfer, "files"> & { items?: DataTransferItemList | ArrayLike<DataTransferItem> }): Promise<UploadSource[]> {
+export async function sourcesFromDataTransfer(
+  data: Pick<DataTransfer, "files"> & {
+    items?: DataTransferItemList | ArrayLike<DataTransferItem>;
+    getData?: (format: string) => string;
+  },
+): Promise<UploadSource[]> {
   const entries = Array.from(data.items ?? []).map(item => (item as DataTransferItem & { webkitGetAsEntry?: () => Entry | null }).webkitGetAsEntry?.() ?? null);
-  if (!entries.some(entry => entry?.isDirectory)) return Array.from(data.files ?? []).map(file => ({ name: file.name, file }));
+  if (!entries.some(entry => entry?.isDirectory)) {
+    const directFiles = Array.from(data.files ?? []).map(file => ({ name: file.name, file }));
+    if (directFiles.length) return directFiles;
+    if (hasNativeInvoke() && typeof data.getData === "function") {
+      const { filePaths } = extractUriListEntries(data.getData("text/uri-list"));
+      if (filePaths.length) {
+        try { await nativeInvoke("grant_upload_files", { paths: filePaths }); } catch {}
+        return filePaths.map(localPath => ({
+          name: localPath.split(/[\\/]/).filter(Boolean).at(-1) ?? "file",
+          localPath,
+        }));
+      }
+    }
+    return [];
+  }
   let seen = 0;
   const walk = async (entry: Entry, prefix: string): Promise<UploadSource[]> => {
     if (seen > BATCH_MAX_FILES || JUNK.has(entry.name)) return [];

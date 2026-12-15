@@ -2276,7 +2276,9 @@ class OrbError(
     override val message: String,
     val status: Int? = null,
     /** Raw response body, so callers can read structured `{error, message}` errors. */
-    val body: String? = null
+    val body: String? = null,
+    /** Request-specific diagnostic log (`METHOD /path -> HTTP status\n...`) for this error. */
+    val remoteLog: String? = null
 ) : Exception(message)
 
 object OrbKeychain {
@@ -2612,6 +2614,16 @@ class OrbCore private constructor(context: Context) {
         if (log != null || message != null) {
             OrbLog.e(OrbLog.Category.Network, message ?: log!!.lineSequence().first(), detail = log)
         }
+    }
+
+    internal fun isExpectedBackgroundInboxConflict(method: String, path: String, status: Int): Boolean {
+        val cleanPath = path.substringBefore('?')
+        if (!method.equals("PUT", ignoreCase = true) || !cleanPath.startsWith("/api/control/inbox-state/")) {
+            return false
+        }
+        if (status == 409) return true
+        if ((status == 400 || status == 404) && cleanPath.startsWith("/api/control/inbox-state/seen/")) return true
+        return false
     }
 
     init {
@@ -3370,7 +3382,9 @@ class OrbCore private constructor(context: Context) {
         /** Re-post a follow-up while Core restarts (`OrbSendRetry`); off for the inner attempts. */
         retryWhileRestarting: Boolean = true,
         /** Optional owner check, also applied to renewal and transport retries on IO threads. */
-        stillCurrent: (() -> Boolean)? = null
+        stillCurrent: (() -> Boolean)? = null,
+        /** False for background reconciliation probes whose handled non-2xx responses must not overwrite user error banners. */
+        recordError: Boolean = true
     ): Any? = withContext(Dispatchers.IO) {
         fun checkOwner() {
             if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
@@ -3498,7 +3512,8 @@ class OrbCore private constructor(context: Context) {
                     rawBody = rawBody,
                     explicitBaseURL = explicitBaseURL,
                     retryWhileRestarting = false,
-                    stillCurrent = stillCurrent
+                    stillCurrent = stillCurrent,
+                    recordError = recordError
                 )
             }
         }
@@ -3508,8 +3523,11 @@ class OrbCore private constructor(context: Context) {
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
             val message = OrbJSON.str(parsed, "error", "message", "detail")
                 ?: if (raw.isEmpty()) "HTTP $code" else OrbSendRetry.plainErrorDetail(code, raw).take(240)
-            recordErrorLog("$method $path -> HTTP $code\n${raw.take(2000)}", "$method $path -> HTTP $code")
-            throw OrbError(message, status = code, body = raw)
+            val logEntry = "$method $path -> HTTP $code\n${raw.take(2000)}"
+            if (recordError && !isExpectedBackgroundInboxConflict(method, path, code)) {
+                recordErrorLog(logEntry, "$method $path -> HTTP $code")
+            }
+            throw OrbError(message, status = code, body = raw, remoteLog = logEntry)
         }
         if (path.substringBefore('?') == "/api/health") {
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
@@ -3635,7 +3653,8 @@ class OrbCore private constructor(context: Context) {
         contentType: String? = null,
         allowAuthRetry: Boolean = true,
         explicitBaseURL: String? = null,
-        explicitToken: String? = null
+        explicitToken: String? = null,
+        recordError: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
         val upperMethod = method.uppercase()
         val targetBase = (explicitBaseURL ?: _baseURL.value).trim().trimEnd('/')
@@ -3670,7 +3689,8 @@ class OrbCore private constructor(context: Context) {
                 rawBytes = rawBytes,
                 contentType = contentType,
                 allowAuthRetry = false,
-                explicitBaseURL = explicitBaseURL
+                explicitBaseURL = explicitBaseURL,
+                recordError = recordError
             )
         }
         if (code !in 200..299) {
@@ -3678,8 +3698,11 @@ class OrbCore private constructor(context: Context) {
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
             val message = OrbJSON.str(parsed, "error", "message", "detail")
                 ?: if (raw.isEmpty()) "HTTP $code" else OrbSendRetry.plainErrorDetail(code, raw).take(240)
-            recordErrorLog("$method $path -> HTTP $code\n${raw.take(2000)}", "$method $path -> HTTP $code")
-            throw OrbError(message, status = code, body = raw.take(2000))
+            val logEntry = "$method $path -> HTTP $code\n${raw.take(2000)}"
+            if (recordError && !isExpectedBackgroundInboxConflict(method, path, code)) {
+                recordErrorLog(logEntry, "$method $path -> HTTP $code")
+            }
+            throw OrbError(message, status = code, body = raw.take(2000), remoteLog = logEntry)
         }
         bytes
     }
