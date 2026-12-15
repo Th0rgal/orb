@@ -16,7 +16,7 @@ import { nativeComposerDrop } from "../composerDrop";
 import { backgroundUploads, cancelBackgroundUpload, encoded, formatFileSize, HARD_MAX_BYTES, hasNativePicker, pauseBackgroundUpload, pickNativeFiles, pickNativeFolder, grantFolderSources, prepareUploads, resumeBackgroundUpload, softLimitForDestination, startBackgroundUpload, statUploadSource, transferFile, uploadToken, type UploadedFile, type UploadSource } from "../uploads";
 import { readComposerDraft, saveComposerDraft } from "../composerDrafts";
 import { BATCH_MAX_BYTES, BATCH_MAX_FILES, BATCH_WARN_BYTES, BATCH_WARN_FILES, batchTotals, createFolderUpload, localFolderPath, folderPathFromResults, sourcesFromDataTransfer, splitSources, type FolderUpload } from "../uploadBatch";
-import { FolderUploadChip } from "./FolderUploadChip";
+const FolderUploadChip = lazy(() => import("./FolderUploadChip").then(m => ({ default: m.FolderUploadChip })));
 import { readImagePaste, IMAGE_COUNT, type DraftImage } from "../imageAttachments";
 import { ConfirmDialog } from "../Dialog";
 import { ErrorToast, StatusToast } from "../toast";
@@ -1408,13 +1408,15 @@ export function Composer(p: {
         />
       )}</Show>
       <Show when={folderUploads().length || fileChips().some(file => file.folder)}>
-        <div class="composer-bg-uploads" aria-label="Attached folders">
-          <For each={folderUploads()}>{upload => <FolderUploadChip batch={upload.batch}
-            onCancel={() => { upload.cancel(); dropFolder(upload); }}
-            onRetry={() => void runFolder(upload)}
-            onSkipFailed={() => finishFolder(upload)} />}</For>
-          <For each={fileChips().filter(file => file.folder)}>{file => <FolderUploadChip folder={file.folder} onRemove={() => removeUploadedFile(file)} />}</For>
-        </div>
+        <Suspense>
+          <div class="composer-bg-uploads" aria-label="Attached folders">
+            <For each={folderUploads()}>{upload => <FolderUploadChip batch={upload.batch}
+              onCancel={() => { upload.cancel(); dropFolder(upload); }}
+              onRetry={() => void runFolder(upload)}
+              onSkipFailed={() => finishFolder(upload)} />}</For>
+            <For each={fileChips().filter(file => file.folder)}>{file => <FolderUploadChip folder={file.folder} onRemove={() => removeUploadedFile(file)} />}</For>
+          </div>
+        </Suspense>
       </Show>
       <StatusToast
         tone="warning"
