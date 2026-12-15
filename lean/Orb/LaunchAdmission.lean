@@ -32,13 +32,17 @@ def Placement.ofString? : String → Option Placement
   | _ => none
 
 /-- One provider account as a launch sees it. `enabled` already folds in the owner's provider
-    preferences; `hasLogin` is whether the account has a login file of its own (Antigravity). -/
+    preferences; `hasLogin` is whether the account has a login file of its own (Antigravity).
+    `reserveOnly` excludes the account from concurrency spreading so it is only used when every
+    non-reserve account is exhausted, rejected, or VPN-blocked. -/
 structure Account where
   id : String
   provider : String
   vpn : Bool := false
   enabled : Bool := true
   hasLogin : Bool := true
+  reserveOnly : Bool := false
+  softCap : Nat := 2
   deriving DecidableEq, Repr, Inhabited
 
 /-- How an admitted turn reaches its models. -/
@@ -167,29 +171,108 @@ def chooseAccount {m : Type → Type} [Monad m] {α : Type} (candidates : Array 
     (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (Option α) :=
   return (← chooseAccountDetailed candidates hasLogin usable blocked).account?
 
+/-- Default soft concurrency cap per Antigravity account before spilling to the next account
+    in priority order. -/
+def defaultAntigravitySoftCap : Nat := 2
+
+private def mergeChoiceFallback {α : Type} (prev next : AccountChoice α) : AccountChoice α :=
+  match prev, next with
+  | .ready a, _ => .ready a
+  | _, .ready a => .ready a
+  | .routeWaiting a, _ => .routeWaiting a
+  | _, .routeWaiting a => .routeWaiting a
+  | .noneUsable a, _ => .noneUsable a
+  | _, .noneUsable a => .noneUsable a
+  | .noAccount, .noAccount => .noAccount
+
+private def effectiveSoftCap (cap : Nat) : Nat :=
+  if cap == 0 then defaultAntigravitySoftCap else cap
+
+private def sortByLoadThenIdx {α : Type} (xs : Array (Nat × Nat × α)) : Array α :=
+  (xs.qsort fun a b => if a.1 != b.1 then a.1 < b.1 else a.2.1 < b.2.1).map (·.2.2)
+
+private def waterfillGroup {m : Type → Type} [Monad m] {α : Type}
+    (group : Array (Nat × α)) (hasLogin : α → Bool)
+    (softCap activeLoad : α → Nat) (preferred : α → Bool)
+    (usable blocked : α → m Bool) : m (AccountChoice α) := do
+  let mut fb : AccountChoice α := .noAccount
+  -- Sticky affinity: keep a mission on its previous account while it stays under softCap.
+  let prefUnder := group.filterMap fun (_, a) =>
+    if hasLogin a && preferred a && activeLoad a < effectiveSoftCap (softCap a) then some a else none
+  if !prefUnder.isEmpty then
+    let r ← scanAccounts hasLogin usable blocked prefUnder.toList fb
+    match r with
+    | .ready a => return .ready a
+    | other => fb := mergeChoiceFallback fb other
+  -- Tier 1: under softCap in strict priority order (skip already-probed preferred entries).
+  let under := group.filterMap fun (_, a) =>
+    if hasLogin a && !preferred a && activeLoad a < effectiveSoftCap (softCap a) then some a else none
+  if !under.isEmpty then
+    let r ← scanAccounts hasLogin usable blocked under.toList fb
+    match r with
+    | .ready a => return .ready a
+    | other => fb := mergeChoiceFallback fb other
+  -- Tier 2: overflow (>= softCap), ordered by lowest activeLoad then priority index.
+  let over := sortByLoadThenIdx <| group.filterMap fun (idx, a) =>
+    if hasLogin a && activeLoad a ≥ effectiveSoftCap (softCap a) then some (activeLoad a, idx, a) else none
+  if !over.isEmpty then
+    let r ← scanAccounts hasLogin usable blocked over.toList fb
+    match r with
+    | .ready a => return .ready a
+    | other => fb := mergeChoiceFallback fb other
+  return fb
+
+/-- Priority-order waterfilling with reserve-only exclusion:
+    1. Non-reserve accounts are tried first: sticky preferred account (if under `softCap`), then
+       accounts under `softCap` in priority order, then overflow accounts by lowest `activeLoad`
+       (ties broken by priority order).
+    2. Reserve-only accounts (`isReserve a = true`) are excluded from concurrency spreading and
+       only consulted when no non-reserve account is ready.
+    3. VPN probing (`blocked`) stays lazy: it runs only after `hasLogin` and `usable`, and stops
+       at the first ready account. -/
+def chooseAccountWaterfill {m : Type → Type} [Monad m] {α : Type} (candidates : Array α)
+    (hasLogin isReserve : α → Bool) (softCap activeLoad : α → Nat) (preferred : α → Bool)
+    (usable blocked : α → m Bool) : m (AccountChoice α) := do
+  let indexed := candidates.mapIdx fun i a => (i, a)
+  let primary := indexed.filter fun (_, a) => !isReserve a
+  let reserve := indexed.filter fun (_, a) => isReserve a
+  let r1 ← waterfillGroup primary hasLogin softCap activeLoad preferred usable blocked
+  match r1 with
+  | .ready a => return .ready a
+  | _ =>
+    let r2 ← waterfillGroup reserve hasLogin softCap activeLoad (fun _ => false) usable blocked
+    return mergeChoiceFallback r1 r2
+
 /-- An unbound Antigravity turn on the Core host. With no VPN route on any Antigravity account it
     runs on the host's own login. Otherwise the host's login could be any of them reaching Google
-    from Core's address, so it runs as the account `chooseAccount` picks among the enabled ones,
-    or is refused when none has a login. -/
+    from Core's address, so it runs as the account `chooseAccountWaterfill` picks among the enabled
+    ones, or is refused when none has a login. -/
 def antigravityHostRoute {m : Type → Type} [Monad m] (accounts : Array Account)
-    (usable blocked : Account → m Bool) : m (Except String Route) := do
+    (usable blocked : Account → m Bool)
+    (activeLoad : String → Nat := fun _ => 0) (preferred? : Option String := none) :
+    m (Except String Route) := do
   let ag := accounts.filter (·.provider == "antigravity")
   if !ag.any (·.vpn) then return .ok .ownLogin
-  match ← chooseAccount (ag.filter (·.enabled)) (·.hasLogin) usable blocked with
+  let choice ← chooseAccountWaterfill (ag.filter (·.enabled)) (·.hasLogin) (·.reserveOnly)
+    (·.softCap) (fun a => activeLoad a.id) (fun a => preferred? == some a.id) usable blocked
+  match choice.account? with
   | some a => return .ok (.account a.id)
   | none => return .error "antigravity_vpn_requires_account_binding"
 
 /-- Antigravity on Core accounts for a mission on this computer (a per-turn grant,
     `docs/ANTIGRAVITY.md`). Only VPN-routed accounts qualify: the call then leaves through that
-    account's exit and never Core's own address. `chooseAccountDetailed` picks among them; unlike
+    account's exit and never Core's own address. `chooseAccountWaterfill` picks among them; unlike
     the other paths it never runs on a waiting or unusable account, it refuses:
     `antigravity_vpn_route_waiting` (every usable account's exit is unavailable),
     `antigravity_accounts_unavailable` (every account out of quota, parked or rejected),
     `antigravity_vpn_required` (enabled accounts, none VPN-routed), `no_antigravity_account`. -/
 def antigravityClientRoute {m : Type → Type} [Monad m] (accounts : Array Account)
-    (usable blocked : Account → m Bool) : m (Except String Route) := do
+    (usable blocked : Account → m Bool)
+    (activeLoad : String → Nat := fun _ => 0) (preferred? : Option String := none) :
+    m (Except String Route) := do
   let ag := accounts.filter fun a => a.provider == "antigravity" && a.enabled
-  match ← chooseAccountDetailed (ag.filter (·.vpn)) (·.hasLogin) usable blocked with
+  match ← chooseAccountWaterfill (ag.filter (·.vpn)) (·.hasLogin) (·.reserveOnly)
+      (·.softCap) (fun a => activeLoad a.id) (fun a => preferred? == some a.id) usable blocked with
   | .ready a => return .ok (.account a.id)
   | .routeWaiting _ => return .error "antigravity_vpn_route_waiting"
   | .noneUsable _ => return .error "antigravity_accounts_unavailable"

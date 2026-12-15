@@ -2243,10 +2243,11 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
     | .ok (some port) => return port == 0
     | _ => return true
   -- Prefer an account whose short-lived access token still has >= 40m left before falling back to any usable account.
+  let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? now mid
   let routeRes ← do
-    match ← Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 2400) vpnBlocked with
+    match ← Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 2400) vpnBlocked activeLoad preferred? with
     | .ok r => pure (.ok r)
-    | .error _ => Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 0) vpnBlocked
+    | .error _ => Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 0) vpnBlocked activeLoad preferred?
   match routeRes with
   | .error "antigravity_vpn_required" =>
     return (refuse 409 "antigravity_vpn_required"
@@ -2316,6 +2317,7 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
         (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
       else "Shared Antigravity account"
     let mcpTok ← mintMissionExecutorMcpToken st mission.ownerUserId mid mission.project now
+    recordAntigravityTurnStart st.providerHub? mid hp.id now 1800
     return (201, renderCompact (.obj #[
       ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
       ("model", .str model), ("login", login),
@@ -2397,6 +2399,7 @@ private def recordLocalAntigravityOutcome (st : CoreAppState) (caller : CallerPr
   let some hp := (← loadHydratedProviders st.store st.cfg.workingDir).find? fun h =>
       h.id == account && h.providerType == "antigravity"
     | return refuse 404 "account_not_found"
+  clearAntigravityTurn st.providerHub? mid
   match OrbCore.RemoteDispatch.antigravityFailureParkSecs? errText with
   | none => return (200, "{\"parked\":false}")
   | some secs =>
@@ -3912,12 +3915,14 @@ def resolveLocalCoreHarnessSetup
         match ← AccountVpnRoutes.read st.store.missionsDb a.id with
         | .ok (some pref) => return (← allocate a.id pref).toOption.isNone
         | _ => return false
-      let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked with
+      let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? nowSec missionId
+      let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked activeLoad preferred? with
         | .error e => return .error e
         | .ok (.account id) => pure id
         | .ok _ => return .ok { model := model? }
       let some hp := agAccounts.find? (·.id == chosenId)
         | return .error "antigravity_vpn_requires_account_binding"
+      recordAntigravityTurnStart st.providerHub? missionId hp.id nowSec 1800
       let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
         | .ok r => pure r
         | .error _ => return .error "antigravity_vpn_route_store_unavailable"
@@ -9317,20 +9322,35 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if existing?.isNone then
           if !isAdm || !pid.startsWith "cliproxyapi:" then
             return .ok (mkJson 404 "{\"error\":\"provider_not_found\"}")
-          let some newEnabled := jv.fieldBool? "enabled"
-            | return .ok (mkJson 400 "{\"error\":\"synthetic_provider_only_supports_enabled\"}")
+          let newEnabled? := jv.fieldBool? "enabled"
+          let newReserve? := jv.fieldBool? "reserve_only"
+          if newEnabled?.isNone && newReserve?.isNone then
+            return .ok (mkJson 400 "{\"error\":\"synthetic_provider_only_supports_enabled\"}")
           let hps ← loadHydratedProviders st.store st.cfg.workingDir (includeDisabledForAll := true)
           let some hp := hps.find? (fun h => h.id == pid)
             | return .ok (mkJson 404 "{\"error\":\"provider_not_found\"}")
+          let newEnabled := newEnabled?.getD hp.enabled
+          let newReserve := newReserve?.getD hp.reserveOnly
           if newEnabled != hp.enabled then
             if let some (code, ctype, body) ← syncSidecarAuthFileDisabledForProvider st.store st.cfg.workingDir pid (!newEnabled) then
               return .ok { status := code, contentType := ctype, corsOrigin? := reqOrigin?, body := body }
-          appendProviderAuditLog st.store caller.userId "admin" "edit" pid #["enabled"] s!"{nowEpochSec}"
+          if newReserve?.isSome then
+            let matRec : AIProviderRecord := {
+              id := hp.id, providerType := hp.providerType, name := hp.name,
+              enabled := newEnabled, baseUrl := hp.baseUrl, apiKey := hp.apiKey,
+              rpmLimit? := hp.rpmLimit?, maxConcurrency? := hp.maxConcurrency?,
+              cliProxyAuthFile := hp.boundOauthFile, accountEmail := hp.accountEmail,
+              reserveOnly := newReserve, updatedAt := s!"{nowEpochSec}"
+            }
+            discard <| upsertAIProvider st.store matRec
+          let auditFields := #[("enabled", newEnabled?.isSome), ("reserve_only", newReserve?.isSome)].filterMap
+            (fun (k, c) => if c then some k else none)
+          appendProviderAuditLog st.store caller.userId "admin" "edit" pid auditFields s!"{nowEpochSec}"
           let refreshed ← loadRoutingChainsFromStore st.store st.cfg.workingDir
           discard <| publishRoutingChainsUpdate st refreshed
           if newEnabled && !hp.enabled then
             if let some hub := st.providerHub? then refreshProviderUsageOnEnable hub st.store st.cfg.workingDir pid
-          let updatedHp := { hp with enabled := newEnabled }
+          let updatedHp := { hp with enabled := newEnabled, reserveOnly := newReserve }
           let uPrefs ← if caller.isLegacyUnscoped then pure #[] else getUserProviderPrefs st.store caller.userId
           let uEn? := if caller.isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs pid)
           let row := withMemberGovernanceFields updatedHp uEn?
@@ -9343,6 +9363,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if !isAdm then
           if !own && (jv.fieldBool? "enabled").any (· != existing.enabled) then
             return .ok (mkJson 403 "{\"error\":\"admin_required\",\"field\":\"enabled\"}")
+          if !own && (jv.fieldBool? "reserve_only").any (· != existing.reserveOnly) then
+            return .ok (mkJson 403 "{\"error\":\"admin_required\",\"field\":\"reserve_only\"}")
           let newKey := ((jv.fieldStr? "api_key").getD "").trimAscii.toString
           if !newKey.isEmpty && (!own || newKey == "cli-proxy-managed") then
             return .ok (mkJson 403 "{\"error\":\"not_account_owner\",\"field\":\"api_key\"}")
@@ -9401,10 +9423,12 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           | some _ => .error "custom_models_must_be_array"
         let .ok cModels := modelsRes
           | return .ok (mkJson 400 "{\"error\":\"invalid_provider_limits\",\"field\":\"custom_models\"}")
+        let reserveOnly := (jv.fieldBool? "reserve_only").getD existing.reserveOnly
         let updated : AIProviderRecord := {
           existing with
           name := nm, enabled := enabled, baseUrl := baseUrl, apiKey := apiKey,
           rpmLimit? := rpm?, maxConcurrency? := conc?, customModels := cModels,
+          reserveOnly := reserveOnly,
           updatedAt := s!"{nowEpochSec}"
         }
         match ← upsertAIProvider st.store updated (memberEdit := !isAdm && !own) (credentialOwner := own) with
@@ -9415,6 +9439,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             ("base_url", existing.baseUrl != updated.baseUrl), ("api_key", existing.apiKey != updated.apiKey),
             ("rpm_limit", existing.rpmLimit? != updated.rpmLimit?),
             ("max_concurrency", existing.maxConcurrency? != updated.maxConcurrency?),
+            ("reserve_only", existing.reserveOnly != updated.reserveOnly),
             ("custom_models", existing.customModels != updated.customModels)].filterMap
             (fun (k, c) => if c then some k else none)
           appendProviderAuditLog st.store caller.userId (if isAdm then "admin" else "member") "edit" pid changed s!"{nowEpochSec}"

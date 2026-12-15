@@ -1352,6 +1352,8 @@ export interface AIProvider {
   account_email?: string | null;
   /** Order among the provider's accounts: lower is tried first. */
   priority?: number;
+  /** Exclude this account from concurrency spreading; use only when all non-reserve accounts are unavailable. */
+  reserve_only?: boolean;
   /** Automatically redeem a banked subscription reset when all accounts hit a usage limit. */
   auto_reset_on_limit?: boolean;
   /** True when the caller added this shared account (members get its full credential-free view). */
@@ -1712,6 +1714,13 @@ export async function setRemoteNodeCordoned(
 export async function setProviderEnabled(id: string, enabled: boolean): Promise<AIProvider> {
   return api<AIProvider>(`/api/ai/providers/${encodeURIComponent(id)}`, {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Exclude an account from concurrency spreading so it stays untouched until all non-reserve accounts are unavailable. */
+export async function setProviderReserveOnly(id: string, reserveOnly: boolean): Promise<AIProvider> {
+  return api<AIProvider>(`/api/ai/providers/${encodeURIComponent(id)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reserve_only: reserveOnly }),
   });
 }
 
