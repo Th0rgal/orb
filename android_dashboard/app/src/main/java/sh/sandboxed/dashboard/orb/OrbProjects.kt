@@ -1630,19 +1630,25 @@ fun OrbProjectPage(
         fetchedProjectMissions = cached
     }
 
-    val projectMissions = remember(liveProject, fetchedProjectMissions, missions, projects, placementVersion) {
+    val projectObservations = remember(liveProject, fetchedProjectMissions, missions, projects, placementVersion) {
         if (fetchedProjectMissions.isNotEmpty() || OrbReadCache.hasRowsInMemory("project_missions_$projectSlug")) {
-            fetchedProjectMissions
+            val ids = fetchedProjectMissions.mapTo(mutableSetOf()) { it.id }
+            fetchedProjectMissions + missions.filter { it.id in ids }
         } else {
             missionsForProject(liveProject, missions, projects)
         }
     }
 
-    val linkedIndex = remember(projectMissions) { OrbMissionTree.linkedSnapshotIndex(projectMissions) }
-    val chainedMissions = remember(linkedIndex, projectMissions) { linkedIndex?.values?.toList() ?: projectMissions }
+    val linkedIndex = remember(projectObservations, projectSlug, placementVersion) {
+        OrbMissionTree.projectSnapshotIndex(projectObservations, projectSlug)
+    }
+    val projectMissions = remember(linkedIndex, projectObservations, projectSlug, placementVersion) {
+        linkedIndex?.values?.toList() ?: OrbMissionTree.filterToProjectScope(
+            projectObservations.groupBy { it.id }.values.mapNotNull { it.singleOrNull() }, projectSlug, emptySet()
+        )
+    }
 
-    val filteredMissions = remember(chainedMissions, linkedIndex, filter, searchQuery) {
-        val projectMissions = chainedMissions
+    val filteredMissions = remember(projectMissions, linkedIndex, filter, searchQuery) {
         fun superseded(m: OrbRow) = linkedIndex != null && OrbMissionTree.isSupersededInTree(m, linkedIndex)
         val matchesFilter: (OrbRow) -> Boolean = { m ->
             val archived = OrbMissionTree.isArchived(m)
@@ -1668,11 +1674,11 @@ fun OrbProjectPage(
         }
     }
 
-    val nestedRoots = remember(filteredMissions, chainedMissions, linkedIndex, searchQuery, projectSlug) {
+    val nestedRoots = remember(filteredMissions, projectMissions, linkedIndex, searchQuery, projectSlug) {
         if (linkedIndex == null || searchQuery.trim().isNotEmpty()) {
             filteredMissions.map { OrbNestedMission(it, emptyList(), 0) }
         } else {
-            OrbMissionTree.nest(filteredMissions, placeholder = OrbMissionTree.placeholderParent(projectSlug), known = chainedMissions)
+            OrbMissionTree.nest(filteredMissions, placeholder = OrbMissionTree.placeholderParent(projectSlug), known = projectMissions)
         }
     }
 
@@ -1842,7 +1848,8 @@ fun OrbProjectPage(
     }
 
     suspend fun migrateVirtualFolderMissions(oldPath: String, destination: String) {
-        val batches = OrbMissionTree.planVirtualFolderMigration(projectMissions, oldPath, destination)
+        val scoped = OrbMissionTree.filterToProjectScope(projectMissions, projectSlug, emptySet())
+        val batches = OrbMissionTree.planVirtualFolderMigration(scoped, oldPath, destination)
         val alreadyMoved = HashSet<String>()
         for ((targetFolder, ids) in batches) {
             val remaining = ids.filterNot { it in alreadyMoved }

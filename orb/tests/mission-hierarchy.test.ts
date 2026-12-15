@@ -2,6 +2,7 @@ import transfer from "../../shared/orb-spec/fixtures/transfer-parent-revision.js
 import { serializeNativeChromeMission } from "../src/nativeChromeBridge";
 import type { Mission } from "../src/api";
 import { beforeEach, expect, test } from "vitest";
+import { authoritativePlacement, commitAuthoritativePlacements, inProjectScope, projectPageRows } from "../src/missionHierarchy";
 import { configureParentResolver, excludeBtwMissions, isBtwMission, mergeMission, observeMission, openBeyondPage, partialList, partitionArchivedMissions, reconcileMissionList, removedMissionId, reparentMission, resetMissionHierarchy, resolvedParents, resolveParent, stickHierarchy, withHierarchy, type HierarchyFields, type Misses } from "../src/missionHierarchy";
 import { nestMissions, type NestedMission } from "../src/missionTree";
 
@@ -9,6 +10,22 @@ type Row = HierarchyFields & { status: string; updated_at?: string; status_messa
 const row = (id: string, extra: Partial<Row> = {}): Row => ({ id, status: "active", title: id, tags: [], updated_at: "2026-10-20T00:00:00Z", ...extra });
 
 beforeEach(() => resetMissionHierarchy());
+
+test.each([[-1, 0], [1.5, 0], [2 ** 53, 0], [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER], [4.0, 4]])(
+  "placement revision %s is validated for observations and acknowledgements", (value, expected) => {
+    stickHierarchy(row("observed", { project: "a", placement_revision: value }));
+    commitAuthoritativePlacements([{ mission_id: "ack", project: "b", folder: "", placement_revision: value }]);
+    expect(authoritativePlacement("observed")?.rev).toBe(expected);
+    expect(authoritativePlacement("ack")?.rev ?? 0).toBe(expected);
+  });
+
+test("a newer overlapping move no longer belongs to the original project", () => {
+  const original = row("move", { project: "a", folder: "same", placement_revision: 1, run_generation: 1 });
+  const moved = { ...original, project: "b", placement_revision: 2, run_generation: 2 };
+  const { pageRows } = projectPageRows([original], [moved]);
+  expect(pageRows.map(stickHierarchy).filter(item => inProjectScope(item, "a"))).toEqual([]);
+  expect(inProjectScope(withHierarchy(original), "a")).toBe(false);
+});
 
 test("a status patch arriving before the transfer never advances the cached parent revision", () => {
   const prior = row(transfer.child, transfer.before);
