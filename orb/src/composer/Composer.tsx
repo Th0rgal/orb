@@ -1394,6 +1394,7 @@ export function Composer(p: {
       onPointerLeave={() => { thumbPtr = null; updateThumbHover(); }}
       onDragEnter={e => {
         if (!isAcceptedComposerDrag(e.dataTransfer)) return;
+        if (internalTextareaDrag && e.target === ta) return;
         e.currentTarget.classList.add("drop-active");
       }}
       onDragOver={e => {
@@ -1550,7 +1551,7 @@ export function Composer(p: {
           class={text() ? "has-value" : undefined}
           aria-label={p.inputLabel}
           onDragStart={() => { internalTextareaDrag = true; }}
-          onDragEnd={() => { internalTextareaDrag = false; }}
+          onDragEnd={() => { internalTextareaDrag = false; composerElement?.classList.remove("drop-active"); }}
           onPaste={event => {
             const others = Array.from(event.clipboardData?.files ?? []).filter(file => !file.type.startsWith("image/"));
             if (others.length && !p.textOnly && !p.imagesOnly) { event.preventDefault(); void attachMixed(Array.from(event.clipboardData!.files).map(file => ({ name: file.name, file }))); return; }

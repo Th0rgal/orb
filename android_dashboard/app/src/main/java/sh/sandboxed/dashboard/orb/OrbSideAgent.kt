@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -31,6 +30,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -1400,11 +1400,13 @@ fun OrbSideAgentSheet(
     BackHandler(onBack = onDismiss)
     val coverScreen = LocalOrbCoverScreen.current
 
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = OrbStyle.background
+    ) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
-            .background(OrbStyle.background)
-            .imePadding()
             .testTag("btw.screen")
     ) {
         // Full-screen /btw Top Bar matching OrbConversationTopBar
@@ -1794,6 +1796,7 @@ fun OrbSideAgentSheet(
                 }
             }
         }
+    }
     }
     preview?.let { (owner, ref) ->
         OrbFileViewerSheet(core = core, ref = ref, scope = owner, onDismiss = { preview = null })

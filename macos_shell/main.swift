@@ -110,14 +110,15 @@ final class OrbWebView: WKWebView {
     private static func hasInMemoryDraggedImage(from info: NSDraggingInfo) -> Bool {
         guard info.draggingSource == nil else { return false }
         let pb = info.draggingPasteboard
-        if let types = pb.types, (types.contains(.png) || types.contains(.tiff)) {
-            return true
+        guard let types = pb.types else { return false }
+        if types.contains(.string) || types.contains(.html) || types.contains(.URL) {
+            return false
         }
-        return false
+        return types.contains(.png) || types.contains(.tiff)
     }
 
     private static func materializeInMemoryDraggedImage(from info: NSDraggingInfo) -> URL? {
-        guard info.draggingSource == nil else { return nil }
+        guard hasInMemoryDraggedImage(from: info) else { return nil }
         let pb = info.draggingPasteboard
         let pngData: Data? = {
             if let png = pb.data(forType: .png), !png.isEmpty { return png }
@@ -132,6 +133,15 @@ final class OrbWebView: WKWebView {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("orb-dropped-images", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            let cutoff = Date().addingTimeInterval(-86_400)
+            for item in items {
+                if let mtime = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                   mtime < cutoff {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
         let fileURL = dir.appendingPathComponent("image-\(UUID().uuidString.lowercased()).png")
         do {
             try data.write(to: fileURL, options: .atomic)

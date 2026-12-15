@@ -141,7 +141,7 @@ it('allows dragging and dropping plain text, URLs, and project file mentions any
   expect(send).not.toHaveBeenCalled();
 });
 
-it('attaches file:// URIs dropped via text/uri-list on Linux/desktop shells and honors logical Wayland coordinates', async () => {
+it('rejects untrusted DOM file:// text/uri-list self-grants while honoring native logical Wayland drops', async () => {
   vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
   vi.stubGlobal('devicePixelRatio', 2);
   const invoke = vi.fn(async (cmd: string) => (cmd === 'stat_upload_file' ? { size: 12, modified: 0 } : undefined));
@@ -155,20 +155,25 @@ it('attaches file:// URIs dropped via text/uri-list on Linux/desktop shells and 
   vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({ left: 240, right: 900, top: 600, bottom: 720 } as DOMRect);
   const input = screen.getByPlaceholderText('Linux drop') as HTMLTextAreaElement;
 
-  const fileUriTransfer = {
+  const craftedDomFileUriTransfer = {
     types: ['text/uri-list'],
     files: [],
     items: [],
     dropEffect: 'none',
-    getData: (type: string) => (type === 'text/uri-list' ? 'file:///home/thomas/my%20notes.md\r\n' : ''),
+    getData: (type: string) => (type === 'text/uri-list' ? 'file:///home/thomas/.ssh/id_ed25519\r\n' : ''),
   };
-  fireEvent.dragOver(composer, { dataTransfer: fileUriTransfer });
-  expect(composer.classList.contains('drop-active')).toBe(true);
-  fireEvent.drop(composer, { dataTransfer: fileUriTransfer });
-  await waitFor(() => expect(input.value).toContain('@"/home/thomas/my notes.md"'));
-  expect(invoke).toHaveBeenCalledWith('grant_upload_files', { paths: ['/home/thomas/my notes.md'] });
+  fireEvent.dragOver(composer, { dataTransfer: craftedDomFileUriTransfer });
+  fireEvent.drop(composer, { dataTransfer: craftedDomFileUriTransfer });
+  expect(invoke).not.toHaveBeenCalledWith('grant_upload_files', expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith('read_upload_file', expect.anything());
+  expect(input.value).toBe('');
 
   await waitFor(() => expect(handlers.has('orb-upload-drop')).toBe(true));
+  handlers.get('orb-upload-drop')!({
+    payload: { paths: ['/home/thomas/my notes.md'], logical: true, x: 400, y: 650 },
+  });
+  await waitFor(() => expect(input.value).toContain('@"/home/thomas/my notes.md"'));
+
   handlers.get('orb-upload-drop')!({
     payload: { paths: [], text: 'dropped via Wayland text offer', logical: true, x: 400, y: 650 },
   });

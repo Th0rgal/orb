@@ -2986,6 +2986,19 @@ fun OrbConversationPage(
             .fillMaxSize()
             .background(OrbStyle.background)
     ) {
+    val activeSideSession = sideAgentSession
+    if (activeSideSession != null) {
+        OrbSideAgentSheet(
+            core = core,
+            session = activeSideSession,
+            onOpen = { child ->
+                sideAgentSession = null
+                currentMission = child
+            },
+            onDismiss = { sideAgentSession = null },
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3568,18 +3581,6 @@ fun OrbConversationPage(
             onSendTurn = { sendTurn() }
         )
     }
-
-    sideAgentSession?.let { session ->
-        OrbSideAgentSheet(
-            core = core,
-            session = session,
-            onOpen = { child ->
-                sideAgentSession = null
-                currentMission = child
-            },
-            onDismiss = { sideAgentSession = null },
-            modifier = Modifier.fillMaxSize()
-        )
     }
     }
 

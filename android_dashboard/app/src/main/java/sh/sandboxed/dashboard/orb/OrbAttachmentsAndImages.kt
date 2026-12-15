@@ -103,8 +103,30 @@ data class OrbUploadedAttachment(
 object OrbAttachmentUploader {
     internal const val SINGLE_UPLOAD_MAX_BYTES = 18 * 1024 * 1024
     internal const val SESSION_CHUNK_BYTES = 4 * 1024 * 1024
+    internal const val MAX_UPLOAD_NAME_UTF8_BYTES = 240
 
-    /** Normalize an upload basename the same way Core & Web (`cleanUploadName`) accept it. */
+    private fun utf8PrefixByCodePoints(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0 || text.isEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        var used = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (used + cpBytes > maxBytes) break
+            sb.appendCodePoint(cp)
+            used += cpBytes
+            i += Character.charCount(cp)
+        }
+        return sb.toString()
+    }
+
+    /** Normalize an upload basename the same way Core (`validateUploadName`, <=240 UTF-8 bytes) & Web accept it. */
     internal fun cleanUploadName(name: String): String {
         val normalized = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
         val sb = StringBuilder(normalized.length)
@@ -116,7 +138,19 @@ object OrbAttachmentUploader {
             }
         }
         val clean = sb.toString().trim()
-        return if (clean.isEmpty() || clean == "." || clean == "..") "attachment" else clean
+        if (clean.isEmpty() || clean == "." || clean == "..") return "attachment"
+        if (clean.toByteArray(Charsets.UTF_8).size <= MAX_UPLOAD_NAME_UTF8_BYTES) return clean
+
+        val dotIdx = clean.lastIndexOf('.')
+        val ext = if (dotIdx > 0) clean.substring(dotIdx) else ""
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        val truncated = if (ext.isNotEmpty() && extBytes <= 24) {
+            val stem = utf8PrefixByCodePoints(clean.substring(0, dotIdx), MAX_UPLOAD_NAME_UTF8_BYTES - extBytes).trimEnd()
+            if (stem.isEmpty() || stem == "." || stem == "..") "attachment$ext" else "$stem$ext"
+        } else {
+            utf8PrefixByCodePoints(clean, MAX_UPLOAD_NAME_UTF8_BYTES).trim()
+        }
+        return if (truncated.isEmpty() || truncated == "." || truncated == "..") "attachment" else truncated
     }
 
     /** Route remote-node uploads directly to the target compute node; Core-hosted and auto-managed targets stay on Core. */
@@ -509,13 +543,15 @@ object OrbRemoteImageLoader {
     private val loadGate = kotlinx.coroutines.sync.Semaphore(MAX_CONCURRENT_LOADS)
     private val imageLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
-    private val seededByPath = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
+    private val seededByPath = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
 
     fun seed(remotePath: String, remoteUrl: String?, thumbnail: Bitmap?, rawBytes: ByteArray) {
         val bmp = decodeBounded(rawBytes) ?: thumbnail ?: return
-        seededByPath["${OrbDisk.currentScope()}|$remotePath"] = bmp
+        seededByPath.put("${OrbDisk.currentScope()}|$remotePath", bmp)
         if (!remoteUrl.isNullOrEmpty()) {
-            seededByPath["${OrbDisk.currentScope()}|$remoteUrl"] = bmp
+            seededByPath.put("${OrbDisk.currentScope()}|$remoteUrl", bmp)
         }
     }
 
@@ -531,12 +567,12 @@ object OrbRemoteImageLoader {
     ): Bitmap? = withContext(Dispatchers.IO) {
         val cacheKey = OrbRemoteImageLoader.key(ref, workspaceId)
         cache.get(cacheKey)?.let { return@withContext it }
-        seededByPath["${OrbDisk.currentScope()}|${ref.path}"]?.let { seeded ->
+        seededByPath.get("${OrbDisk.currentScope()}|${ref.path}")?.let { seeded ->
             cache.put(cacheKey, seeded)
             return@withContext seeded
         }
         if (!ref.url.isNullOrEmpty()) {
-            seededByPath["${OrbDisk.currentScope()}|${ref.url}"]?.let { seeded ->
+            seededByPath.get("${OrbDisk.currentScope()}|${ref.url}")?.let { seeded ->
                 cache.put(cacheKey, seeded)
                 return@withContext seeded
             }

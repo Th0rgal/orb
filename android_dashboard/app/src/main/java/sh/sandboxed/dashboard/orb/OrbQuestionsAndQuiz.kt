@@ -976,7 +976,7 @@ fun OrbAccountVerifyCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Replay, contentDescription = null, tint = OrbStyle.textPrimary, modifier = Modifier.size(12.dp))
-                    Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text("Retry", color = OrbStyle.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }

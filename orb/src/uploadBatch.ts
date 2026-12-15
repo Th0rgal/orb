@@ -1,5 +1,4 @@
 import { createStore, produce, type SetStoreFunction } from "solid-js/store";
-import { nativeInvoke } from "./native";
 import { cleanRelativePath, cleanUploadName, isSourceUnavailable, softLimitForDestination, type ResumableTransferOptions, type UploadedFile, type UploadSource } from "./uploads";
 
 /** Folder and multi-file uploads: one batch directory, bounded parallelism, per-file retry. */
@@ -81,20 +80,10 @@ export async function sourcesFromDataTransfer(
 ): Promise<UploadSource[]> {
   const entries = Array.from(data.items ?? []).map(item => (item as DataTransferItem & { webkitGetAsEntry?: () => Entry | null }).webkitGetAsEntry?.() ?? null);
   if (!entries.some(entry => entry?.isDirectory)) {
-    const directFiles = Array.from(data.files ?? []).map(file => ({ name: file.name, file }));
-    if (directFiles.length) return directFiles;
-    const invoke = nativeInvoke();
-    if (invoke && typeof data.getData === "function") {
-      const { filePaths } = extractUriListEntries(data.getData("text/uri-list"));
-      if (filePaths.length) {
-        try { await invoke("grant_upload_files", { paths: filePaths }); } catch {}
-        return filePaths.map(localPath => ({
-          name: localPath.split(/[\\/]/).filter(Boolean).at(-1) ?? "file",
-          localPath,
-        }));
-      }
-    }
-    return [];
+    // Security: never invoke `grant_upload_files` from untrusted DOM `text/uri-list`
+    // (`file://...`) payloads; native OS file drops arrive through shell-verified
+    // `orb-upload-drop` / `tauri://drag-drop` events or `DataTransfer.files`.
+    return Array.from(data.files ?? []).map(file => ({ name: file.name, file }));
   }
   let seen = 0;
   const walk = async (entry: Entry, prefix: string): Promise<UploadSource[]> => {

@@ -17,6 +17,21 @@ class OrbUxFixesTest {
     }
 
     @Test
+    fun cleanUploadName_enforcesCore240Utf8ByteCapPreservingExtension() {
+        val longAscii = "a".repeat(260) + ".jpg"
+        val cleanedAscii = OrbAttachmentUploader.cleanUploadName(longAscii)
+        assertTrue(cleanedAscii.endsWith(".jpg"))
+        assertEquals(240, cleanedAscii.toByteArray(Charsets.UTF_8).size)
+
+        // 4-byte emoji code points must never split mid-surrogate and must stay <= 240 UTF-8 bytes.
+        val longEmoji = "\uD83E\uDD80".repeat(80) + ".png"
+        val cleanedEmoji = OrbAttachmentUploader.cleanUploadName(longEmoji)
+        assertTrue(cleanedEmoji.endsWith(".png"))
+        assertTrue(cleanedEmoji.toByteArray(Charsets.UTF_8).size <= 240)
+        assertEquals(cleanedEmoji, String(cleanedEmoji.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+    }
+
+    @Test
     fun resolveUploadNodeId_routesRemoteNodesAndKeepsCoreOrAutoOnCore() {
         assertNull(OrbAttachmentUploader.resolveUploadNodeId(null))
         assertNull(OrbAttachmentUploader.resolveUploadNodeId(""))
