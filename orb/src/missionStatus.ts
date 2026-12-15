@@ -212,10 +212,11 @@ export function pendingActivity(mission: NonNullable<ActivityMission>): MissionA
 type ActivityItem = { kind: string; queued?: boolean };
 
 /** Apply the status and its cause together, before the next snapshot arrives. */
-export function statusEventPatch(status: string, reason: unknown, job: ActivityJob) {
+export function statusEventPatch(status: string, reason: unknown, job: ActivityJob, execution?: { terminal_reason?: string | null } | null) {
   return {
     status,
     terminal_reason: typeof reason === "string" ? reason : null,
+    ...(execution?.terminal_reason != null ? { execution: { ...execution, terminal_reason: null } } : {}),
     ...(isLive(status) && job && remoteJobEnded(job) ? { remote_job: null } : {}),
   };
 }
