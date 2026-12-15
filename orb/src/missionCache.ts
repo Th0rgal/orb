@@ -145,7 +145,6 @@ export type WarmMissionSettingsPatch = Partial<
 >;
 
 export type WarmMissionPatch = WarmMissionSettingsPatch & {
-  terminal_reason?: string | null;
   status?: string;
   status_message?: string;
   terminal_reason?: string | null;
