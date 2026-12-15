@@ -835,7 +835,12 @@ def editComposition (buf : ComposerBuffer) (ev : Event) : ComposerBuffer :=
   | .preedit text cb ce =>
     { buf.setPreedit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .imeBatch db da commit text cb ce =>
-    { buf.applyImeBatch db da commit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
+    let edited :=
+      if db == 0 && da == 0 && !commit.isEmpty then
+        buf.applyImeBatchReplacingSelection db da commit text
+      else
+        buf.applyImeBatch db da commit text
+    { edited with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .text text =>
     if text.isEmpty then buf else { buf.insertTextReplacingSelection text with imeCursorScalar := none }
   | _ => buf
