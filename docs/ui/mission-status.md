@@ -6,6 +6,20 @@ components must not decide that a turn-end receipt means the mission is done.
 
 ## Facts and precedence
 
+- A warm or focused status event replaces both status and reason, including a
+  missing reason (clear). Lag and reconnect refresh the fenced detail snapshot.
+  For `awaiting_user`, switching between `awaiting_wakeup` and `remote_goal_blocked`
+  must change the Goal label and Resume Goal together, in either direction.
+  Neither detached transcript catch-up nor warm subscription eviction certifies
+  detail freshness. Reattach reads fresh detail even with a settled transcript.
+  Only a read covering the latest gap in the same connection scope can clear it.
+- Project history determines page membership, not freshness. Admit history then
+  live observations per ID before filtering extras. Only nonnegative safe integers
+  order generations and revisions; unavailable fences defer to the next comparison.
+  Placement observations and acknowledgements accept the same integer range.
+  Recheck effective placement after admission so a move out of a project also
+  removes the row from that project's folder actions.
+
 - A local run or current remote job executing/queued is running/queued. A bounded
   send-now handoff bridges the stop/start gap, never an old successful job.
 - A failed job or failed Core status remains failed and visible, not successful.
