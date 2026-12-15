@@ -3007,6 +3007,69 @@ private def readMissionCancelFenceRowUnlocked
     if rows.size ≤ 1 then return .ok none
     return .ok (some ((cell rows[1]! 0).trimAscii.toString, cellNat rows[1]! 1, (cell rows[1]! 2).trimAscii.toString))
 
+/-- The durable submission writes null for a native job and a digest for
+    a proxied one. No evidence (legacy or unreadable intent) is neither:
+    continue monitoring but do not add an unauditable second usage row. -/
+private def savedPollerProxyRef? (intent : JVal) : Option String :=
+  match intent.field? "proxy_token_sha256" with
+  | some .null => some ""
+  | some (.str digest) =>
+    if digest.length == 64 && digest.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then
+      some ("sha256:" ++ digest)
+    else none
+  | _ => none
+
+/-- Read any checkpointed direct-billed token counters for `(missionId, cancelJobId, cancelGen)`
+    before `closeRemoteRunUnlocked` clears `answer_checkpoint`, returning an unlocked charge
+    action to run inside the same transaction once the run and mission transition settle. -/
+private def prepareCheckpointedCancelUsageUnlocked
+    (store : CoreStore) (missionId cancelJobId : String) (cancelGen usageEpoch : UInt64) :
+    IO (Except String (IO (Except String Unit))) := do
+  if cancelJobId.isEmpty then return .ok (pure (.ok ()))
+  let .ok rows ← execParamQueryUnlocked store.missionsDb
+      ("SELECT COALESCE((SELECT published_offset FROM remote_log_offsets WHERE job_id=?2),0)," ++
+       "COALESCE((SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id=?2),'')," ++
+       "COALESCE((SELECT payload_json FROM remote_node_jobs WHERE job_id=?2 AND mission_id=?1),'')," ++
+       "COALESCE(m.backend,''),COALESCE(m.model_override,''),COALESCE(m.parent_mission_id,''),COALESCE(m.owner_user_id,'') " ++
+       "FROM missions m WHERE m.id=?1 LIMIT 1;")
+      #[missionId, cancelJobId] | return .error "cancel_checkpoint_usage_read_failed"
+  if rows.size ≤ 1 then return .ok (pure (.ok ()))
+  let row := rows[1]!
+  let offset := cellNat row 0
+  let rawCp := cell row 1
+  let rawPayload := cell row 2
+  let backend := (cell row 3).trimAscii.toString
+  let modelOverride := (cell row 4).trimAscii.toString
+  let parentMid := (cell row 5).trimAscii.toString
+  let ownerUid := (cell row 6).trimAscii.toString
+  unless ((OrbBin.Json.parse rawPayload).toOption.bind savedPollerProxyRef?) == some "" do
+    return .ok (pure (.ok ()))
+  let some cpAcc := restoreAnswerCheckpoint? missionId cancelJobId cancelGen offset rawCp
+    | return .ok (pure (.ok ()))
+  let bLow := backend.toLower
+  -- Match live poller rule: never commit cumulative agy counters from a partial page lacking session identity.
+  if ["agy", "antigravity"].contains bLow && (cpAcc.sessionId?.getD "").isEmpty then
+    return .ok (pure (.ok ()))
+  let inp := (cpAcc.inputTokens?.getD 0).toNat
+  let outp := (cpAcc.outputTokens?.getD 0).toNat
+  let cached := (cpAcc.cacheReadTokens?.getD 0).toNat
+  if inp + outp + cached == 0 then return .ok (pure (.ok ()))
+  let normHarness := if bLow == "claude" then "claudecode" else bLow
+  let effModel :=
+    (cpAcc.model?.orElse fun _ => if modelOverride.isEmpty then none else some modelOverride).getD ""
+  return .ok do
+    recordRemoteNativeUsageUnlocked store cancelJobId cancelGen true usageEpoch normHarness effModel
+      missionId parentMid modelOverride inp outp cached
+      (ownerUserId := ownerUid) (conversationId := cpAcc.sessionId?.getD "")
+
+private def clearCommittedRemotePlanObligation (store : CoreStore) (mid jid : String) : IO Unit := do
+  if mid.isEmpty || jid.isEmpty then return
+  discard <| execParamQuery store.missionsDb
+    ("UPDATE remote_node_jobs SET payload_json=json_remove(payload_json," ++
+     "'$.pending_plan_settlement','$.pending_plan_error','$.pending_plan_at') " ++
+     "WHERE mission_id=?1 AND job_id=?2 AND json_valid(payload_json);")
+    #[mid, jid]
+
 /-- Apply a remote-cancel status transition onto `missions` only if
     `Orb.LifecycleEffectFence.admitLateRemoteCancel` admits it inside an immediate
     SQLite transaction (#2176). Prevents late remote cancels from overwriting
@@ -3016,7 +3079,10 @@ def applyLateRemoteCancelFence
     (broadcastHub? : Option BroadcastHub)
     (missionId cancelJobId nextStatus reason finalText nowIso : String)
     (cancelGen : Nat) (recordUsage : IO (Except String Unit) := pure (.ok ()))
-    (planFailure? : Option (String × Nat) := none) : IO (Except String Bool) := do
+    (planFailure? : Option (String × Nat) := none)
+    (recoverCheckpointedUsage : Bool := true) : IO (Except String Bool) := do
+  let nowSec ← nowEpoch
+  let usageEpoch := (parseIso8601EpochU64? nowIso).getD nowSec
   let prepare : IO (Except String (Option String × Option String)) := do
     let row? ← match ← readMissionCancelFenceRowUnlocked store.missionsDb missionId with
       | .ok r => pure r
@@ -3031,6 +3097,13 @@ def applyLateRemoteCancelFence
     let source := if cause.size > 1 then cell cause[1]! 0 else ""
     let nextStatus := if source == "watchdog" then "failed" else if source == "mcp" then "cancelled" else nextStatus
     let reason := if source == "watchdog" then "harness_no_output" else if source == "mcp" then "cancelled" else reason
+    let recoverCpUsage ←
+      if recoverCheckpointedUsage then
+        match ← prepareCheckpointedCancelUsageUnlocked store missionId cancelJobId cancelGen.toUInt64 usageEpoch with
+        | .ok act => pure act
+        | .error e => return .error e
+      else
+        pure (pure (.ok ()))
     let .ok updated ← execParamQueryUnlocked store.missionsDb
       ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4, placement_job_id=?6 " ++
        "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
@@ -3041,7 +3114,20 @@ def applyLateRemoteCancelFence
       if let .error e ← revokeContinuationsUnlocked store missionId nowIso true then return .error e
     if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso true then
       return .error e
+    if let .error e ← recoverCpUsage then return .error e
     if let .error e ← recordUsage then return .error e
+    if !cancelJobId.isEmpty then
+      let (planMode, planErr, planAt) :=
+        match reason, planFailure? with
+        | "provider_error", some (err, failNow) => ("provider_error", err, toString failNow)
+        | _, _ => ("abandon", "", "0")
+      if let .error _ ← execParamQueryUnlocked store.missionsDb
+          ("UPDATE remote_node_jobs SET payload_json=json_set(" ++
+           "CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
+           "'$.pending_plan_settlement',?3,'$.pending_plan_error',?4,'$.pending_plan_at',CAST(?5 AS INTEGER)) " ++
+           "WHERE mission_id=?1 AND job_id=?2;")
+          #[missionId, cancelJobId, planMode, planErr, planAt] then
+        return .error "late_cancel_plan_obligation_write_failed"
     -- Watchdog failures and provider interruptions also pass through this fence.
     -- Partial output on a cancelled turn is never an authoritative final answer.
     let outcome := if nextStatus == "cancelled" then "cancelled"
@@ -3068,6 +3154,7 @@ def applyLateRemoteCancelFence
       | "provider_error", some (err, now) =>
         discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId (some err) now (jobId := cancelJobId)
       | _, _ => OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir missionId cancelJobId
+      clearCommittedRemotePlanObligation store missionId cancelJobId
     if !(← isBroadcastHubBridged broadcastHub?) then
       publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
     return .ok true
@@ -3449,24 +3536,87 @@ def claimNextQueuedFollowup?
       return none
   | _ => return none
 
-/-- A confirmed job loss has no provider outcome. Release only against the
-    durable job receipt and never across a reused handle or a live writer.
-    Rechecking the receipt also makes the post-commit cleanup restartable. -/
+/-- Settle any durable post-commit plan-account obligation left behind by a crash:
+    1. A committed cancellation/interruption receipt (`pending_plan_settlement` in
+       `remote_node_jobs.payload_json`) finishes or abandons the exact job's grant,
+       preserving `provider_error` sign-in classification (`A-01`).
+    2. A retired unattached submission (`remote_node_jobs` terminal with zero
+       `mission_runs` rows) revokes any pending proxy token and abandons its grant (`A-03`).
+    3. A confirmed job loss or superseded terminal run with no live writer or
+       conflicting `remote_jobs` evidence abandons its grant without applying a
+       provider outcome. -/
 private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Unit := do
   if mid.isEmpty || jid.isEmpty then return
+  let .ok pendingPlan ← execParamQuery store.missionsDb
+      ("SELECT json_extract(j.payload_json,'$.pending_plan_settlement'), " ++
+       "COALESCE(json_extract(j.payload_json,'$.pending_plan_error'),''), " ++
+       "COALESCE(json_extract(j.payload_json,'$.pending_plan_at'),0), " ++
+       "COALESCE(json_extract(j.payload_json,'$.proxy_token_sha256'),'') " ++
+       "FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.pending_plan_settlement') IN ('provider_error','abandon') " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
+       "AND r.execution_state NOT IN ('terminal','completed','failed','aborted'));")
+      #[mid, jid] | return
+  if pendingPlan.size == 2 then
+    let mode := (cell pendingPlan[1]! 0).trimAscii.toString
+    let err := cell pendingPlan[1]! 1
+    let failAt := cellNat pendingPlan[1]! 2
+    let proxySha := (cell pendingPlan[1]! 3).trimAscii.toString
+    if mode == "provider_error" then
+      discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir mid (some err) failAt (jobId := jid)
+    else
+      if !proxySha.isEmpty then
+        let .ok runs ← execParamQuery store.missionsDb
+            "SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 LIMIT 1;" #[mid, jid] | return
+        if runs.size == 1 then revokeMissionProxyTokenSha256 store proxySha
+      OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+    clearCommittedRemotePlanObligation store mid jid
+    return
+  let .ok unattached ← execParamQuery store.missionsDb
+      ("SELECT CASE WHEN json_valid(j.payload_json) THEN COALESCE(json_extract(j.payload_json,'$.proxy_token_sha256'),'') ELSE '' END " ++
+       "FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 " ++
+       "AND j.state IN ('failed','cancelled','aborted','lost') " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2);")
+      #[mid, jid] | return
+  if unattached.size == 2 then
+    let .ok conflict ← execParamQuery store.projectsDb
+        ("SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 " ++
+         "AND state NOT IN ('failed','cancelled','aborted','lost','terminal') LIMIT 1;")
+        #[mid, jid] | return
+    if conflict.size == 1 then
+      let proxySha := (cell unattached[1]! 0).trimAscii.toString
+      if !proxySha.isEmpty then revokeMissionProxyTokenSha256 store proxySha
+      OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+    return
   let .ok lost ← execParamQuery store.missionsDb
       ("SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 AND j.state='lost' " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
        "AND (r.execution_state<>'terminal' OR r.terminal_reason NOT IN ('managed_worker_lost','remote_job_missing_on_node')));")
       #[mid,jid] | return
-  if lost.size != 2 then return
-  let .ok other ← execParamQuery store.projectsDb
-      "SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 AND state<>'lost' LIMIT 1;" #[mid,jid] | return
-  if other.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+  if lost.size == 2 then
+    let .ok other ← execParamQuery store.projectsDb
+        "SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 AND state<>'lost' LIMIT 1;" #[mid,jid] | return
+    if other.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+    return
+  let .ok retiredRun ← execParamQuery store.missionsDb
+      ("SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 " ++
+       "AND j.state IN ('cancelled','failed','aborted','lost') " ++
+       "AND EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
+       "AND r.execution_state IN ('terminal','completed','failed','aborted')) " ++
+       "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
+       "AND (r.execution_state NOT IN ('terminal','completed','failed','aborted') OR r.terminal_reason='provider_error'));")
+      #[mid, jid] | return
+  if retiredRun.size == 2 then
+    let .ok liveProj ← execParamQuery store.projectsDb
+        ("SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 " ++
+         "AND state NOT IN ('cancelled','failed','aborted','lost','terminal') LIMIT 1;")
+        #[mid, jid] | return
+    if liveProj.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
 
 /-- After a crash the mission may already be interrupted or have advanced.
     Scan the small set of outstanding grants, not the historical job ledger. -/
 def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
+  ensureDurableJobsTableLocal store
   for lease in (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases do
     if lease.dir.isEmpty && !lease.jobId.isEmpty then
       releaseLostPlanGrant store lease.mission lease.jobId
@@ -3608,7 +3758,9 @@ private def retirePendingSubmission (store : CoreStore) (mid jid ts state proxyS
     (settle : IO (Except String Unit)) : IO Bool := do
   let committed ← withImmediateTx store.missionsDb do
     let .ok changed ← execParamQueryUnlocked store.missionsDb
-      ("UPDATE remote_node_jobs SET state=?3,updated_at=?2 " ++
+      ("UPDATE remote_node_jobs SET state=?3,updated_at=?2," ++
+       "payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
+       "'$.pending_plan_settlement','abandon') " ++
        "WHERE job_id=?1 AND mission_id=?4 AND state IN ('submitting','uncertain') " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?4 AND remote_job_id=?1) RETURNING job_id;")
       #[jid, ts, state, mid] | return .error "remote_pending_write_failed"
@@ -3618,6 +3770,7 @@ private def retirePendingSubmission (store : CoreStore) (mid jid ts state proxyS
   let .ok true := committed | return false
   revokeMissionProxyTokenSha256 store proxySha
   OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
+  clearCommittedRemotePlanObligation store mid jid
   return true
 
 /-- A fenced launch cannot attach. Keep ambiguous cancellation probeable until
@@ -4074,7 +4227,8 @@ partial def spawnRemoteJobPoller
                 match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     (if provider then "interrupted" else "cancelled")
                     (if provider then "provider_error" else "cancelled") acc.text nowIso capturedGen.toNat (writeUsage true)
-                    (planFailure? := planErr?.map fun err => (err, nowSec.toNat))) with
+                    (planFailure? := planErr?.map fun err => (err, nowSec.toNat))
+                    (recoverCheckpointedUsage := false)) with
                 | .ok true => pure ()
                 | .ok false =>
                   -- MCP or startup can have already settled this exact job.
