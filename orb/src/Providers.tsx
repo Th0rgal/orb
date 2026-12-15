@@ -43,6 +43,7 @@ import {
   listProviders,
   peekCachedProviders,
   setProviderEnabled,
+  setProviderReserveOnly,
   setProviderUserPreference,
   setProviderAutoResetOnLimit,
   reorderProviders,
@@ -1121,6 +1122,36 @@ function MistralUsageConnect(p: { a: AIProvider; usage?: ProviderUsage; onUsage?
   </div>;
 }
 
+function ReserveOnlySetting(p: { account: string; value: boolean; onChanged: () => void }) {
+  const [override, setOverride] = createSignal<boolean | null>(null);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  createEffect(on(() => [p.account, p.value] as const, () => { setOverride(null); setError(""); }, { defer: true }));
+  const checked = () => override() ?? p.value;
+  const toggle = async () => {
+    if (saving()) return;
+    const next = !checked();
+    setOverride(next);
+    setSaving(true);
+    setError("");
+    try {
+      await setProviderReserveOnly(p.account, next);
+      p.onChanged();
+    } catch (e) {
+      setOverride(null);
+      setError(providerWriteError(e, "Could not update reserve-only setting."));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <SettingsRow title="Reserve only" desc="Exclude from concurrency spreading; use only when all non-reserve accounts are unavailable.">
+      <Toggle label="Reserve only" on={checked()} disabled={saving()} onClick={() => void toggle()} />
+      <Show when={error()}><span class="s-row-desc inline-error" role="alert">{error()}</span></Show>
+    </SettingsRow>
+  );
+}
+
 /** Email that truncates in the middle of the local part, keeping "@domain" readable. */
 function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void }) {
   const a = p.a;
@@ -1241,6 +1272,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
             <Show when={!grouped() || !email()}><span class="p-account-name">{title()}</span></Show>
             <Show when={email()}>{e => <EmailLabel email={e()} />}</Show>
             <Show when={p.rank}>{r => <RankBadge rank={r()} title={title()} />}</Show>
+            <Show when={p.a.reserve_only}><span class="p-rank" data-testid="account-reserve-only" title="Reserve only: excluded from concurrency spreading; used only when all non-reserve accounts are unavailable.">Reserve</span></Show>
             <Show when={cyberAccess().badge}><span class="p-rank" data-testid="account-cyber-access" title={`${cyberAccess().badge} access. ${accountCyberAccessRule}`}>{cyberAccess().badge}</span></Show>
           </div>
           <Show when={showStatus() || plan() || hasLimits()}>
@@ -1311,6 +1343,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
               </Show>
               <Show when={manages() && a.provider_type === "antigravity"}>
                 <AlternativeRouterSettings account={a.id} />
+                <ReserveOnlySetting account={a.id} value={!!p.a.reserve_only} onChanged={() => p.onCyberAccessChanged?.()} />
               </Show>
               <Show when={p.a.cyber_access}>{value =>
                 <AccountCyberAccessSetting account={a.id} value={value()} canManage={isAdminUser()} onChanged={() => p.onCyberAccessChanged?.()} />

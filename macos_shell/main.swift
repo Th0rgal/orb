@@ -574,7 +574,7 @@ final class OrbNativeChromeController: NSObject, NSSplitViewDelegate, NSTableVie
             return ("arrow.triangle.2.circlepath", blue, true)
         }
         if s == "waiting_background" { return ("clock", blue, false) }
-        if s == "pending" || s == "queued" { return ("clock", gray, false) }
+        if s == "pending" || s == "queued" || s == "awaiting_wakeup" { return ("clock", gray, false) }
         if s == "completed" || s == "succeeded" { return ("checkmark.circle", green, false) }
         if ["blocked", "failed", "error", "errored", "timed_out", "not_feasible", "waiting_for_approval"].contains(s) {
             return ("exclamationmark.circle", amber, false)

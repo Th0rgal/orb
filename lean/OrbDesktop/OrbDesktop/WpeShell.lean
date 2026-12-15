@@ -695,13 +695,25 @@ private def openSidebarMenuAt (app : App) (lx ly : Int) : IO (App × Bool) := do
                          grab := none, pressedHit := none, buttons := [] }, true)
   return ({ app with contextMenu := none, grab := none, pressedHit := none, buttons := [] }, false)
 
+/-- Whether the web pane owns an active primary-button drag (e.g. text selection), so page scroll
+    notifications (`__leanui_scrolled` from edge-autoscroll or wheel) replay pointer motion to
+    extend the selection under a stationary cursor. -/
+def webPrimaryDragActive (app : App) : Bool :=
+  app.grab == some false && app.buttons.contains 0x110
+
+/-- Held web-pane buttons that must be released before clearing `app.buttons` on `pointerLeave`
+    or `windowFocus false`, so `orb-webview-host` and WebKit never stay wedged in drag mode. -/
+def webButtonsToReleaseOnLeave (app : App) : List Nat :=
+  if app.grab == some false then app.buttons else []
+
 /-- Web-pane position to replay as a pointer motion once the page moved under a still pointer, so
-    hover follows the content; `none` when the pointer is off the page or a press, the palette, a
-    menu, an inline rename or a sidebar resize owns it. -/
+    hover (or an active primary selection drag) follows the content; `none` when the pointer is
+    off the page or a sidebar press, the palette, a menu, an inline rename or a resize owns it. -/
 def hoverReplayAt? (app : App) (sbWi : Int) (paletteOpen : Bool) : Option (Int × Int) :=
-  if app.pointerInside && app.buttons.isEmpty && app.grab.isNone && !paletteOpen &&
-     app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
-     app.pointer.1 ≥ sbWi then
+  if app.pointerInside &&
+     ((app.buttons.isEmpty && app.grab.isNone) || webPrimaryDragActive app) &&
+     !paletteOpen && app.contextMenu.isNone && app.inlineRename.isNone &&
+     !app.resizingSidebar && app.pointer.1 ≥ sbWi then
     some (app.pointer.1 - sbWi, app.pointer.2)
   else none
 
@@ -1226,6 +1238,9 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         continue
       WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
+      for b in webButtonsToReleaseOnLeave app do
+        WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
+          b.toUInt32 false (wpeMods app.mods))
       if app.sidebarHover.isSome then
         damage := full rt
       app := { app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false,
@@ -1235,7 +1250,11 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       -- Non-ASCII UTF-8 from XKB dead-key / Compose / non-US layouts commits directly through OrbIme.
       if t.utf8ByteSize > 1 then WebView.sendInput app.wv (.imeCommit 0 0 t)
     | .windowFocus f =>
-      if !f then app := { app with mods := 0, buttons := [], grab := none, resizingSidebar := false, textCommittedSyms := [] }
+      if !f then
+        for b in webButtonsToReleaseOnLeave app do
+          WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
+            b.toUInt32 false (wpeMods app.mods))
+        app := { app with mods := 0, buttons := [], grab := none, resizingSidebar := false, textCommittedSyms := [] }
       WebView.sendInput app.wv (.focus f)
     | .imeBatch before after commit preedit cb ce =>
       if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
@@ -1663,14 +1682,19 @@ def selfTest : IO Unit := do
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
   let palette ← IO.mkRef ({} : WpePalette.Model)
   let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
-  -- Hover replay after the page moved under a still pointer: only over the web pane, never while
-  -- a press, the palette or the pointer leaving owns it.
+  -- Hover replay after the page moved under a still pointer: over the web pane during idle hover
+  -- or an active web primary drag (`grab == some false`, `0x110 ∈ buttons`), never while a
+  -- sidebar press (`grab == some true`), non-primary web button, the palette or leaving owns it.
   let over : App := { app0 with pointer := (900, 400), pointerInside := true }
   unless hoverReplayAt? over 264 false == some (636, 400) &&
          hoverReplayAt? over 1000 false == none &&
          hoverReplayAt? over 264 true == none &&
-         hoverReplayAt? { over with buttons := [0x110], grab := some false } 264 false == none &&
-         hoverReplayAt? { over with pointerInside := false } 264 false == none do
+         hoverReplayAt? { over with buttons := [0x110], grab := some false } 264 false == some (636, 400) &&
+         hoverReplayAt? { over with buttons := [0x110], grab := some true } 264 false == none &&
+         hoverReplayAt? { over with buttons := [0x111], grab := some false } 264 false == none &&
+         hoverReplayAt? { over with pointerInside := false } 264 false == none &&
+         webButtonsToReleaseOnLeave { over with buttons := [0x110], grab := some false } == [0x110] &&
+         webButtonsToReleaseOnLeave { over with buttons := [0x110], grab := some true } == [] do
     throw (IO.userError "WpeShell: hoverReplayAt? mismatch")
   let evs : Array Event := #[.imeBatch 0 0 "你" "" 0 0, .preedit "ni" 2 2]
   let owned := applyEventBatch ({ app := app0, lastImeOwner := some externalTextOwner } : RuntimeState App) evs onEvent

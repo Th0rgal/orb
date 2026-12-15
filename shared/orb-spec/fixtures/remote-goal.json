@@ -18,6 +18,8 @@
     {"name":"completion","status":"completed","reason":"remote_goal_complete","iteration":2,"phase":"complete","label":"Goal complete"},
     {"name":"process-success-alone","status":"completed","reason":"completed","iteration":2,"phase":"blocked","label":"Goal blocked"},
     {"name":"stop-between-turns","status":"interrupted","reason":"remote_goal_stopped","iteration":2,"phase":"stopped","label":"Goal stopped"},
-    {"name":"budget","status":"awaiting_user","reason":"remote_goal_budget_limited","iteration":20,"phase":"blocked","label":"Goal blocked"}
+    {"name":"budget","status":"awaiting_user","reason":"remote_goal_budget_limited","iteration":20,"phase":"blocked","label":"Goal blocked"},
+    {"name":"between-wave-coordinator","status":"awaiting_user","reason":"remote_node_job","has_pending_work":true,"iteration":3,"phase":"active","label":"Goal in progress · iteration 3"},
+    {"name":"between-wave-budget-still-blocked","status":"awaiting_user","reason":"remote_goal_budget_limited","has_pending_work":true,"iteration":20,"phase":"blocked","label":"Goal blocked"}
   ]
 }

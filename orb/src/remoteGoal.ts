@@ -34,11 +34,36 @@ export function applyRemoteGoalEvent(previous: RemoteGoalProjection, value: unkn
   };
 }
 
-export function remoteGoalPhase(status: string | undefined, reason: string | null | undefined): RemoteGoalPhase {
+export function remoteGoalPhase(
+  status: string | undefined,
+  reason: string | null | undefined,
+  hasPendingWork = false,
+): RemoteGoalPhase {
   if (reason === "remote_goal_complete") return "complete";
-  if (reason === "remote_goal_stopped" || status === "cancelled") return "stopped";
-  if (status === "active" || status === "pending" || status === "awaiting_wakeup" || reason === "remote_goal_continuation" || reason === "awaiting_wakeup") return "active";
-  return status === "paused" ? "paused" : "blocked";
+  if (reason === "remote_goal_stopped" || status === "cancelled" || status === "canceled") return "stopped";
+  if (status === "paused") return "paused";
+  if (
+    status === "active" ||
+    status === "pending" ||
+    status === "waiting_background" ||
+    status === "awaiting_wakeup" ||
+    reason === "remote_goal_continuation" ||
+    reason === "awaiting_wakeup"
+  ) {
+    return "active";
+  }
+  if (
+    hasPendingWork &&
+    reason !== "remote_goal_budget_limited" &&
+    reason !== "remote_goal_blocked" &&
+    status !== "failed" &&
+    status !== "interrupted" &&
+    status !== "not_feasible" &&
+    status !== "blocked"
+  ) {
+    return "active";
+  }
+  return "blocked";
 }
 
 export function remoteGoalStatusLabel(projection: RemoteGoalProjection): string {

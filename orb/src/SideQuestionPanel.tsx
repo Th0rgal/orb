@@ -2,7 +2,7 @@ import { swallow } from "./log";
 import { copyText } from "./clipboard";
 import { observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
 import {createStore, reconcile} from "solid-js/store";
-import {NativeInteraction} from "./NativeInteraction";
+const NativeInteraction = lazy(() => import("./NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import * as btwMod from "./btwAgent";
 import {askBtwAgent,watchBtw,stopBtw,btwSession,btwActivities,btwItems,btwThoughts,isSyntheticRemoteAssistantNote,dropBtwQueuedCursor} from "./btwAgent";
 import {isMultiplexSyncActive, type StreamEvent} from "./stream";
@@ -15,7 +15,7 @@ import { uploadToken, type UploadedFile } from "./uploads";
 import { Portal } from 'solid-js/web';
 import { useSidePanel } from './FilePanel';
 import { createPinnedScroll } from './mission/pinnedScroll';
-import { createEffect, createMemo, createSignal, For, getOwner, on, onCleanup, onMount, runWithOwner, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, getOwner, lazy, on, onCleanup, onMount, runWithOwner, Show, Suspense, untrack } from 'solid-js';
 import { connectionVersion, isTransientNetworkError, sendMissionMessage, type QueuedMessage } from './api';
 import { consumeSideQuestionOpenHint, peekSavedSideQuestion, readSideQuestion, peekSideQuestionOpen, rememberSideQuestionOpen, writeSideQuestion, sideQuestionKey, BTW_HISTORY_LIMIT, type QueuedSideQuestion, type SavedSideQuestion } from './sideQuestionStorage';
 import { RemoteQueue, type PendingRemoteQueueItem, type RemoteQueueHandle } from './RemoteQueue';
@@ -1031,7 +1031,7 @@ export function SideQuestions(p:{mission:string;active?:boolean;items:StreamItem
       btwActivities(p.mission).some(a => a.kind !== "status" && a.id !== "antigravity:status") || answer() || narration().length ? "Working…" : runStatus() || "Thinking…"
     }<Show when={elapsedMs() >= 3000}> · {formatElapsed(elapsedMs())}</Show></p></Show>
     <AgentActivity items={btwActivities(p.mission)} running={busy()} completed={!busy() && !error()}/>
-    <Show when={activeSideInteraction()} keyed>{session=><NativeInteraction mission={session.id} active={busy()} remote={!session.local} items={btwItems(p.mission)}/>}</Show>
+    <Show when={activeSideInteraction()} keyed>{session=><Suspense><NativeInteraction mission={session.id} active={busy()} remote={!session.local} items={btwItems(p.mission)}/></Suspense>}</Show>
    </div>
    <div class="btw-composer-dock" ref={floatingDock}>
     <Show when={storageError()}><p class="dim" role="status">Local storage is unavailable. This side conversation may be lost on refresh.</p></Show>

@@ -34,10 +34,14 @@ class OrbRemoteGoalTest {
         for (raw in projections) {
             val fixture = OrbJSON.dict(raw) ?: error("Invalid projection case")
             val name = fixture["name"] as String
-            val phase = OrbRemoteGoal.phase(fixture["status"] as String, fixture["reason"] as String)
+            val hasPending = fixture["has_pending_work"] == true
+            val phase = OrbRemoteGoal.phase(fixture["status"] as String, fixture["reason"] as String, hasPending)
             assertEquals(name, fixture["phase"], phase)
             assertEquals(name, fixture["label"], OrbRemoteGoal.label(phase, (fixture["iteration"] as Number).toInt()))
         }
+        assertEquals(true, OrbRemoteGoal.hasPendingWork(mapOf("live_children_count" to 4)))
+        assertEquals(true, OrbRemoteGoal.hasPendingWork(mapOf("continuation" to mapOf("count" to 1, "items" to emptyList<Any>()))))
+        assertEquals(false, OrbRemoteGoal.hasPendingWork(mapOf("live_children_count" to 0, "continuation" to mapOf("count" to 0, "items" to emptyList<Any>()))))
     }
 
     @Test

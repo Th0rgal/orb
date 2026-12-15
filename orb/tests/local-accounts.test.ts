@@ -59,16 +59,22 @@ it("Antigravity can run on Core accounts and keeps Core's catalog while live mod
   expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["gemini-4-carbon"]);
 });
 
-it("refreshDestinationCatalog refreshes Core Antigravity models for local when using Core accounts", async () => {
+it("refreshDestinationCatalog refreshes Core Antigravity models for local when using Core accounts or a bound Core-account override", async () => {
   const api = await import("../src/api");
   const accounts = await import("../src/localAccounts");
   const pick = await import("../src/harnessPick");
   const spy = vi.spyOn(api, "listNodeAntigravityModels").mockResolvedValue([["gemini-4-neon", "Gemini 4 Neon"]]);
   pick.refreshDestinationCatalog("local");
   expect(spy).not.toHaveBeenCalled();
+  // An existing local mission bound to Core accounts refreshes Core's catalog even if new drafts default to Local login.
+  pick.refreshDestinationCatalog("local", "core");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(spy).toHaveBeenCalledWith("core");
   accounts.setLocalAccountSource("antigravity", "core");
   pick.refreshDestinationCatalog("local");
-  expect(spy).toHaveBeenCalledWith("core");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(spy).toHaveBeenCalledTimes(2);
 });
 
 it("on macOS Antigravity keeps the local sign-in and says why", async () => {
