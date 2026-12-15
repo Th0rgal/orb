@@ -194,4 +194,22 @@ class OrbNotificationModelTest {
         val plan = OrbNotificationModel.plan(items, emptyList())
         assertEquals(OrbNotificationModel.MAX_ALERTS, plan.alerts.size)
     }
+
+    @Test fun foregroundPromotionRefusalDegradesCleanlyWithoutCrashing() {
+        var refused: Exception? = null
+        val ok = OrbNotificationBridgePolicy.tryPromoteForeground(
+            promote = { throw IllegalStateException("ForegroundServiceStartNotAllowedException") },
+            onRefused = { refused = it }
+        )
+        assertFalse(ok)
+        assertEquals("ForegroundServiceStartNotAllowedException", refused?.message)
+
+        var promoted = false
+        val allowed = OrbNotificationBridgePolicy.tryPromoteForeground(
+            promote = { promoted = true },
+            onRefused = { error("unexpected refusal: $it") }
+        )
+        assertTrue(allowed)
+        assertTrue(promoted)
+    }
 }
