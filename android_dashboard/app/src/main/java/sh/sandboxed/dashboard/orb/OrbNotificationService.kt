@@ -39,6 +39,24 @@ object OrbNotificationBridgePolicy {
     /** A typed reply that equals an option label answers the pending interaction; anything else is a message. */
     fun matchOption(pending: OrbInboxPendingInteraction?, text: String): OrbInboxInteractionOption? =
         pending?.options?.firstOrNull { it.label.equals(text.trim(), ignoreCase = true) }
+
+    /**
+     * Runs `Service.startForeground(...)` safely: Android 14+ throws
+     * `ForegroundServiceStartNotAllowedException` inside `startForeground` (e.g. when the OS
+     * restarts a `START_STICKY` service with a `null` intent in the background while the app is
+     * not battery-exempt). Degrading to `false` lets `onStartCommand` `stopSelf()` and return
+     * `START_NOT_STICKY` instead of crashing the app process.
+     */
+    inline fun tryPromoteForeground(
+        promote: () -> Unit,
+        onRefused: (Exception) -> Unit,
+    ): Boolean = try {
+        promote()
+        true
+    } catch (e: Exception) {
+        onRefused(e)
+        false
+    }
 }
 
 /**
@@ -53,7 +71,11 @@ class OrbNotificationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat()
+        if (!startForegroundCompat()) {
+            isRunning = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         isRunning = true
         if (scope == null) {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -70,23 +92,26 @@ class OrbNotificationService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat() {
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        // A channel's importance is frozen once created: installs that first made
-        // "orb_bridge" at LOW kept a status-bar icon. Use a fresh id so MIN applies.
-        LEGACY_BRIDGE_CHANNELS.forEach { runCatching { nm.deleteNotificationChannel(it) } }
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_BRIDGE, "Overview", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "One quiet, updating summary of running and finished missions. Keeps Orb listening for approvals while the app is closed."
-                setShowBadge(false)
-                setSound(null, null)
-                enableVibration(false)
-            }
-        )
-        OrbNotifications.init(applicationContext, startBridge = false)
-        val n: Notification = OrbNotifications.foregroundNotification(this)
-        startForeground(FGS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-    }
+    private fun startForegroundCompat(): Boolean = OrbNotificationBridgePolicy.tryPromoteForeground(
+        promote = {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            // A channel's importance is frozen once created: installs that first made
+            // "orb_bridge" at LOW kept a status-bar icon. Use a fresh id so MIN applies.
+            LEGACY_BRIDGE_CHANNELS.forEach { runCatching { nm.deleteNotificationChannel(it) } }
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_BRIDGE, "Overview", NotificationManager.IMPORTANCE_MIN).apply {
+                    description = "One quiet, updating summary of running and finished missions. Keeps Orb listening for approvals while the app is closed."
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+            )
+            OrbNotifications.init(applicationContext, startBridge = false)
+            val n: Notification = OrbNotifications.foregroundNotification(this)
+            startForeground(FGS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        },
+        onRefused = { e -> OrbLog.w(OrbLog.Category.Notify, "bridge startForeground refused", e) }
+    )
 
     private suspend fun run() {
         val ctx = applicationContext

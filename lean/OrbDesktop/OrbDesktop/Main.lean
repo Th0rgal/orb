@@ -196,7 +196,7 @@ glyph runs so every label, badge, table cell, composer text, modal, and toast re
 When `skipWidgetId` matches a node's `wid` (e.g. an already-shaped `CachedLiveTranscript` subtree),
 that subtree is returned unchanged in O(1) so zero-bitmap glyphs like spaces are never re-shaped. -/
 private partial def shapeWidgetTreeWithSkip (ac : Text.GlyphAtlasCache) (font mono bold medium semibold : Text.FontHandle)
-    (scale120 : Nat) (skipWidgetId : Option WidgetId) (node : WidgetNode) : IO (Text.GlyphAtlasCache × WidgetNode) := do
+    (scale120 : Nat) (skipWidgetId : Option WidgetId) (node : WidgetNode) (hideCaret : Bool := false) : IO (Text.GlyphAtlasCache × WidgetNode) := do
   match node with
   | .mk wid focusable hitTestable style payload children =>
     if skipWidgetId.isSome && wid == skipWidgetId then
@@ -252,11 +252,11 @@ private partial def shapeWidgetTreeWithSkip (ac : Text.GlyphAtlasCache) (font mo
             shapedRuns := #[( { r with glyphs := glyphs.toList, allowBreakAfter := false } )]
             for dot in dots do
               shapedRuns := shapedRuns.push dot
-        pure (WidgetPayload.text lineHeightSub shapedRuns.toList caret)
+        pure (WidgetPayload.text lineHeightSub shapedRuns.toList (if hideCaret then none else caret))
       | other => pure other
     let mut shapedChildren : Array WidgetNode := #[]
     for c in children do
-      let (ac', c') ← shapeWidgetTreeWithSkip curAc font mono bold medium semibold scale120 skipWidgetId c
+      let (ac', c') ← shapeWidgetTreeWithSkip curAc font mono bold medium semibold scale120 skipWidgetId c hideCaret
       curAc := ac'
       shapedChildren := shapedChildren.push c'
     return (curAc, .mk wid focusable hitTestable style newPayload shapedChildren.toList)
@@ -775,7 +775,7 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
 
   let widgetRootRaw := buildDesktopScreen st availW availH shapedRuns liveWindow hoverRow
   let skipId : Option WidgetId := if cachedLive?.isSome then some transcriptViewportId else none
-  let (ac6, widgetRoot) ← shapeWidgetTreeWithSkip ac5 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc skipId widgetRootRaw
+  let (ac6, widgetRoot) ← shapeWidgetTreeWithSkip ac5 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc skipId widgetRootRaw st.imeCursorHidden
   let layoutRoot := widgetRoot.toLayoutNode
   let t1 ← IO.monoNanosNow
   let rootBox := layoutNode sc rt.focus.owner pal.focusRing 0 0 availW availH layoutRoot
@@ -806,7 +806,7 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
     let left := max 0 (min menu.x (availW - w : Nat))
     let top := max 0 (min menu.y (availH - h : Nat))
     let raw := buildMissionMenu st menu w count
-    let (ac7, widget) ← shapeWidgetTree ac6 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc raw
+    let (ac7, widget) ← shapeWidgetTreeWithSkip ac6 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc none raw st.imeCursorHidden
     let box := layoutNode sc rt.focus.owner pal.focusRing left top w h widget.toLayoutNode
     let overlay := buildSceneFromLayout sc rt.focus theme widget box (recordNodes := false) (focusVisible := rt.focusVisible)
     let outside : Rect := { x := 0, y := 0, w := availW, h := availH }
@@ -815,7 +815,7 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
   if let .searchPalette spec := st.modal then
     let overRaw := buildSearchModalOverlay theme availW availH spec st.searchFilterTab
       st.searchProjectFilter st.searchTimeFilter st.searchSortOrder (!st.liveData) st.searchBuffer
-    let (ac7, overWidget) ← shapeWidgetTree ac6 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc overRaw
+    let (ac7, overWidget) ← shapeWidgetTreeWithSkip ac6 rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc none overRaw st.imeCursorHidden
     let overBox := layoutNode sc none pal.focusRing 0 0 availW availH overWidget.toLayoutNode
     let overScene := buildSceneFromLayout sc rt.focus theme overWidget overBox (recordNodes := false) (focusVisible := rt.focusVisible)
     let clearColor := if liveWindow then 0x00000000 else pal.canvas
@@ -921,15 +921,9 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
               return ({ st with composer }, dmg)
     if !st.liveData && st.screen == .settingsGeneral && rt.focus.owner == some settingsApiUrlId then
       match ev with
-      | .text text =>
-        let buf := st.settingsApiUrl.insertText text
-        return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
-      | .imeBatch db da text preedit _ _ =>
-        let buf := st.settingsApiUrl.applyImeBatch db da text preedit
-        return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
-      | .preedit text _ _ =>
-        let buf := st.settingsApiUrl.setPreedit text
-        return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
+      | .text .. | .imeBatch .. | .preedit .. =>
+        let buf := editComposition st.settingsApiUrl ev
+        return ({ st.withImeVisibility ev with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
       | .composerReturn _ =>
         return (st, none)
       | _ => pure ()
@@ -2144,8 +2138,13 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
   rt ← Runtime.stepFrame rt (desktopReducer rt) renderDesktopFrame
   let transcript := DesktopState.forScreen .missionTranscript cfg.darkTheme cfg.scale120
   let editing := { transcript with composer := transcript.composer.insertText "alpha beta gamma" }
+  let caretReappears := fun (hidden visible : DesktopState) => do
+    let focused := { rt with focus := { rt.focus with owner := some 1 } }
+    let ((_, _, withoutCaret, _, _), _) ← renderDesktopView { focused with app := hidden }
+    let ((_, _, withCaret, _, _), _) ← renderDesktopView { focused with app := visible }
+    pure (hidden.imeCursorHidden && !visible.imeCursorHidden && withCaret.size == withoutCaret.size + 1)
   let ((_, _, _, hits, focusOrder), scrollRegions) ← renderDesktopView { rt with app := editing }
-  let editorOk := Id.run do
+  let editorOk ← show IO Bool from do
     let some r := scrollRegions.find? (·.id == Widgets.composerViewportId) | return false
     let rows := editorRows r.textLines editing.composer.text.length
     let some first := rows[0]?.bind (fun row => row.stops.find? (·.1 == 6)) | return false
@@ -2173,6 +2172,25 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let onCloud := { ready with screen := .cloud }
     unless onCloud.cloudCanCreate && !ready.cloudCanCreate do return false
     let (clicked, _) := reduce ready (.pointerButton left rowY 0x110 true)
+    let (hidden, _) := reduce clicked (.imeBatch 0 0 "" "ni" (-1) (-1))
+    let (active, redraw) := reduce hidden (.preedit "ni" 1 1)
+    unless redraw.isSome && hidden.composer.cursorOffset == 6 && (← caretReappears hidden active) do return false
+    let (combined, _) := reduce hidden (.imeBatch 0 0 "你" "😀i" 4 4)
+    let (partialByte, _) := reduce combined (.preedit "😀i" 3 3)
+    unless !combined.imeCursorHidden && combined.composer.text == "alpha 你beta gamma" &&
+        combined.composer.cursorOffset == 7 && editorCaretPos combined.composer == 8 &&
+        partialByte.composer.imeCursorScalar == some 0 && !hidden.clearAllPreedit.imeCursorHidden do return false
+    unless active.composer.imeCursorScalar == some 1 && editorCaretPos active.composer == 7 do return false
+    let ((_, _, _, activeHits, _), activeRegions) ← renderDesktopView { rt with app := active }
+    let some region := activeRegions.find? (·.id == Widgets.composerViewportId) | return false
+    let activeRows := editorRows region.textLines active.composer.displayText.length
+    let some stop := activeRows[0]?.bind (fun row => row.stops.find? (·.1 == 7)) | return false
+    let composing := desktopReducer { rt with app := active, hitRegions := activeHits, scrollRegions := activeRegions }
+    let inside := region.bounds.x + pxToSub 2 + stop.2
+    let (placed, _) := composing active (.pointerButton inside rowY 0x110 true)
+    let (committed, _) := composing placed (.imeBatch 0 0 "你" "" 0 0)
+    unless placed.composer.cursorOffset == 6 && placed.composer.imeCursorScalar == some 1 &&
+        committed.composer.text == "alpha 你beta gamma" && committed.composer.imeCursorScalar.isNone do return false
     let (same, focused) := reduce { clicked with composerDragOwner := none } (.pointerButton left rowY 0x110 true)
     unless focused.isSome && same.composer == clicked.composer && clicked.cloudDraft == ready.cloudDraft do return false
     for ev in [Event.composerReturn false, .key 0xff1b 0 .pressed, .pointerButton left rowY 0x111 true,
@@ -2218,8 +2236,16 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let (clicked, _) := reduce moved (.pointerButton left y 0x110 true)
     let (selected, _) := reduce clicked (.pointerMove right y)
     let (released, _) := reduce selected (.pointerButton right y 0x110 false)
-    let (ime, _) := reduce released (.imeBatch 0 0 "你" "" 0 0)
-    unless ime.cloudDraft.text.startsWith "alpha beta gamma\nalpha 你 gamma\n" && ime.cloudDraft.selectionAnchor.isNone do return false
+    let (hidden, _) := reduce released (.preedit "你i" (-1) (-1))
+    let (pre, redraw) := reduce hidden (.imeBatch 0 0 "" "你i" 3 3)
+    unless redraw.isSome && hidden.cloudDraft.cursorOffset == 27 && (← caretReappears hidden pre) do return false
+    let (movedCaret, damage) := reduce pre (.preedit "你i" 99 99)
+    unless pre.cloudDraft.imeCursorScalar == some 1 && editorCaretPos pre.cloudDraft == 28 &&
+        movedCaret.cloudDraft.imeCursorScalar == some 2 && damage.isSome &&
+        (pre.clearAllPreedit).cloudDraft.imeCursorScalar.isNone do return false
+    let (ime, _) := reduce movedCaret (.imeBatch 0 0 "你" "" 0 0)
+    unless ime.cloudDraft.text.startsWith "alpha beta gamma\nalpha 你 gamma\n" &&
+        ime.cloudDraft.selectionAnchor.isNone && ime.cloudDraft.imeCursorScalar.isNone do return false
     let (typed, _) := reduce released (.text "B")
     let (bottom, _) := reduce moved (.scrollTo r.id (r.limitY + 1))
     return clicked.cloudDraft.cursorOffset == 23 && selected.cloudDraft.selectedText == "beta" &&

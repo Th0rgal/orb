@@ -128,6 +128,10 @@ structure ProviderHubState where
   loginSessions   : Array CliLoginSession := #[]
   catalogRefreshedSec : UInt64 := 0
   discoveryRefreshing : Bool := false
+  /-- Active Antigravity turns `(missionId, accountId, expiresAtSec)` for priority-order waterfilling. -/
+  antigravityActiveTurns : Array (String × String × UInt64) := #[]
+  /-- Recent per-mission Antigravity account affinity `(missionId, accountId)` to preserve prompt cache. -/
+  antigravityMissionAffinity : Array (String × String) := #[]
 
 /-- JSON HTTP transport of the vendor usage adapters, in the shape of `sendJsonRequest`
     (method, url, bearer, body, extra headers, timeout ms, response byte cap). Production passes
@@ -174,6 +178,50 @@ def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let anthropicRefreshMu ← Std.Mutex.new ()
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   return { mu, legacyClearFence, anthropicRefreshMu, anthropicRotations }
+
+/-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
+    client turns auto-expire) and update the mission's sticky account affinity. -/
+def recordAntigravityTurnStart (hub? : Option ProviderRuntimeHub) (missionId accountId : String)
+    (nowSec : UInt64) (ttlSec : UInt64 := 1800) : IO Unit := do
+  let mid := missionId.trimAscii.toString
+  let aid := accountId.trimAscii.toString
+  if mid.isEmpty || aid.isEmpty then return
+  let some hub := hub? | return
+  let exp := nowSec + ttlSec
+  hub.mu.atomically do
+    let st ← get
+    let live := st.antigravityActiveTurns.filter fun (m, _, e) => m != mid && e > nowSec
+    let aff0 := st.antigravityMissionAffinity.filter fun (m, _) => m != mid
+    let aff := (if aff0.size ≥ 256 then aff0.extract (aff0.size - 255) aff0.size else aff0).push (mid, aid)
+    set { st with antigravityActiveTurns := live.push (mid, aid, exp), antigravityMissionAffinity := aff }
+
+/-- Release `missionId`'s active Antigravity turn slot (keeping its affinity for the next turn). -/
+def clearAntigravityTurn (hub? : Option ProviderRuntimeHub) (missionId : String) : IO Unit := do
+  let mid := missionId.trimAscii.toString
+  if mid.isEmpty then return
+  let some hub := hub? | return
+  hub.mu.atomically do
+    let st ← get
+    let live := st.antigravityActiveTurns.filter fun (m, _, _) => m != mid
+    set { st with antigravityActiveTurns := live }
+
+/-- Snapshot current in-flight turn counts per Antigravity account (excluding `excludeMissionId` so
+    a mission's own previous slot never blocks sticky affinity) and the mission's preferred account. -/
+def snapshotAntigravityLoad (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
+    (excludeMissionId : String := "") : IO ((String → Nat) × Option String) := do
+  let some hub := hub? | return (fun _ => 0, none)
+  let mid := excludeMissionId.trimAscii.toString
+  let (turns, pref?) ← hub.mu.atomically do
+    let st ← get
+    let live := st.antigravityActiveTurns.filter fun (_, _, e) => e > nowSec
+    if live.size != st.antigravityActiveTurns.size then
+      set { st with antigravityActiveTurns := live }
+    let pref? := if mid.isEmpty then none
+      else (st.antigravityMissionAffinity.find? fun (m, _) => m == mid).map Prod.snd
+    return (live, pref?)
+  let loadFn : String → Nat := fun aid =>
+    turns.foldl (fun n (m, a, _) => if a == aid && (mid.isEmpty || m != mid) then n + 1 else n) 0
+  return (loadFn, pref?)
 
 /-! ## Shared Helpers -/
 
@@ -458,6 +506,7 @@ structure HydratedProvider where
   customModels    : Array JVal
   rpmLimit?       : Option UInt32
   maxConcurrency? : Option UInt32
+  reserveOnly     : Bool := false
   createdAt       : String
   updatedAt       : String
   /-- User who added the account (`''` for operator/legacy rows). -/
@@ -767,6 +816,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       customModels := cModels
       rpmLimit? := p.rpmLimit?
       maxConcurrency? := p.maxConcurrency?
+      reserveOnly := p.reserveOnly
       createdAt := createdStr
       updatedAt := updatedStr
       createdByUserId := p.createdByUserId
@@ -1170,6 +1220,7 @@ def renderHydratedProviderJv (hp : HydratedProvider) (userEnabled? : Option Bool
     ("use_for_backends", .arr ((if hp.nativeOnly then #["antigravity"] else hp.useForBackends).map JVal.str)),
     ("custom_models", .arr hp.customModels),
     ("priority", JVal.nat hp.priority),
+    ("reserve_only", .bool hp.reserveOnly),
     ("auto_reset_on_limit", .bool false),
     ("status", statusObj),
     ("created_at", .str hp.createdAt),

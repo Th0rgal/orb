@@ -2,6 +2,7 @@
 import hashlib
 import io
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -13,6 +14,36 @@ SCRIPT = (ROOT / 'scripts/orb-node-provision.sh').read_text()
 
 
 class CodexProvision(unittest.TestCase):
+    def test_bootstrap_sigill_preserves_live_node(self):
+        live = self.bin / "sandboxed-node"
+        live.write_text("working")
+        candidate = self.bin / "candidate"
+        candidate.write_text('#!/bin/sh\n[ "$1" = --version ] || exit 1\nexit 132\n')
+        candidate.chmod(0o755)
+        stage = SCRIPT[SCRIPT.index('chmod 0755 "$node_tmp"'):SCRIPT.index("install -d -m 1777")]
+        stage = stage.replace("/opt", str(self.opt))
+        result = subprocess.run(["bash", "-ec", 'as_node() { "$@"; }; setpriv() { :; }; node_tmp=$1\n' + stage,
+                                 "test", candidate], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 132, result.stderr)
+        self.assertEqual(live.read_text(), "working")
+
+    def test_missing_privilege_tools_blocks_promotion_and_removes_candidate(self):
+        live = self.bin / "sandboxed-node"
+        live.write_text("working")
+        tools = self.opt / "tools"
+        tools.mkdir()
+        for cmd in ("mktemp", "chmod", "wc", "sha256sum", "cut", "mv", "rm"):
+            (tools / cmd).symlink_to(shutil.which(cmd))
+        start = SCRIPT.index("node_tmp=$(mktemp")
+        setup = SCRIPT[start:SCRIPT.index("curl --fail", start)]
+        stage = SCRIPT[SCRIPT.index('chmod 0755 "$node_tmp"'):SCRIPT.index("install -d -m 1777")]
+        result = subprocess.run(["/bin/bash", "-ec", (setup + stage).replace("/opt", str(self.opt))],
+                                env={"PATH": str(tools)}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("setpriv or runuser is required", result.stderr)
+        self.assertFalse(list(self.bin.glob(".sandboxed-node.*")))
+        self.assertEqual(live.read_text(), "working")
+
     def test_pins_and_image(self):
         manifest = (ROOT / "lean/OrbCore/OrbCore/NodeRelease.lean").read_text()
         pins = dict(line.split("=", 1) for line in SCRIPT.splitlines() if line.startswith("CODEX_"))

@@ -78,6 +78,7 @@ import {
 import { loadTranscript, prefetchTranscript, selectLivePrefetchIds } from "./missionCache";
 import { cacheCanPrefetch, cachePeek, cachePrefetch, cachePut, cacheRemember } from "./pageCache";
 import { currentLinkBudget, onLinkBudgetChange } from "./networkHealth";
+import * as streamModule from "./stream";
 import { SidebarTree } from "./Tree";
 import { type TreeRow } from "./treeModel";
 const ShareMissionDialog = lazy(() => import("./ShareMissionDialog").then(module => ({ default: module.ShareMissionDialog })));
@@ -1086,8 +1087,16 @@ export function LiveProjectsSection(p: {
     // fallback sweep so 7+ expanded projects never fire 35+ simultaneous HTTP/2
     // requests on a single tick.
     let projectSweepBusy = false;
+    let projectSweepTick = 0;
+    const liveSyncHealthy = () =>
+      "isMultiplexSyncActive" in streamModule &&
+      typeof streamModule.isMultiplexSyncActive === "function" &&
+      streamModule.isMultiplexSyncActive();
     const stop = pollWhileVisible(async () => {
       if (!isConnected() || !isSidebarActive() || projectSweepBusy) return;
+      if (!error() && (!initialProjects || publishedWindows) && liveSyncHealthy() && ++projectSweepTick % 6 !== 0) {
+        return;
+      }
       projectSweepBusy = true;
       try {
         if (error()) refresh();

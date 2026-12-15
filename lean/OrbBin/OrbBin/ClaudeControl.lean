@@ -3394,11 +3394,36 @@ def startHarnessTurn
         pure model?
     let invocation := buildOneShotHarnessInvocation harness prompt resolvedModel? effort? effSid? permissionMode imagePaths
     let baseArgs := invocation.args
+    -- Codex CLI strips MCP stdio child environments to a small fixed allowlist unless
+    -- `mcp_servers.sandboxed.env_vars` names `SANDBOXED_SH_MISSION_ID`. When a local Codex run
+    -- uses the user's `~/.codex/config.toml` `[mcp_servers.sandboxed]` entry (no proxy overlay),
+    -- forward `SANDBOXED_SH_MISSION_ID` explicitly so delegated `start_mission` calls stay parented.
+    let codexMcpEnvArgs ← do
+      if harness != "codex" || id.trimAscii.isEmpty || extraArgs.any (·.startsWith "mcp_servers.sandboxed.") then
+        pure #[]
+      else
+        let codexHomeOpt := (extraEnv.find? (fun (k, _) => k == "CODEX_HOME")).map Prod.snd
+        let envCodexHome ← IO.getEnv "CODEX_HOME"
+        let envHome ← IO.getEnv "HOME"
+        let cfgPath? :=
+          match codexHomeOpt.orElse (fun _ => envCodexHome) with
+          | some ch => if ch.trimAscii.isEmpty then none else some s!"{ch.trimAscii.toString}/config.toml"
+          | none => envHome.filter (!·.trimAscii.isEmpty) |>.map (fun h => s!"{h.trimAscii.toString}/.codex/config.toml")
+        let hasSandboxedMcp ← match cfgPath? with
+          | none => pure false
+          | some p =>
+            let txt ← try IO.FS.readFile p catch _ => pure ""
+            pure ((txt.splitOn "[mcp_servers.sandboxed]").length > 1)
+        if hasSandboxedMcp then
+          pure #["-c", "mcp_servers.sandboxed.env_vars=[\"SANDBOXED_SH_MISSION_ID\",\"MISSION_ID\"]"]
+        else
+          pure #[]
+    let effExtraArgs := extraArgs ++ codexMcpEnvArgs
     -- Extra arguments go right after the subcommand (`codex exec -c ...`).
     let cliArgs :=
-      if extraArgs.isEmpty || baseArgs.isEmpty then baseArgs
-      else if harness == "antigravity" then extraArgs ++ baseArgs
-      else (baseArgs.extract 0 1) ++ extraArgs ++ (baseArgs.extract 1 baseArgs.size)
+      if effExtraArgs.isEmpty || baseArgs.isEmpty then baseArgs
+      else if harness == "antigravity" then effExtraArgs ++ baseArgs
+      else (baseArgs.extract 0 1) ++ effExtraArgs ++ (baseArgs.extract 1 baseArgs.size)
     let envPairs := (← currentEnvPairs).filter (fun (k, _) =>
       k != "SANDBOXED_SH_MISSION_ID" && !extraEnv.any (fun (ek, _) => ek == k)) ++ extraEnv
     let mut envStrs := envPairs.map fun (k, v) => s!"{k}={v}"

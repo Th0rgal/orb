@@ -33,7 +33,8 @@ describe("remote goal envelope v1", () => {
   });
   for (const fixture of fixtures.projection_cases) {
     it(`projects ${fixture.name} from Core state`, () => {
-      const phase = remoteGoalPhase(fixture.status, fixture.reason);
+      const hasPending = (fixture as { has_pending_work?: boolean }).has_pending_work ?? false;
+      const phase = remoteGoalPhase(fixture.status, fixture.reason, hasPending);
       expect(phase).toBe(fixture.phase);
       expect(remoteGoalStatusLabel({ phase, objective: "Ship it", iteration: fixture.iteration })).toBe(fixture.label);
     });

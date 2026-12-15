@@ -1,5 +1,9 @@
 """Exercise the actual native compiler setup without compiling Lean."""
 import os
+import platform
+import re
+import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,9 +42,25 @@ class NativeCompiler(unittest.TestCase):
         self.assertTrue(clang.startswith("/usr/bin/clang -fbracket-depth=4096 "))
         self.assertTrue(cc.startswith("/usr/bin/cc "))
         for call in (clang, cc):
-            self.assertIn("-march=x86-64 -mtune=generic -x c - -o ", call)
+            self.assertIn("-x c - -o ", call)
+            self.assertIn("-march=x86-64 -mtune=generic", call)
+            self.assertGreater(call.index("-march="), call.index("-o "))
         self.assertEqual((self.root / "env").read_text().strip(), f"LEAN_CC={self.root}/orb-cc/clang")
         self.assertEqual((self.root / "path").read_text().strip(), f"{self.root}/orb-cc/path")
+
+    @unittest.skipUnless(platform.machine() == "x86_64" and Path("/usr/bin/clang").exists(),
+                         "requires the Linux CI compilers")
+    def test_feature_overrides_cannot_survive_the_wrapper(self):
+        (self.root / "ccache").write_text('#!/bin/sh\nexec "$@"\n')
+        result = self.setup_compilers()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for driver in ("clang", "path/cc"):
+            macros = subprocess.check_output(
+                [self.root / "orb-cc" / driver, "-mavx2", "-mavx512f", "-mbmi", "-mbmi2",
+                 "-mfma", "-mf16c", "-mlzcnt", "-mmovbe", "-dM", "-E", "-x", "c", "-"],
+                env=self.env, input="", text=True)
+            self.assertIn("#define __SSE2__ 1", macros)
+            self.assertNotRegex(macros, r"#define __(?:AVX\w*|BMI2?|FMA|F16C|LZCNT|MOVBE)__")
 
     def test_optional_isa_used_is_not_a_loader_requirement(self):
         self.env["NOTE"] = "x86 ISA needed: x86-64-baseline\nx86 ISA used: x86-64-v3"
@@ -72,3 +92,78 @@ class NativeCompiler(unittest.TestCase):
             self.assertTrue(keys)
             for key in keys:
                 self.assertIn("hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh')", key)
+
+
+# Check only our own objects. Linked libraries may contain CPU-dispatched
+# implementations that are never executed on an Ivy Bridge machine.
+ROOT = ACTION.parents[2]
+CABI = ROOT / "shared/orb-spec/cabi"
+UNSAFE_INSTRUCTION = re.compile(
+    r"^\s*[0-9a-f]+:\s+(?:v\w+|k\w+|(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|"
+    r"pdep|pext|rorx|sarx|shlx|shrx|tzcnt|lzcnt|movbe)[bwlq]?)\b|\bzmm\d+\b",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+class PortableX86(unittest.TestCase):
+    def test_build_inputs(self):
+        unsafe = re.compile(
+            r"(?:-march|-mcpu|-mtune|target-cpu)(?:=|\s+)(?!(?:x86-64|generic|armv8-a|mvp)(?![\w-]))"
+            r"|-(?:mavx|mbmi|mfma|mlzcnt|mmovbe|mabm|msse[34]|mssse3)"
+            r"|(?:-mattr|target-feature)s?=[^\s]*\+(?:avx|bmi|fma|lzcnt|movbe)"
+        )
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+        for name in tracked.rstrip("\0").split("\0"):
+            path = ROOT / name
+            if (path.name in {"lakefile.lean", "lakefile.toml", "Dockerfile", "Makefile", "config.toml"}
+                    or path.suffix in {".sh", ".nix", ".yml", ".rs", ".c", ".h"}
+                    or (path.is_relative_to(ROOT / "scripts") and not path.name.startswith("test_")
+                        and path.suffix in {"", ".py"})):
+                with self.subTest(path=path):
+                    self.assertNotRegex(path.read_text(errors="replace"), unsafe)
+        ir = (CABI / "orb_kernel_leannative_x86_64.ll").read_text()
+        self.assertNotRegex(ir, r'llvm\.x86\.|"(?:target-cpu|target-features|tune-cpu)"=')
+
+    def test_detector(self):
+        for op in ("vperm2i128", "mulx", "shlx", "shrx", "sarx", "bzhi", "pdep", "pext",
+                   "vfmadd132pd", "andn", "blsr", "movbe", "lzcnt", "kmovw", "op %zmm15"):
+            self.assertRegex(f"  13f:  {op} %eax", UNSAFE_INSTRUCTION)
+        self.assertNotRegex("  123:  call 0 <version>\n  ab:  andnps %xmm0,%xmm1", UNSAFE_INSTRUCTION)
+
+    @unittest.skipUnless(platform.machine().lower() in {"x86_64", "amd64"} and shutil.which("objdump"),
+                         "needs x86-64 objdump")
+    def test_baseline_objects(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        self.addCleanup(sys.path.pop, 0)
+        from gen_orb_kernel_leannative_ll import X86_FLAGS
+        self.assertEqual(X86_FLAGS, ["-march=x86-64", "-mtune=generic"])
+        with tempfile.TemporaryDirectory() as tmp:
+            # Lean's bundled clang lacks standalone C resource headers.
+            clang = "/usr/bin/clang" if Path("/usr/bin/clang").exists() else "clang"
+            objects = []
+            sources = [*CABI.glob("*.c"), CABI / "orb_kernel_leannative_x86_64.ll"]
+            for source in sources:
+                obj = Path(tmp) / (source.name + ".o")
+                subprocess.run([clang, "--target=x86_64-unknown-linux-gnu", *X86_FLAGS,
+                                "-ffreestanding", "-O3", "-fPIC", "-c", source, "-o", obj], check=True)
+                objects.append(obj)
+            # policy-lint installs the pinned Lean distribution on PATH.
+            # Standalone kernel checks can also run without Lean installed.
+            lean = shutil.which("lean")
+            if lean and platform.system() == "Linux":
+                include = Path(lean).parent.parent / "include"
+                if (include / "lean/lean.h").exists():
+                    node = Path(tmp) / "orb_node_posix.o"
+                    subprocess.run([clang, *X86_FLAGS, "-std=gnu11", "-O3", "-fPIC", "-I", include,
+                                    "-c", ROOT / "lean/OrbNode/c/orb_node_posix.c", "-o", node], check=True)
+                    objects.append(node)
+            android = ROOT / "android_dashboard/app/src"
+            objects.extend([android / "main/jniLibs/x86_64/liborb_kernel.so",
+                            android / "test/resources/jni/liborb_kernel.so"])
+            for obj in objects:
+                with self.subTest(obj=obj):
+                    asm = subprocess.check_output(["objdump", "-d", "--no-show-raw-insn", obj], text=True)
+                    self.assertRegex(asm, r"(?m)^\s*[0-9a-f]+:\s+[a-z]")
+                    match = UNSAFE_INSTRUCTION.search(asm)
+                    if match:
+                        self.fail(f"{obj}: unexpected instruction {match.group().strip()}")

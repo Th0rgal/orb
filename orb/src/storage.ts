@@ -41,6 +41,55 @@ function storage(): Storage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
 
+function isRebuildableCacheKey(k: string): boolean {
+  return (
+    k.startsWith("orb.software.inventory.v1:") ||
+    k.startsWith("orb.catalog:") ||
+    (k.startsWith("orb.btw:v1:") && k.includes("\"orb:inbox-digest:"))
+  );
+}
+
+/** Evict rebuildable offline caches (`orb.catalog:*`, `orb.software.inventory.v1:*`,
+ * and AI inbox digest summaries) when WebKit `localStorage` hits its 5 MB quota so
+ * durable transfer receipts, session tokens, outbox items, and user prefs succeed. */
+function evictRebuildableStorageCaches(store: Storage, keepKey: string): boolean {
+  let evicted = false;
+  try {
+    for (let i = store.length - 1; i >= 0; i--) {
+      const k = store.key(i);
+      if (k && k !== keepKey && isRebuildableCacheKey(k)) {
+        store.removeItem(k);
+        memory.delete(k);
+        evicted = true;
+      }
+    }
+  } catch { /* ignore iteration errors */ }
+  return evicted;
+}
+
+function setItemWithQuotaRecovery(store: Storage, key: string, raw: string): void {
+  try {
+    store.setItem(key, raw);
+  } catch (error) {
+    if (evictRebuildableStorageCaches(store, key)) {
+      store.setItem(key, raw);
+      return;
+    }
+    throw error;
+  }
+}
+
+/** Direct `localStorage.setItem` replacement that evicts rebuildable caches and retries
+ * once on `QuotaExceededError`, while still throwing if durable storage remains unavailable. */
+export const quotaSafeStorage = {
+  setItem(key: string, value: string): void {
+    const store = storage();
+    if (!store) throw new Error("localStorage is unavailable");
+    setItemWithQuotaRecovery(store, key, value);
+    memory.delete(key);
+  },
+};
+
 /** The stored text, or `null`. Never throws. */
 export function readString(key: string): string | null {
   trackKey(key);
@@ -54,7 +103,7 @@ export function writeString(key: string, value: string): boolean {
   try {
     const store = storage();
     if (!store) throw new Error("localStorage is unavailable");
-    store.setItem(key, value);
+    setItemWithQuotaRecovery(store, key, value);
     memory.delete(key);
     return true;
   } catch (error) {
@@ -95,7 +144,7 @@ export function writeJson(key: string, value: unknown): boolean {
   try {
     const store = storage();
     if (!store) throw new Error("localStorage is unavailable");
-    store.setItem(key, raw);
+    setItemWithQuotaRecovery(store, key, raw);
     memory.set(key, { raw, value });
     return true;
   } catch (error) {

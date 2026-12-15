@@ -38,6 +38,44 @@ owner, a previously consumed generation or a missing insert prevents launch.
 A failed launch after reservation leaves a terminal run with `launch_failed`.
 The scheduler can then retry at a new generation.
 
+The scheduler records its generation when claiming an occurrence. Once Core
+owns its listen socket, it can return an unbound claim to the schedule when
+the mission is idle and the original generation still owns the claim.
+An ordinary completed mission is idle. Terminal owners, including completed
+remote goals, retire unbound claims without replay.
+A newer timer supersedes the old one. Local launches advance the occurrence
+generation and remote submissions bind a dispatch job, so neither is replayed.
+Restart checks for a prompt by continuation and request ID after the event
+sequence captured at the first claim. Replacement clears that boundary so
+an earlier occurrence cannot suppress a new prompt. Merely opening the store never takes
+over a claim. Remote Goals retain their own recovery except for unbound scheduler claims
+on finished or dead owners, which retire without replay.
+
+On upgrade, Core recognizes a resolved, non-client user decision by its
+original decision payload, resolution, source and one-shot request identity.
+An idle, unbound decision at the current generation can resume if there is
+no local run receipt. A local receipt could be the asking turn or a reserved
+answer. Core shows `decision_delivery_uncertain` and allows a fresh decision
+instead of replaying the choice. Manual, client and bound claims are untouched.
+
+Before a remote POST, Core binds each folded child notice's ID and request
+ID to the pending job. Acceptance and reconciliation retire those exact
+occurrences in the same transaction as the primary. A replaced notice
+stays armed. A lost reply alone never consumes a notice. Older jobs without
+a companion receipt cannot authorize retiring children by ID alone.
+Core logs and ignores malformed child entries while reconciling the
+primary and all independently identified children.
+
+A restored turn uses its saved companion IDs, request identities and prompt.
+While the primary is claimed or waits to retry, those exact child occurrences stay off the
+global scheduler page until the primary settles or is superseded.
+A newly due child gets a separate turn. If the original prompt cannot be
+reconstructed, Core stops automatic retries and reports
+`wakeup_delivery_uncertain` in the mission list and details. For either
+warning, inspect the transcript and run history, then send a new follow-up
+if work is missing. Cancel wake-up dismisses the warning without resuming
+or changing the original terminal claim.
+
 An ordinary follow-up does not cancel the next wake-up. Reading/acknowledging
 the preceding response also preserves automatic delivery of its wake-up.
 Continuations that pile up behind a busy mission follow
