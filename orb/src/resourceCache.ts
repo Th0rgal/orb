@@ -1,10 +1,11 @@
 import { getApiUrl, getJwt } from "./api";
+import { sessionScopeIdentity } from "./tokenClaims";
 import type { ResourceSample } from "./ResourceHistory";
 const memory = new Map<string, ResourceSample[]>();
 const written = new Map<string, number>();
 export function historyScope() {
   let hash = 2166136261;
-  for (const c of getJwt() ?? "") hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  for (const c of sessionScopeIdentity(getJwt())) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
   return `${getApiUrl()}:${hash >>> 0}`;
 }
 function key(machine: string, scope: string) {

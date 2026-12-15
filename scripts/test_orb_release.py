@@ -2,6 +2,8 @@
 """Offline tests for scripts/orb_release.py (no network, no GitHub)."""
 import io
 import json
+import platform
+import subprocess
 import struct
 import sys
 import tempfile
@@ -67,8 +69,70 @@ class FakeGitHub(r.GitHub):
         dest.write_bytes(self.zip_path.read_bytes())
 
 
+@unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64", "Linux x86-64 ELF")
+class InstructionChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.binary = Path(tmp.name) / "probe"
+
+    def compile(self, source):
+        subprocess.run(["cc", "-march=x86-64", "-mtune=generic", "-O2",
+                        "-nostdlib", "-Wl,-e,main", "-Wl,-z,x86-64-baseline", "-x", "c", "-", "-o", self.binary],
+                       check=True, text=True, input=source)
+
+    def test_baseline_note_does_not_hide_unconditional_bmi(self):
+        self.compile("int main(void) { return 0; }")
+        r.check_release_isa("portable", self.binary)
+        self.compile('int main(void) { __asm__ volatile ("blsr %edi, %eax"); return 0; }')
+        notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
+        self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
+        with self.assertRaisesRegex(r.ReleaseError, "node.*main.*blsr"):
+            r.check_release_isa("node", self.binary)
+
+    def test_evex_and_apx_encodings_with_baseline_note_are_rejected(self):
+        # Raw machine-code encodings stay portable across older/newer GNU assemblers while
+        # testing exact decoded instruction boundaries (EVEX 0x62 and APX REX2 0xd5, including
+        # legacy FS segment override 0x64 before REX2 and cases where objdump omits {evex}/{rex2}).
+        fixtures = {
+            "evex_vpaddd_ymm": ".byte 0x62, 0xf1, 0x75, 0x28, 0xfe, 0xd0",  # {evex} vpaddd %ymm0,%ymm1,%ymm2
+            "apx_rex2_add": ".byte 0xd5, 0x00, 0x01, 0xc1",                 # {rex2 0x0} add %eax,%ecx
+            "apx_r16d_add": ".byte 0xd5, 0x40, 0x01, 0xc1",                 # add %r16d,%ecx
+            "apx_r17_mov": ".byte 0xd5, 0x48, 0x89, 0xc8",                  # mov %r17,%rax
+            "apx_fs_r16_add": ".byte 0x64, 0xd5, 0x48, 0x03, 0x00",         # add %fs:(%rax),%r16
+            "apx_evex_ndd_add": ".byte 0x62, 0xf4, 0x6c, 0x18, 0x01, 0xc1", # add %eax,%ecx,%edx
+            "apx_evex_nf_add": ".byte 0x62, 0xf4, 0x7c, 0x0c, 0x01, 0xc1",  # {nf} add %eax,%ecx
+        }
+        for label, insn_bytes in fixtures.items():
+            with self.subTest(label=label):
+                self.compile(f'int main(void) {{ __asm__ volatile ("{insn_bytes}"); return 0; }}')
+                notes = subprocess.check_output(["readelf", "-n", self.binary], text=True, env={"LC_ALL": "C"})
+                self.assertRegex(notes, r"(?m)x86 ISA needed: x86-64-baseline\s*$")
+                with self.assertRaisesRegex(r.ReleaseError, r"node has a non-baseline x86 instruction: main\b"):
+                    r.check_release_isa("node", self.binary)
+
+    def test_dispatch_exception_is_scoped_to_library_variant(self):
+        for symbol in ("__memcpy_avx_unaligned_erms", "__gmpn_mul_1_zen", "orb_unsafe_avx2"):
+            self.compile('void ' + symbol + '(void) { __asm__ volatile ("mulx %eax, %edi, %esi"); }'
+                         'int main(void) { return 0; }')
+            if symbol.startswith("orb"):
+                with self.assertRaisesRegex(r.ReleaseError, symbol + ".*mulx"):
+                    r.check_release_isa("node", self.binary)
+            else:
+                r.check_release_isa("node", self.binary)
+
+    def test_missing_or_empty_disassembly_fails_closed(self):
+        self.binary.write_bytes(x86_elf())
+        with self.assertRaisesRegex(r.ReleaseError, "objdump"):
+            r.check_release_isa("empty", self.binary)
+        with patch.dict("os.environ", {"PATH": ""}), self.assertRaisesRegex(r.ReleaseError, "objdump"):
+            r.check_release_instructions("missing", self.binary)
+
+
 class PackageRoundTrip(unittest.TestCase):
     def setUp(self):
+        # Synthetic PT_NOTE fixtures have no executable sections.
+        self.enterContext(patch.object(r, "check_release_instructions"))
         self.tmp = Path(tempfile.mkdtemp())
         self.root = fake_root(self.tmp)
         self.out = self.tmp / "out"
@@ -82,6 +146,18 @@ class PackageRoundTrip(unittest.TestCase):
         for name in r.RELEASE_BINS:
             self.assertTrue((dest / name).stat().st_mode & 0o100, name)
             self.assertEqual(r.sha256_file(dest / name), self.manifest["binaries"][name])
+
+    def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
+        node = self.root / r.RELEASE_BINS["sandboxed-node"]
+        node.write_bytes(x86_elf(7))
+        with patch.object(r, "check_release_isa"):
+            r.package(self.out, TREE, "c" * 40, root=self.root, arch="x86_64")
+        dest = self.tmp / "installed"
+        dest.mkdir()
+        (dest / node.name).write_bytes(b"previous")
+        with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node.*x86-64-v3"):
+            r.verify_and_unpack(self.out, dest, TREE, "x86_64")
+        self.assertEqual((dest / node.name).read_bytes(), b"previous")
 
     def test_tampered_tar_is_rejected(self):
         tar = self.out / r.TAR_NAME

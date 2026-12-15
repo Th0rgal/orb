@@ -1433,7 +1433,12 @@ fun OrbProvidersSettingsPage(
                                                 .padding(top = 4.dp),
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            if (manages && providerType == "antigravity") AlternativeRouterSettings(core, pid)
+                                            if (manages && providerType == "antigravity") {
+                                                AlternativeRouterSettings(core, pid)
+                                                ReserveOnlySettings(core, pid, provider.bool("reserve_only") == true) {
+                                                    scope.launch { loadProvidersAndUsage() }
+                                                }
+                                            }
                                             AccountVpnSettings(core, pid, providerType == "antigravity")
                                             if (providerType == "antigravity") {
                                                 OrbGooglePlanSection(core, pid, planOverview, splitName.account.ifEmpty { null }) { loadGooglePlan() }
@@ -2315,6 +2320,59 @@ private fun OrbQuotaPoolRow(pool: String, windows: List<OrbQuotaWindow>) {
                 }
                 if (resetText != null) Text(text = resetText, color = OrbStyle.textSecondary, fontSize = 12.sp)
             }
+        }
+    }
+}
+
+@Composable
+private fun ReserveOnlySettings(core: OrbCore, account: String, initialValue: Boolean, onChanged: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var checked by remember(account, initialValue) { mutableStateOf(initialValue) }
+    var saving by remember(account) { mutableStateOf(false) }
+    var error by remember(account) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("Reserve only", color = Color.White, fontSize = 14.sp)
+                Text(
+                    "Use only when all non-reserve accounts are unavailable",
+                    color = OrbStyle.textMuted,
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = checked,
+                enabled = !saving,
+                onCheckedChange = { next ->
+                    val prev = checked
+                    checked = next
+                    saving = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            core.request(
+                                "/api/ai/providers/${core.encodeComponent(account)}",
+                                method = "PUT",
+                                body = mapOf("reserve_only" to next)
+                            )
+                            onChanged()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            checked = prev
+                            error = e.message?.takeIf { it.isNotBlank() } ?: "Could not update reserve-only setting."
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }
+            )
+        }
+        if (error.isNotEmpty()) {
+            Text(error, color = OrbStyle.error, fontSize = 12.sp)
         }
     }
 }

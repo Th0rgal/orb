@@ -1,4 +1,5 @@
 import {it,expect} from 'vitest';
+import {installWebKitZoomScrollByFix} from '../src/appEntry';
 import {trackScrollbarHover} from '../src/scrollbarHover';
 it('reveals on edge proximity even when the event targets outside the scroller; hides on leaving',()=>{
  const scroller=document.createElement('div');scroller.className='scroll';document.body.append(scroller);
@@ -100,4 +101,58 @@ it('keeps the grabbed point under the pointer when the viewport shrinks mid-drag
   stop();
   scroller.remove();
  }
+});
+
+it('routes instant Element.scrollBy through scrollTop/scrollLeft on WebKit while delegating smooth scrolls', () => {
+ let smoothCalls = 0;
+ const proto = {
+  scrollBy(this: { scrollLeft: number; scrollTop: number }, opts?: ScrollToOptions | number) {
+   if (opts && typeof opts === 'object' && opts.behavior === 'smooth') smoothCalls++;
+   else throw new Error('unexpected native instant scrollBy');
+  },
+ } as { scrollBy: typeof Element.prototype.scrollBy };
+ installWebKitZoomScrollByFix(proto, true);
+ installWebKitZoomScrollByFix(proto, true);
+ const box = { scrollLeft: 10, scrollTop: 500, scrollBy: proto.scrollBy };
+ box.scrollBy({ left: 0, top: -180, behavior: 'instant' });
+ expect(box.scrollTop).toBe(320);
+ box.scrollBy(5, -20);
+ expect(box.scrollLeft).toBe(15);
+ expect(box.scrollTop).toBe(300);
+ box.scrollBy({ top: -50, behavior: 'smooth' });
+ expect(smoothCalls).toBe(1);
+});
+
+it('accumulates subpixel scrollBy deltas on integer-quantized WebKit textarea scrollTop', () => {
+ const proto = {
+  scrollBy() {},
+  scrollTo() {},
+ } as unknown as { scrollBy: typeof Element.prototype.scrollBy; scrollTo: typeof Element.prototype.scrollTo };
+ installWebKitZoomScrollByFix(proto, true);
+ let quantizedTop = 100;
+ const ta = {
+  scrollLeft: 0,
+  clientHeight: 200,
+  scrollHeight: 600,
+  get scrollTop() {
+   return quantizedTop;
+  },
+  set scrollTop(v: number) {
+   quantizedTop = Math.max(0, Math.min(400, Math.round(v)));
+  },
+  scrollBy: proto.scrollBy,
+  scrollTo: proto.scrollTo,
+ };
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(100);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
+ ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(98);
+ ta.scrollBy({ top: 0.6, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(99);
 });

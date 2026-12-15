@@ -10,6 +10,7 @@ hash, so the same tree is never compiled again on agent-core or spark:
 
 Commands:
 
+  check-x86-isa FILE                              check a staged Linux executable
   package  --out DIR [--tree T] [--commit C]      (CI) tar the built binaries
   pack-cas --out DIR [--tree T] [--commit C]      (CI) export the turbo-lean CAS
   fetch    --tree T --dest DIR                    download, verify, unpack binaries
@@ -32,6 +33,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -122,8 +124,88 @@ def write_json(path: Path, doc: dict) -> None:
 
 # --------------------------------------------------------------------------- package
 
+# In 64-bit mode, opcodes 0x62 (EVEX: AVX-512 / APX), 0xd5 (APX REX2), and
+# 0xc4/0xc5 (3-byte/2-byte VEX: AVX/AVX2/BMI/FMA/AMX) are never baseline x86-64
+# instructions, regardless of how objdump formats or omits textual prefixes.
+_ENCODED_NON_BASELINE = re.compile(
+    rb"(?:(?:26|2e|36|3e|64|65|66|67|f0|f2|f3)\s+)*(?:62|d5|c4|c5)\b"
+)
+# Match instruction fields only, never branch destinations or symbol names.
+# Reject all VEX/EVEX vector, APX REX2/EGPR, and AVX-512 mask operations on the baseline path.
+_FORBIDDEN = re.compile(
+    rb"(?:(?:\{[^}]+\}|data16|addr32|lock|notrack|bnd|[cdefgs]s|rep\w*|rex\S*)\s+)*"
+    rb"(?:v\w+|k\w+|tile\w+|ldtilecfg|sttilecfg|"
+    rb"(?:andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|"
+    rb"sarx|shlx|shrx|tzcnt|lzcnt|movbe|adcx|adox)[bwlq]?)\b"
+)
+_NON_BASELINE_OPERAND_OR_PREFIX = re.compile(
+    rb"%zmm\d*\b|%r(?:1[6-9]|2\d|3[01])[dwb]?\b|\{(?:evex|rex2|vex\w*|nf|zu)\b"
+)
+# Only exempt named variants of libraries that select implementations at
+# runtime. A suffix such as _avx2 on an ordinary application function is not
+# dispatch evidence. Lean's static GMP uses its own CPU family names.
+_DISPATCH = re.compile(
+    rb"(?:__gmpn_\w+_(?:coreihwl|coreibwl|zen)|"
+    rb"(?:__(?:mem|str|wmem|wcs|sin|cos|exp|log|pow|atan|ieee754)|"
+    rb"(?:aes|sha|chacha|poly1305|gcm|openssl)_)[\w.]*_"
+    rb"(?:avx\w*|fma\w*|bmi\w*|evex\w*|haswell|skylake)(?:_\w+)?)",
+    re.IGNORECASE,
+)
+# These baseline Lean runtime routines use REP BSF for nonzero inputs.
+# objdump calls that encoding TZCNT even when built without BMI1. No other
+# instructions in these functions are exempt.
+_REP_BSF = re.compile(
+    rb"__gmpn_gcd_(?:11_bt2|22)$|_Z(?:L?\d+_?mi_(?:b?bitmap_|bchunk_|theap_area_visit_blocks)|"
+    rb"NKSt3__17num_get.*__do_get_integral|NSt3__118__bitset_partition)"
+)
+
+
+def check_release_instructions(name: str, path: Path) -> None:
+    """Stream disassembly with raw instruction bytes because orb-core-test alone is over 100 MiB."""
+    cmd = ["objdump", "-d", "-w", str(path)]
+    symbol = b""
+    seen = False
+    try:
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            cmd, env={**os.environ, "LC_ALL": "C"}, stdout=subprocess.PIPE, stderr=errors,
+        ) as proc:
+            for line in proc.stdout:
+                if line.endswith(b">:\n"):
+                    symbol = line.partition(b"<")[2][:-3]
+                    continue
+                parts = line.split(b"\t", 2)
+                if len(parts) < 2 or not parts[0].endswith(b":"):
+                    continue
+                raw_bytes = parts[1].strip()
+                if not raw_bytes:
+                    continue
+                instruction = parts[2].strip() if len(parts) > 2 else b""
+                seen = True
+                enc_hit = _ENCODED_NON_BASELINE.match(raw_bytes)
+                hit = _FORBIDDEN.match(instruction)
+                if not enc_hit and not hit and not _NON_BASELINE_OPERAND_OR_PREFIX.search(instruction):
+                    continue
+                if _DISPATCH.fullmatch(symbol):
+                    continue
+                if (
+                    not enc_hit
+                    and instruction.startswith(b"tzcnt")
+                    and not _NON_BASELINE_OPERAND_OR_PREFIX.search(instruction)
+                    and _REP_BSF.match(symbol)
+                ):
+                    continue
+                detail = (symbol + b" " + line.strip()).decode(errors="replace")
+                raise ReleaseError(f"{name} has a non-baseline x86 instruction: {detail}")
+            if proc.wait() or errors.tell() or not seen:
+                errors.seek(0)
+                detail = errors.read(512).decode(errors="replace").strip()
+                raise ReleaseError(f"cannot disassemble {name} with objdump: {detail or 'no instructions'}")
+    except OSError as exc:
+        raise ReleaseError(f"cannot disassemble {name} with objdump: {exc}") from exc
+
+
 def check_release_isa(name: str, path: Path) -> None:
-    """Reject loader requirements above the fleet's Ivy Bridge (x86-64-v2) floor."""
+    """Check both declared loader requirements and actual machine code."""
     try:
         result = subprocess.run(
             ["readelf", "--file-header", "--notes", str(path)],
@@ -143,6 +225,7 @@ def check_release_isa(name: str, path: Path) -> None:
         if marker and any(level.strip() not in {"x86-64-baseline", "x86-64-v2"} for level in levels.split(",")):
             raise ReleaseError(f"{name} requires {levels.strip()}, incompatible with Ivy Bridge. "
                                "Rebuild with an x86-64-v2 compatible toolchain and sysroot.")
+    check_release_instructions(name, path)
 
 
 def package(out: Path, tree: str, commit: str, root: Path = ROOT,
@@ -337,6 +420,8 @@ def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
         for name, digest in expected.items():
             if sha256_file(staging / name) != digest:
                 raise ReleaseError(f"{name} checksum mismatch")
+            if arch == "x86_64":
+                check_release_isa(name, staging / name)
         shutil.copy2(work / MANIFEST, staging / MANIFEST)
         if dest.exists():
             shutil.rmtree(dest)
@@ -419,6 +504,7 @@ def cache_pull(gh: GitHub, rev: str, max_ancestors: int, root: Path = ROOT,
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check-x86-isa").add_argument("binary", type=Path)
     for cmd in ("package", "pack-cas"):
         s = sub.add_parser(cmd)
         s.add_argument("--out", required=True, type=Path)
@@ -440,6 +526,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     try:
+        if args.cmd == "check-x86-isa":
+            check_release_isa(args.binary.name, args.binary)
+            return 0
         if args.cmd in ("package", "pack-cas"):
             tree = args.tree or tree_of("HEAD")
             commit = args.commit or git("rev-parse", "HEAD")

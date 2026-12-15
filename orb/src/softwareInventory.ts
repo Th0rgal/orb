@@ -1,7 +1,7 @@
 import { nativeInvoke } from "./native";
-import { readJson, writeJson } from "./storage";
+import { readJson, removeKey, writeJson } from "./storage";
 import { createSignal } from "solid-js";
-import { api, getRemoteNodes, connectionVersion, isConnected } from "./api";
+import { api, getApiUrl, getRemoteNodes, connectionVersion, isConnected } from "./api";
 import { historyScope } from "./resourceCache";
 import { pathOverrides } from "./localAgents";
 export type SoftwareLaunch={session:string;harness:string;version:string|null;runner:string;started_at:number;pid:number};
@@ -60,6 +60,13 @@ export function refreshSoftware(force=false):Promise<void>{
    }
   }));
   if(epoch!==generation||connection!==connectionVersion())return;
+  try {
+   const prefix = `orb.software.inventory.v1:${getApiUrl()}:`;
+   for (let i = localStorage.length - 1; i >= 0; i--) {
+    const k = localStorage.key(i);
+    if (k && k !== key && k.startsWith(prefix)) removeKey(k);
+   }
+  } catch { /* ignore storage errors */ }
   setMachines(result);writeJson(key,result);
  })().finally(()=>{if(epoch===generation){flight=undefined;setRefreshing(false);}});
  return flight;

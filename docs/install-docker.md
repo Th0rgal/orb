@@ -95,14 +95,31 @@ If your library or workspaces use private git repos, ensure your SSH keys are at
 
 ### Persistent data
 
-Two Docker volumes keep data across container restarts:
+Three Docker volumes keep data across container restarts:
 
 | Volume | Mount point | Contents |
 |---|---|---|
 | `sandboxed-data` | `/root/.sandboxed-sh` | SQLite database, library, container rootfs, settings |
 | `claude-auth` | `/root/.claude` | Claude Code OAuth credentials |
+| `antigravity-auth` | `/root/.gemini/antigravity-cli` | Antigravity CLI login and conversations |
 
 To back up your data, use `docker volume inspect` to find the volume paths, or bind-mount them to host directories instead.
+
+### Antigravity
+
+The image includes Google's `agy` CLI. Sign in once inside the container and
+check that the account's models are listed:
+
+```bash
+docker compose exec -it sandboxed-sh agy
+docker compose exec sandboxed-sh agy models
+```
+
+`agy` prints a sign-in URL and asks for the code shown after you approve it in
+a browser. The login is kept in the `antigravity-auth` volume, so rebuilding the
+image does not sign you out. A Google login connected under **Providers →
+Google Antigravity** needs CLIProxyAPI, which this compose file does not run.
+See [ANTIGRAVITY.md](ANTIGRAVITY.md).
 
 ## What's included in the Docker image
 
@@ -112,6 +129,7 @@ The multi-stage build produces a single image with everything pre-installed:
 - **Caddy** — reverse proxy forwarding API, `/v1` proxy, and WebSocket streams on port 80
 - **Claude Code CLI** — installed via npm
 - **OpenCode CLI** — installed from opencode.ai
+- **Antigravity CLI** (`agy`) — installed from antigravity.google
 - **Grok CLI** — installed via npm when available
 - **Bun** and **Node.js 20**
 - **systemd-container + debootstrap** — for container workspace isolation

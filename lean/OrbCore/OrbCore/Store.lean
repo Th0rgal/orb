@@ -274,14 +274,14 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS legacy_state_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS remote_message_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, message_id TEXT NOT NULL, mission_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', UNIQUE(user_id,message_id));" ++
   "CREATE INDEX IF NOT EXISTS remote_message_pending ON remote_message_queue(state,sequence);" ++
-  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', reserve_only INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS account_vpn_routes (account_id TEXT PRIMARY KEY, country TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1 CHECK(generation > 0), preferred_server TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '', reserved INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS provider_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, provider_id TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);" ++
   "CREATE TABLE IF NOT EXISTS queue_item_receipts (message_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, phase INTEGER NOT NULL DEFAULT 0, claimed_generation INTEGER NOT NULL DEFAULT 0, claim_boot_epoch INTEGER NOT NULL DEFAULT 0, delivered_seq INTEGER NOT NULL DEFAULT 0, edit_revision INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
+  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', scheduler_generation INTEGER, scheduler_prompt_after INTEGER, decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
   "CREATE TABLE IF NOT EXISTS mission_supervision (mission_id TEXT PRIMARY KEY, bg_wait_arms INTEGER NOT NULL DEFAULT 0, stall_consecutive_arms INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE INDEX IF NOT EXISTS idx_pending_decision_due ON mission_continuations(due_epoch,id) WHERE phase=1 AND trigger_kind='decision_pending';" ++
   "CREATE TABLE IF NOT EXISTS mac_tether_requests (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', requester_label TEXT NOT NULL DEFAULT '', host_id TEXT NOT NULL DEFAULT '', is_managed_vm INTEGER NOT NULL DEFAULT 0, requested_scope TEXT NOT NULL DEFAULT 'sandbox_ssh', effective_scope TEXT NOT NULL DEFAULT '', effective_target TEXT NOT NULL DEFAULT 'sandbox', agent_ports_json TEXT NOT NULL DEFAULT '[]', mac_ports_json TEXT NOT NULL DEFAULT '[]', ttl_minutes INTEGER NOT NULL DEFAULT 60, session_scoped INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', agent_wg_pubkey TEXT NOT NULL DEFAULT '', agent_kem_pubkey TEXT NOT NULL DEFAULT '', agent_sign_pubkey_hex TEXT NOT NULL DEFAULT '', agent_ssh_pubkey TEXT NOT NULL DEFAULT '', agent_direct_endpoint TEXT NOT NULL DEFAULT '', mac_wg_pubkey TEXT NOT NULL DEFAULT '', mac_kem_pubkey TEXT NOT NULL DEFAULT '', mac_direct_endpoint TEXT NOT NULL DEFAULT '', relay_endpoint TEXT NOT NULL DEFAULT '', sealed_psk_b64 TEXT NOT NULL DEFAULT '', overlay_ip TEXT NOT NULL DEFAULT '', lease_token TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending', deny_reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);" ++
@@ -386,6 +386,8 @@ def idempotencySchemaSql : String :=
 
 def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
+  "ALTER TABLE mission_continuations ADD COLUMN scheduler_generation INTEGER;",
+  "ALTER TABLE mission_continuations ADD COLUMN scheduler_prompt_after INTEGER;",
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
@@ -402,6 +404,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE proxy_outcomes ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE ai_providers ADD COLUMN reserve_only INTEGER NOT NULL DEFAULT 0;",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_owner ON proxy_outcomes(owner_user_id);",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_mission ON proxy_outcomes(mission_id);",
   "ALTER TABLE native_shared_workspace_bindings ADD COLUMN route_kind TEXT NOT NULL DEFAULT 'vpn';",
@@ -1402,17 +1405,6 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
     sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
     return .error s!"core_store_lease_recovery_failed:{recErr}"
   | .ok () =>
-    -- A scheduler claim can survive a crash before any local launch or remote
-    -- submission was bound. Only rearm it if the originating generation is
-    -- still idle. Bound remote submissions use their existing reconciliation.
-    let recoverDecisionClaims ← mDb.mu.atomically <| sqliteExecRaw mDb.handle
-      ("UPDATE mission_continuations SET phase=1 WHERE phase=2 AND dispatch_job_id='' " ++
-       "AND trigger_kind IN ('decision_answer','decision_timeout') " ++
-       "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=mission_continuations.mission_id " ++
-       "AND m.run_generation=mission_continuations.run_generation AND m.status='awaiting_user');")
-    if let .error err := recoverDecisionClaims then
-      sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
-      return .error s!"core_store_decision_claim_recovery_failed:{err}"
     match ← runStartupAndHealthReconcile mDb effBoot "" with
     | .error pendErr =>
       sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
@@ -1629,10 +1621,16 @@ def deriveMissionHealthVerdict
       | "waiting_rate_limit" => "waiting_rate_limit"
       | "pending" => "pending"
       | "interrupted" => "interrupted"
-      | "awaiting_user" => "awaiting_user"
+      | "awaiting_user" =>
+        if wakeupArmed || terminalReason == "awaiting_wakeup" then
+          let stepCode := Orb.Kernel.missionStep 1 0 0 1 1 0 3 0 10 0
+          if stepCode == 4 then "paused_wakeup" else "awaiting_user"
+        else "awaiting_user"
       | "active" =>
-        let stepCode := Orb.Kernel.missionStep 1 0 0 (if wakeupArmed then 1 else 0) 1 0 3 0 10 0
-        if stepCode == 4 then "paused_wakeup" else "healthy"
+        if hasLiveRun || runningInActor then "healthy"
+        else
+          let stepCode := Orb.Kernel.missionStep 1 0 0 (if wakeupArmed then 1 else 0) 1 0 3 0 10 0
+          if stepCode == 4 then "paused_wakeup" else "healthy"
       | _ => "unknown"
 
 private def isRawJsonCol (col : String) : Bool :=
@@ -2472,6 +2470,11 @@ def renderContinuationNextAtJson (triggerKind : String) (dueEpoch : UInt64) : St
 def renderContinuationApiTrigger (triggerKind : String) : String :=
   if triggerKind == "durable_job_terminal" then "job" else if triggerKind == "child_mission_terminal" then "child_mission" else triggerKind
 
+/-- The list and detail projections show the same actionable recovery errors. -/
+def visibleContinuationSql : String :=
+  "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
+  "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
+
 /-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
     was acknowledged, archived, cancelled or failed. `completed` is not listed because a
     completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
@@ -2798,7 +2801,7 @@ def listMissionsJson
     "COALESCE(m.resumable,0) AS resumable," ++
     liveChildrenCountSql ++ " AS live_children_count," ++
     autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation," ++
-    missionLineageSql (callerUserId?.map fun _ => 1) ++ " " ++
+    missionLineageSql (callerUserId?.map fun _ => 1) ++ ",COALESCE(m.goal_mode,0) AS goal_mode " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++ missionRemoteJobJoinSql ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
@@ -2835,10 +2838,10 @@ def listMissionsJson
         m := m.insert mid (((m[mid]?).getD #[]).push entry)
     return m
   let contSql :=
-    if useScopedIn then
-      s!"SELECT c.mission_id,c.id,c.phase,c.due_epoch,c.trigger_kind,c.reason,c.source,c.error,c.recurrence FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.mission_id IN ({inPlaceholders}) AND (c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1))) ORDER BY c.due_epoch ASC, c.id ASC;"
-    else
-      "SELECT c.mission_id,c.id,c.phase,c.due_epoch,c.trigger_kind,c.reason,c.source,c.error,c.recurrence FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE (c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1))) ORDER BY c.due_epoch ASC, c.id ASC;"
+    "SELECT c.mission_id,c.id,c.phase,c.due_epoch,c.trigger_kind,c.reason,c.source,c.error,c.recurrence " ++
+    "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
+    (if useScopedIn then s!"c.mission_id IN ({inPlaceholders}) AND " else "") ++
+    visibleContinuationSql ++ " ORDER BY c.due_epoch ASC, c.id ASC;"
   let contRows ← execParamQuery st.missionsDb contSql inParams
   let contMap : Std.HashMap String (Array String) := Id.run do
     let mut m : Std.HashMap String (Array String) := {}
@@ -2977,6 +2980,10 @@ def listMissionsJson
           let tagsOut :=
             if rawTags.startsWith "[" then rawTags
             else projectCompatibilityTagsJson authMode placeKind superBy orphAt diskGib.toUInt64
+          let goalMode := ((r[48]?.bind String.toNat?).getD 0) != 0
+          let termReasonField :=
+            if goalMode || (!mTermReason.isEmpty && (c2 == "interrupted" || c2 == "failed" || c2 == "cancelled" || c2 == "canceled" || c2 == "not_feasible" || (c2 == "awaiting_user" && mTermReason == "awaiting_wakeup")))
+            then s!",\"terminal_reason\":{jsonEscape mTermReason}" else ""
           items := items.push (
             s!"\{\"id\":{jsonEscape c0},\"title\":{jsonEscape c1},\"status\":{jsonEscape c2},\"backend\":{jsonEscape c3}," ++
             s!"\"model_override\":{jsonEscape c4},\"model_effort\":{jsonEscape c5},\"working_directory\":{jsonEscape c6}," ++
@@ -2992,7 +2999,8 @@ def listMissionsJson
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
             s!"\"autonomous_decisions\":{r[44]?.getD "[]"},\"remote_job\":{r[45]?.getD "null"},\"run_generation\":{(r[46]?.bind String.toNat?).getD 1}," ++
-            s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}}"
+            s!"\"goal_mode\":{if goalMode then "true" else "false"}," ++
+            s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}{termReasonField}}"
           )
     return "[" ++ String.intercalate "," items.toList ++ "]"
   return .ok outStr
@@ -3550,6 +3558,8 @@ structure AIProviderRecord where
   cliProxyAuthFile : String := ""
   /-- Account email bound to this row (`PROV09`/`PROV11`). -/
   accountEmail     : String := ""
+  /-- When true, exclude this account from concurrency spreading; use only when all non-reserve accounts are unavailable. -/
+  reserveOnly      : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Validate account-level and per-model RPM (`1..=100000`), concurrency (`1..=1024`),
@@ -3679,6 +3689,7 @@ def renderAIProviderJson (p : AIProviderRecord) (observedKeyRpm? : Option UInt32
     kvs := kvs.push s!"\"rpm_limit\":{rpm}"
   if let some conc := p.maxConcurrency? then
     kvs := kvs.push s!"\"max_concurrency\":{conc}"
+  kvs := kvs.push s!"\"reserve_only\":{if p.reserveOnly then "true" else "false"}"
   if let some obs := observedKeyRpm? then
     kvs := kvs.push s!"\"observed_key_rpm_limit\":{obs}"
   if !p.customModels.isEmpty || p.providerType == "custom" then
@@ -3706,12 +3717,13 @@ private def rowToAIProviderRecord (r : Array String) : AIProviderRecord :=
     createdByUserId  := (r[10]?).getD ""
     cliProxyAuthFile := (r[11]?).getD ""
     accountEmail     := (r[12]?).getD ""
+    reserveOnly      := ((r[13]?).getD "0") != "0"
   }
 
 /-- List all persisted `AIProviderRecord` rows ordered by `updated_at ASC, id ASC`. -/
 def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,'') FROM ai_providers ORDER BY id ASC;" #[] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0') FROM ai_providers ORDER BY id ASC;" #[] with
   | .error _ => return #[]
   | .ok rows =>
     if rows.size ≤ 1 then return #[]
@@ -3724,7 +3736,7 @@ def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
 def getAIProvider? (st : CoreStore) (pid : String) : IO (Option AIProviderRecord) := do
   if pid.isEmpty then return none
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,'') FROM ai_providers WHERE id=?1;" #[pid] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0') FROM ai_providers WHERE id=?1;" #[pid] with
   | .error _ => return none
   | .ok rows =>
     if rows.size ≤ 1 then return none
@@ -3738,9 +3750,10 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
   | .ok () =>
     let rpmParam := match p.rpmLimit? with | some v => s!"{v}" | none => ""
     let concParam := match p.maxConcurrency? with | some v => s!"{v}" | none => ""
+    let reserveParam := if p.reserveOnly then "1" else "0"
     let params := #[p.id, p.providerType, p.name, if p.enabled then "1" else "0", p.baseUrl, p.apiKey,
       rpmParam, concParam, renderCustomModelsJson p.customModels, p.updatedAt, p.createdByUserId,
-      p.cliProxyAuthFile.trimAscii.toString, p.accountEmail.trimAscii.toString]
+      p.cliProxyAuthFile.trimAscii.toString, p.accountEmail.trimAscii.toString, reserveParam]
     if memberEdit then
       -- A stale settings edit must never restore an account disabled or deleted since authorization.
       let res ← execParamQuery st.missionsDb
@@ -3753,11 +3766,12 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
           if credentialOwner then "1" else "0"])
       return res.bind fun rows => if rows.size == 2 then .ok () else .error "provider_changed"
     let res ← execParamQuery st.missionsDb
-      ("INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id,cli_proxy_auth_file,account_email) " ++
-       "VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11,?12,?13) " ++
+      ("INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id,cli_proxy_auth_file,account_email,reserve_only) " ++
+       "VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11,?12,?13,CAST(?14 AS INTEGER)) " ++
        "ON CONFLICT(id) DO UPDATE SET provider_type=excluded.provider_type,name=excluded.name,enabled=excluded.enabled,base_url=excluded.base_url,api_key=excluded.api_key,rpm_limit=excluded.rpm_limit,max_concurrency=excluded.max_concurrency,custom_models_json=excluded.custom_models_json,updated_at=excluded.updated_at," ++
        "cli_proxy_auth_file=CASE WHEN excluded.cli_proxy_auth_file<>'' THEN excluded.cli_proxy_auth_file ELSE ai_providers.cli_proxy_auth_file END," ++
-       "account_email=CASE WHEN excluded.account_email<>'' THEN excluded.account_email ELSE ai_providers.account_email END;") params
+       "account_email=CASE WHEN excluded.account_email<>'' THEN excluded.account_email ELSE ai_providers.account_email END," ++
+       "reserve_only=excluded.reserve_only;") params
     return res.map (fun _ => ())
 
 /-- Durably bind a verified CLIProxyAPI auth file (and optional email) to an existing SQLite provider row. -/
@@ -5452,6 +5466,7 @@ def renderAIProviderForCallerJson
       kvs := kvs.push s!"\"rpm_limit\":{rpm}"
     if let some conc := p.maxConcurrency? then
       kvs := kvs.push s!"\"max_concurrency\":{conc}"
+    kvs := kvs.push s!"\"reserve_only\":{if p.reserveOnly then "true" else "false"}"
     if let some obs := observedKeyRpm? then
       kvs := kvs.push s!"\"observed_key_rpm_limit\":{obs}"
     if !p.updatedAt.isEmpty then

@@ -1,4 +1,4 @@
-import { isRecord, readJson } from "./storage";
+import { isRecord, quotaSafeStorage, readJson } from "./storage";
 import { shallowEqual } from "./poll";
 import { writeInboxState } from "./inboxState";
 import { createSignal } from "solid-js";
@@ -51,7 +51,7 @@ export function saveInboxConfig(
       ...next,
       model: next.model.trim() || DEFAULT_INBOX_CONFIG.model,
     });
-    localStorage.setItem(sideQuestionKey("settings:inbox"), JSON.stringify(normalized));
+    quotaSafeStorage.setItem(sideQuestionKey("settings:inbox"), JSON.stringify(normalized));
     setInboxConfigVersion((v) => v + 1);
     if (sync) writeInboxState("preferences", normalized);
     return true;

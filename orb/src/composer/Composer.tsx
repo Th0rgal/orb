@@ -25,8 +25,8 @@ import { type RemoteSupport } from "../missionLaunch";
 import { absorbGoalPrefix, goalDraft, composerModes, filterSlash, slashQuery, modePrompt, ModeChip, type ComposerMode } from "../goal";
 import { filterSkills, insertSkill, removeSkill, selectedSkillNames, skillPreview, skillQuery, validateSkillSelection, type SkillChoice } from "../skillSlash";
 import { getSkillDelivery } from "../skillsApi";
-import { localInvocableSkills, localBinding, localWorkspace } from "../localAgents";
-import { localAccountSource } from "../localAccounts";
+import { localInvocableSkills, localBinding, localWorkspace, rememberBinding } from "../localAgents";
+import { localAccountSource, setLocalAccountSource, type LocalAccountSource } from "../localAccounts";
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
 const Lightbox = lazy(() => import("../Lightbox").then(m => ({ default: m.Lightbox })));
@@ -488,7 +488,7 @@ export function Composer(p: {
       setImages(previous => [...previous, ...next.images]);
       setText(value); ta.value = value;
       ta.setSelectionRange(start + next.text.length, start + next.text.length);
-      resize();
+      resize(true);
       // The text is in; say which images did not come with it.
       if (next.skipped.length) setImageError(next.skipped.length === 1 ? next.skipped[0]
         : `${next.skipped.length} embedded images couldn’t be read; the text was pasted without them. Copy an image itself to attach it.`);
@@ -644,31 +644,93 @@ export function Composer(p: {
     measureCtx.font = getComputedStyle(ta).font;
     return measureCtx.measureText(value).width < compactWidth - 24;
   };
+  let trackEl: HTMLDivElement | undefined;
   let thumbEl: HTMLSpanElement | undefined;
+  let thumbDragging = false;
+  let suppressFocusClickUntil = 0;
+  let thumbPtr: { x: number; y: number } | null = null;
   const thumbMetrics = () => {
     const ch = ta?.clientHeight ?? 0, sh = ta?.scrollHeight ?? 0;
-    if (!thumbEl || !composerElement || ch <= 0 || sh <= ch + 1) return null;
+    if (!thumbEl || !trackEl || !composerElement || ch <= 0 || sh <= ch + 1) return null;
     const baseTop = ta.offsetParent === composerElement ? ta.offsetTop : ta.getBoundingClientRect().top - composerElement.getBoundingClientRect().top;
     const track = Math.max(0, ch - 4), h = Math.min(track, Math.max(24, Math.round((track * ch) / sh)));
-    return { baseTop, h, range: sh - ch, travel: Math.max(0, track - h) };
+    return { baseTop, ch, track, h, range: sh - ch, travel: Math.max(0, track - h) };
+  };
+  const updateThumbHover = () => {
+    if (!thumbEl || !composerElement || !ta) return;
+    if (thumbDragging) {
+      thumbEl.classList.add("hovered");
+      return;
+    }
+    if (!thumbPtr || trackEl?.hidden) {
+      thumbEl.classList.remove("hovered");
+      return;
+    }
+    const cr = composerElement.getBoundingClientRect();
+    const tr = ta.getBoundingClientRect();
+    const inGutter =
+      thumbPtr.x >= cr.right - 28 &&
+      thumbPtr.x <= cr.right + 2 &&
+      thumbPtr.y >= tr.top - 4 &&
+      thumbPtr.y <= tr.bottom + 4;
+    thumbEl.classList.toggle("hovered", inGutter);
   };
   const syncThumb = () => {
     const m = thumbMetrics();
-    if (!m) { if (thumbEl) thumbEl.hidden = true; return; }
-    const y = m.baseTop + 2 + (m.range > 0 ? m.travel * Math.max(0, Math.min(1, ta.scrollTop / m.range)) : 0);
+    if (!m) {
+      if (trackEl) trackEl.hidden = true;
+      if (thumbEl) { thumbEl.hidden = true; thumbEl.classList.remove("hovered"); }
+      return;
+    }
+    const y = 2 + (m.range > 0 ? m.travel * Math.max(0, Math.min(1, ta.scrollTop / m.range)) : 0);
+    trackEl!.hidden = false;
+    trackEl!.style.top = `${m.baseTop}px`;
+    trackEl!.style.height = `${m.ch}px`;
     thumbEl!.hidden = false;
     thumbEl!.style.height = `${m.h}px`;
     thumbEl!.style.transform = `translateY(${Math.round(y * 2) / 2}px)`;
+    updateThumbHover();
   };
   const startThumbDrag = (e: PointerEvent) => {
-    const m = thumbMetrics(), el = thumbEl;
-    if (e.button !== 0 || !m || !el || m.travel <= 0) return;
+    const m = thumbMetrics(), el = thumbEl, trEl = trackEl;
+    if (e.button !== 0 || !m || !el || !trEl || m.travel <= 0) return;
     e.preventDefault(); e.stopPropagation();
-    const pid = e.pointerId, y0 = e.clientY, top0 = ta.scrollTop, ratio = m.range / m.travel;
-    el.setPointerCapture?.(pid); el.classList.add("dragging");
-    const onMove = (ev: PointerEvent) => { if (ev.pointerId === pid) { ta.scrollTop = top0 + (ev.clientY - y0) * ratio; syncThumb(); } };
+    const pid = e.pointerId;
+    const trRect = trEl.getBoundingClientRect();
+    const curThumbTop = trRect.top + 2 + (m.range > 0 ? m.travel * Math.max(0, Math.min(1, ta.scrollTop / m.range)) : 0);
+    const hitThumb = e.clientY >= curThumbTop - 2 && e.clientY <= curThumbTop + m.h + 2;
+    const grabFraction = hitThumb ? Math.max(0, Math.min(1, (e.clientY - curThumbTop) / m.h)) : 0.5;
+    if (!hitThumb) {
+      const jumpTravel = Math.max(0, Math.min(m.travel, e.clientY - (trRect.top + 2) - m.h * 0.5));
+      ta.scrollTop = (jumpTravel / m.travel) * m.range;
+      syncThumb();
+    }
+    thumbDragging = true;
+    suppressFocusClickUntil = performance.now() + 400;
+    thumbPtr = { x: e.clientX, y: e.clientY };
+    trEl.setPointerCapture?.(pid);
+    el.classList.add("dragging", "hovered");
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
+      thumbPtr = { x: ev.clientX, y: ev.clientY };
+      const cur = thumbMetrics();
+      if (!cur || !trackEl || cur.travel <= 0) return;
+      const curRect = trackEl.getBoundingClientRect();
+      const grab = grabFraction * cur.h;
+      const travelPos = Math.max(0, Math.min(cur.travel, ev.clientY - (curRect.top + 2) - grab));
+      ta.scrollTop = (travelPos / cur.travel) * cur.range;
+      syncThumb();
+    };
     const toggle = (on: boolean) => (["pointermove", "pointerup", "pointercancel"] as const).forEach((k, i) => window[on ? "addEventListener" : "removeEventListener"](k, (i ? onUp : onMove) as EventListener, true));
-    const onUp = (ev: PointerEvent) => { if (ev.pointerId === pid) { el.classList.remove("dragging"); if (el.hasPointerCapture?.(pid)) el.releasePointerCapture(pid); toggle(false); } };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
+      thumbDragging = false;
+      suppressFocusClickUntil = performance.now() + 250;
+      el.classList.remove("dragging");
+      if (trEl.hasPointerCapture?.(pid)) trEl.releasePointerCapture(pid);
+      toggle(false);
+      updateThumbHover();
+    };
     toggle(true);
   };
   createEffect(on([images, selectedSkills], () => queueMicrotask(syncThumb), { defer: true }));
@@ -677,21 +739,22 @@ export function Composer(p: {
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
-      if (width <= 0) { wasHidden = true; if (thumbEl) thumbEl.hidden = true; return; }
+      if (width <= 0) { wasHidden = true; if (trackEl) trackEl.hidden = true; if (thumbEl) thumbEl.hidden = true; return; }
       if (!multiline()) compactWidth = width;
-      if (wasHidden) { wasHidden = false; if (ta.value) resize(); }
+      if (wasHidden) { wasHidden = false; if (ta.value) resize(false); }
       syncThumb();
     });
     observer.observe(ta);
     onCleanup(() => observer.disconnect());
   });
-  const resize = () => {
+  const resize = (followCaret = false) => {
     const composer = ta.closest<HTMLElement>(".composer");
     if (!composer) return;
     // Canvas metrics decide most single-line drafts without touching layout.
     const value = text();
     if (!multiline() && !p.tall && !images().length && !value.includes("\n") && fitsOneLine(value)) {
       ta.style.height = "";
+      if (trackEl) trackEl.hidden = true;
       if (thumbEl) thumbEl.hidden = true;
       return;
     }
@@ -703,13 +766,14 @@ export function Composer(p: {
     if (!multiline() && !val.includes("\n") && val.length <= 32 && ta.scrollHeight <= singleLineHeight + 1) {
       composer.classList.toggle("tall", Boolean(p.tall || images().length));
       ta.style.height = "";
+      if (trackEl) trackEl.hidden = true;
       if (thumbEl) thumbEl.hidden = true;
       return;
     }
     // Measuring collapses the textarea: hold the composer's box so the
     // transcript above is not resized (and its scroll clamped), and keep the
-    // caret line in view afterwards.
-    const follow = document.activeElement === ta && ta.selectionEnd === val.length;
+    // caret line in view afterwards when actively editing at the end.
+    const follow = followCaret && document.activeElement === ta && ta.selectionEnd === val.length;
     const top = ta.scrollTop;
     composer.style.minHeight = `${composer.offsetHeight}px`;
     // Always decide from the compact width. Measuring the current layout makes
@@ -731,7 +795,7 @@ export function Composer(p: {
     syncThumb();
   };
 
-  createEffect(() => { const revision = p.revision; if (revision) { setMode(null); setText(current => { const next = revision.append && current ? `${current}\n\n${revision.text}` : revision.text; ta.value = next; return next; }); queueMicrotask(() => { resize(); ta?.focus(); }); } });
+  createEffect(() => { const revision = p.revision; if (revision) { setMode(null); setText(current => { const next = revision.append && current ? `${current}\n\n${revision.text}` : revision.text; ta.value = next; return next; }); queueMicrotask(() => { resize(true); ta?.focus(); }); } });
   const draftOf = (visible: string, m = mode()) => modePrompt(m, visible);
   // Report every change, including restored drafts and revisions, not only typing.
   createEffect(on([text, mode, images, fileChips], ([visible, m, attachedImages, files]) =>
@@ -739,7 +803,7 @@ export function Composer(p: {
   const write = (visible: string) => {
     if (ta && ta.value !== visible) ta.value = visible;
     setText(visible);
-    resize();
+    resize(true);
   };
   const enterMode = (next: ComposerMode, visible: string) => {
     setMode(next);
@@ -956,17 +1020,61 @@ export function Composer(p: {
       p.editingQueued.onCancel();
     }
   };
-  const onTaWheel = (e: WheelEvent) => {
+  const onComposerWheel = (e: WheelEvent) => {
     if (e.ctrlKey || !ta) return;
-    // Keep wheel/touchpad scrolling inside the composer input so scroll
-    // inertia never chains out into the conversation page behind it.
+    if (
+      e.target instanceof Element &&
+      e.target !== ta &&
+      e.target.closest('.model-menu, .na-menu-list, .slash-menu, .ctx-panel, [role="listbox"], [role="dialog"]')
+    ) {
+      return;
+    }
+    const dy =
+      e.deltaMode === 1
+        ? e.deltaY * 20
+        : e.deltaMode === 2
+          ? e.deltaY * Math.max(40, ta.clientHeight)
+          : e.deltaY;
+    // Stamp WPE's scroll cache onto `ta` before `preventDefault()` returns early in `__orbWpeScroll`
+    // so trackpad kinetic coasting (`lk = true` after finger lift) stays locked on `ta` instead of
+    // snapping back to a previously scrolled `.scroll` transcript.
+    const wpeCache = (window as {
+      __orbWpeScrollCache?: {
+        x: number;
+        y: number;
+        t: number;
+        el: Element | null;
+        sc: Element | null;
+        ct: boolean;
+        ax: number;
+      };
+    }).__orbWpeScrollCache;
+    if (wpeCache) {
+      wpeCache.x = e.clientX;
+      wpeCache.y = e.clientY;
+      wpeCache.t = performance.now();
+      wpeCache.el = ta;
+      wpeCache.sc = ta;
+      wpeCache.ct = true;
+      wpeCache.ax = 1;
+    }
     if (ta.scrollHeight <= ta.clientHeight + 1) {
       e.preventDefault();
       e.stopPropagation();
       return;
     }
-    const atTop = ta.scrollTop <= 0 && e.deltaY < 0;
-    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && e.deltaY > 0;
+    const atTop = ta.scrollTop <= 0 && dy < 0;
+    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && dy > 0;
+    if (e.target !== ta) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!atTop && !atBottom && dy !== 0) {
+        if (typeof ta.scrollBy === "function") ta.scrollBy({ top: dy, behavior: "instant" });
+        else ta.scrollTop = Math.max(0, Math.min(ta.scrollHeight - ta.clientHeight, ta.scrollTop + dy));
+        syncThumb();
+      }
+      return;
+    }
     if (atTop || atBottom) {
       e.preventDefault();
     }
@@ -974,11 +1082,11 @@ export function Composer(p: {
   };
   onMount(() => {
     window.addEventListener("keydown", onEsc, true);
-    ta?.addEventListener("wheel", onTaWheel, { passive: false });
+    composerElement?.addEventListener("wheel", onComposerWheel, { passive: false });
   });
   onCleanup(() => {
     window.removeEventListener("keydown", onEsc, true);
-    ta?.removeEventListener("wheel", onTaWheel);
+    composerElement?.removeEventListener("wheel", onComposerWheel);
   });
   const plusItems = createMemo(() => {
     const raw: AttachItem[] = isConnected() ? atItems() : [];
@@ -1106,23 +1214,30 @@ export function Composer(p: {
 
             </Show>
           </div>
-          <Show when={p.uploadTarget === "local" && !p.missionId}>
-            <LocalAccountPicker harness={pick()?.backend} onChange={() => {
-              // The model list follows the account source (Core's catalog or this computer's CLI).
-              const cur = pick(); const c = choice();
-              if (cur && c && !c.models.some(m => m.value === cur.model)) {
-                const first = modelPickerItems(c.models, c.backend.id)[0]?.id ?? c.models[0]?.value;
-                if (first) setHarnessPick({...cur, model: first});
-              }
-            }} />
-          </Show>
-          <Show when={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}>
-            {account => <>
-              <span class="picks-sep">·</span>
-              <span class="model under-model" title="Core account of the last turn">
-                {account()}
-              </span>
-            </>}
+          <Show when={p.uploadTarget === "local" && (!p.missionId || !!localBinding(p.missionId))}>
+            <LocalAccountPicker
+              harness={pick()?.backend}
+              value={p.missionId ? (localBinding(p.missionId)?.accountSource === "core" ? "core" : "local") : undefined}
+              coreAccount={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}
+              onSelectSource={p.missionId ? ((source: LocalAccountSource) => {
+                const curBind = localBinding(p.missionId!);
+                if (!curBind) return;
+                const nextBind = { ...curBind };
+                if (source === "core") nextBind.accountSource = "core";
+                else { delete nextBind.accountSource; delete nextBind.coreAccount; }
+                if (nextBind.harness === "antigravity") delete nextBind.sessionId;
+                setLocalAccountSource(curBind.harness, source);
+                void rememberBinding(p.missionId!, nextBind);
+              }) : undefined}
+              onChange={() => {
+                // The model list follows the account source (Core's catalog or this computer's CLI).
+                const cur = pick(); const c = choice();
+                if (cur && c && !c.models.some(m => m.value === cur.model)) {
+                  const first = modelPickerItems(c.models, c.backend.id)[0]?.id ?? c.models[0]?.value;
+                  if (first) setHarnessPick({...cur, model: first});
+                }
+              }}
+            />
           </Show>
           {/* Effort, after harness and model. Only rendered for a harness the
               core actually accepts an effort for — everything else has
@@ -1225,10 +1340,20 @@ export function Composer(p: {
   return (<>
     <Show when={!p.onPending && pendingSend()}>{pending=><OptimisticMessage draft={pending()} />}</Show>
     <div ref={composerElement} class={`composer ${p.tall || images().length || multiline() ? "tall" : ""} ${voiceActive() ? "voice-on" : ""} ${mode() || p.editingQueued ? "has-mode" : ""} ${selectedSkills().length ? "has-skills" : ""}`} data-mode={mode() ?? ""}
+      onPointerMove={e => { if (e.pointerType !== "touch") { thumbPtr = { x: e.clientX, y: e.clientY }; updateThumbHover(); } }}
+      onPointerLeave={() => { thumbPtr = null; updateThumbHover(); }}
       onDragOver={e=>{if(Array.from(e.dataTransfer?.types??[]).includes("Files")){e.preventDefault();e.stopPropagation();if(e.dataTransfer)e.dataTransfer.dropEffect="copy";e.currentTarget.classList.add("drop-active");}}}
       onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))e.currentTarget.classList.remove("drop-active");}}
       onDrop={e=>{e.preventDefault();e.stopPropagation();e.currentTarget.classList.remove("drop-active");if(sendingLocked()||uploading()||readingImages())return;const data=e.dataTransfer;if(!data)return;void sourcesFromDataTransfer(data).then(sources=>sources.some(source=>source.relativePath)?attachSources(sources):attachMixed(sources)).catch(error=>setUploadError(error instanceof Error?error.message:String(error)));}}
-      onClick={() => !voiceActive() && ta.focus()}>
+      onClick={e => {
+        if (voiceActive() || thumbDragging || performance.now() < suppressFocusClickUntil) return;
+        if (e.target instanceof Element && e.target.closest(".composer-scroll-track, .composer-scroll-thumb")) return;
+        if (document.activeElement !== ta) {
+          const prevTop = ta.scrollTop;
+          ta.focus({ preventScroll: true });
+          ta.scrollTop = prevTop;
+        }
+      }}>
       <Show when={!p.textOnly} fallback={<Show when={p.attachDisabledReason}>{reason => <div class="plus-wrap" title={reason()}><button class="plus" type="button" disabled aria-label="Attach file or image" aria-description={reason()} title={reason()}><Ic.PlusIcon size={14} /></button></div>}</Show>}>{plus}</Show>
       {slashMenu}
       {atMenu}
@@ -1392,7 +1517,17 @@ export function Composer(p: {
           onScroll={syncThumb}
         />
       </div>
-      <span ref={thumbEl} class="composer-scroll-thumb" aria-hidden="true" hidden onClick={e => e.stopPropagation()} onPointerDown={startThumbDrag} />
+      <div
+        ref={trackEl}
+        class="composer-scroll-track"
+        aria-hidden="true"
+        hidden
+        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onClick={e => { e.preventDefault(); e.stopPropagation(); }}
+        onPointerDown={startThumbDrag}
+      >
+        <span ref={thumbEl} class="composer-scroll-thumb" hidden />
+      </div>
       {p.controls ?? modelBtn}
       {voice}
       {sendBtn}

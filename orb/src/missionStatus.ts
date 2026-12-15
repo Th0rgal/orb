@@ -186,12 +186,27 @@ type ActivityMission = { id?: string; status?: string | null; terminal_reason?: 
 /** Pending work survives a turn-end receipt. Never infer cancellation from time
  * passing: only Core removing the continuation clears it. */
 export function pendingActivity(mission: NonNullable<ActivityMission>): MissionActivity | undefined {
-  if ((mission.live_children_count ?? 0) > 0 || mission.status === "waiting_background") {
-    return { working: false, reason: "background", label: "Background work running" };
+  const children = mission.live_children_count ?? 0;
+  const hasWakeup =
+    mission.status === "awaiting_wakeup" ||
+    (mission.continuation?.count ?? 0) > 0 ||
+    Boolean(mission.continuation?.items.length) ||
+    (mission.terminal_reason ?? mission.execution?.terminal_reason) === "awaiting_wakeup";
+  const wakeLabel = hasWakeup
+    ? (mission.continuation ? continuationLabel(mission.continuation) : "Waiting for wake-up")
+    : undefined;
+  if (children > 0 || mission.status === "waiting_background") {
+    const childLabel = children > 0
+      ? `${children} child agent${children === 1 ? "" : "s"} running`
+      : "Background work running";
+    return {
+      working: false,
+      reason: "background",
+      label: wakeLabel ? `${childLabel} · ${wakeLabel}` : childLabel,
+    };
   }
-  if (mission.status === "awaiting_wakeup" || (mission.continuation?.count ?? 0) > 0 || mission.continuation?.items.length ||
-      (mission.terminal_reason ?? mission.execution?.terminal_reason) === "awaiting_wakeup") {
-    return { working: false, reason: "awaiting_wakeup", label: mission.continuation ? continuationLabel(mission.continuation) : "Waiting for wake-up" };
+  if (hasWakeup) {
+    return { working: false, reason: "awaiting_wakeup", label: wakeLabel };
   }
 }
 type ActivityItem = { kind: string; queued?: boolean };
@@ -340,6 +355,9 @@ export function missionPresentation(mission: NonNullable<ActivityMission> & { st
   if (activity.reason === "awaiting_wakeup") {
     const failed = mission.continuation?.items.some(item => item.state === "error");
     return { label: activity.label ?? "Waiting for wake-up", tone: failed ? "attention" as const : "scheduled" as const, icon: failed ? "alert" as const : "wake" as const };
+  }
+  if (activity.reason === "background" && activity.label) {
+    return { ...statusPresentation(status), label: activity.label };
   }
   return statusPresentation(status);
 }
