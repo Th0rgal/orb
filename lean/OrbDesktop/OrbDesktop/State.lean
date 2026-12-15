@@ -2265,9 +2265,7 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
       if state == .pressed && (key == 0xff1b || key == 0x1b) && st.missionMenu.isNone && st.sidePanelOpen && st.screen == .missionTranscript then
         return ({ st with sidePanelOpen := false }, some viewport)
     if let .windowFocus false := ev then
-      return ({ st with missionMenu := none, heldSelectionKeys := [], pressedFleetMachine := none,
-                imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone },
-        if st.missionMenu.isSome then some viewport else none)
+      return ({ st with missionMenu := none, heldSelectionKeys := [], pressedFleetMachine := none, imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone }, if st.missionMenu.isSome then some viewport else none)
     if let some menu := st.missionMenu then return stepMissionMenu st menu ev viewport
     if let .activate id := ev then
       if let some next := stepSharedControls st id then
