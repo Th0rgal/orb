@@ -50,6 +50,22 @@ describe("Composer textarea wheel scroll containment", () => {
     ta.dispatchEvent(evZoom);
     expect(evZoom.defaultPrevented).toBe(false);
 
+    // Case 6: Wheel upward on composer chrome / right scrollbar gutter (outside `<textarea>`) scrolls `<textarea>` upward
+    // and locks WPE kinetic coasting cache onto `<textarea>` instead of `.scroll`.
+    parentWheel.mockClear();
+    const composer = container.querySelector(".composer") as HTMLElement;
+    const wpeCache = { x: 0, y: 0, t: 0, el: document.body as Element | null, sc: document.body as Element | null, ct: false, ax: 0 };
+    (window as unknown as { __orbWpeScrollCache?: typeof wpeCache }).__orbWpeScrollCache = wpeCache;
+    ta.scrollTop = 300;
+    const evGutterUp = new WheelEvent("wheel", { deltaY: -80, bubbles: true, cancelable: true });
+    composer.dispatchEvent(evGutterUp);
+    expect(evGutterUp.defaultPrevented).toBe(true);
+    expect(ta.scrollTop).toBe(220);
+    expect(wpeCache.el).toBe(ta);
+    expect(wpeCache.sc).toBe(ta);
+    expect(parentWheel).not.toHaveBeenCalled();
+    delete (window as unknown as { __orbWpeScrollCache?: typeof wpeCache }).__orbWpeScrollCache;
+
     unmount();
   });
 });

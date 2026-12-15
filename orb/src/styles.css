@@ -816,15 +816,25 @@ html[data-window-focused="false"] .user.sending {
 .composer-field textarea { flex: 1; min-width: 0; }
 .composer textarea { scrollbar-width: none; }
 .composer textarea::-webkit-scrollbar { display: none; }
+.composer-scroll-track {
+  position: absolute; top: 0; right: 2px; z-index: 3;
+  width: 14px; cursor: default;
+  touch-action: none; user-select: none;
+}
+.composer-scroll-track[hidden], .composer.voice-on .composer-scroll-track { display: none; }
 .composer-scroll-thumb {
-  position: absolute; top: 0; right: 5px; z-index: 2;
+  position: absolute; top: 0; right: 3px;
   width: 5px; border-radius: 999px;
   background: var(--composer-thumb);
-  touch-action: none; user-select: none;
-  transition: background-color var(--t) var(--ease);
+  cursor: default; touch-action: none; user-select: none;
+  transition: width 120ms var(--ease), right 120ms var(--ease), border-radius 120ms var(--ease), background-color var(--t) var(--ease);
 }
-.composer-scroll-thumb::before { content: ""; position: absolute; inset: 0 -4px; }
-.composer-scroll-thumb:hover, .composer-scroll-thumb.dragging { background: var(--composer-thumb-hover); }
+.composer-scroll-thumb.hovered,
+.composer-scroll-track:hover .composer-scroll-thumb,
+.composer-scroll-thumb.dragging {
+  right: 2px; width: 8px; border-radius: 4px;
+  background: var(--composer-thumb-hover);
+}
 .composer-scroll-thumb[hidden], .composer.voice-on .composer-scroll-thumb { display: none; }
 textarea::-webkit-scrollbar { width: 9px; height: 9px; }
 textarea::-webkit-scrollbar-track { background: transparent; }
