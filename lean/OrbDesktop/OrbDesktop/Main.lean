@@ -99,7 +99,7 @@ def shapeDesktopRuns (ac : Text.GlyphAtlasCache) (font : Text.FontHandle)
     -- Cache short labels, not the growing stream. UVs remain valid through
     -- append-only shelf allocation; resetAll discards all resolved runs.
     let cacheable := text.utf8ByteSize ≤ Text.maxShapeCacheBytes
-    let cacheKey : Text.ResolvedRunKey := ⟨font.facePtr, scale120, style.sizeSub, text⟩
+    let cacheKey : Text.ResolvedRunKey := { face := font.facePtr, scale := scale120, sizeSub := style.sizeSub, text := text }
     if cacheable then
       if let some hit := ac.resolvedMap.get? cacheKey then
         return (ac, [{ hit with style := style }])
@@ -147,7 +147,7 @@ def shapeDesktopRuns (ac : Text.GlyphAtlasCache) (font : Text.FontHandle)
       if entries.size > Text.maxResolvedRuns then
         let map'' := match entries[0]? with
           | some evicted =>
-            let evKey : Text.ResolvedRunKey := ⟨evicted.face, evicted.scale, evicted.style.sizeSub, evicted.text⟩
+            let evKey : Text.ResolvedRunKey := { face := evicted.face, scale := evicted.scale, sizeSub := evicted.style.sizeSub, text := evicted.text }
             if evKey == cacheKey then map' else map'.erase evKey
           | none => map'
         curAc := { curAc with resolved := entries.extract 1 entries.size, resolvedMap := map'' }
