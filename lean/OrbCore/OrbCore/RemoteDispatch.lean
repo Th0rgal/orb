@@ -600,7 +600,9 @@ def launchAccounts (store : CoreStore) (coreWorkDir : String) (ownerUserId : Str
         id := hp.id, provider := hp.providerType,
         vpn := match route with | .vpn _ => true | .direct _ => false
         enabled := hp.enabled && isUserProviderEnabled prefs hp.id
-        hasLogin := !hp.boundOauthFile.isEmpty }
+        hasLogin := !hp.boundOauthFile.isEmpty
+        reserveOnly := hp.reserveOnly
+        softCap := (hp.maxConcurrency?.map UInt32.toNat).getD Orb.LaunchAdmission.defaultAntigravitySoftCap }
   if !out.any (·.vpn) then
     match ← OrbCore.AccountVpnRoutes.anyVpnConfigured store.missionsDb with
     | .error e => return .error e
@@ -1080,11 +1082,19 @@ def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeH
     caller still resolves the route and fails closed. The rule is `Orb.LaunchAdmission.chooseAccount`,
     which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
-    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "") :
-    IO (Option HydratedProvider) :=
-  Orb.LaunchAdmission.chooseAccount candidates (fun h => !h.boundOauthFile.isEmpty)
+    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "")
+    (missionId : String := "") :
+    IO (Option HydratedProvider) := do
+  let (activeLoad, preferred?) ← snapshotAntigravityLoad hub? nowSec missionId
+  let choice ← Orb.LaunchAdmission.chooseAccountWaterfill candidates
+    (fun h => !h.boundOauthFile.isEmpty)
+    (fun h => h.reserveOnly)
+    (fun h => (h.maxConcurrency?.map UInt32.toNat).getD Orb.LaunchAdmission.defaultAntigravitySoftCap)
+    (fun h => activeLoad h.id)
+    (fun h => preferred? == some h.id)
     (fun hp => antigravityAccountUsable store hub? hp nowSec model)
     (fun hp => vpnBlocked hp.id)
+  return choice.account?
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
@@ -1111,7 +1121,7 @@ def adminDirectAntigravityStaticTarget?
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
     (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
     (vpnBlocked : String → IO Bool := fun _ => pure false)
-    (model : String := "") : IO (Option String) := do
+    (model : String := "") (missionId : String := "") : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1154,7 +1164,7 @@ def adminDirectAntigravityStaticTarget?
     fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
-  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model
+  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model missionId
   return some ((chosen?.map (·.boundOauthFile)).getD "")
 
 /-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
@@ -1760,7 +1770,7 @@ def prepareRemoteHarnessCommand
         adminDirectAntigravityStaticTarget? store coreWorkDir effNodeId spec.ownerUserId bootstrapAdminId bound? rollout holder?.isSome staticNodes sup.providerHub? nowSec mc?
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
-          (model := spec.modelOverride)
+          (model := spec.modelOverride) (missionId := spec.missionId)
     let mut loginSlot? : Option String := none
     let mut selectedId? := bound?
     let mut needsVpn := false
@@ -1769,6 +1779,7 @@ def prepareRemoteHarnessCommand
           hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile && !oauthFile.isEmpty)
         | return .error "antigravity_login_unavailable"
       selectedId? := some account.id
+      recordAntigravityTurnStart sup.providerHub? spec.missionId account.id nowSec 1800
       let slot := antigravityLoginSlot account.id
       if slot.isEmpty then return .error "antigravity_login_unavailable"
       match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb account.id with
@@ -4226,6 +4237,8 @@ partial def spawnRemoteJobPoller
                     | some e => some e
                     | none =>
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
+                if backend == "antigravity" then
+                  clearAntigravityTurn sup.providerHub? missionId
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
