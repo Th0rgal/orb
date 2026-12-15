@@ -129,6 +129,7 @@ export function installSelectionAutoscroll(): () => void {
   selectionAutoscrollInstalled = true;
 
   let activeScroller: HTMLElement | null = null;
+  let activeTextarea: HTMLTextAreaElement | null = null;
   let dragging = false;
   let downX = 0;
   let downY = 0;
@@ -138,6 +139,7 @@ export function installSelectionAutoscroll(): () => void {
 
   const stop = () => {
     activeScroller = null;
+    activeTextarea = null;
     dragging = false;
     if (rafId && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafId);
@@ -147,6 +149,23 @@ export function installSelectionAutoscroll(): () => void {
 
   const step = () => {
     rafId = 0;
+    if (activeTextarea) {
+      if (!dragging || !activeTextarea.isConnected) {
+        stop();
+        return;
+      }
+      const r = activeTextarea.getBoundingClientRect();
+      const dy = computeAutoscrollDelta(ptrY, r, 18, 14);
+      if (dy === 0) return;
+      const maxTop = Math.max(0, activeTextarea.scrollHeight - activeTextarea.clientHeight);
+      const prev = activeTextarea.scrollTop;
+      const next = Math.max(0, Math.min(maxTop, prev + dy));
+      if (Math.abs(next - prev) >= 0.5) activeTextarea.scrollTop = next;
+      if ((dy < 0 && next > 0.5) || (dy > 0 && next < maxTop - 0.5)) {
+        rafId = requestAnimationFrame(step);
+      }
+      return;
+    }
     if (!activeScroller || !dragging || !activeScroller.isConnected) {
       stop();
       return;
@@ -170,11 +189,21 @@ export function installSelectionAutoscroll(): () => void {
   const onMouseDown = (e: MouseEvent) => {
     if (e.button !== 0 || e.defaultPrevented) return;
     const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+    if (el instanceof HTMLTextAreaElement && el.scrollHeight > el.clientHeight + 1) {
+      if (el.clientWidth > 0 && e.clientX >= el.getBoundingClientRect().left + el.clientWidth - 10) return;
+      activeScroller = null;
+      activeTextarea = el;
+      dragging = false;
+      downX = ptrX = e.clientX;
+      downY = ptrY = e.clientY;
+      return;
+    }
     if (!el || el.closest(INTERACTIVE_EXCLUSION)) return;
     const scroller = el.closest<HTMLElement>(SCROLLER_SELECTOR);
     if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) return;
     // Ignore clicks on native scrollbar gutters.
     if (scroller.clientWidth > 0 && e.clientX >= scroller.getBoundingClientRect().left + scroller.clientWidth) return;
+    activeTextarea = null;
     activeScroller = scroller;
     dragging = false;
     downX = ptrX = e.clientX;
@@ -182,7 +211,7 @@ export function installSelectionAutoscroll(): () => void {
   };
 
   const onMouseMove = (e: MouseEvent) => {
-    if (!activeScroller) return;
+    if (!activeScroller && !activeTextarea) return;
     if ((e.buttons & 1) === 0) {
       stop();
       return;
@@ -193,6 +222,14 @@ export function installSelectionAutoscroll(): () => void {
       if (Math.hypot(ptrX - downX, ptrY - downY) < SELECTION_DRAG_THRESHOLD_PX) return;
       dragging = true;
     }
+    if (activeTextarea) {
+      const r = activeTextarea.getBoundingClientRect();
+      if (computeAutoscrollDelta(ptrY, r, 18, 14) !== 0 && !rafId && typeof requestAnimationFrame === "function") {
+        rafId = requestAnimationFrame(step);
+      }
+      return;
+    }
+    if (!activeScroller) return;
     const b = measureScrollerBounds(activeScroller);
     // Prevent WebKit from hit-testing sibling overlays outside `[b.top, b.bottom]` (such as
     // `.btw-composer-dock` or `.dock` after the scroller in DOM order, which would jump DOM
