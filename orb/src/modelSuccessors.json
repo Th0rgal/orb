@@ -2,7 +2,26 @@
   "harnessProvider": {
     "codex": "openai",
     "claudecode": "anthropic",
-    "grok": "xai"
+    "grok": "xai",
+    "antigravity": "antigravity"
+  },
+  "recommendedModels": {
+    "openai": [
+      "gpt-6.2-sol",
+      "gpt-6.3-astra"
+    ],
+    "anthropic": [
+      "claude-opus-5-5",
+      "claude-fable-5-2",
+      "claude-sonnet-5-5"
+    ],
+    "xai": [
+      "grok-4.7"
+    ],
+    "antigravity": [
+      "gemini-4-carbon",
+      "gemini-4-neon"
+    ]
   },
   "modelSuccessors": {
     "openai": {
