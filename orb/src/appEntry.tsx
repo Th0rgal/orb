@@ -66,7 +66,7 @@ export function installWebKitZoomScrollByFix(
     }
   };
   const origBy = target.scrollBy;
-  if (origBy && !(origBy as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+  if (!(origBy as { __orbSubpixelScrollSafe?: boolean } | undefined)?.__orbSubpixelScrollSafe) {
     const patchedBy = function (this: Element, a?: ScrollToOptions | number, b?: number) {
       if (typeof a === "number") {
         if (a) stepAxis(this, "x", a);
@@ -78,13 +78,14 @@ export function installWebKitZoomScrollByFix(
         if (a.top) stepAxis(this, "y", a.top);
         return;
       }
-      if (a !== undefined) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
-    } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+      if (a !== undefined && origBy) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+    } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean; __orbSubpixelScrollSafe?: boolean };
     patchedBy.__orbZoomSafe = true;
+    patchedBy.__orbSubpixelScrollSafe = true;
     target.scrollBy = patchedBy;
   }
   const origTo = target.scrollTo;
-  if (origTo && !(origTo as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+  if (origTo && !(origTo as { __orbSubpixelScrollSafe?: boolean }).__orbSubpixelScrollSafe) {
     const patchedTo = function (this: Element, a?: ScrollToOptions | number, b?: number) {
       if (typeof a === "number") {
         this.scrollLeft = a;
@@ -99,8 +100,9 @@ export function installWebKitZoomScrollByFix(
         return;
       }
       if (a !== undefined) (origTo as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
-    } as typeof Element.prototype.scrollTo & { __orbZoomSafe?: boolean };
+    } as typeof Element.prototype.scrollTo & { __orbZoomSafe?: boolean; __orbSubpixelScrollSafe?: boolean };
     patchedTo.__orbZoomSafe = true;
+    patchedTo.__orbSubpixelScrollSafe = true;
     target.scrollTo = patchedTo;
   }
 }

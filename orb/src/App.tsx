@@ -41,7 +41,6 @@ import {
 const WorkingDirectoryPicker = lazy(() => import("./WorkingDirectoryPicker").then(m => ({ default: m.WorkingDirectoryPicker })));
 import {MentionProjectContext} from "./PromptEditor";
 import { startLocalWakeups } from "./localWakeups";
-import { startClientDelegations } from "./clientDelegations";
 import {
   hasPrimaryModifier,
   isFindShortcut,
@@ -255,7 +254,18 @@ export default function App() {
     void import("./softwareInventory").then(m => { if (!disposed) stop = m.monitorSoftware(); });
     onCleanup(() => { disposed = true; stopScrollbar?.(); stop?.(); });
   });
-  createEffect(()=>{connectionVersion();const stop=startLocalQueueWorker();onCleanup(stop);const stopDelegations=startClientDelegations(missions);onCleanup(stopDelegations);onCleanup(startLocalWakeups());});
+  createEffect(() => {
+    connectionVersion();
+    const stop = startLocalQueueWorker();
+    onCleanup(stop);
+    let active = true;
+    let stopDelegations: (() => void) | undefined;
+    void import("./clientDelegations")
+      .then(m => { if (active) stopDelegations = m.startClientDelegations(missions); })
+      .catch(swallow("clientDelegations.load"));
+    onCleanup(() => { active = false; stopDelegations?.(); });
+    onCleanup(startLocalWakeups());
+  });
   const [selected, setSelected] = createSignal<string | null>((() => { const saved = readString("orb.selectedConversation"); return saved && (PAGES.has(saved) || /^(m|pf|ps|sk|rm):/.test(saved)) ? settingsPageId(saved) : null; })());
   createEffect(() => {
     const next = selected() ?? "";
