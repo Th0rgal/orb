@@ -302,7 +302,7 @@ export function reconcileLocalOriginEvents(
   return changed ? out : null;
 }
 
-function MissionDock(p: {
+export function MissionDock(p: {
   mission: Mission | null;
   active?: boolean;
   items: StreamItem[];
@@ -311,6 +311,7 @@ function MissionDock(p: {
   syncing?: boolean;
   onMission?: (mission: Mission, authoritative?: boolean) => void;
   onError?: (message: string) => void;
+  onClearError?: () => void;
   onFork?: (mission: Mission) => void;
 }) {
   const [machineOpen, setMachineOpen] = createSignal(false);
@@ -477,6 +478,7 @@ function MissionDock(p: {
     setLocalAccountSource(cur.harness, source);
     try {
       await rememberBinding(m.id, nextBinding);
+      p.onClearError?.();
       refreshDestinationCatalog("local", source);
       const nextChoice = harnessChoices("local", source).find(c => c.backend.id === m.backend);
       if (
@@ -580,7 +582,7 @@ function MissionDock(p: {
             harness={p.mission?.backend}
             value={binding()?.accountSource === "core" ? "core" : "local"}
             coreAccount={binding()?.coreAccount}
-            disabled={saving() || p.active}
+            disabled={saving() || Boolean(p.mission && localRunActive(p.mission.id))}
             onSelectSource={source => void pickAccountSource(source)}
           />
         </Show>
@@ -2432,7 +2434,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             const resume = snap?.answerObservation?.action === "retry" && snap.cursor === snap.answerObservation.through;
             return Promise.all([refresh(true), resync(true, !!snap?.answerIncomplete && !resume)]);
           } }} onDismiss={() => { setError(null); setQueueError(null); }} />
-          <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setError} onFork={p.onFork} />
+          <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setError} onClearError={() => setSendError(null)} onFork={p.onFork} />
         </div>
       </div>
       <Show when={pendingCheckpointRevert()}>

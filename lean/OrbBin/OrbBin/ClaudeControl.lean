@@ -1162,6 +1162,13 @@ def getRunState? (mgr : WarmHarnessManager) (id : String) : IO (Option LocalRunS
   | some (_, r) => some <$> r.get
   | none => pure none
 
+/-- Clear any cached `sessionId?` on a finished `LocalRunState` for `id` (e.g. when a local
+    Antigravity conversation switches between `Core accounts` private home and `Local login`). -/
+def clearFinishedRunSessionId (mgr : WarmHarnessManager) (id : String) : IO Unit := do
+  let runs ← mgr.runsRef.get
+  if let some (_, r) := runs.find? (fun (k, _) => k == id) then
+    r.modify fun s => if s.done then { s with sessionId? := none } else s
+
 /-- List working directories of all currently non-done runs except `excludeId`. -/
 def activeRunCwdsExcept (mgr : WarmHarnessManager) (excludeId : String) : IO (Array String) := do
   let runs ← mgr.runsRef.get
