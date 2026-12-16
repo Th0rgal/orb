@@ -278,6 +278,9 @@ internal val providerVectorPaths: Map<String, List<String>> = mapOf(
     "grok" to listOf(
         "M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"
     ),
+    "infistar" to listOf(
+        "M11.25 4.80L10.55 4.91L9.85 5.09L9.15 5.34L8.52 5.65L7.90 6.03L7.35 6.45L6.81 6.95L6.33 7.50L5.97 8.00L5.63 8.55L5.35 9.14L5.12 9.75L4.95 10.35L4.83 11.00L4.77 11.60L4.76 12.25L3.55 13.41L3.12 13.90L2.75 14.41L2.47 14.90L2.29 15.35L2.19 15.80L2.19 16.25L2.33 16.80L2.65 17.30L3.15 17.69L3.75 17.94L4.50 18.06L5.35 18.06L6.30 17.95L7.55 17.71L8.10 18.10L8.71 18.45L9.35 18.74L10.00 18.96L10.65 19.11L11.35 19.21L12.05 19.24L12.75 19.20L13.45 19.09L14.15 18.91L14.85 18.66L15.48 18.35L16.10 17.97L16.65 17.55L17.19 17.05L17.67 16.50L18.03 16.00L18.37 15.45L18.65 14.86L18.88 14.25L19.05 13.65L19.17 13.00L19.23 12.40L19.24 11.75L20.45 10.59L20.88 10.10L21.25 9.59L21.53 9.10L21.71 8.65L21.81 8.20L21.81 7.75L21.67 7.20L21.35 6.70L20.85 6.31L20.25 6.06L19.50 5.94L18.65 5.94L17.70 6.05L16.45 6.29L15.90 5.90L15.29 5.55L14.65 5.26L14.00 5.04L13.35 4.89L12.65 4.79L11.95 4.76ZM11.40 6.95L12.35 6.93L13.25 7.07L14.10 7.37L14.90 7.82L15.60 8.41L16.20 9.13L16.65 9.94L16.94 10.80L15.60 11.73L14.25 12.55L12.75 13.36L11.30 14.06L9.45 14.83L8.20 15.27L8.10 15.26L7.57 14.50L7.21 13.70L6.99 12.85L6.91 11.95L7.00 11.05L7.26 10.15L7.66 9.35L8.22 8.60L8.90 7.97L9.65 7.49L10.50 7.14ZM18.63 8.10L19.30 8.08L19.55 8.11L19.60 8.15L19.35 8.56L18.94 9.05L18.75 9.26L18.70 9.26L18.16 8.20L18.20 8.15ZM16.82 13.50L16.86 13.50L16.79 13.70L16.54 14.30L16.28 14.75L15.95 15.20L15.26 15.90L14.45 16.46L13.53 16.85L12.55 17.06L11.55 17.07L10.60 16.89L10.34 16.80L11.95 16.13L13.69 15.30L15.30 14.43ZM5.24 14.75L5.30 14.74L5.84 15.80L5.80 15.85L5.05 15.92L4.55 15.90L4.40 15.85L4.72 15.35Z"
+    ),
     "kimi" to listOf(
         "M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z",
         "M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z"
@@ -318,6 +321,7 @@ fun resolveProviderBrandKey(type: String, name: String = ""): String? {
     if (combined.contains("spark") || combined.contains("nvidia") || combined.contains("local")) return "nvidia"
     if (combined.contains("ethereum") || containsBrandWord(combined, "ef")) return "ethereum"
     if (containsBrandWord(combined, "particle") || combined.contains("particleai") || combined.contains("particle.ai") || combined.contains("particle-ai") || combined.contains("particle_ai")) return "particle"
+    if (containsBrandWord(combined, "infistar") || combined.contains("infistar.ai") || combined.contains("infistar.cc")) return "infistar"
     if (key.contains("anthropic") || key.contains("claude")) return "anthropic"
     if (key.contains("openai") || key.contains("codex") || key.contains("chatgpt")) return "openai"
     if (key.contains("kimi") || key.contains("moonshot")) return "kimi"
@@ -341,11 +345,12 @@ fun OrbProviderLogo(
 ) {
     val brand = remember(type, name) { resolveProviderBrandKey(type, name) }
     val pathList = brand?.let { providerVectorPaths[it] }
+    val pathColor = OrbStyle.textPrimary
     Box(
         modifier = modifier
             .size(size + 12.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = 0.06f))
+            .background(OrbStyle.textPrimary.copy(alpha = 0.06f))
             .border(1.dp, OrbStyle.border, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center
     ) {
@@ -365,7 +370,7 @@ fun OrbProviderLogo(
                 drawContext.canvas.save()
                 drawContext.canvas.scale(scaleX, scaleY)
                 for (p in parsedPaths) {
-                    drawPath(path = p, color = Color.White)
+                    drawPath(path = p, color = pathColor)
                 }
                 drawContext.canvas.restore()
             }
