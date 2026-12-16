@@ -3275,6 +3275,49 @@ private def v1LocalHarnessAndChainRefreshContract
           ["127.0.0.1", "localhost", "::1", "github.com", "githubusercontent.com"].all
             (fun h => (noProxyHosts.splitOn ",").contains h) do
         failures := failures.push s!"v1 bound local antigravity must reach loopback and GitHub directly, got NO_PROXY={noProxyHosts}"
+    -- (d2) `GET /api/control/account-vpn-relay` WebSocket route: 401 before 101 when unauthenticated,
+    --      503 when `vpnRelayPort? := none`, 429 when per-user cap (24) is reached, and 101 when ready.
+    let mkWsReq (authHdr : String) := do
+      let raw :=
+        "GET /api/control/account-vpn-relay HTTP/1.1\r\n" ++
+        "Host: 127.0.0.1\r\n" ++
+        "Upgrade: websocket\r\n" ++
+        "Connection: Upgrade\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" ++
+        "Sec-WebSocket-Version: 13\r\n" ++
+        authHdr ++ "\r\n"
+      let .ok r := parseRequest raw.toUTF8 none
+        | throw (IO.userError "ws request parse failed")
+      return r
+    let unauthWsReq ← mkWsReq ""
+    match ← dispatchCoreRequest { app with vpnRelayPort? := some 43210 } unauthWsReq now with
+    | .ok resp =>
+      if resp.status != 401 then
+        failures := failures.push s!"v1 /api/control/account-vpn-relay unauthenticated must return 401, got {resp.status}"
+    | .error _ =>
+      failures := failures.push "v1 /api/control/account-vpn-relay unauthenticated must not upgrade to 101"
+    let authWsReq ← mkWsReq s!"Authorization: Bearer {jwt}\r\n"
+    match ← dispatchCoreRequest { app with vpnRelayPort? := none } authWsReq now with
+    | .ok resp =>
+      if resp.status != 503 then
+        failures := failures.push s!"v1 /api/control/account-vpn-relay without relay port must return 503, got {resp.status}"
+    | .error _ =>
+      failures := failures.push "v1 /api/control/account-vpn-relay without relay port must not upgrade to 101"
+    let cappedRef ← IO.mkRef #[(app.bootstrapAdminId, 24), ("u-admin", 24), ("__legacy__", 24)]
+    match ← dispatchCoreRequest { app with vpnRelayPort? := some 43210, vpnRelayWsCountsRef? := some cappedRef } authWsReq now with
+    | .ok resp =>
+      if resp.status != 429 then
+        failures := failures.push s!"v1 /api/control/account-vpn-relay at per-user cap must return 429, got {resp.status}"
+    | .error _ =>
+      failures := failures.push "v1 /api/control/account-vpn-relay at per-user cap must not upgrade to 101"
+    let freshCapRef ← IO.mkRef (#[] : Array (String × Nat))
+    match ← dispatchCoreRequest { app with vpnRelayPort? := some 43210, vpnRelayWsCountsRef? := some freshCapRef } authWsReq now with
+    | .error raw101 =>
+      let head101 := (String.fromUTF8? raw101).getD ""
+      if !head101.startsWith "HTTP/1.1 101 Switching Protocols\r\n" then
+        failures := failures.push s!"v1 /api/control/account-vpn-relay expected 101 upgrade, got {head101.take 80}"
+    | .ok resp =>
+      failures := failures.push s!"v1 /api/control/account-vpn-relay authenticated expected 101 upgrade, got HTTP {resp.status}"
     revokeSingleMissionProxyToken store boundTok
     -- (e) Refusal order of 30 Nov 2026, unbound Core-host turn with two enabled Antigravity accounts:
     --     the first is VPN-routed and its exit is in use. It used to fail with
