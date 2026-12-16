@@ -3302,7 +3302,10 @@ private def v1LocalHarnessAndChainRefreshContract
         failures := failures.push s!"v1 /api/control/account-vpn-relay without relay port must return 503, got {resp.status}"
     | .error _ =>
       failures := failures.push "v1 /api/control/account-vpn-relay without relay port must not upgrade to 101"
-    let cappedRef ← IO.mkRef #[(app.bootstrapAdminId, 24), ("u-admin", 24), ("__legacy__", 24)]
+    let jwtUid := match verifySessionTokenV2 app.cfg.jwtSecret jwt now with
+      | some (uid, _, _, _) => uid
+      | none => "__legacy__"
+    let cappedRef ← IO.mkRef #[(jwtUid, 24)]
     match ← dispatchCoreRequest { app with vpnRelayPort? := some 43210, vpnRelayWsCountsRef? := some cappedRef } authWsReq now with
     | .ok resp =>
       if resp.status != 429 then
