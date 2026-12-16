@@ -96,3 +96,86 @@ it('routes a Retina Finder drop to the selected nested folder only once',async()
  handlers.get('orb-upload-drop')!({payload:{paths:['/Downloads/guide.pdf'],x:500,y:120}});
  expect(attach).toHaveBeenCalledTimes(1);
 });
+
+it('allows dragging and dropping plain text, URLs, and project file mentions anywhere into the composer input', async () => {
+  const send = vi.fn();
+  const view = render(() => <Composer placeholder="Drop text or mentions" uploadTarget="core" busy={false} onSend={send} onStop={() => {}} />);
+  const composer = view.container.querySelector('.composer') as HTMLElement;
+  const input = screen.getByPlaceholderText('Drop text or mentions') as HTMLTextAreaElement;
+
+  const textTransfer = {
+    types: ['text/plain'],
+    files: [],
+    items: [],
+    dropEffect: 'none',
+    getData: (type: string) => (type === 'text/plain' ? 'explain this error' : ''),
+  };
+  fireEvent.dragOver(composer, { dataTransfer: textTransfer });
+  expect(composer.classList.contains('drop-active')).toBe(true);
+  fireEvent.drop(composer, { dataTransfer: textTransfer });
+  expect(composer.classList.contains('drop-active')).toBe(false);
+  await waitFor(() => expect(input.value).toBe('explain this error'));
+
+  const mentionTransfer = {
+    types: ['application/x-orb-mention', 'text/plain'],
+    files: [],
+    items: [],
+    dropEffect: 'none',
+    getData: (type: string) => (type === 'application/x-orb-mention' ? '@src/App.tsx' : '@src/App.tsx'),
+  };
+  fireEvent.drop(composer, { dataTransfer: mentionTransfer });
+  await waitFor(() => expect(input.value).toBe('explain this error @src/App.tsx '));
+
+  composer.dispatchEvent(new CustomEvent('orb:composer-mention-drop', { detail: { tokens: ['@docs/ui/leanui-wpe.md'] } }));
+  await waitFor(() => expect(input.value).toBe('explain this error @src/App.tsx @docs/ui/leanui-wpe.md '));
+
+  const urlTransfer = {
+    types: ['text/uri-list'],
+    files: [],
+    items: [],
+    dropEffect: 'none',
+    getData: (type: string) => (type === 'text/uri-list' ? '# comment\nhttps://github.com/Th0rgal/orb/pull/2836\r\n' : ''),
+  };
+  fireEvent.drop(composer, { dataTransfer: urlTransfer });
+  await waitFor(() => expect(input.value).toContain('https://github.com/Th0rgal/orb/pull/2836'));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('rejects untrusted DOM file:// text/uri-list self-grants while honoring native logical Wayland drops', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+  vi.stubGlobal('devicePixelRatio', 2);
+  const invoke = vi.fn(async (cmd: string) => (cmd === 'stat_upload_file' ? { size: 12, modified: 0 } : undefined));
+  (window as any).__TAURI__ = {
+    core: { invoke },
+    event: { listen: vi.fn(async (name, handler) => { handlers.set(name, handler); return () => handlers.delete(name); }) },
+  };
+  const view = render(() => <Composer placeholder="Linux drop" uploadTarget="local" busy={false} onSend={() => {}} onStop={() => {}} />);
+  const composer = view.container.querySelector('.composer') as HTMLElement;
+  vi.spyOn(composer, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+  vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({ left: 240, right: 900, top: 600, bottom: 720 } as DOMRect);
+  const input = screen.getByPlaceholderText('Linux drop') as HTMLTextAreaElement;
+
+  const craftedDomFileUriTransfer = {
+    types: ['text/uri-list'],
+    files: [],
+    items: [],
+    dropEffect: 'none',
+    getData: (type: string) => (type === 'text/uri-list' ? 'file:///home/thomas/.ssh/id_ed25519\r\n' : ''),
+  };
+  fireEvent.dragOver(composer, { dataTransfer: craftedDomFileUriTransfer });
+  fireEvent.drop(composer, { dataTransfer: craftedDomFileUriTransfer });
+  expect(invoke).not.toHaveBeenCalledWith('grant_upload_files', expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith('read_upload_file', expect.anything());
+  expect(input.value).toBe('');
+
+  await waitFor(() => expect(handlers.has('orb-upload-drop')).toBe(true));
+  handlers.get('orb-upload-drop')!({
+    payload: { paths: ['/home/thomas/my notes.md'], logical: true, x: 400, y: 650 },
+  });
+  await waitFor(() => expect(input.value).toContain('@"/home/thomas/my notes.md"'));
+
+  handlers.get('orb-upload-drop')!({
+    payload: { paths: [], text: 'dropped via Wayland text offer', logical: true, x: 400, y: 650 },
+  });
+  await waitFor(() => expect(input.value).toContain('dropped via Wayland text offer'));
+});
