@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { mentionText } from "../attach";
 import {
   orbSidebarDragStep, orbSidebarMoveTargetAdmit,
   type SidebarDragPhase, type SidebarMoveItemKind,
@@ -175,8 +176,16 @@ export function createSidebarRowDrag(deps: {
       }
     };
 
+    const composerTargetAt = (x: number, y: number): HTMLElement | undefined => {
+      if (!sources.some(s => s.kind === 1 || s.kind === 2)) return undefined;
+      if (typeof document.elementFromPoint !== "function") return undefined;
+      return document.elementFromPoint(x, y)?.closest<HTMLElement>(".composer[data-orb-accepts-mentions='true']") ?? undefined;
+    };
+
     const applyMoveVisuals = (hit: DragTargetContainer | undefined, admitted: boolean) => {
-      const nextEl = curPhase === 3 && hit && admitted ? hit.element : undefined;
+      const nextEl = curPhase === 3
+        ? (hit && admitted ? hit.element : (!hit ? composerTargetAt(curX, curY) : undefined))
+        : undefined;
       if (nextEl !== highlighted) {
         clearHighlight();
         highlighted = nextEl;
@@ -268,9 +277,17 @@ export function createSidebarRowDrag(deps: {
         springElapsedMs: 0, hoverTargetOrd: h.ord, springTargetOrd: springOrd,
         edgeTopDistPx: h.edgeTop, edgeBottomDistPx: h.edgeBot,
       });
+      const composerTarget = curPhase === 3 && !h.hit ? composerTargetAt(curX, curY) : undefined;
       teardown();
       if (res.eatClick) suppressNextClick();
-      if (res.effectCode === 4 && h.hit) deps.commitDrop(sources, h.hit.slug, h.hit.path);
+      if (composerTarget) {
+        const tokens = sources
+          .filter(s => s.kind === 1 || s.kind === 2)
+          .map(s => mentionText({ kind: s.kind === 1 ? "folder" : "file", path: s.srcPath }));
+        if (tokens.length) {
+          composerTarget.dispatchEvent(new CustomEvent("orb:composer-mention-drop", { detail: { tokens } }));
+        }
+      } else if (res.effectCode === 4 && h.hit) deps.commitDrop(sources, h.hit.slug, h.hit.path);
       else if (res.effectCode === 5 && anchorEl.isConnected) deps.openMovePicker(sources, anchorEl);
       else if (wasPressing && res.effectCode === 0 && ue.button === 0 && distSq < 36) deps.onQuickTap?.(treeId, entry);
     };
