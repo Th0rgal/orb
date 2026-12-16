@@ -143,6 +143,7 @@ const SOURCE_PALETTE: Record<string, string> = {
   "ef:pool": "#627eea",
   "particle:pool": "#cf6f2e",
   "particleai:pool": "#cf6f2e",
+  "infistar:pool": "#6366f1",
 };
 
 export function normalizeResourcePoolLabel(id: string, label: string): string {
@@ -172,6 +173,13 @@ export function normalizeResourcePoolLabel(id: string, label: string): string {
     (cleanLabel === "particleai" || cleanLabel === "particle_ai")
   ) {
     return "Particle";
+  }
+
+  if (
+    (head === "infistar" || head === "infistar_ai" || head === "infistar.ai") &&
+    (cleanLabel === "infistar" || cleanLabel === "infistar_ai")
+  ) {
+    return "Infistar";
   }
 
   return label;

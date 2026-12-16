@@ -727,6 +727,13 @@ object OrbResourcesModel {
             return "Particle"
         }
 
+        if (
+            (head == "infistar" || head == "infistar_ai" || head == "infistar.ai") &&
+            (cleanLabel == "infistar" || cleanLabel == "infistar_ai")
+        ) {
+            return "Infistar"
+        }
+
         return label
     }
 }
