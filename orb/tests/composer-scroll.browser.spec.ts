@@ -115,16 +115,22 @@ test("composer right scrollbar expands on gutter hover, supports track jump and 
   expect(maxTop).toBeGreaterThan(200);
   const txBefore = await transcript.evaluate(el => el.scrollTop);
 
-  // Move pointer away from right gutter -> 5px resting width.
+  // Move pointer away from right gutter -> slim 5px during scroll hold, then auto-hides when idle.
   const cBox = (await composer.boundingBox())!;
   await page.mouse.move(cBox.x + 40, cBox.y + 24);
   await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(5);
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity), { timeout: 2500 }).toBe("0");
 
-  // Hover the right scrollbar gutter -> expands to 8px (matching /btw & normal chat).
+  // Approach within 48px of right edge -> reveals slim 5px bar; hover right scrollbar gutter -> expands to 8px.
+  await page.mouse.move(cBox.x + cBox.width - 34, cBox.y + 24);
+  await expect(thumb).toHaveClass(/visible/);
+  await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(5);
+
   const tBox = (await track.boundingBox())!;
   await page.mouse.move(tBox.x + tBox.width / 2, tBox.y + 12);
   await expect(thumb).toHaveClass(/hovered/);
   await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(8);
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity)).toBe("1");
 
   // Click near the top of the scrollbar track -> jumps upward without `.composer` click snapping back to EOF caret.
   await page.mouse.click(tBox.x + tBox.width / 2, tBox.y + 10);
@@ -146,4 +152,108 @@ test("composer right scrollbar expands on gutter hover, supports track jump and 
   await page.mouse.wheel(0, -240);
   await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeLessThan(maxTop - 100);
   expect(await transcript.evaluate(el => el.scrollTop)).toBe(txBefore);
+});
+
+test("New Agent big input auto-hides scrollbar when unhovered, expands to 8px on hover, and scrolls on WPE touchpad gestures", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("orb.apiUrl", location.origin);
+    localStorage.setItem("orb.jwt", "test");
+    localStorage.setItem("orb-theme", "dark");
+    // Simulate orb-webview-host host_view.c document-start __orbZoomSafe guard + host_input.c __orbWpeScroll:
+    const sb = Element.prototype.scrollBy;
+    if (sb && !(sb as { __orbZoomSafe?: boolean }).__orbZoomSafe) {
+      const p = function (this: Element, a?: ScrollToOptions | number, b?: number) {
+        if (typeof a === "number") {
+          if (a) this.scrollLeft += a;
+          if (b) this.scrollTop += b;
+          return;
+        }
+        if (a && typeof a === "object" && a.behavior !== "smooth") {
+          if (a.left) this.scrollLeft += a.left;
+          if (a.top) this.scrollTop += a.top;
+          return;
+        }
+        if (a !== undefined) (sb as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+      } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+      p.__orbZoomSafe = true;
+      Element.prototype.scrollBy = p;
+    }
+    const w = window as unknown as {
+      __orbWpeScroll?: (x: number, y: number, dx: number, dy: number, m: number) => void;
+      __orbWpeScrollCache?: Record<string, unknown>;
+    };
+    w.__orbWpeScroll = (x, y, dx, dy, m) => {
+      const c = (w.__orbWpeScrollCache ||= {
+        x: -1, y: -1, t: 0, el: null, sc: null, ct: false, ax: 0, tx: null, ty: null, rx: 0, ry: 0,
+      }) as { x: number; y: number; t: number; el: Element | null; sc: Element | null };
+      const lk = Boolean(m & 16);
+      const el = lk && c.el?.isConnected ? c.el : (document.elementFromPoint(x, y) || document.documentElement);
+      const ev = new WheelEvent("wheel", {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, deltaX: dx, deltaY: dy, deltaMode: 0,
+      });
+      const editor = el.closest('textarea,input,[contenteditable]:not([contenteditable="false"])');
+      if (editor) {
+        let handled = true;
+        const cancel = (e: WheelEvent) => { handled = e.defaultPrevented; e.preventDefault(); };
+        window.addEventListener("wheel", cancel, { once: true, passive: false });
+        try { el.dispatchEvent(ev); } finally { window.removeEventListener("wheel", cancel); }
+        c.el = el; c.sc = null; c.x = x; c.y = y; c.t = performance.now();
+        if (handled) return;
+        if (editor.matches("textarea,input")) (editor as HTMLElement).scrollTop += dy;
+      }
+    };
+  });
+  await page.route("**/api/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/model-routing/chains") return route.fulfill({ json: [] });
+    if (path === "/api/control/stream") return route.fulfill({ contentType: "text/event-stream", body: "" });
+    const json = path === "/api/projects" ? { projects: [{ slug: "test", title: "Test" }] }
+      : path === "/api/control/missions" ? []
+      : path === "/api/backends" ? [{ id: "codex", name: "Codex" }]
+      : path === "/api/providers/backend-models" ? { backends: { codex: [{ value: "gpt-6-astra", label: "GPT-6 Astra" }] } }
+      : path === "/api/remote-nodes" ? { enabled: true, nodes: [] }
+      : { job: null, runs: [] };
+    await route.fulfill({ json });
+  });
+
+  await page.goto("/#");
+  const composer = page.locator(".new-agent .composer.tall");
+  const input = composer.locator("textarea");
+  const track = composer.locator(".composer-scroll-track");
+  const thumb = composer.locator(".composer-scroll-thumb");
+  await expect(input).toBeVisible();
+
+  // Move pointer away from right gutter and populate a long 55-line prompt at rest (scrollTop = 0).
+  await page.mouse.move(40, 40);
+  await input.fill(Array.from({ length: 55 }, (_, i) => `New Agent prompt line ${i + 1}: verify scrollbar consistency`).join("\n"));
+  const maxTop = await input.evaluate((el: HTMLTextAreaElement) => el.scrollHeight - el.clientHeight);
+  expect(maxTop).toBeGreaterThan(200);
+
+  // 1) Bar does NOT stay there when not hovered at rest.
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity)).toBe("0");
+
+  // 2) Two-finger WPE touchpad gesture + kinetic coasting directly over <textarea> scrolls smoothly,
+  //    reveals the slim 5px bar while scrolling, and auto-hides once scrolling stops.
+  const taBox = (await input.boundingBox())!;
+  const cx = taBox.x + taBox.width / 2;
+  const cy = taBox.y + taBox.height / 2;
+  await page.evaluate(({ x, y }) => {
+    const fn = (window as unknown as { __orbWpeScroll: (x: number, y: number, dx: number, dy: number, m: number) => void }).__orbWpeScroll;
+    fn(x, y, 0, 140, 0);
+    for (let i = 0; i < 10; i++) fn(x, y, 0, 0.45, 16);
+  }, { x: cx, y: cy });
+  await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeGreaterThan(142);
+  await expect(thumb).toHaveClass(/visible/);
+  await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(5);
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity), { timeout: 2500 }).toBe("0");
+
+  // 3) Hovering the right scrollbar gutter reveals AND expands the bar bigger to 8px, then hides on leave.
+  const tBox = (await track.boundingBox())!;
+  await page.mouse.move(tBox.x + tBox.width / 2, tBox.y + 24);
+  await expect(thumb).toHaveClass(/hovered/);
+  await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(8);
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity)).toBe("1");
+
+  await page.mouse.move(taBox.x + 30, taBox.y + 30);
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity)).toBe("0");
 });

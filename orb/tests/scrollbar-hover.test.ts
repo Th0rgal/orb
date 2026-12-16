@@ -156,3 +156,51 @@ it('accumulates subpixel scrollBy deltas on integer-quantized WebKit textarea sc
  ta.scrollBy({ top: 0.6, behavior: 'instant' });
  expect(ta.scrollTop).toBe(99);
 });
+
+it('upgrades orb-webview-host document-start __orbZoomSafe shim to accumulate subpixel scrollBy deltas', () => {
+ let smoothCalls = 0;
+ const nativeBy = function (this: { scrollLeft: number; scrollTop: number }, opts?: ScrollToOptions | number) {
+  if (opts && typeof opts === 'object' && opts.behavior === 'smooth') smoothCalls++;
+  else throw new Error('unexpected native instant scrollBy');
+ } as typeof Element.prototype.scrollBy;
+ // Simulate host_view.c zoom_scroll_guard_js injected at WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START:
+ const hostShim = function (this: { scrollLeft: number; scrollTop: number }, a?: ScrollToOptions | number, b?: number) {
+  if (typeof a === 'number') {
+   if (a) this.scrollLeft += a;
+   if (b) this.scrollTop += b;
+   return;
+  }
+  if (a && typeof a === 'object' && a.behavior !== 'smooth') {
+   if (a.left) this.scrollLeft += a.left;
+   if (a.top) this.scrollTop += a.top;
+   return;
+  }
+  if (a !== undefined) (nativeBy as (this: unknown, opts?: ScrollToOptions) => void).call(this, a);
+ } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean };
+ hostShim.__orbZoomSafe = true;
+ const proto = { scrollBy: hostShim, scrollTo() {} } as unknown as {
+  scrollBy: typeof Element.prototype.scrollBy;
+  scrollTo: typeof Element.prototype.scrollTo;
+ };
+ installWebKitZoomScrollByFix(proto, true);
+ expect((proto.scrollBy as { __orbZoomSafe?: boolean }).__orbZoomSafe).toBe(true);
+ expect((proto.scrollBy as { __orbSubpixelScrollSafe?: boolean }).__orbSubpixelScrollSafe).toBe(true);
+ let quantizedTop = 100;
+ const ta = {
+  scrollLeft: 0,
+  clientHeight: 200,
+  scrollHeight: 600,
+  get scrollTop() {
+   return quantizedTop;
+  },
+  set scrollTop(v: number) {
+   quantizedTop = Math.max(0, Math.min(400, Math.round(v)));
+  },
+  scrollBy: proto.scrollBy,
+  scrollTo: proto.scrollTo,
+ };
+ for (let i = 0; i < 5; i++) ta.scrollBy({ top: -0.35, behavior: 'instant' });
+ expect(ta.scrollTop).toBe(98);
+ ta.scrollBy({ top: -40, behavior: 'smooth' });
+ expect(smoothCalls).toBe(1);
+});

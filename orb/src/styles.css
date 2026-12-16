@@ -817,22 +817,29 @@ html[data-window-focused="false"] .user.sending {
 .composer textarea { scrollbar-width: none; }
 .composer textarea::-webkit-scrollbar { display: none; }
 .composer-scroll-track {
-  position: absolute; top: 0; right: 2px; z-index: 3;
-  width: 14px; cursor: default;
+  position: absolute; top: 0; right: 0; z-index: 3;
+  width: 16px; cursor: default;
   touch-action: none; user-select: none;
 }
 .composer-scroll-track[hidden], .composer.voice-on .composer-scroll-track { display: none; }
 .composer-scroll-thumb {
-  position: absolute; top: 0; right: 3px;
+  position: absolute; top: 0; right: 5px;
   width: 5px; border-radius: 999px;
   background: var(--composer-thumb);
+  opacity: 0; pointer-events: none;
   cursor: default; touch-action: none; user-select: none;
-  transition: width 120ms var(--ease), right 120ms var(--ease), border-radius 120ms var(--ease), background-color var(--t) var(--ease);
+  transition: opacity 150ms var(--ease), width 120ms var(--ease), right 120ms var(--ease), border-radius 120ms var(--ease), background-color var(--t) var(--ease);
+}
+.composer-scroll-thumb.visible,
+.composer-scroll-thumb.hovered,
+html:not([data-window-focused="false"]) .composer-scroll-track:hover .composer-scroll-thumb,
+.composer-scroll-thumb.dragging {
+  opacity: 1; pointer-events: auto;
 }
 .composer-scroll-thumb.hovered,
-.composer-scroll-track:hover .composer-scroll-thumb,
+html:not([data-window-focused="false"]) .composer-scroll-track:hover .composer-scroll-thumb,
 .composer-scroll-thumb.dragging {
-  right: 2px; width: 8px; border-radius: 4px;
+  right: 3px; width: 8px; border-radius: 4px;
   background: var(--composer-thumb-hover);
 }
 .composer-scroll-thumb[hidden], .composer.voice-on .composer-scroll-thumb { display: none; }
@@ -1677,7 +1684,7 @@ input[type="checkbox"]:enabled, input[type="radio"]:enabled { cursor: pointer; }
 @keyframes launch-pulse { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) {
   .launch-pulse, .menu { animation: none; }
-  .row, .icon-btn, .plus, .send, .voice-btn, .voice-x, .voice-ok, .voice-lang, .model, .na-drop-btn, .under-loc, .ctx, button.under-model, .row-action, .section-add, .gear-btn, .pill, .menu-item, .env-btn, .row-ico, .row-ico svg, .voice-wave span { transition: none; }
+  .row, .icon-btn, .plus, .send, .voice-btn, .voice-x, .voice-ok, .voice-lang, .model, .na-drop-btn, .under-loc, .ctx, button.under-model, .row-action, .section-add, .gear-btn, .pill, .menu-item, .env-btn, .row-ico, .row-ico svg, .voice-wave span, .composer-scroll-thumb { transition: none; }
 }
 
 /* ---------- goal mode ---------- */

@@ -694,11 +694,15 @@ export function Composer(p: {
     measureCtx.font = getComputedStyle(ta).font;
     return measureCtx.measureText(value).width < compactWidth - 24;
   };
+  const SCROLL_THUMB_HOLD_MS = 900;
   let trackEl: HTMLDivElement | undefined;
   let thumbEl: HTMLSpanElement | undefined;
   let thumbDragging = false;
   let suppressFocusClickUntil = 0;
   let thumbPtr: { x: number; y: number } | null = null;
+  let scrollVisibleUntil = 0;
+  let thumbHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastScrollTop = 0;
   const thumbMetrics = () => {
     const ch = ta?.clientHeight ?? 0, sh = ta?.scrollHeight ?? 0;
     if (!thumbEl || !trackEl || !composerElement || ch <= 0 || sh <= ch + 1) return null;
@@ -706,30 +710,56 @@ export function Composer(p: {
     const track = Math.max(0, ch - 4), h = Math.min(track, Math.max(24, Math.round((track * ch) / sh)));
     return { baseTop, ch, track, h, range: sh - ch, travel: Math.max(0, track - h) };
   };
-  const updateThumbHover = () => {
+  const updateThumbState = () => {
     if (!thumbEl || !composerElement || !ta) return;
+    if (trackEl?.hidden || thumbEl.hidden) {
+      thumbEl.classList.remove("visible", "hovered");
+      return;
+    }
     if (thumbDragging) {
-      thumbEl.classList.add("hovered");
+      thumbEl.classList.add("visible", "hovered");
       return;
     }
-    if (!thumbPtr || trackEl?.hidden) {
-      thumbEl.classList.remove("hovered");
+    let nearEdge = false;
+    let inExpandZone = false;
+    if (thumbPtr) {
+      const cr = composerElement.getBoundingClientRect();
+      const tr = ta.getBoundingClientRect();
+      const inY = thumbPtr.y >= Math.min(cr.top, tr.top) - 4 && thumbPtr.y <= tr.bottom + 6;
+      if (inY && thumbPtr.x <= cr.right + 2) {
+        nearEdge = thumbPtr.x >= cr.right - 48;
+        inExpandZone = thumbPtr.x >= cr.right - 22;
+      }
+    }
+    const activeScroll = Date.now() < scrollVisibleUntil;
+    thumbEl.classList.toggle("visible", nearEdge || inExpandZone || activeScroll);
+    thumbEl.classList.toggle("hovered", inExpandZone);
+  };
+  const scheduleThumbAutoHide = () => {
+    if (thumbHideTimer !== undefined) clearTimeout(thumbHideTimer);
+    const remaining = scrollVisibleUntil - Date.now();
+    if (remaining <= 0) {
+      thumbHideTimer = undefined;
+      updateThumbState();
       return;
     }
-    const cr = composerElement.getBoundingClientRect();
-    const tr = ta.getBoundingClientRect();
-    const inGutter =
-      thumbPtr.x >= cr.right - 28 &&
-      thumbPtr.x <= cr.right + 2 &&
-      thumbPtr.y >= tr.top - 4 &&
-      thumbPtr.y <= tr.bottom + 4;
-    thumbEl.classList.toggle("hovered", inGutter);
+    thumbHideTimer = setTimeout(scheduleThumbAutoHide, remaining + 8);
+  };
+  const revealThumbOnScroll = () => {
+    scrollVisibleUntil = Date.now() + SCROLL_THUMB_HOLD_MS;
+    scheduleThumbAutoHide();
+  };
+  const hideThumbImmediate = () => {
+    if (trackEl) trackEl.hidden = true;
+    if (thumbEl) {
+      thumbEl.hidden = true;
+      thumbEl.classList.remove("visible", "hovered");
+    }
   };
   const syncThumb = () => {
     const m = thumbMetrics();
     if (!m) {
-      if (trackEl) trackEl.hidden = true;
-      if (thumbEl) { thumbEl.hidden = true; thumbEl.classList.remove("hovered"); }
+      hideThumbImmediate();
       return;
     }
     const y = 2 + (m.range > 0 ? m.travel * Math.max(0, Math.min(1, ta.scrollTop / m.range)) : 0);
@@ -739,11 +769,19 @@ export function Composer(p: {
     thumbEl!.hidden = false;
     thumbEl!.style.height = `${m.h}px`;
     thumbEl!.style.transform = `translateY(${Math.round(y * 2) / 2}px)`;
-    updateThumbHover();
+    updateThumbState();
+  };
+  const onTextareaScroll = () => {
+    const curTop = ta?.scrollTop ?? 0;
+    if (Math.abs(curTop - lastScrollTop) > 0.25) {
+      lastScrollTop = curTop;
+      revealThumbOnScroll();
+    }
+    syncThumb();
   };
   const startThumbDrag = (e: PointerEvent) => {
     const m = thumbMetrics(), el = thumbEl, trEl = trackEl;
-    if (e.button !== 0 || !m || !el || !trEl || m.travel <= 0) return;
+    if (thumbDragging || e.button !== 0 || !m || !el || !trEl || m.travel <= 0) return;
     e.preventDefault(); e.stopPropagation();
     const pid = e.pointerId;
     const trRect = trEl.getBoundingClientRect();
@@ -753,15 +791,17 @@ export function Composer(p: {
     if (!hitThumb) {
       const jumpTravel = Math.max(0, Math.min(m.travel, e.clientY - (trRect.top + 2) - m.h * 0.5));
       ta.scrollTop = (jumpTravel / m.travel) * m.range;
+      lastScrollTop = ta.scrollTop;
+      revealThumbOnScroll();
       syncThumb();
     }
     thumbDragging = true;
     suppressFocusClickUntil = performance.now() + 400;
     thumbPtr = { x: e.clientX, y: e.clientY };
-    trEl.setPointerCapture?.(pid);
-    el.classList.add("dragging", "hovered");
+    if (typeof pid === "number") trEl.setPointerCapture?.(pid);
+    el.classList.add("dragging", "visible", "hovered");
     const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== pid) return;
+      if (pid !== undefined && ev.pointerId !== undefined && ev.pointerId !== pid) return;
       thumbPtr = { x: ev.clientX, y: ev.clientY };
       const cur = thumbMetrics();
       if (!cur || !trackEl || cur.travel <= 0) return;
@@ -769,33 +809,66 @@ export function Composer(p: {
       const grab = grabFraction * cur.h;
       const travelPos = Math.max(0, Math.min(cur.travel, ev.clientY - (curRect.top + 2) - grab));
       ta.scrollTop = (travelPos / cur.travel) * cur.range;
+      lastScrollTop = ta.scrollTop;
+      revealThumbOnScroll();
       syncThumb();
     };
     const toggle = (on: boolean) => (["pointermove", "pointerup", "pointercancel"] as const).forEach((k, i) => window[on ? "addEventListener" : "removeEventListener"](k, (i ? onUp : onMove) as EventListener, true));
     const onUp = (ev: PointerEvent) => {
-      if (ev.pointerId !== pid) return;
+      if (pid !== undefined && ev.pointerId !== undefined && ev.pointerId !== pid) return;
       thumbDragging = false;
+      thumbPtr = { x: ev.clientX, y: ev.clientY };
       suppressFocusClickUntil = performance.now() + 250;
       el.classList.remove("dragging");
-      if (trEl.hasPointerCapture?.(pid)) trEl.releasePointerCapture(pid);
+      if (typeof pid === "number" && trEl.hasPointerCapture?.(pid)) trEl.releasePointerCapture(pid);
       toggle(false);
-      updateThumbHover();
+      updateThumbState();
     };
     toggle(true);
   };
   createEffect(on([images, selectedSkills], () => queueMicrotask(syncThumb), { defer: true }));
   let wasHidden = false;
   onMount(() => {
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
+    const onDocPointerOrMouseMove = (e: PointerEvent | MouseEvent) => {
+      if ("pointerType" in e && e.pointerType === "touch") return;
+      const x = e.clientX;
+      const y = e.clientY;
+      if (thumbPtr && thumbPtr.x === x && thumbPtr.y === y) return;
+      thumbPtr = { x, y };
+      if (!thumbDragging && (!trackEl || trackEl.hidden)) return;
+      updateThumbState();
+    };
+    const clearThumbPointer = () => {
+      if (!thumbPtr) return;
+      thumbPtr = null;
+      if (!thumbDragging && (!trackEl || trackEl.hidden)) return;
+      updateThumbState();
+    };
+    const onDocOut = (e: MouseEvent) => {
+      if (!e.relatedTarget) clearThumbPointer();
+    };
+    document.addEventListener("pointermove", onDocPointerOrMouseMove, { passive: true, capture: true });
+    document.addEventListener("mousemove", onDocPointerOrMouseMove, { passive: true, capture: true });
+    document.addEventListener("pointerout", onDocOut, { passive: true });
+    document.addEventListener("mouseout", onDocOut, { passive: true });
+    window.addEventListener("blur", clearThumbPointer);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
-      if (width <= 0) { wasHidden = true; if (trackEl) trackEl.hidden = true; if (thumbEl) thumbEl.hidden = true; return; }
+      if (width <= 0) { wasHidden = true; hideThumbImmediate(); return; }
       if (!multiline()) compactWidth = width;
       if (wasHidden) { wasHidden = false; if (ta.value) resize(false); }
       syncThumb();
     });
-    observer.observe(ta);
-    onCleanup(() => observer.disconnect());
+    observer?.observe(ta);
+    onCleanup(() => {
+      if (thumbHideTimer !== undefined) clearTimeout(thumbHideTimer);
+      observer?.disconnect();
+      document.removeEventListener("pointermove", onDocPointerOrMouseMove, true);
+      document.removeEventListener("mousemove", onDocPointerOrMouseMove, true);
+      document.removeEventListener("pointerout", onDocOut);
+      document.removeEventListener("mouseout", onDocOut);
+      window.removeEventListener("blur", clearThumbPointer);
+    });
   });
   const resize = (followCaret = false) => {
     const composer = ta.closest<HTMLElement>(".composer");
@@ -804,8 +877,9 @@ export function Composer(p: {
     const value = text();
     if (!multiline() && !p.tall && !images().length && !value.includes("\n") && fitsOneLine(value)) {
       ta.style.height = "";
-      if (trackEl) trackEl.hidden = true;
-      if (thumbEl) thumbEl.hidden = true;
+      lastScrollTop = 0;
+      scrollVisibleUntil = 0;
+      hideThumbImmediate();
       return;
     }
     const val = ta.value;
@@ -816,8 +890,9 @@ export function Composer(p: {
     if (!multiline() && !val.includes("\n") && val.length <= 32 && ta.scrollHeight <= singleLineHeight + 1) {
       composer.classList.toggle("tall", Boolean(p.tall || images().length));
       ta.style.height = "";
-      if (trackEl) trackEl.hidden = true;
-      if (thumbEl) thumbEl.hidden = true;
+      lastScrollTop = 0;
+      scrollVisibleUntil = 0;
+      hideThumbImmediate();
       return;
     }
     // Measuring collapses the textarea: hold the composer's box so the
@@ -842,6 +917,10 @@ export function Composer(p: {
     ta.style.minHeight = "";
     composer.style.minHeight = "";
     ta.scrollTop = follow ? ta.scrollHeight : top;
+    if (Math.abs(ta.scrollTop - lastScrollTop) > 0.25) {
+      lastScrollTop = ta.scrollTop;
+      if (follow) revealThumbOnScroll();
+    }
     syncThumb();
   };
 
@@ -1088,7 +1167,8 @@ export function Composer(p: {
     // Stamp WPE's scroll cache onto `ta` before `preventDefault()` returns early in `__orbWpeScroll`
     // so trackpad kinetic coasting (`lk = true` after finger lift) stays locked on `ta` instead of
     // snapping back to a previously scrolled `.scroll` transcript.
-    const wpeCache = (window as {
+    const wpeWindow = window as {
+      __orbWpeScroll?: unknown;
       __orbWpeScrollCache?: {
         x: number;
         y: number;
@@ -1098,7 +1178,8 @@ export function Composer(p: {
         ct: boolean;
         ax: number;
       };
-    }).__orbWpeScrollCache;
+    };
+    const wpeCache = wpeWindow.__orbWpeScrollCache;
     if (wpeCache) {
       wpeCache.x = e.clientX;
       wpeCache.y = e.clientY;
@@ -1114,17 +1195,27 @@ export function Composer(p: {
       return;
     }
     const atTop = ta.scrollTop <= 0 && dy < 0;
-    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && dy > 0;
-    if (e.target !== ta) {
+    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 0.5 && dy > 0;
+    const isWpeSyntheticWheel = !e.isTrusted && Boolean(wpeCache || wpeWindow.__orbWpeScroll);
+    revealThumbOnScroll();
+    if (isWpeSyntheticWheel || e.target !== ta) {
       e.preventDefault();
       e.stopPropagation();
       if (!atTop && !atBottom && dy !== 0) {
         if (typeof ta.scrollBy === "function") ta.scrollBy({ top: dy, behavior: "instant" });
         else ta.scrollTop = Math.max(0, Math.min(ta.scrollHeight - ta.clientHeight, ta.scrollTop + dy));
-        syncThumb();
+        lastScrollTop = ta.scrollTop;
+      } else if (atBottom && ta.scrollTop < ta.scrollHeight - ta.clientHeight) {
+        ta.scrollTop = ta.scrollHeight - ta.clientHeight;
+        lastScrollTop = ta.scrollTop;
+      } else if (atTop && ta.scrollTop > 0) {
+        ta.scrollTop = 0;
+        lastScrollTop = 0;
       }
+      syncThumb();
       return;
     }
+    syncThumb();
     if (atTop || atBottom) {
       e.preventDefault();
     }
@@ -1390,8 +1481,8 @@ export function Composer(p: {
   return (<>
     <Show when={!p.onPending && pendingSend()}>{pending=><OptimisticMessage draft={pending()} />}</Show>
     <div ref={composerElement} class={`composer ${p.tall || images().length || multiline() ? "tall" : ""} ${voiceActive() ? "voice-on" : ""} ${mode() || p.editingQueued ? "has-mode" : ""} ${selectedSkills().length ? "has-skills" : ""}`} data-mode={mode() ?? ""} data-orb-accepts-mentions={!p.imagesOnly ? "true" : undefined}
-      onPointerMove={e => { if (e.pointerType !== "touch") { thumbPtr = { x: e.clientX, y: e.clientY }; updateThumbHover(); } }}
-      onPointerLeave={() => { thumbPtr = null; updateThumbHover(); }}
+      onPointerMove={e => { if (e.pointerType !== "touch") { thumbPtr = { x: e.clientX, y: e.clientY }; updateThumbState(); } }}
+      onPointerLeave={() => { if (!thumbDragging) { thumbPtr = null; updateThumbState(); } }}
       onDragEnter={e => {
         if (!isAcceptedComposerDrag(e.dataTransfer)) return;
         if (internalTextareaDrag && e.target === ta) return;
@@ -1628,7 +1719,7 @@ export function Composer(p: {
               send();
             }
           }}
-          onScroll={syncThumb}
+          onScroll={onTextareaScroll}
         />
       </div>
       <div
@@ -1636,7 +1727,11 @@ export function Composer(p: {
         class="composer-scroll-track"
         aria-hidden="true"
         hidden
-        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onMouseDown={e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof PointerEvent === "undefined") startThumbDrag(e as unknown as PointerEvent);
+        }}
         onClick={e => { e.preventDefault(); e.stopPropagation(); }}
         onPointerDown={startThumbDrag}
       >

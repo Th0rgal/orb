@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { render } from "@solidjs/testing-library";
 import { Composer } from "../src/composer/Composer";
+import { installWebKitZoomScrollByFix } from "../src/appEntry";
 
 describe("Composer textarea wheel scroll containment", () => {
   it("prevents wheel scroll from chaining to the page when non-overflowing or at scroll boundaries, while allowing inner scrolling", () => {
@@ -67,5 +68,141 @@ describe("Composer textarea wheel scroll containment", () => {
     delete (window as unknown as { __orbWpeScrollCache?: typeof wpeCache }).__orbWpeScrollCache;
 
     unmount();
+  });
+
+  it("scrolls New Agent tall textarea on WPE __orbWpeScroll touchpad gestures and kinetic coasting", () => {
+    installWebKitZoomScrollByFix(Element.prototype, true);
+    const { container, unmount } = render(() => (
+      <div class="new-agent">
+        <div class="new-inner">
+          <Composer placeholder="Describe a task" busy={false} tall scope="new-agent" onSend={async () => true} />
+        </div>
+      </div>
+    ));
+    const ta = container.querySelector("textarea") as HTMLTextAreaElement;
+    const thumb = container.querySelector(".composer-scroll-thumb") as HTMLElement;
+    expect(ta).toBeTruthy();
+    expect(thumb).toBeTruthy();
+
+    let quantizedTop = 240;
+    Object.defineProperty(ta, "clientHeight", { configurable: true, value: 220 });
+    Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 620 });
+    Object.defineProperty(ta, "scrollTop", {
+      configurable: true,
+      get: () => quantizedTop,
+      set: (v: number) => {
+        quantizedTop = Math.max(0, Math.min(400, Math.round(v)));
+      },
+    });
+
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = () => ta;
+    const w = window as unknown as {
+      __orbWpeScroll?: (x: number, y: number, dx: number, dy: number, m: number) => void;
+      __orbWpeScrollCache?: Record<string, unknown>;
+    };
+    // Exact host_input.c editor branch from orb-webview-host:
+    w.__orbWpeScroll = (x, y, dx, dy, m) => {
+      const c = (w.__orbWpeScrollCache ||= {
+        x: -1, y: -1, t: 0, el: null, sc: null, ct: false, ax: 0, tx: null, ty: null, rx: 0, ry: 0,
+      }) as { x: number; y: number; t: number; el: Element | null; sc: Element | null };
+      const lk = Boolean(m & 16);
+      const el = lk && c.el?.isConnected ? c.el : (document.elementFromPoint(x, y) || document.documentElement);
+      const ev = new WheelEvent("wheel", {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, deltaX: dx, deltaY: dy, deltaMode: 0,
+      });
+      const editor = el.closest('textarea,input,[contenteditable]:not([contenteditable="false"])');
+      if (editor) {
+        let handled = true;
+        const cancel = (e: WheelEvent) => { handled = e.defaultPrevented; e.preventDefault(); };
+        window.addEventListener("wheel", cancel, { once: true, passive: false });
+        try { el.dispatchEvent(ev); } finally { window.removeEventListener("wheel", cancel); }
+        c.el = el; c.sc = null; c.x = x; c.y = y; c.t = performance.now();
+        if (handled) return;
+        if (editor.matches("textarea,input")) (editor as HTMLElement).scrollTop += dy;
+      }
+    };
+
+    try {
+      // Direct two-finger swipe upward over <textarea>:
+      w.__orbWpeScroll(300, 120, 0, -45, 0);
+      expect(ta.scrollTop).toBe(195);
+      expect(thumb.classList.contains("visible")).toBe(true);
+
+      // Subpixel 125 Hz kinetic coasting frames (m = 16) directly locked on <textarea>:
+      for (let i = 0; i < 10; i++) w.__orbWpeScroll(300, 120, 0, -0.35, 16);
+      expect(ta.scrollTop).toBe(191);
+
+      // Swipe back downward:
+      w.__orbWpeScroll(300, 120, 0, 30, 0);
+      expect(ta.scrollTop).toBe(221);
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+      delete w.__orbWpeScroll;
+      delete w.__orbWpeScrollCache;
+      unmount();
+    }
+  });
+
+  it("auto-hides New Agent tall composer scrollbar when idle/unhovered and expands on right-gutter hover", () => {
+    vi.useFakeTimers();
+    const { container, unmount } = render(() => (
+      <div class="new-agent">
+        <div class="new-inner">
+          <Composer placeholder="Describe a task" busy={false} tall scope="new-agent" onSend={async () => true} />
+        </div>
+      </div>
+    ));
+    try {
+      const composer = container.querySelector(".composer") as HTMLElement;
+      const ta = container.querySelector("textarea") as HTMLTextAreaElement;
+      const track = container.querySelector(".composer-scroll-track") as HTMLElement;
+      const thumb = container.querySelector(".composer-scroll-thumb") as HTMLElement;
+      composer.getBoundingClientRect = () => new DOMRect(100, 100, 600, 270);
+      ta.getBoundingClientRect = () => new DOMRect(112, 110, 576, 220);
+      Object.defineProperty(ta, "clientHeight", { configurable: true, value: 220 });
+      Object.defineProperty(ta, "scrollHeight", { configurable: true, value: 660 });
+      Object.defineProperty(ta, "scrollTop", { configurable: true, writable: true, value: 0 });
+
+      // Trigger layout sync without scrolling (e.g. draft loaded at rest): thumb must NOT stay visible.
+      ta.dispatchEvent(new Event("scroll"));
+      expect(track.hidden).toBe(false);
+      expect(thumb.hidden).toBe(false);
+      expect(thumb.classList.contains("visible")).toBe(false);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+
+      // Scrolling reveals the slim thumb, then auto-hides after 900ms when pointer is away.
+      ta.scrollTop = 120;
+      ta.dispatchEvent(new Event("scroll"));
+      expect(thumb.classList.contains("visible")).toBe(true);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+      vi.advanceTimersByTime(950);
+      expect(thumb.classList.contains("visible")).toBe(false);
+
+      // Approaching within 48px of right edge (x = 700 - 34 = 666) reveals slim thumb without hovered expansion.
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 666, clientY: 180, bubbles: true }));
+      expect(thumb.classList.contains("visible")).toBe(true);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+
+      // Hovering the right scrollbar gutter (x = 700 - 8 = 692) expands the thumb (.hovered).
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 692, clientY: 180, bubbles: true }));
+      expect(thumb.classList.contains("visible")).toBe(true);
+      expect(thumb.classList.contains("hovered")).toBe(true);
+
+      // Moving away into the middle of textarea hides it again.
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 320, clientY: 180, bubbles: true }));
+      expect(thumb.classList.contains("visible")).toBe(false);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+
+      // Window blur while hovered in gutter also hides cleanly.
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 692, clientY: 180, bubbles: true }));
+      expect(thumb.classList.contains("hovered")).toBe(true);
+      window.dispatchEvent(new Event("blur"));
+      expect(thumb.classList.contains("visible")).toBe(false);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
   });
 });
