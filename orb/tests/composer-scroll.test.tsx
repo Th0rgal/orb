@@ -171,6 +171,10 @@ describe("Composer textarea wheel scroll containment", () => {
       expect(thumb.classList.contains("visible")).toBe(false);
       expect(thumb.classList.contains("hovered")).toBe(false);
 
+      // Wheel against top boundary at scrollTop = 0 does not reveal or hold the thumb open.
+      composer.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true, cancelable: true }));
+      expect(thumb.classList.contains("visible")).toBe(false);
+
       // Scrolling reveals the slim thumb, then auto-hides after 900ms when pointer is away.
       ta.scrollTop = 120;
       ta.dispatchEvent(new Event("scroll"));
@@ -180,24 +184,41 @@ describe("Composer textarea wheel scroll containment", () => {
       expect(thumb.classList.contains("visible")).toBe(false);
 
       // Approaching within 48px of right edge (x = 700 - 34 = 666) reveals slim thumb without hovered expansion.
-      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 666, clientY: 180, bubbles: true }));
+      const move = (x: number, y: number, pointerType = "mouse") => {
+        const ev = new MouseEvent("pointermove", { clientX: x, clientY: y, bubbles: true });
+        Object.defineProperty(ev, "pointerType", { value: pointerType });
+        document.dispatchEvent(ev);
+      };
+      move(666, 180);
       expect(thumb.classList.contains("visible")).toBe(true);
       expect(thumb.classList.contains("hovered")).toBe(false);
 
       // Hovering the right scrollbar gutter (x = 700 - 8 = 692) expands the thumb (.hovered).
-      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 692, clientY: 180, bubbles: true }));
+      move(692, 180);
       expect(thumb.classList.contains("visible")).toBe(true);
       expect(thumb.classList.contains("hovered")).toBe(true);
 
-      // Moving away into the middle of textarea hides it again.
-      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 320, clientY: 180, bubbles: true }));
+      // Compatibility mousemove after a touch tap in the right gutter must NOT stick the thumb visible.
+      move(692, 180, "touch");
+      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 692, clientY: 180, bubbles: true }));
       expect(thumb.classList.contains("visible")).toBe(false);
       expect(thumb.classList.contains("hovered")).toBe(false);
 
-      // Window blur while hovered in gutter also hides cleanly.
-      document.dispatchEvent(new MouseEvent("mousemove", { clientX: 692, clientY: 180, bubbles: true }));
+      // Moving away into the middle of textarea hides it again.
+      move(692, 180);
       expect(thumb.classList.contains("hovered")).toBe(true);
+      move(320, 180);
+      expect(thumb.classList.contains("visible")).toBe(false);
+      expect(thumb.classList.contains("hovered")).toBe(false);
+
+      // Window blur mid-drag cancels drag and hides cleanly without wedging future drags.
+      track.getBoundingClientRect = () => new DOMRect(684, 110, 16, 220);
+      const down = new MouseEvent("pointerdown", { clientX: 692, clientY: 120, button: 0, buttons: 1, bubbles: true });
+      Object.defineProperty(down, "pointerId", { value: 7 });
+      track.dispatchEvent(down);
+      expect(thumb.classList.contains("dragging")).toBe(true);
       window.dispatchEvent(new Event("blur"));
+      expect(thumb.classList.contains("dragging")).toBe(false);
       expect(thumb.classList.contains("visible")).toBe(false);
       expect(thumb.classList.contains("hovered")).toBe(false);
     } finally {

@@ -832,15 +832,20 @@ html[data-window-focused="false"] .user.sending {
 }
 .composer-scroll-thumb.visible,
 .composer-scroll-thumb.hovered,
-html:not([data-window-focused="false"]) .composer-scroll-track:hover .composer-scroll-thumb,
 .composer-scroll-thumb.dragging {
   opacity: 1; pointer-events: auto;
 }
 .composer-scroll-thumb.hovered,
-html:not([data-window-focused="false"]) .composer-scroll-track:hover .composer-scroll-thumb,
 .composer-scroll-thumb.dragging {
   right: 3px; width: 8px; border-radius: 4px;
   background: var(--composer-thumb-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-window-focused="false"]) .composer-scroll-track:hover .composer-scroll-thumb {
+    opacity: 1; pointer-events: auto;
+    right: 3px; width: 8px; border-radius: 4px;
+    background: var(--composer-thumb-hover);
+  }
 }
 .composer-scroll-thumb[hidden], .composer.voice-on .composer-scroll-thumb { display: none; }
 textarea::-webkit-scrollbar { width: 9px; height: 9px; }

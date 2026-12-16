@@ -698,6 +698,7 @@ export function Composer(p: {
   let trackEl: HTMLDivElement | undefined;
   let thumbEl: HTMLSpanElement | undefined;
   let thumbDragging = false;
+  let cancelThumbDrag: (() => void) | null = null;
   let suppressFocusClickUntil = 0;
   let thumbPtr: { x: number; y: number } | null = null;
   let scrollVisibleUntil = 0;
@@ -798,10 +799,26 @@ export function Composer(p: {
     thumbDragging = true;
     suppressFocusClickUntil = performance.now() + 400;
     thumbPtr = { x: e.clientX, y: e.clientY };
-    if (typeof pid === "number") trEl.setPointerCapture?.(pid);
+    trEl.setPointerCapture?.(pid);
     el.classList.add("dragging", "visible", "hovered");
+    const finishDrag = () => {
+      if (!thumbDragging) return;
+      thumbDragging = false;
+      cancelThumbDrag = null;
+      suppressFocusClickUntil = performance.now() + 250;
+      el.classList.remove("dragging");
+      if (trEl.hasPointerCapture?.(pid)) trEl.releasePointerCapture(pid);
+      toggle(false);
+      updateThumbState();
+    };
+    cancelThumbDrag = finishDrag;
     const onMove = (ev: PointerEvent) => {
-      if (pid !== undefined && ev.pointerId !== undefined && ev.pointerId !== pid) return;
+      if (ev.pointerId !== pid) return;
+      if (ev.buttons !== undefined && (ev.buttons & 1) === 0) {
+        thumbPtr = { x: ev.clientX, y: ev.clientY };
+        finishDrag();
+        return;
+      }
       thumbPtr = { x: ev.clientX, y: ev.clientY };
       const cur = thumbMetrics();
       if (!cur || !trackEl || cur.travel <= 0) return;
@@ -815,22 +832,20 @@ export function Composer(p: {
     };
     const toggle = (on: boolean) => (["pointermove", "pointerup", "pointercancel"] as const).forEach((k, i) => window[on ? "addEventListener" : "removeEventListener"](k, (i ? onUp : onMove) as EventListener, true));
     const onUp = (ev: PointerEvent) => {
-      if (pid !== undefined && ev.pointerId !== undefined && ev.pointerId !== pid) return;
-      thumbDragging = false;
+      if (ev.pointerId !== pid) return;
       thumbPtr = { x: ev.clientX, y: ev.clientY };
-      suppressFocusClickUntil = performance.now() + 250;
-      el.classList.remove("dragging");
-      if (typeof pid === "number" && trEl.hasPointerCapture?.(pid)) trEl.releasePointerCapture(pid);
-      toggle(false);
-      updateThumbState();
+      finishDrag();
     };
     toggle(true);
   };
   createEffect(on([images, selectedSkills], () => queueMicrotask(syncThumb), { defer: true }));
   let wasHidden = false;
   onMount(() => {
-    const onDocPointerOrMouseMove = (e: PointerEvent | MouseEvent) => {
-      if ("pointerType" in e && e.pointerType === "touch") return;
+    const onDocPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch") {
+        if (thumbPtr) { thumbPtr = null; updateThumbState(); }
+        return;
+      }
       const x = e.clientX;
       const y = e.clientY;
       if (thumbPtr && thumbPtr.x === x && thumbPtr.y === y) return;
@@ -841,17 +856,26 @@ export function Composer(p: {
     const clearThumbPointer = () => {
       if (!thumbPtr) return;
       thumbPtr = null;
-      if (!thumbDragging && (!trackEl || trackEl.hidden)) return;
+      if (!trackEl || trackEl.hidden) return;
       updateThumbState();
     };
-    const onDocOut = (e: MouseEvent) => {
-      if (!e.relatedTarget) clearThumbPointer();
+    const onWindowBlur = () => {
+      cancelThumbDrag?.();
+      scrollVisibleUntil = 0;
+      if (thumbHideTimer !== undefined) { clearTimeout(thumbHideTimer); thumbHideTimer = undefined; }
+      thumbPtr = null;
+      if (!trackEl || trackEl.hidden) return;
+      updateThumbState();
+    };
+    const onDocOut = (e: PointerEvent) => {
+      if (!e.relatedTarget && !thumbDragging) clearThumbPointer();
     };
     const toggleDoc = (on: boolean) => {
       const fn = on ? "addEventListener" : "removeEventListener";
-      (["pointermove", "mousemove"] as const).forEach(k => document[fn](k, onDocPointerOrMouseMove as EventListener, true));
-      (["pointerout", "mouseout"] as const).forEach(k => document[fn](k, onDocOut as EventListener));
-      window[fn]("blur", clearThumbPointer);
+      document[fn]("pointermove", onDocPointerMove as EventListener, true);
+      document[fn]("pointerout", onDocOut as EventListener);
+      window[fn]("blur", onWindowBlur);
+      window[fn]("resize", updateThumbState);
     };
     toggleDoc(true);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(([entry]) => {
@@ -863,6 +887,7 @@ export function Composer(p: {
     });
     observer?.observe(ta);
     onCleanup(() => {
+      cancelThumbDrag?.();
       if (thumbHideTimer !== undefined) clearTimeout(thumbHideTimer);
       observer?.disconnect();
       toggleDoc(false);
@@ -1195,25 +1220,25 @@ export function Composer(p: {
     const atTop = ta.scrollTop <= 0 && dy < 0;
     const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 0.5 && dy > 0;
     const isWpeSyntheticWheel = !e.isTrusted && Boolean(wpeCache || wpeWindow.__orbWpeScroll);
-    revealThumbOnScroll();
     if (isWpeSyntheticWheel || e.target !== ta) {
       e.preventDefault();
       e.stopPropagation();
+      const prevTop = ta.scrollTop;
       if (!atTop && !atBottom && dy !== 0) {
         if (typeof ta.scrollBy === "function") ta.scrollBy({ top: dy, behavior: "instant" });
         else ta.scrollTop = Math.max(0, Math.min(ta.scrollHeight - ta.clientHeight, ta.scrollTop + dy));
-        lastScrollTop = ta.scrollTop;
       } else if (atBottom && ta.scrollTop < ta.scrollHeight - ta.clientHeight) {
         ta.scrollTop = ta.scrollHeight - ta.clientHeight;
-        lastScrollTop = ta.scrollTop;
       } else if (atTop && ta.scrollTop > 0) {
         ta.scrollTop = 0;
-        lastScrollTop = 0;
+      }
+      if (Math.abs(ta.scrollTop - prevTop) > 0.01) {
+        lastScrollTop = ta.scrollTop;
+        revealThumbOnScroll();
       }
       syncThumb();
       return;
     }
-    syncThumb();
     if (atTop || atBottom) {
       e.preventDefault();
     }
@@ -1479,8 +1504,7 @@ export function Composer(p: {
   return (<>
     <Show when={!p.onPending && pendingSend()}>{pending=><OptimisticMessage draft={pending()} />}</Show>
     <div ref={composerElement} class={`composer ${p.tall || images().length || multiline() ? "tall" : ""} ${voiceActive() ? "voice-on" : ""} ${mode() || p.editingQueued ? "has-mode" : ""} ${selectedSkills().length ? "has-skills" : ""}`} data-mode={mode() ?? ""} data-orb-accepts-mentions={!p.imagesOnly ? "true" : undefined}
-      onPointerMove={e => { if (e.pointerType !== "touch") { thumbPtr = { x: e.clientX, y: e.clientY }; updateThumbState(); } }}
-      onPointerLeave={() => { if (!thumbDragging) { thumbPtr = null; updateThumbState(); } }}
+      onPointerLeave={() => { if (!thumbDragging && thumbPtr) { thumbPtr = null; updateThumbState(); } }}
       onDragEnter={e => {
         if (!isAcceptedComposerDrag(e.dataTransfer)) return;
         if (internalTextareaDrag && e.target === ta) return;
@@ -1725,11 +1749,7 @@ export function Composer(p: {
         class="composer-scroll-track"
         aria-hidden="true"
         hidden
-        onMouseDown={e => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (typeof PointerEvent === "undefined") startThumbDrag(e as unknown as PointerEvent);
-        }}
+        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
         onClick={e => { e.preventDefault(); e.stopPropagation(); }}
         onPointerDown={startThumbDrag}
       >

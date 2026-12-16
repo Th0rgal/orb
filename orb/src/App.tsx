@@ -260,7 +260,9 @@ export default function App() {
     onCleanup(stop);
     let active = true;
     let stopDelegations: (() => void) | undefined;
-    void import("./clientDelegations").then(m => { if (active) stopDelegations = m.startClientDelegations(missions); });
+    void import("./clientDelegations")
+      .then(m => { if (active) stopDelegations = m.startClientDelegations(missions); })
+      .catch(swallow("clientDelegations.load"));
     onCleanup(() => { active = false; stopDelegations?.(); });
     onCleanup(startLocalWakeups());
   });
