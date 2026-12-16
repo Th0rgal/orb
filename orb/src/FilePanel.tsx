@@ -1,4 +1,5 @@
 import { swallow } from "./log";
+import { mentionText } from "./attach";
 import { hasOverlay } from "./overlayLayer";
 import {
   btwShortcutLabel,
@@ -915,6 +916,13 @@ export function FilePanelProvider(p: {
                 }
                 aria-selected={active() === identity(ref)}
                 class={`file-tree-row ${active() === identity(ref) ? "selected" : ""}`}
+                draggable={true}
+                onDragStart={(e) => {
+                  const token = mentionText({ kind: dir ? "folder" : "file", path: entry.path });
+                  e.dataTransfer?.setData("application/x-orb-mention", token);
+                  e.dataTransfer?.setData("text/plain", token);
+                  if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
+                }}
 
                 onClick={() =>
                   dir
