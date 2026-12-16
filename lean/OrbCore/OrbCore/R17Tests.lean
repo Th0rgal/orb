@@ -884,6 +884,230 @@ private def runCarbonRegressionChecks
     match prevProxy3 with | some v => setenvVar "SANDBOXED_PROXY_PUBLIC_URL" v | none => unsetenvVar "SANDBOXED_PROXY_PUBLIC_URL"
     match prevRn3 with | some v => setenvVar "SANDBOXED_REMOTE_NODES" v | none => unsetenvVar "SANDBOXED_REMOTE_NODES"
 
+private def runModelLifecycleChecks
+    (root : String) (store : CoreStore) (mStore : ManagedComputeStore) (cfg : CoreConfig) (app : CoreAppState)
+    (now : UInt64) (jwt : String) (operator : McpSessionClaims) : IO Unit := do
+  let msql (q : String) (params : Array String := #[]) := do
+    let .ok rows ← execParamQuery store.missionsDb q params
+      | throw (IO.userError "R17 lifecycle missions query failed")
+    return rows
+  let restRaw (tok? : Option String) (method path body : String) (appOverride : CoreAppState := app) := do
+    let authHdr := match tok? with | some t => s!"Authorization: Bearer {t}\r\n" | none => ""
+    let raw := s!"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{authHdr}Content-Type: application/json\r\nContent-Length: {body.toUTF8.size}\r\n\r\n{body}"
+    let .ok req := parseRequest raw.toUTF8 none | throw (IO.userError "R17 lifecycle REST parse")
+    let .ok response ← dispatchCoreRequest appOverride req now | throw (IO.userError "R17 lifecycle REST dispatch")
+    return (response.status, (String.fromUTF8? response.body).getD "")
+  -- Model lifecycle & non-blocking SUPERSEDED_MODEL warnings (`start_mission`, `consult_model`, replay, `get_action`, availability gates)
+  let .ok (warnFd, warnPort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8
+    | throw (IO.userError "R17 model-warning mock OrbNode listen failed")
+  let prevRnWarn ← IO.getEnv "SANDBOXED_REMOTE_NODES"
+  let prevTokWarn ← IO.getEnv "R17_WARN_NODE_TOK"
+  let prevPubWarn ← IO.getEnv "SANDBOXED_PUBLIC_URL"
+  try
+    setenvVar "R17_WARN_NODE_TOK" "r17-warn-secret"
+    setenvVar "SANDBOXED_REMOTE_NODES" s!"r17warn=http://127.0.0.1:{warnPort}|R17_WARN_NODE_TOK"
+    setenvVar "SANDBOXED_PUBLIC_URL" "http://127.0.0.1:3000"
+    let supWarn ← OrbCore.RemoteDispatch.newRemoteJobSupervisor cfg.jwtSecret false
+    let appWarn : CoreAppState := { app with remoteSup? := some supWarn }
+    let mcpHttp (body : String) : IO JVal := do
+      let (stCode, respTxt) ← restRaw (some jwt) "POST" "/api/mcp/call" body appWarn
+      check (stCode == 200) s!"R17 MCP HTTP 200 expected, got {stCode}: {respTxt}"
+      let .ok parsed := OrbBin.Json.parse respTxt | throw (IO.userError s!"R17 MCP HTTP JSON parse failed: {respTxt}")
+      return parsed
+    let checkSupersededWarn (doc : JVal) (expSel expRec : String) : Bool :=
+      let res := doc.fieldOrNull "result"
+      let outerWarns := (res.fieldArr? "warnings").getD #[]
+      let innerWarns := ((res.fieldOrNull "result").fieldArr? "warnings").getD #[]
+      match outerWarns[0]?, innerWarns[0]? with
+      | some w, some iw =>
+        outerWarns.size == 1 && innerWarns.size == 1 && w == iw &&
+        w.fieldStr? "warning" == some "SUPERSEDED_MODEL" &&
+        w.fieldStr? "selected" == some expSel &&
+        w.fieldStr? "recommended" == some expRec &&
+        w.fieldStr? "reason" == some "Newer stable generation available"
+      | _, _ => false
+    -- 1. start_mission with superseded Codex model emits warning, persists in get_action, wait_actions & idempotent replay
+    let startBody := "{\"name\":\"start_mission\",\"arguments\":{\"title\":\"Superseded Codex\",\"prompt\":\"\",\"backend\":\"codex\",\"model_override\":\"gpt-6.2-astra\",\"remote_node_id\":\"r17warn\",\"idempotency_key\":\"r17-warn-start-1\"}}"
+    let startDoc ← mcpHttp startBody
+    let startReplay ← mcpHttp startBody
+    let startAid := ((startDoc.fieldOrNull "result").fieldStr? "action_id").getD ""
+    let startActDoc ← mcpHttp s!"\{\"name\":\"get_action\",\"arguments\":\{\"action_id\":\"{startAid}\"}}"
+    let startWaitDoc ← mcpHttp s!"\{\"name\":\"wait_actions\",\"arguments\":\{\"action_ids\":[\"{startAid}\"],\"timeout_ms\":1000}}"
+    let waitReceipts := ((startWaitDoc.fieldOrNull "result").fieldArr? "receipts").getD #[]
+    let waitWrapped : JVal := .obj #[("ok", .bool true), ("result", waitReceipts[0]?.getD .null)]
+    check (startDoc.fieldBool? "ok" == some true &&
+      !startAid.isEmpty &&
+      checkSupersededWarn startDoc "gpt-6.2-astra" "gpt-6.3-astra" &&
+      checkSupersededWarn startReplay "gpt-6.2-astra" "gpt-6.3-astra" &&
+      checkSupersededWarn startActDoc "gpt-6.2-astra" "gpt-6.3-astra" &&
+      checkSupersededWarn waitWrapped "gpt-6.2-astra" "gpt-6.3-astra")
+      s!"ModelLifecycle start_mission SUPERSEDED_MODEL warning + replay + get_action + wait_actions (start={renderCompact startDoc}, replay={renderCompact startReplay}, act={renderCompact startActDoc}, wait={renderCompact startWaitDoc})"
+    -- 2. start_mission with current model (`gpt-6.3-astra`) or unoffered opencode successor (`openai/gpt-6.1-sol`) emits no warnings
+    let currDoc ← mcpHttp "{\"name\":\"start_mission\",\"arguments\":{\"title\":\"Current Codex\",\"prompt\":\"\",\"backend\":\"codex\",\"model_override\":\"gpt-6.3-astra\",\"remote_node_id\":\"r17warn\",\"idempotency_key\":\"r17-warn-curr-1\"}}"
+    let ocSolDoc ← mcpHttp "{\"name\":\"start_mission\",\"arguments\":{\"title\":\"OpenCode Sol 6.1\",\"prompt\":\"\",\"backend\":\"opencode\",\"model_override\":\"openai/gpt-6.1-sol\",\"remote_node_id\":\"r17warn\",\"idempotency_key\":\"r17-warn-ocsol-1\"}}"
+    check (currDoc.fieldBool? "ok" == some true &&
+      ((currDoc.fieldOrNull "result").field? "warnings").isNone &&
+      ocSolDoc.fieldBool? "ok" == some true &&
+      ((ocSolDoc.fieldOrNull "result").field? "warnings").isNone)
+      s!"ModelLifecycle suppresses SUPERSEDED_MODEL on current model and unoffered opencode successor (curr={renderCompact currDoc}, ocSol={renderCompact ocSolDoc})"
+    -- 3. consult_model with superseded short alias (`gpt-6.2-astra`) dispatches non-blockingly with SUPERSEDED_MODEL warning + replay + get_action
+    discard <| msql
+      ("INSERT INTO missions(id,title,status,backend,project,authority_mode,owner_user_id,tags,created_at,updated_at) " ++
+       "VALUES('m-r17-warn-parent','Warn Parent','active','opencode','r17-project','writer','admin','[\"remote-node:r17warn\"]','2026-11-18T00:00:00Z','2026-11-18T00:00:00Z');")
+    let tConsult ← serveMockOrbNodeOnce warnFd 200 "application/json" "{\"job_id\":\"r17-consult-warn-job\",\"state\":\"queued\"}"
+    let consultBody := "{\"name\":\"consult_model\",\"arguments\":{\"parent_mission_id\":\"m-r17-warn-parent\",\"model\":\"gpt-6.2-astra\",\"question\":\"Audit lifecycle contract\",\"idempotency_key\":\"r17-warn-consult-1\"}}"
+    let consultDoc ← mcpHttp consultBody
+    discard <| IO.wait tConsult
+    let consultReplay ← mcpHttp consultBody
+    let consultAid := ((consultDoc.fieldOrNull "result").fieldStr? "action_id").getD ""
+    let consultActDoc ← mcpHttp s!"\{\"name\":\"get_action\",\"arguments\":\{\"action_id\":\"{consultAid}\"}}"
+    check (consultDoc.fieldBool? "ok" == some true &&
+      !consultAid.isEmpty &&
+      checkSupersededWarn consultDoc "gpt-6.2-astra" "gpt-6.3-astra" &&
+      checkSupersededWarn consultReplay "gpt-6.2-astra" "gpt-6.3-astra" &&
+      checkSupersededWarn consultActDoc "gpt-6.2-astra" "gpt-6.3-astra")
+      s!"ModelLifecycle consult_model SUPERSEDED_MODEL warning + replay + get_action (consult={renderCompact consultDoc})"
+    -- 4. Pure unit & gateway regressions for degraded/disabled/mixed pools, >60 account truncation,
+    --    provider_id scoping, cross-harness truncation isolation, Claude short aliases, and bounded advisory timeout
+    let mkAcct (id prov st : String) (usable : Bool) : JVal :=
+      .obj #[("account_id", .str id), ("provider", .str prov), ("state", .str st),
+        ("usable_now", .bool usable), ("needs_sign_in", .bool false),
+        ("cooldown_secs_remaining", .nat 0), ("remaining_quota_pct", .null)]
+    let degradedOnly := #[mkAcct "a-deg" "openai" "degraded" false]
+    let disabledOnly := #[mkAcct "a-dis" "openai" "disabled" false]
+    let mixedPool := #[mkAcct "a-deg" "openai" "degraded" false, mkAcct "a-ok" "openai" "healthy" true]
+    check (!OrbCore.ModelLifecycle.isTargetAccountUsable degradedOnly "openai" "gpt-6.3-astra" &&
+      !OrbCore.ModelLifecycle.isTargetAccountUsable disabledOnly "openai" "gpt-6.3-astra" &&
+      OrbCore.ModelLifecycle.isTargetAccountUsable mixedPool "openai" "gpt-6.3-astra")
+      "ModelLifecycle honors usable_now=false on degraded/disabled pools and admits mixed usable pool"
+    let fillerAccts := (List.range 62).toArray.map (fun i => mkAcct s!"fill-{i}" "minimax" "healthy" true)
+    let codexOpts := #[JVal.obj #[("value", .str "gpt-6.3-astra")], JVal.obj #[("value", .str "gpt-6.2-astra")]]
+    let postCutoffBlocked := fillerAccts.push (mkAcct "oai-62" "openai" "quota_exhausted" false)
+    let postCutoffUsable := (fillerAccts.map (fun _ => mkAcct "oai-blk" "openai" "degraded" false)).push (mkAcct "oai-62-ok" "openai" "healthy" true)
+    check ((OrbCore.ModelLifecycle.supersededWarningForOptions? false "codex" "gpt-6.2-astra" "gpt-6.2-astra" codexOpts postCutoffBlocked).isNone &&
+      (OrbCore.ModelLifecycle.supersededWarningForOptions? false "codex" "gpt-6.2-astra" "gpt-6.2-astra" codexOpts postCutoffUsable).isSome)
+      "ModelLifecycle evaluates account usability beyond index 60 without truncation drift"
+    let mismatchedPidOpts := #[
+      JVal.obj #[("value", .str "openai/gpt-6-sol"), ("provider_id", .str "local")],
+      JVal.obj #[("value", .str "openai/gpt-6.2-sol"), ("provider_id", .str "other")]]
+    let missingPidOpts := #[
+      JVal.obj #[("value", .str "openai/gpt-6-sol"), ("provider_id", .str "local")],
+      JVal.obj #[("value", .str "openai/gpt-6.2-sol")]]
+    let matchingPidOpts := #[
+      JVal.obj #[("value", .str "openai/gpt-6-sol"), ("provider_id", .str "local")],
+      JVal.obj #[("value", .str "openai/gpt-6.2-sol"), ("provider_id", .str "local")]]
+    check ((OrbCore.ModelLifecycle.resolveBackendModelSuccessor? "opencode" "openai/gpt-6-sol" mismatchedPidOpts #[]).isNone &&
+      (OrbCore.ModelLifecycle.resolveBackendModelSuccessor? "opencode" "openai/gpt-6-sol" missingPidOpts #[]).isNone &&
+      OrbCore.ModelLifecycle.resolveBackendModelSuccessor? "opencode" "openai/gpt-6-sol" matchingPidOpts #[] == some "openai/gpt-6.2-sol")
+      "ModelLifecycle enforces exact provider_id scoping"
+    -- Cross-harness truncation isolation: Pi lifecycle containing openai/gpt-6.2-sol must never leak into OpenCode warnings
+    let crossHarnessCap : JVal := .obj #[
+      ("harnesses", .obj #[
+        ("opencode", .arr #[.str "openai/gpt-6.1-sol"]),
+        ("pi", .arr #[.str "openai/gpt-6.1-sol", .str "openai/gpt-6.2-sol"])]),
+      ("truncated", .obj #[("opencode", .nat 50), ("pi", .nat 50)]),
+      ("lifecycle", .obj #[("openai/gpt-6.2-sol", OrbCore.ModelLifecycle.lifecycleEntryJson true none)]),
+      ("accounts", .arr #[])]
+    check ((OrbCore.ModelLifecycle.supersededWarningJson? false "opencode" "openai/gpt-6.1-sol" "openai/gpt-6.1-sol" crossHarnessCap).isNone)
+      "ModelLifecycle never infers OpenCode successor membership from another harness's lifecycle map"
+    -- Short Claude consult_model aliases preserve caller shorthand style
+    check (OrbCore.ModelLifecycle.formatRecommendedForCaller true "opencode" "opus-5" "anthropic/claude-opus-5-5" == "opus-5.5" &&
+      OrbCore.ModelLifecycle.formatRecommendedForCaller true "opencode" "fable-5.1" "anthropic/claude-fable-5-2" == "fable-5.2" &&
+      OrbCore.ModelLifecycle.formatRecommendedForCaller true "opencode" "sonnet-4.6" "anthropic/claude-sonnet-5-5" == "sonnet-5.5")
+      "ModelLifecycle preserves Claude short alias formatting on consult_model recommendations"
+    -- Unavailable successor, quota-exhausted provider, and slow advisory callback (bounded settlement)
+    let missingSuccCat : String → Bool → IO JVal := fun _ _ => pure (.obj #[
+      ("harnesses", .obj #[("codex", .arr #[.str "gpt-6.2-astra"])]),
+      ("accounts", .arr #[])])
+    let blockedAcctCat : String → Bool → IO JVal := fun _ _ => pure (.obj #[
+      ("harnesses", .obj #[("codex", .arr #[.str "gpt-6.3-astra", .str "gpt-6.2-astra"])]),
+      ("accounts", .arr #[.obj #[
+        ("account_id", .str "acct-oai-1"), ("provider", .str "openai"),
+        ("state", .str "quota_exhausted"), ("usable_now", .bool false),
+        ("needs_sign_in", .bool false), ("cooldown_secs_remaining", .nat 0),
+        ("remaining_quota_pct", .nat 0)]])])
+    let slowWarnResolver : Bool → String → String → String → String → Bool → IO (Option JVal) :=
+      fun _ _ _ _ _ _ => do
+        IO.sleep 600
+        return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
+    let boundaryWarnResolver : Bool → String → String → String → String → Bool → IO (Option JVal) :=
+      fun _ _ _ _ _ _ => do
+        IO.sleep 155
+        return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
+    let fastWarnResolver : Bool → String → String → String → String → Bool → IO (Option JVal) :=
+      fun _ _ _ _ _ _ => do
+        IO.sleep 15
+        return some (OrbCore.ModelLifecycle.mkSupersededWarningObj "gpt-6.2-astra" "gpt-6.3-astra")
+    let rawMissing ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Missing Succ"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-miss-1")])
+      now (remoteSup? := some supWarn) (capabilityModels? := some missingSuccCat)
+    let rawBlocked ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Blocked Acct"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-blk-1")])
+      now (remoteSup? := some supWarn) (capabilityModels? := some blockedAcctCat)
+    let slowT0 ← IO.monoMsNow
+    let rawSlow ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Slow Advisory"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-slow-1")])
+      now (remoteSup? := some supWarn) (resolveModelWarning? := some slowWarnResolver)
+    let slowElapsed := (← IO.monoMsNow) - slowT0
+    let boundaryT0 ← IO.monoMsNow
+    let rawBoundary ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Boundary Advisory"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-boundary-1")])
+      now (remoteSup? := some supWarn) (resolveModelWarning? := some boundaryWarnResolver)
+    let boundaryElapsed := (← IO.monoMsNow) - boundaryT0
+    let rawFast ← OrbCore.McpGateway.dispatchMcpToolCall store (some mStore) none none {} root operator "start_mission"
+      (.obj #[("title", .str "Fast Advisory"), ("prompt", .str ""), ("backend", .str "codex"),
+        ("model_override", .str "gpt-6.2-astra"), ("remote_node_id", .str "r17warn"), ("idempotency_key", .str "r17-warn-fast-1")])
+      now (remoteSup? := some supWarn) (resolveModelWarning? := some fastWarnResolver)
+    let .ok jvMissing := OrbBin.Json.parse rawMissing | throw (IO.userError "R17 missingSucc JSON")
+    let .ok jvBlocked := OrbBin.Json.parse rawBlocked | throw (IO.userError "R17 blockedAcct JSON")
+    let .ok jvSlow := OrbBin.Json.parse rawSlow | throw (IO.userError "R17 slowWarn JSON")
+    let .ok jvBoundary := OrbBin.Json.parse rawBoundary | throw (IO.userError "R17 boundaryWarn JSON")
+    let .ok jvFast := OrbBin.Json.parse rawFast | throw (IO.userError "R17 fastWarn JSON")
+    check (jvMissing.fieldBool? "ok" == some true &&
+      ((jvMissing.fieldOrNull "result").field? "warnings").isNone &&
+      jvBlocked.fieldBool? "ok" == some true &&
+      ((jvBlocked.fieldOrNull "result").field? "warnings").isNone &&
+      jvSlow.fieldBool? "ok" == some true &&
+      slowElapsed < 500 &&
+      ((jvSlow.fieldOrNull "result").field? "warnings").isNone &&
+      jvBoundary.fieldBool? "ok" == some true &&
+      boundaryElapsed < 500 &&
+      ((jvBoundary.fieldOrNull "result").field? "warnings").isNone &&
+      jvFast.fieldBool? "ok" == some true &&
+      (((jvFast.fieldOrNull "result").fieldArr? "warnings").getD #[]).size == 1)
+      s!"ModelLifecycle suppresses SUPERSEDED_MODEL on unoffered/exhausted/slow/boundary advisory and keeps fast advisory (elapsed={slowElapsed}ms/{boundaryElapsed}ms, miss={rawMissing}, blk={rawBlocked}, slow={rawSlow}, bnd={rawBoundary}, fast={rawFast})"
+    -- Direct `withBoundedAdvisoryMs` boundary regressions:
+    -- 1. Completed before deadline (30ms < 200ms) but observed only when the observer wakes at the deadline (`pollStepMs := 250`).
+    let preDeadlineObservedAtTimeout ← OrbCore.McpGateway.withBoundedAdvisoryMs 200
+      (do IO.sleep 30; pure (some (.str "timely-before-deadline"))) (pollStepMs := 250)
+    -- 2. Exact-deadline completion (`doneElapsed >= budgetMs`) is rejected even if `.finished` when observed.
+    let exactDeadlineRejected ← OrbCore.McpGateway.withBoundedAdvisoryMs 60
+      (do
+        let innerStart ← IO.monoMsNow
+        while (← IO.monoMsNow) - innerStart < 60 do
+          IO.sleep 1
+        pure (some (.str "at-deadline"))) (pollStepMs := 80)
+    -- 3. Zero-budget immediately rejects without hanging.
+    let zeroBudgetRejected ← OrbCore.McpGateway.withBoundedAdvisoryMs 0
+      (pure (some (.str "zero-budget")))
+    -- 4. Throwing advisory callback fails open to `none`.
+    let exceptionSuppressed ← OrbCore.McpGateway.withBoundedAdvisoryMs 150
+      (throw (IO.userError "simulated advisory exception"))
+    check (preDeadlineObservedAtTimeout == some (.str "timely-before-deadline") &&
+      exactDeadlineRejected.isNone &&
+      zeroBudgetRejected.isNone &&
+      exceptionSuppressed.isNone)
+      s!"ModelLifecycle withBoundedAdvisoryMs preserves pre-deadline completion observed at timeout and rejects exact-deadline/zero-budget/exception (pre={preDeadlineObservedAtTimeout.map renderCompact}, exact={exactDeadlineRejected.map renderCompact}, zero={zeroBudgetRejected.map renderCompact}, err={exceptionSuppressed.map renderCompact})"
+  finally
+    match prevPubWarn with | some v => setenvVar "SANDBOXED_PUBLIC_URL" v | none => unsetenvVar "SANDBOXED_PUBLIC_URL"
+    match prevTokWarn with | some v => setenvVar "R17_WARN_NODE_TOK" v | none => unsetenvVar "R17_WARN_NODE_TOK"
+    match prevRnWarn with | some v => setenvVar "SANDBOXED_REMOTE_NODES" v | none => unsetenvVar "SANDBOXED_REMOTE_NODES"
+    discard <| LeanSys.Posix.closeFd warnFd
+
 def run (root : String) : IO Unit := do
   let .ok store ← openCoreStore s!"{root}/r17"
     | throw (IO.userError "R17 store open failed")
@@ -1325,6 +1549,7 @@ def run (root : String) : IO Unit := do
     runExtendedChecks root store cfg app now jwt operator cap
     runFleetProvSecChecks root store app now jwt operator
     runCarbonRegressionChecks root store mStore cfg app now jwt operator
+    runModelLifecycleChecks root store mStore cfg app now jwt operator
   finally
     closeManagedComputeStore mStore
     closeCoreStore store
