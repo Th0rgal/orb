@@ -80,6 +80,8 @@ export type TranscriptSnap = {
   diskSpineHydrated?: boolean;
   /** First sequence of the `ui_cache_get_tail` slice (`idx = diskStartIdx`) so `prefixSpine` is never duplicated on re-save. */
   diskTailMinSeq?: number;
+  /** Authoritative `mission.updated_at` observed when this snapshot was last reconciled over the network. */
+  missionUpdatedAt?: string;
 };
 
 const key = (id: string) => {
@@ -724,6 +726,9 @@ export function applyLiveEventsToTranscriptCache(
   const liveTail = combinedTail.length > 256 ? combinedTail.slice(-256) : combinedTail;
   const prevEst = prev?.estimatedBytes ?? 0;
   const deltaBytes = estimateStreamEventsBytes(evs) * 2;
+  const hadUnsequencedStatusClose = unsequenced.some(
+    (ev) => ev.type === "mission_status_changed" || ev.type === "status",
+  );
   saveSnapshot(scope, {
     ...(prev ?? {}),
     items,
@@ -732,10 +737,62 @@ export function applyLiveEventsToTranscriptCache(
     settledItems: undefined,
     settledSeq: undefined,
     openTailEvents: undefined,
+    ...(hadUnsequencedStatusClose ? { missionUpdatedAt: undefined } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
     ...(prevEst > 0 ? { estimatedBytes: prevEst + deltaBytes } : {}),
     fromLog: prev?.fromLog === true,
   });
+}
+
+export function latestTranscriptWatermarkMs(snap: TranscriptSnap | undefined): number {
+  if (!snap) return 0;
+  let best = 0;
+  if (typeof snap.missionUpdatedAt === "string" && snap.missionUpdatedAt) {
+    const parsed = Date.parse(snap.missionUpdatedAt);
+    if (Number.isFinite(parsed) && parsed > best) best = parsed;
+  }
+  const scanEvents = (evs: readonly StreamEvent[] | undefined) => {
+    if (!evs?.length) return;
+    for (let i = evs.length - 1; i >= 0; i--) {
+      const ev = evs[i];
+      if (!ev || ev.type === "mission_status_changed" || ev.type === "status") continue;
+      const rawAt = ev.data?.at;
+      if (typeof rawAt === "string" && rawAt) {
+        const parsed = Date.parse(rawAt);
+        if (Number.isFinite(parsed) && parsed > best) {
+          best = parsed;
+          break;
+        }
+      }
+    }
+  };
+  scanEvents(snap.stream);
+  scanEvents(snap.liveTail);
+  for (let i = snap.items.length - 1; i >= 0; i--) {
+    const it = snap.items[i];
+    const rawAt = "at" in it && typeof it.at === "string" ? it.at : undefined;
+    if (rawAt) {
+      const parsed = Date.parse(rawAt);
+      if (Number.isFinite(parsed) && parsed > best) {
+        best = parsed;
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+export function isTranscriptBehindMission(
+  snap: TranscriptSnap | undefined,
+  mission: Pick<Mission, "updated_at"> | null | undefined,
+  toleranceMs = 1000,
+): boolean {
+  if (!snap || !mission?.updated_at) return false;
+  const missionMs = Date.parse(mission.updated_at);
+  if (!Number.isFinite(missionMs) || missionMs <= 0) return false;
+  const snapMs = latestTranscriptWatermarkMs(snap);
+  if (snapMs <= 0) return false;
+  return missionMs > snapMs + toleranceMs;
 }
 
 export function pendingMissionDetailRefresh(id: string): (() => void) | undefined {
@@ -1584,6 +1641,9 @@ async function fetchTranscript(
         ...(answerObservation ? { answerObservation } : {}),
         ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
         ...(answerIncomplete ? { answerIncomplete } : {}),
+        ...(typeof bundle.mission?.updated_at === "string" && bundle.mission.updated_at
+          ? { missionUpdatedAt: bundle.mission.updated_at }
+          : {}),
         items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
         stream,
         ...(retainedLive.length ? { liveTail: retainedLive } : {}),
@@ -1723,14 +1783,33 @@ async function fetchTranscript(
 }
 
 type JobKind='initial'|'refresh'|'older';
+type TranscriptJobResult={snapshot:TranscriptSnap;fromDisk?:boolean};
 const jobs=new Map<string,{tail:Promise<unknown>;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
-function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap>):Promise<TranscriptSnap>{
+function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
  const scope=key(id),version=connectionVersionSafe();
  let job=jobs.get(scope);if(!job){job={tail:Promise.resolve(),pending:new Map()};jobs.set(scope,job);}
  const pending=job.pending.get(kind);if(pending)return pending;
  const owner=job;
- const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(snapshot=>{
-  if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');saveSnapshot(scope,snapshot);dirtyMissions.delete(scope);const sub=warmSubs.get(scope);if(sub){sub.unfocusedDirty=false;if(typeof snapshot.cursor==='number')sub.cursor=sub.cursor===undefined?snapshot.cursor:Math.max(sub.cursor,snapshot.cursor);if(sub.healthy)sub.caughtUp=true;}reconcileWarmSubscriptions();return snapshot;
+ const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(loaded=>{
+  if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');
+  const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
+  const snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
+  const fromDisk=wrapped&&Boolean((loaded as TranscriptJobResult).fromDisk);
+  if(fromDisk){
+   saveSnapshot(scope,snapshot,false);
+   dirtyMissions.add(scope);
+  }else{
+   saveSnapshot(scope,snapshot);
+   dirtyMissions.delete(scope);
+   const sub=warmSubs.get(scope);
+   if(sub){
+    sub.unfocusedDirty=false;
+    if(typeof snapshot.cursor==='number')sub.cursor=sub.cursor===undefined?snapshot.cursor:Math.max(sub.cursor,snapshot.cursor);
+    if(sub.healthy)sub.caughtUp=true;
+   }
+  }
+  reconcileWarmSubscriptions();
+  return snapshot;
  }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
 }
@@ -1783,7 +1862,15 @@ export function loadTranscript(id:string):Promise<TranscriptSnap>{
  if(cached)return Promise.resolve(cached);
  const scope=key(id);
  const adopted=adoptPrefetch(scope);
- return transcriptJob(id,'initial',async()=>(adopted?await adopted:null)??await hydrateTranscriptFromDisk(id)??await fetchTranscript(id));
+ return transcriptJob(id,'initial',async()=>{
+  if(adopted){
+   const prefetched=await adopted;
+   if(prefetched)return {snapshot:prefetched,fromDisk:dirtyMissions.has(scope)};
+  }
+  const hydrated=await hydrateTranscriptFromDisk(id);
+  if(hydrated)return {snapshot:hydrated,fromDisk:true};
+  return {snapshot:await fetchTranscript(id),fromDisk:false};
+ });
 }
 // A transcript the cache cannot hold (too large), evicted under LRU pressure,
 // or that could not load is not speculatively fetched again at every list
@@ -1827,15 +1914,20 @@ function pumpPrefetch(){
   task.promise=(async():Promise<TranscriptSnap|null>=>{
    const hydrated=await hydrateTranscriptFromDisk(id);
    if(ctl.signal.aborted||version!==connectionVersionSafe())return null;
+   const fromDisk=Boolean(hydrated);
    const snap=hydrated??await fetchTranscript(id,{
     priority:()=>task.priority,
     signal:ctl.signal,
     registerPromote:fn=>{task.onPromote=fn;if(task.adopted)fn();},
    });
    if(ctl.signal.aborted||version!==connectionVersionSafe())return null;
-   if(!jobs.has(scope)&&!peekReadyTranscript(id)){
-    saveSnapshot(scope,snap);
-    dirtyMissions.delete(scope);
+   if(!jobs.has(scope)&&(!peekReadyTranscript(id)||fromDisk)){
+    if(fromDisk){
+     dirtyMissions.add(scope);
+    }else{
+     saveSnapshot(scope,snap);
+     dirtyMissions.delete(scope);
+    }
     reconcileWarmSubscriptions();
     if(!active.has(scope)&&cachePeek(scope)===undefined)prefetchPaused.set(scope,Date.now()+PREFETCH_PAUSE_MS);
    }
