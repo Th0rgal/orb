@@ -4640,6 +4640,254 @@ def parseProxyHostPort? (proxyUrl : String) : Option (String × UInt16) :=
         | none => none
       | _ => none
 
+/-- Rewrite the `host:port` of an authenticated proxy URL (`socks5h://user:mac@10.88.0.1:8318` or
+    `http://user:mac@10.88.0.1:8318`) while preserving its scheme and `<user>:<mac>@` credentials. -/
+def rewriteProxyUrlHostPort (proxyUrl newHost : String) (newPort : UInt16) : Option String := do
+  let raw := proxyUrl.trimAscii.toString
+  guard (!raw.isEmpty && !newHost.isEmpty && newPort > 0)
+  let schemeParts := raw.splitOn "://"
+  let scheme ← schemeParts.head?
+  let rest := String.intercalate "://" (schemeParts.drop 1)
+  guard (!scheme.isEmpty && !rest.isEmpty)
+  let pathParts := rest.splitOn "/"
+  let authority ← pathParts.head?
+  let pathTail := if pathParts.length > 1 then "/" ++ String.intercalate "/" (pathParts.drop 1) else ""
+  let atParts := authority.splitOn "@"
+  guard (atParts.length ≥ 2)
+  let userInfo := String.intercalate "@" atParts.dropLast
+  guard (!userInfo.isEmpty)
+  let hostLit := if newHost.contains ':' && !newHost.startsWith "[" then s!"[{newHost}]" else newHost
+  return s!"{scheme}://{userInfo}@{hostLit}:{newPort}{pathTail}"
+
+private def rewriteProxyEnvHostPort (env : Array (String × String)) (newHost : String) (newPort : UInt16) :
+    Option (Array (String × String)) := Id.run do
+  let mut changed := false
+  let mut out : Array (String × String) := Array.mkEmpty env.size
+  for (k, v) in env do
+    let ku := k.toUpper
+    if (ku == "HTTPS_PROXY" || ku == "ALL_PROXY" || ku == "HTTP_PROXY") && !v.trimAscii.toString.isEmpty then
+      match rewriteProxyUrlHostPort v newHost newPort with
+      | some nextV =>
+        changed := true
+        out := out.push (k, nextV)
+      | none => return none
+    else
+      out := out.push (k, v)
+  return if changed then some out else none
+
+private def nextWsMask4 : IO ByteArray := do
+  match ← OrbNetLeaf.Crypto.randBytes 4 with
+  | .ok b => if b.size == 4 then return b else return ByteArray.mk #[0x5a, 0x3c, 0x91, 0xe7]
+  | .error _ => return ByteArray.mk #[0x5a, 0x3c, 0x91, 0xe7]
+
+private def encodeMaskedWsBinary (payload : ByteArray) : IO ByteArray := do
+  let mask ← nextWsMask4
+  return (LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .binary, payload := payload } (some mask)).getD ByteArray.empty
+
+private def encodeMaskedWsPong (payload : ByteArray) : IO ByteArray := do
+  let mask ← nextWsMask4
+  return (LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .pong, payload := payload } (some mask)).getD ByteArray.empty
+
+private def encodeMaskedWsClose : IO ByteArray := do
+  let mask ← nextWsMask4
+  return (LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .close, payload := ByteArray.empty } (some mask)).getD ByteArray.empty
+
+private def bridgeOneClientOverTlsWs
+    (clientFd : LeanSys.Posix.Fd)
+    (host : String) (port : UInt16) (wsPath tok : String)
+    (stopping : IO.Ref Bool)
+    (wakeReg : IO.Ref (Array UInt32)) : IO Unit := do
+  let hdrs := #[("Authorization", s!"Bearer {tok}")]
+  let .ok (sess, initRx) ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade
+      host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs true 8000 | return ()
+  let some (wakeRfd, wakeWfd) ← OrbNetLeaf.TlsHttp.openTlsWakePipe
+    | OrbNetLeaf.TlsHttp.closeTlsSession sess; return ()
+  wakeReg.modify (·.push wakeWfd)
+  let closedFlag ← IO.mkRef false
+  let readerTask ← IO.asTask (prio := .dedicated) do
+    try
+      while !(← stopping.get) && !(← closedFlag.get) do
+        match ← LeanSys.Posix.pollReadable clientFd 250 with
+        | .error _ => pure ()
+        | .ok () =>
+          let chunk ← LeanSys.Posix.readStreamChunk clientFd 16384
+          if chunk.isEmpty then
+            closedFlag.set true
+            let cls ← encodeMaskedWsClose
+            discard <| OrbNetLeaf.TlsHttp.writeTlsSessionAll sess cls
+            OrbNetLeaf.TlsHttp.signalTlsWakePipe wakeWfd
+            return ()
+          let frm ← encodeMaskedWsBinary chunk
+          if !(← OrbNetLeaf.TlsHttp.writeTlsSessionAll sess frm) then
+            closedFlag.set true
+            OrbNetLeaf.TlsHttp.signalTlsWakePipe wakeWfd
+            return ()
+    catch _ =>
+      closedFlag.set true
+      OrbNetLeaf.TlsHttp.signalTlsWakePipe wakeWfd
+  try
+    let mut rx := initRx
+    let mut alive := true
+    while alive && !(← stopping.get) do
+      let mut more := true
+      while more && alive do
+        match LeanSys.WebSocket.decodeFramePrefix rx false with
+        | .error _ =>
+          alive := false
+          more := false
+        | .ok none =>
+          more := false
+        | .ok (some (frm, consumed)) =>
+          rx := rx.extract consumed rx.size
+          match frm.opcode with
+          | .binary | .text =>
+            if !frm.payload.isEmpty then
+              if !(← LeanSys.Posix.writeAll clientFd frm.payload false).isOk then
+                alive := false
+          | .ping =>
+            let pong ← encodeMaskedWsPong frm.payload
+            if !(← OrbNetLeaf.TlsHttp.writeTlsSessionAll sess pong) then alive := false
+          | .close =>
+            alive := false
+          | _ => pure ()
+      if !alive || (← closedFlag.get) || (← stopping.get) then break
+      let w ← OrbNetLeaf.TlsHttp.waitTlsSessionOrWake sess wakeRfd 250
+      if w == 3 then
+        alive := false
+      else if w == 1 then
+        match ← OrbNetLeaf.TlsHttp.readTlsSessionChunk sess 16384 100 with
+        | .chunk c => rx := rx ++ c
+        | .timeout => pure ()
+        | _ => alive := false
+  finally
+    closedFlag.set true
+    wakeReg.modify (·.filter (· != wakeWfd))
+    OrbNetLeaf.TlsHttp.closeTlsSession sess
+    discard <| LeanSys.Posix.closeFd clientFd
+    discard <| IO.wait readerTask
+    OrbNetLeaf.TlsHttp.closeTlsWakePipe wakeRfd wakeWfd
+
+private def bridgeOneClientOverLoopbackWs
+    (clientFd : LeanSys.Posix.Fd)
+    (host : String) (port : UInt16) (wsPath tok : String)
+    (stopping : IO.Ref Bool) : IO Unit := do
+  let hdrs := #[("Authorization", s!"Bearer {tok}")]
+  let .ok (wsFd, initRx) ← OrbNetLeaf.TlsHttp.openLoopbackHttp11WebSocketUpgrade
+      host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs 4000 | return ()
+  try
+    let mut rx := initRx
+    let mut alive := true
+    while alive && !(← stopping.get) do
+      let mut more := true
+      while more && alive do
+        match LeanSys.WebSocket.decodeFramePrefix rx false with
+        | .error _ =>
+          alive := false
+          more := false
+        | .ok none =>
+          more := false
+        | .ok (some (frm, consumed)) =>
+          rx := rx.extract consumed rx.size
+          match frm.opcode with
+          | .binary | .text =>
+            if !frm.payload.isEmpty then
+              if !(← LeanSys.Posix.writeAll clientFd frm.payload false).isOk then
+                alive := false
+          | .ping =>
+            let pong ← encodeMaskedWsPong frm.payload
+            if !(← LeanSys.Posix.writeAll wsFd pong false).isOk then alive := false
+          | .close =>
+            alive := false
+          | _ => pure ()
+      if !alive || (← stopping.get) then break
+      let .ok ready ← LeanSys.Posix.pollFdSet #[clientFd, wsFd] 250 | break
+      if ready.contains 0 then
+        let chunk ← LeanSys.Posix.readStreamChunk clientFd 16384
+        if chunk.isEmpty then
+          let cls ← encodeMaskedWsClose
+          discard <| LeanSys.Posix.writeAll wsFd cls false
+          alive := false
+        else
+          let frm ← encodeMaskedWsBinary chunk
+          if !(← LeanSys.Posix.writeAll wsFd frm false).isOk then alive := false
+      if alive && ready.contains 1 then
+        let c ← LeanSys.Posix.readStreamChunk wsFd 16384
+        if c.isEmpty then alive := false
+        else rx := rx ++ c
+  finally
+    discard <| LeanSys.Posix.closeFd wsFd
+    discard <| LeanSys.Posix.closeFd clientFd
+
+/-- Start a turn-scoped loopback proxy listener (`127.0.0.1:<ephemeralPort>`) that tunnels local
+    `Core accounts` traffic over Core's authenticated HTTPS WebSocket relay
+    (`GET /api/control/account-vpn-relay`) whenever direct mesh TCP (`10.88.0.1:8318`) is
+    unreachable from this computer. Never permits non-loopback plaintext HTTP. -/
+def startLocalCoreVpnBridge
+    (apiUrlRaw tokenRaw : String)
+    (env : Array (String × String)) : IO (Except String (Array (String × String) × IO Unit)) := do
+  let apiUrl := apiUrlRaw.trimAscii.toString
+  let tok ← freshSessionToken apiUrl tokenRaw.trimAscii.toString
+  if tok.isEmpty then return .error "missing Core session token"
+  let origins := candidateOriginsFor apiUrl
+  let mut selected? : Option (Bool × String × UInt16 × String) := none
+  let mut lastErr := "no reachable HTTPS Core origin for /api/control/account-vpn-relay"
+  for orig in origins do
+    if selected?.isNone then
+      if let some (isTls, host, port, pfx) := parseOriginHostPort orig then
+        let wsPath := pfx ++ "/api/control/account-vpn-relay"
+        let hdrs := #[("Authorization", s!"Bearer {tok}")]
+        if isTls then
+          match ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs true 4000 with
+          | .ok (sess, _) =>
+            let cls ← encodeMaskedWsClose
+            discard <| OrbNetLeaf.TlsHttp.writeTlsSessionAll sess cls
+            OrbNetLeaf.TlsHttp.closeTlsSession sess
+            selected? := some (true, host, port, wsPath)
+          | .error e => lastErr := e
+        else if host == "127.0.0.1" || host == "localhost" || host == "::1" then
+          match ← OrbNetLeaf.TlsHttp.openLoopbackHttp11WebSocketUpgrade host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs 2500 with
+          | .ok (fd, _) =>
+            let cls ← encodeMaskedWsClose
+            discard <| LeanSys.Posix.writeAll fd cls false
+            discard <| LeanSys.Posix.closeFd fd
+            selected? := some (false, host, port, wsPath)
+          | .error e => lastErr := e
+  let some (useTls, upHost, upPort, wsPath) := selected?
+    | return .error lastErr
+  let .ok (listenFd, boundPort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 64
+    | return .error "could not bind local loopback VPN bridge"
+  let some rewrittenEnv := rewriteProxyEnvHostPort env "127.0.0.1" boundPort
+    | do
+      discard <| LeanSys.Posix.closeFd listenFd
+      return .error "could not rewrite proxy environment for local VPN bridge"
+  let stopping ← IO.mkRef false
+  let wakeReg ← IO.mkRef (#[] : Array UInt32)
+  let loopTask ← IO.asTask (prio := .dedicated) do
+    let workers ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
+    try
+      while !(← stopping.get) do
+        let .ok clientFd ← LeanSys.Posix.tcpAcceptPoll listenFd 200 | continue
+        let live ← (← workers.get).filterM (fun t => return !(← IO.hasFinished t))
+        if live.size ≥ 64 || (← stopping.get) then
+          discard <| LeanSys.Posix.closeFd clientFd
+        else
+          let liveTok ← freshSessionToken apiUrl tok
+          let w ← IO.asTask (prio := .dedicated) do
+            if useTls then
+              bridgeOneClientOverTlsWs clientFd upHost upPort wsPath liveTok stopping wakeReg
+            else
+              bridgeOneClientOverLoopbackWs clientFd upHost upPort wsPath liveTok stopping
+          workers.set (live.push w)
+    finally
+      discard <| LeanSys.Posix.closeFd listenFd
+      for w in ← workers.get do discard <| IO.wait w
+  let stopBridge : IO Unit := do
+    stopping.set true
+    for wfd in ← wakeReg.get do
+      OrbNetLeaf.TlsHttp.signalTlsWakePipe wfd
+    discard <| IO.wait loopTask
+  return .ok (rewrittenEnv, stopBridge)
+
 /-- Fast TCP preflight on Core's account VPN relay (`HTTPS_PROXY` / `ALL_PROXY`, typically
     `10.88.0.1:8318` on `wg-leanmesh0`) before spawning `agy` or a Google AI Plan CLI turn.
     Prevents a 15s hang and opaque `"authentication failed or timed out"` (and avoids reporting a
@@ -4687,14 +4935,18 @@ private def prepareCoreAccountsTurn
   match ← coreAccountsSetup post harness model apiUrl stateRoot missionId harnessBin clientBuild with
   | .error e => return .error e
   | .ok setup =>
-    match ← verifyCoreProxyReachable setup.env with
+    match ← verifyCoreProxyReachable setup.env 1200 with
     | .ok () => return .ok setup
     | .error msg =>
-      if let some home := setup.loginHome? then
-        removeAntigravityLogin home
-      if setup.planLease?.isSome then
-        finishCorePlanTurn post harness setup (some msg)
-      return .error msg
+      match ← startLocalCoreVpnBridge apiUrl tok setup.env with
+      | .ok (bridgedEnv, stopBridge) =>
+        return .ok { setup with env := bridgedEnv, stopRelay? := some stopBridge }
+      | .error _ =>
+        if let some home := setup.loginHome? then
+          removeAntigravityLogin home
+        if setup.planLease?.isSome then
+          finishCorePlanTurn post harness setup (some msg)
+        return .error msg
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
     failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
@@ -5241,6 +5493,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
   if cmd == "local_run_launch" then
     match ← beginCoreClientRunIfSupported stRef targetMissionId epRaw tokRaw prompt cwd model svcTier? cyber sessionId? with
     | .error e =>
+      if let some setup := preflightCoreSetup? then
+        setup.stopRelay
       if let some home := preflightCoreSetup?.bind (·.loginHome?) then
         removeAntigravityLogin home
       return .error e
@@ -5371,6 +5625,11 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let lentLoginRef ← IO.mkRef (none : Option (String × String))
     -- A Google AI Ultra plan turn on Core accounts: the setup holding its lent sign-in.
     let planTurnRef ← IO.mkRef (none : Option OrbBin.HarnessProxy.HarnessProxySetup)
+    -- Turn-scoped local HTTPS VPN bridge teardown (when `10.88.0.1:8318` was bridged over HTTPS WS).
+    let relayStopRef ← IO.mkRef (pure () : IO Unit)
+    let releaseRelayStop : IO Unit := do
+      let stop ← relayStopRef.modifyGet fun f => (f, pure ())
+      stop
     let planSwitchCountRef ← IO.mkRef (0 : Nat)
     let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
     let agFailoverCountRef ← IO.mkRef (0 : Nat)
@@ -5413,6 +5672,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         -- back to Core, and the sign-in leaves this computer.
         if let some plan ← planTurnRef.get then
           planTurnRef.set none
+          releaseRelayStop
           let stPost ← stRef.get
           finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
             harness plan cleanTurnErr
@@ -5426,6 +5686,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
             | .ok nextSetup =>
               planTurnRef.set (some nextSetup)
+              relayStopRef.set nextSetup.stopRelay
               let cbsNow ← cbsRef.get
               match ← OrbBin.ClaudeControl.startHarnessTurn
                   mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
@@ -5435,6 +5696,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
               | .ok _ => return ()
               | .error e =>
                 planTurnRef.set none
+                releaseRelayStop
                 let stNext ← stRef.get
                 finishCorePlanTurn (fun path body => postCoreJson stNext epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
                   harness nextSetup (some e)
@@ -5448,12 +5710,14 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         let renewCount ← tokenRenewalCountRef.get
         if onCoreAccounts && harness == "antigravity" && renewCount < 6 &&
             cleanTurnErr.any (·.contains "[orb:token_expired]") && resumeSid?.isSome then
+          releaseRelayStop
           if let some (_, prevHome) ← lentLoginRef.get then
             removeAntigravityLogin prevHome
             lentLoginRef.set none
           tokenRenewalCountRef.set (renewCount + 1)
           match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
           | .ok renewedSetup =>
+            relayStopRef.set renewedSetup.stopRelay
             if let some home := renewedSetup.loginHome? then
               lentLoginRef.set (some ((renewedSetup.accountId?.getD ""), home))
             heldExpiredErrRef.set none
@@ -5467,6 +5731,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                 (receiptRunId? := if settledAcquired then some settledRunId else none) with
             | .ok _ => return ()
             | .error _ =>
+              releaseRelayStop
               if let some (_, h) ← lentLoginRef.get then
                 removeAntigravityLogin h
                 lentLoginRef.set none
@@ -5480,6 +5745,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         -- When the turn produced no output and failed on a per-account Antigravity error, rotate
         -- immediately to the next available account (up to 8 accounts) just like Google AI Plan.
         if let some (acctId, home) ← lentLoginRef.get then
+          releaseRelayStop
           removeAntigravityLogin home
           lentLoginRef.set none
           if let some err := cleanTurnErr then
@@ -5498,6 +5764,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
               agFailoverCountRef.set (agFailovers + 1)
               match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
               | .ok nextSetup =>
+                relayStopRef.set nextSetup.stopRelay
                 if let some nextHome := nextSetup.loginHome? then
                   lentLoginRef.set (some ((nextSetup.accountId?.getD ""), nextHome))
                 let nextCbs ← cbsRef.get
@@ -5508,10 +5775,12 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                     (receiptRunId? := if settledAcquired then some settledRunId else none) with
                 | .ok _ => return ()
                 | .error _ =>
+                  releaseRelayStop
                   if let some (_, h) ← lentLoginRef.get then
                     removeAntigravityLogin h
                     lentLoginRef.set none
               | .error _ => pure ()
+        releaseRelayStop
         -- When a local Codex turn (e.g. local ChatGPT account) rejects a model such as
         -- `gpt-6.3-astra` ("not supported when using Codex with a ChatGPT account") and Core
         -- is connected, retry once through Core's Codex proxy (which uses Core's Pro/ProMax
@@ -5606,6 +5875,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
       | .ok setup =>
         proxySetup := setup
         coreAccount? := setup.account?
+        relayStopRef.set setup.stopRelay
         if let some home := setup.loginHome? then
           lentLoginRef.set (some ((setup.accountId?.getD ""), home))
         if setup.planLease?.isSome then planTurnRef.set (some setup)
@@ -5632,6 +5902,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args
         (receiptRunId? := if acquiredCoreReceipt then some runReceiptId else none) with
     | .error e =>
+      releaseRelayStop
       if let some home := proxySetup.loginHome? then removeAntigravityLogin home
       if proxySetup.planLease?.isSome then
         planTurnRef.set none
@@ -6692,6 +6963,9 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
         let s2 := s1.publishChannelEvent "local_bindings" nextSnap
         ((nextSnap, true, s2), s2)
     if didChange then
+      if !bval.isNull && (bval.fieldStr? "sessionId").isNone then
+        if let some mgr := stAfter.warmMgr? then
+          OrbBin.ClaudeControl.clearFinishedRunSessionId mgr bid
       persistBindingsSnapshot stAfter
     return .ok snap
   | "local_bindings_subscribe" =>
