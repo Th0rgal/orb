@@ -36,6 +36,13 @@ structure HarnessProxySetup where
   /-- Only local Core admission can attest a direct Codex turn. Missing
       proxy evidence by itself is insufficient to opt in to native accounting. -/
   directCodex : Bool := false
+  /-- Optional teardown for a turn-scoped local loopback HTTPS VPN relay bridge (`orb-locald`). -/
+  stopRelay? : Option (IO Unit) := none
+
+def HarnessProxySetup.stopRelay (s : HarnessProxySetup) : IO Unit :=
+  match s.stopRelay? with
+  | some stop => stop
+  | none => pure ()
 
 /-- Harnesses that can take Core's router as their model endpoint. Antigravity (`agy`) has no
     base-URL setting, so it is not one of them. -/

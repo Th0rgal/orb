@@ -117,11 +117,23 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   if (outdated) return err(`${outdated[1]} needs an update`, `This workspace ${outdated[2] === "containing links" ? "contains links" : "includes build folders you selected"}, which that machine cannot receive yet. Update it, or choose another machine. The conversation has not moved.`);
   const silentStop = SILENT_STOP_RE.exec(raw);
   if (silentStop) return err(`${inferLaunchHarness(raw, backend)} stopped without a written reply`, `The run${silentStop[2] ? ` on ${silentStop[2]}` : ""} completed its tool or reasoning step without emitting a final message. ${PRESERVED} Resume or send a follow-up to ask for the summary.`, "warning");
-  let cleaned = raw.trim();
+  let cleaned = raw.trim().replace(/^(?:(?:Error|TypeError|DOMException|ApiError|RequestTimeoutError|TimeoutError|Local launch rejected):\s*)+/i, "").trim();
+  cleaned = cleaned.replace(/^\[orb:[a-z0-9_:-]+\]\s*/i, "").trim() || raw.trim();
+  if (/cannot reach Orb Core['’]s account VPN relay|Antigravity sign-in timed out while contacting Google/i.test(cleaned)) {
+    return err(
+      "Can’t reach Orb Core’s account VPN relay",
+      "This computer could not reach Orb Core’s account VPN exit for Core accounts. Check your connection and retry, or switch Core accounts to Local login below.",
+    );
+  }
+  const coreAccountsRefusal = cleaned.match(/^Core accounts:\s+(.+)$/);
+  if (coreAccountsRefusal && coreAccountsRefusal[1].length <= 480 && !/(?:^\s*[{[]|\\n|Traceback|Internal error|statvfs:)/.test(coreAccountsRefusal[1])) {
+    return err("Core accounts unavailable", coreAccountsRefusal[1].trim());
+  }
   if (cleaned === "Model error") return err(fallback, `The run ended with an error before returning a response. ${PRESERVED}`);
   const normalize = (s: string) => s.replace(/[\u2018\u2019]/g, "'").toLowerCase();
   if (fallback && normalize(cleaned).startsWith(`${normalize(fallback)}:`)) cleaned = cleaned.slice(fallback.length + 1).trim();
   cleaned = cleaned.replace(/^(?:(?:Error|TypeError|DOMException|ApiError|RequestTimeoutError|TimeoutError):\s*)+/i, "").trim() || cleaned;
+  cleaned = cleaned.replace(/^\[orb:[a-z0-9_:-]+\]\s*/i, "").trim() || cleaned;
   const technical = cleaned.length > 260 || /(?:^\s*[{[]|\\n|Traceback|Internal error|statvfs:)/.test(cleaned);
   return err(fallback, technical ? "The request could not be completed. See details for the backend response." : cleaned);
 }

@@ -73,6 +73,30 @@ def run : IO Unit := do
         throw (IO.userError "revoked relay connection stayed open")
     finally discard <| closeFd good
     IO.ofExcept (← IO.wait peer)
+    -- Verify SOCKS5 IPv4 (`ATYP = 0x01`) destinations are forwarded cleanly as `"a.b.c.d"`.
+    revoked.set false
+    let ipv4Req : ByteArray := ⟨#[5, 1, 0, 1, 142, 250, 74, 10, 1, 187]⟩
+    let expectedUpstreamReq : ByteArray := ⟨#[5, 1, 0, 3, 13]⟩ ++ "142.250.74.10".toUTF8 ++ ⟨#[1, 187]⟩
+    let peerV4 ← IO.asTask (prio := .dedicated) do
+      let .ok fd ← tcpAcceptPoll gateway 5000 | throw (IO.userError "inner v4 connection missing")
+      try
+        expect fd ⟨#[5, 1, 0]⟩
+        write fd ⟨#[5, 0]⟩
+        expect fd expectedUpstreamReq
+        write fd accepted
+        expect fd "ping4".toUTF8
+        write fd "pong4".toUTF8
+      finally discard <| closeFd fd
+    let goodV4 ← connect
+    try
+      login goodV4 user mac
+      expect goodV4 ⟨#[1, 0]⟩
+      write goodV4 ipv4Req
+      expect goodV4 accepted
+      write goodV4 "ping4".toUTF8
+      expect goodV4 "pong4".toUTF8
+    finally discard <| closeFd goodV4
+    IO.ofExcept (← IO.wait peerV4)
   finally
     listener.stop
     discard <| closeFd gateway
