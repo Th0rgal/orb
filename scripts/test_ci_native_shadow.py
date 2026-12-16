@@ -149,7 +149,13 @@ class ShadowTest(unittest.TestCase):
         self.assertTrue({"orb-core", "orb-core-test"} <= shadow.consumers(*self.graph[:2], [sql]))
         self.assertIn("wf:leanui-parity", shadow.ci_plan.plan([sql], self.graph[2])["jobs"])
         self.assertTrue(self.plan(sql)["fallback"])
-        for name in ("modelSuccessors", "projectHistoryRules", "voiceLanguages"):
+        successors = "orb/src/modelSuccessors.json"
+        self.assertTrue({"orb-core", "orb-core-test", "orb-desktop-native"}
+                        <= shadow.consumers(*self.graph[:2], [successors]))
+        self.assertTrue({"test", "orb-unit", "orb-desktop-shell", "wf:leanui-parity"}
+                        <= set(shadow.ci_plan.plan([successors], self.graph[2])["jobs"]))
+        self.assertTrue(self.plan(successors)["fallback"])
+        for name in ("projectHistoryRules", "voiceLanguages"):
             with self.subTest(name=name):
                 result = self.plan(f"orb/src/{name}.json")
                 self.assertIn("orb-desktop-native", result["affected"])
