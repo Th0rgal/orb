@@ -22,6 +22,7 @@ import OrbCore.Search
 import OrbCore.Harness
 import OrbCore.Proxy
 import OrbCore.ProxyModelRouting
+import OrbCore.ModelLifecycle
 import OrbCore.Cyber
 import OrbCore.Skills
 import OrbCore.AuthSidecar
@@ -5509,31 +5510,19 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     "}}"
   return payload
 
-/-- The `models` section of MCP `get_capabilities`: the pickers' catalog for the caller
-    (`renderBackendModelsJson`, the same ids the desktop and Android pickers offer) compacted to
-    ids per harness (at most `perHarness` each) with each label once, plus every provider account
-    the caller sees with its live status from the routing health snapshot
-    (`GET /api/model-routing/health`). It carries no credential, token or account secret. -/
-def mcpModelsCatalog (st : CoreAppState) (userId : String) (isAdmin : Bool) (nowEpochSec : UInt64)
-    (perHarness : Nat := 40) (maxAccounts : Nat := 60) : IO JVal := do
-  let caller : CallerPrincipal := { userId := userId, username := "", role := if isAdmin then "admin" else "member" }
-  let raw ← renderBackendModelsJson st caller "" nowEpochSec
-  let backends := ((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldOrNull "backends"
-  let mut harnesses : Array (String × JVal) := #[]
-  let mut labels : Array (String × JVal) := #[]
-  let mut truncated : Array (String × JVal) := #[]
-  if let .obj entries := backends then
-    for (harness, opts) in entries do
-      let all := opts.asArr?.getD #[]
-      let mut ids : Array JVal := #[]
-      for o in all.extract 0 perHarness do
-        let id := (o.fieldStr? "value").getD ""
-        if id.isEmpty then continue
-        ids := ids.push (.str id)
-        if !labels.any (·.1 == id) then
-          labels := labels.push (id, .str ((o.fieldStr? "label").getD id))
-      harnesses := harnesses.push (harness, .arr ids)
-      if all.size > perHarness then truncated := truncated.push (harness, JVal.nat (all.size - perHarness))
+private def projectMcpAccountRow (r : JVal) : JVal :=
+  let disabled := (r.fieldBool? "disabled").getD false
+  let degraded := (r.fieldBool? "is_degraded").getD false
+  let needsSignIn := r.fieldStr? "login_status" == some "needs_reauth"
+  JVal.obj #[
+    ("account_id", r.fieldOrNull "account_id"), ("provider", r.fieldOrNull "provider_id"),
+    ("state", r.fieldOrNull "account_state"),
+    ("usable_now", .bool (!disabled && !degraded && !needsSignIn)),
+    ("needs_sign_in", .bool needsSignIn),
+    ("cooldown_secs_remaining", r.fieldOrNull "cooldown_secs_remaining"),
+    ("remaining_quota_pct", r.fieldOrNull "remaining_quota_pct")]
+
+private def loadMcpProjectedAccounts (st : CoreAppState) (userId : String) (isAdmin : Bool) : IO (Array JVal) := do
   let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
   let health ← dispatchProviderAndAiRoute pHub st.store st.cfg.workingDir st.cfg.port st.pacingTracker?
     st.proxyCooldownsRef "GET" "/api/model-routing/health" "/api/model-routing/health" ByteArray.empty
@@ -5542,22 +5531,66 @@ def mcpModelsCatalog (st : CoreAppState) (userId : String) (isAdmin : Bool) (now
     | some (200, _, body) =>
       ((String.fromUTF8? body).bind fun t => (OrbBin.Json.parse t).toOption).bind JVal.asArr? |>.getD #[]
     | _ => #[]
-  let accounts := (rows.extract 0 maxAccounts).map fun (r : JVal) =>
-    let disabled := (r.fieldBool? "disabled").getD false
-    let degraded := (r.fieldBool? "is_degraded").getD false
-    let needsSignIn := r.fieldStr? "login_status" == some "needs_reauth"
-    JVal.obj #[
-      ("account_id", r.fieldOrNull "account_id"), ("provider", r.fieldOrNull "provider_id"),
-      ("state", r.fieldOrNull "account_state"),
-      ("usable_now", .bool (!disabled && !degraded && !needsSignIn)),
-      ("needs_sign_in", .bool needsSignIn),
-      ("cooldown_secs_remaining", r.fieldOrNull "cooldown_secs_remaining"),
-      ("remaining_quota_pct", r.fieldOrNull "remaining_quota_pct")]
+  return rows.map projectMcpAccountRow
+
+/-- Authoritative pre-truncation `SUPERSEDED_MODEL` warning resolver for `start_mission` and
+    `consult_model`, preserving exact `provider_id` and per-harness catalog scoping across all
+    caller-visible provider accounts. -/
+def mcpResolveModelWarning
+    (st : CoreAppState) (nowEpochSec : UInt64)
+    (isConsult : Bool) (backend rawSelected routedModel userId : String) (isAdmin : Bool) :
+    IO (Option JVal) := do
+  let caller : CallerPrincipal := { userId := userId, username := "", role := if isAdmin then "admin" else "member" }
+  let raw ← renderBackendModelsJson st caller "" nowEpochSec
+  let backends := ((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldOrNull "backends"
+  let some backendOpts := backends.fieldArr? backend
+    | return none
+  let allAccounts ← loadMcpProjectedAccounts st userId isAdmin
+  return OrbCore.ModelLifecycle.supersededWarningForOptions? isConsult backend rawSelected routedModel backendOpts allAccounts
+
+/-- The `models` section of MCP `get_capabilities`: the pickers' catalog for the caller
+    (`renderBackendModelsJson`, the same ids the desktop and Android pickers offer) compacted to
+    ids per harness (at most `perHarness` each) with each label once, lifecycle annotations
+    (`recommended`, `superseded_by`, `generation_status`), plus every provider account
+    the caller sees with its live status from the routing health snapshot
+    (`GET /api/model-routing/health`). It carries no credential, token or account secret. -/
+def mcpModelsCatalog (st : CoreAppState) (userId : String) (isAdmin : Bool) (nowEpochSec : UInt64)
+    (perHarness : Nat := 40) (maxAccounts : Nat := 60) : IO JVal := do
+  let caller : CallerPrincipal := { userId := userId, username := "", role := if isAdmin then "admin" else "member" }
+  let raw ← renderBackendModelsJson st caller "" nowEpochSec
+  let backends := ((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldOrNull "backends"
+  let allAccounts ← loadMcpProjectedAccounts st userId isAdmin
+  let accounts := allAccounts.extract 0 maxAccounts
+  let mut harnesses : Array (String × JVal) := #[]
+  let mut labels : Array (String × JVal) := #[]
+  let mut lifecycle : Array (String × JVal) := #[]
+  let mut truncated : Array (String × JVal) := #[]
+  if let .obj entries := backends then
+    for (harness, opts) in entries do
+      let all := opts.asArr?.getD #[]
+      let recordLifecycle (o : JVal) (id : String) (cur : Array (String × JVal)) : Array (String × JVal) :=
+        if cur.any (·.1 == id) then cur
+        else
+          let sup? := OrbCore.ModelLifecycle.resolveOptionSuccessor? harness o all allAccounts
+          let recommended := OrbCore.ModelLifecycle.isRecommended harness id sup? allAccounts
+          cur.push (id, OrbCore.ModelLifecycle.lifecycleEntryJson recommended sup?)
+      let mut ids : Array JVal := #[]
+      for o in all.extract 0 perHarness do
+        let id := (o.fieldStr? "value").getD ""
+        if id.isEmpty then continue
+        ids := ids.push (.str id)
+        if !labels.any (·.1 == id) then
+          labels := labels.push (id, .str ((o.fieldStr? "label").getD id))
+        lifecycle := recordLifecycle o id lifecycle
+      if all.size > perHarness then
+        truncated := truncated.push (harness, JVal.nat (all.size - perHarness))
+      harnesses := harnesses.push (harness, .arr ids)
   return .obj #[
-    ("harnesses", .obj harnesses), ("labels", .obj labels), ("truncated", .obj truncated),
+    ("harnesses", .obj harnesses), ("labels", .obj labels), ("lifecycle", .obj lifecycle),
+    ("truncated", .obj truncated),
     ("accounts", .arr accounts),
-    ("accounts_truncated", JVal.nat (rows.size - min rows.size maxAccounts)),
-    ("note", .str "Model ids are exactly what the pickers offer for each harness. An account that is not usable_now is cooling down, out of quota, disabled or needs a new sign-in; turns move to another usable account.")]
+    ("accounts_truncated", JVal.nat (allAccounts.size - min allAccounts.size maxAccounts)),
+    ("note", .str "Model ids are exactly what the pickers offer for each harness. Inspect models.lifecycle for recommended, superseded_by and generation_status. An account that is not usable_now is cooling down, out of quota, disabled or needs a new sign-in; turns move to another usable account.")]
 
 private def handleForcedCliSyncRequest (dataRoot : String) (rawBody : ByteArray) : IO String := do
   let bodyJv := (OrbBin.Json.parseBytes rawBody).toOption.getD (.obj #[])
@@ -6575,6 +6608,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   return .ok none)
             st.cloudHub?
             (capabilityModels? := some fun uid isAdm => mcpModelsCatalog st uid isAdm nowEpochSec)
+            (resolveModelWarning? := some fun isConsult backend rawSel routed uid isAdm =>
+              mcpResolveModelWarning st nowEpochSec isConsult backend rawSel routed uid isAdm)
           return (200, outJson)
 
       if req.method == "POST" && cleanPath == "/api/mcp/call" then
