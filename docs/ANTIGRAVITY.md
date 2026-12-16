@@ -153,8 +153,14 @@ turn ends with an authentication error, and the next turn gets a fresh token.
    turn on the computer, so a mission that ends or moves elsewhere leaves
    nothing behind.
 
-The computer needs to reach Core's account relay (`10.88.0.1:8318` on the
-lean mesh), like a fleet node. That needs an egress rule on the computer's side.
+When the computer is on the lean mesh (`wg-leanmesh0`), `orb-locald` uses Core's
+account relay (`10.88.0.1:8318`) directly. When `10.88.0.1:8318` is unreachable
+from the computer, `orb-locald` automatically starts a turn-scoped loopback
+listener (`127.0.0.1:<port>`) that tunnels the account's SOCKS5 / HTTP `CONNECT`
+traffic over Core's authenticated HTTPS WebSocket endpoint
+(`GET /api/control/account-vpn-relay`) into `AccountVpnRelay`, preserving the
+per-account HMAC check and AirVPN exit fail-closed without requiring a mesh
+interface on the user's computer.
 
 ### Rotation
 
