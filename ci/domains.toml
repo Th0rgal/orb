@@ -250,6 +250,14 @@ jobs = []
 # LeanUI parity (leanui-parity.yml): the native desktop, the shared Lean kernel
 # it imports, and the scripts and reference files the job runs or compares to.
 [[domain]]
+name = "embedded_core_inputs"
+overlay = true
+paths = [
+  "orb/src/modelSuccessors.json",
+]
+jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "wf:kernel-abi"]
+
+[[domain]]
 name = "embedded_desktop_inputs"
 overlay = true
 paths = [
