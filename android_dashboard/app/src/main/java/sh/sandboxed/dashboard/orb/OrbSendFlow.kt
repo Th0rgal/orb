@@ -476,6 +476,20 @@ data class OrbFollowUpQueue(
             return truncated.coerceAtMost(0xFFFF_FFFFL)
         }
 
+        internal fun isDurableQueueSource(source: String?): Boolean {
+            if (source.isNullOrEmpty()) return true
+            return source == "remote-queue" ||
+                source.startsWith("host-queue:api:") ||
+                source == "control" ||
+                source == "control_resume" ||
+                source == "mcp" ||
+                source == "mcp_resume" ||
+                source == "restart_recovery" ||
+                source == "desktop" ||
+                source == "rest" ||
+                source.startsWith("user:")
+        }
+
         /** Rows from `GET /api/control/queue` for [missionId] that belong in the follow-up queue. */
         fun parse(items: List<OrbDict>, missionId: String): List<OrbQueuedRow> = items.mapNotNull { item ->
             val id = OrbJSON.str(item, "id") ?: return@mapNotNull null
@@ -483,7 +497,7 @@ data class OrbFollowUpQueue(
             if (OrbJSON.str(item, "mission_id") != missionId) return@mapNotNull null
             if (item["inflight"] == true) return@mapNotNull null
             val source = OrbJSON.str(item, "source")
-            if (source != null && source != "remote-queue" && !source.startsWith("host-queue:api:")) return@mapNotNull null
+            if (!isDurableQueueSource(source)) return@mapNotNull null
             OrbQueuedRow(
                 id = id,
                 content = content,

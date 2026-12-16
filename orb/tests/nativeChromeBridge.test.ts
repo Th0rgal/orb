@@ -147,6 +147,48 @@ describe("createNativeChromeSyncer", () => {
     expect(parsed.args.revision).toBe(301);
     syncer.dispose();
   });
+
+  it("falls back from orbNative postMessage to direct invoke when payload exceeds WPE IPC cap", async () => {
+    const posted: Array<Record<string, unknown>> = [];
+    const invoked: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+    (window as unknown as Record<string, unknown>).__ORB_NATIVE_SYNC_BRIDGE__ = true;
+    (window as unknown as Record<string, unknown>).webkit = {
+      messageHandlers: {
+        orbNative: {
+          postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+        },
+      },
+    };
+    (window as unknown as Record<string, unknown>).__TAURI__ = {
+      core: {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          invoked.push({ cmd, args });
+          return { applied: true };
+        },
+      },
+    };
+    const bigMissions = Array.from({ length: 1200 }, (_, i) => ({
+      id: `m-big-${i}`,
+      title: `Mission ${i} with enough title padding to exceed the 192 KiB IPC threshold`,
+      status: i === 0 ? "active" : "completed",
+      project: "refinery",
+      folder: "layer-3",
+      created_at: "2026-12-16T10:00:00Z",
+      updated_at: "2026-12-16T10:18:40Z",
+      history: [],
+    }));
+    const syncer = createNativeChromeSyncer(undefined, 400);
+    syncer.schedule(makeSnap({ selected: "m:m-big-0", missions: bigMissions }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invoked).toHaveLength(1);
+    expect(invoked[0].cmd).toBe("native_chrome_sync_state");
+    expect(invoked[0].args?.selected).toBe("m:m-big-0");
+    expect(invoked[0].args?.revision).toBe(401);
+    expect(posted).toEqual([{ command: "__leanui_rows_changed" }]);
+    syncer.dispose();
+    delete (window as unknown as Record<string, unknown>).__TAURI__;
+  });
 });
 
 describe("applyPendingFileMoves and cancel-cut", () => {

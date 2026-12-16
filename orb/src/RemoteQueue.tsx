@@ -31,6 +31,25 @@ export interface RemoteQueueHandle {
 
 export type PendingRemoteQueueItem = { id: string; content: string; attached?: boolean };
 
+/** Core's durable follow-up queue (`remote_message_queue`) tags rows with its enqueue origin
+ *  (`"control"`, `"control_resume"`, `"user:<name>"`, `"mcp"`, `"remote-queue"`, `"host-queue:api:..."`, etc.).
+ *  Exclude only legacy in-process local-host rows (`source === "api"`). */
+export function isDurableRemoteQueueSource(source: string | null | undefined): boolean {
+  if (!source) return true;
+  return (
+    source === "remote-queue" ||
+    source.startsWith("host-queue:api:") ||
+    source === "control" ||
+    source === "control_resume" ||
+    source === "mcp" ||
+    source === "mcp_resume" ||
+    source === "restart_recovery" ||
+    source === "desktop" ||
+    source === "rest" ||
+    source.startsWith("user:")
+  );
+}
+
 /** The server inbox remains authoritative across a stop, reconnect or restart. */
 export function RemoteQueue(p: {
   mission: string;
@@ -169,7 +188,7 @@ export function RemoteQueue(p: {
     untrack(() => { setSettledPollEpoch(0); setRows([]); setLiveEdits(new Map()); setQueueError(""); p.onPoll?.(undefined); p.onRows([]); });
     let disposed = false, loading = false;
     const applyFetchedRows = (fetched: QueuedMessage[], pollEpoch: number, started: number) => {
-      const pending = fetched.filter(row => !row.inflight && !deletedIds.has(row.id) && (row.source === "remote-queue" || row.source?.startsWith("host-queue:api:")));
+      const pending = fetched.filter(row => !row.inflight && !deletedIds.has(row.id) && isDurableRemoteQueueSource(row.source));
       if (disposed || started !== revision || version !== connectionVersion()) return;
       let explicitMaxRev = peekObservedMissionQueueRevision(scopeKey);
       for (const row of fetched) {

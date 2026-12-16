@@ -4916,7 +4916,8 @@ def startLocalCoreVpnBridge
     `10.88.0.1:8318` on `wg-leanmesh0`) before spawning `agy` or a Google AI Plan CLI turn.
     Prevents a 15s hang and opaque `"authentication failed or timed out"` (and avoids reporting a
     false account failure to `/antigravity-outcome`) when the laptop's mesh tunnel is unreachable. -/
-def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt32 := 1500) :
+def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt32 := 1500)
+    (isPlanModel : Bool := false) :
     IO (Except String Unit) := do
   let proxy? :=
     (env.find? (fun (k, v) =>
@@ -4930,7 +4931,10 @@ def verifyCoreProxyReachable (env : Array (String × String)) (timeoutMs : UInt3
     discard <| LeanSys.Posix.closeFd fd
     return .ok ()
   | .error _ =>
-    return .error s!"Core accounts: cannot reach Orb Core's account VPN relay ({host}:{port}) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login."
+    let action :=
+      if isPlanModel then "switch to a non-Google AI Ultra plan model"
+      else "switch this conversation to Local login"
+    return .error s!"Core accounts: cannot reach Orb Core's account VPN relay ({host}:{port}) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or {action}."
 
 /-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
     mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
@@ -4959,7 +4963,7 @@ private def prepareCoreAccountsTurn
   match ← coreAccountsSetup post harness model apiUrl stateRoot missionId harnessBin clientBuild with
   | .error e => return .error e
   | .ok setup =>
-    match ← verifyCoreProxyReachable setup.env 1200 with
+    match ← verifyCoreProxyReachable setup.env 1200 (isPlanModel := OrbBin.GoogleAiPlan.isPlanModel model) with
     | .ok () => return .ok setup
     | .error msg =>
       match ← startLocalCoreVpnBridge apiUrl tok setup.env with
@@ -4969,7 +4973,9 @@ private def prepareCoreAccountsTurn
         if let some home := setup.loginHome? then
           removeAntigravityLogin home
         if setup.planLease?.isSome then
-          finishCorePlanTurn post harness setup (some msg)
+          -- Local mesh + WebSocket relay preflight failed before spawning the harness;
+          -- release the lease without blaming Core's Google AI Ultra plan account.
+          finishCorePlanTurn post harness setup none
         return .error msg
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as

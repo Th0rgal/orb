@@ -36,6 +36,22 @@ it('shows durable remote messages in order and removes only the selected entry',
   expect(screen.queryByText('First')).toBeNull();
   expect(screen.getByText('Second')).toBeTruthy();
 });
+it('shows Core durable queue rows tagged with control, user, and mcp sources', async () => {
+  backend.list.mockResolvedValue([
+    { id: 'ctrl-1', content: 'Follow-up from control', source: 'control' },
+    { id: 'usr-1', content: 'Follow-up from user', source: 'user:admin' },
+    { id: 'mcp-1', content: 'Follow-up from mcp', source: 'mcp' },
+    { id: 'local-1', content: 'Legacy local host', source: 'api' },
+  ]);
+  const rows = vi.fn();
+  render(() => <RemoteQueue mission="remote" onRows={rows} onCancel={() => {}}/>);
+  await screen.findByText('3 Queued');
+  expect(rows).toHaveBeenLastCalledWith(['ctrl-1', 'usr-1', 'mcp-1']);
+  expect(screen.getByText('Follow-up from control')).toBeTruthy();
+  expect(screen.getByText('Follow-up from user')).toBeTruthy();
+  expect(screen.getByText('Follow-up from mcp')).toBeTruthy();
+  expect(screen.queryByText('Legacy local host')).toBeNull();
+});
 it('keeps the queue visible if cancellation fails', async () => {
   backend.list.mockResolvedValue([{ id: 'next', content: 'Try again', source: 'remote-queue' }]);
   backend.api.mockRejectedValue(new Error('Connection unavailable'));

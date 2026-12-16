@@ -1522,6 +1522,7 @@ def canonicalPrivilegeTargetHost (raw : String) : String :=
   | "uruk" | "old-agent" => "uruk"
   | "lagash" | "watchtower" | "media-exit" => "lagash"
   | "macbook-air" | "mac" | "thomas-air" | "m2air" => "macbook-air"
+  | "umbrel" | "umbrel.home" | "umbrel.local" | "umbrel.mesh" | "home-assistant" => "umbrel"
   | "nimrud" | "agent-starknet-id" | "agent.starknet.id" => "nimrud"
   | "rpc-starknet-id" | "rpc.starknet.id" => "rpc.starknet.id"
   | "utu-lfglabs" | "utu.lfglabs.dev" => "utu.lfglabs.dev"
@@ -1546,6 +1547,7 @@ private def resolveFleetSshDestination (execHost : String) : Except String (Opti
   | "polymath" => .ok (some "polymath", true)
   | "maven-repo" => .ok (some "maven-repo", true)
   | "macbook-air" => .ok (some "macbook-air", false)
+  | "umbrel" => .ok (some "umbrel", true)
   | "rpc.starknet.id" => .ok (some "root@135.181.75.104", false)
   | "utu.lfglabs.dev" => .ok (some "root@88.99.67.234", false)
   | "signer.starknet.id" => .ok (some "ubuntu@141.94.26.62", true)

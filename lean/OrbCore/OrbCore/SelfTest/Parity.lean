@@ -1020,6 +1020,10 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
     return (← fail s!"DELETE /api/privilege-access/:id failed: {paRevSt} {paRevBody}")
 
   -- End-to-end `execute_privileged_command` + `revoke_privileged_access(request_id)` + `privilege_approval` auto-resume
+  if canonicalPrivilegeTargetHost "umbrel.home" != "umbrel" ||
+     canonicalPrivilegeTargetHost "home-assistant" != "umbrel" ||
+     canonicalPrivilegeTargetHost "umbrel.mesh" != "umbrel" then
+    return (← fail "canonicalPrivilegeTargetHost did not normalize umbrel aliases")
   let (paExecReqSt, paExecReqBody) ← sendJson "POST" "/api/mcp/call" hsJwt
     "{\"name\":\"request_privileged_access\",\"arguments\":{\"scope\":\"ops_read\",\"target_host\":\"agent-core\",\"ttl_minutes\":30,\"session_scoped\":true,\"reason\":\"Verify execute_privileged_command\"}}"
   let paExecReqId := (((OrbBin.Json.parse paExecReqBody).toOption.getD (.obj #[])).fieldOrNull "result").fieldStr? "request_id" |>.getD ""

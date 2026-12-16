@@ -292,12 +292,19 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
       let liveRes ← verifyCoreProxyReachable liveEnv 500
       discard <| LeanSys.Posix.closeFd lfd
       let deadRes ← verifyCoreProxyReachable liveEnv 250
+      let deadPlanRes ← verifyCoreProxyReachable liveEnv 250 (isPlanModel := true)
       let noProxyRes ← verifyCoreProxyReachable #[("HOME", "/tmp")] 250
       pure (liveRes.isOk && noProxyRes.isOk &&
         (match deadRes with
          | .error msg =>
            (msg.splitOn "Local login").length > 1 &&
            (msg.splitOn s!"127.0.0.1:{lport}").length > 1 &&
+           (msg.splitOn "secret-pw").length == 1
+         | .ok () => false) &&
+        (match deadPlanRes with
+         | .error msg =>
+           (msg.splitOn "non-Google AI Ultra plan model").length > 1 &&
+           (msg.splitOn "Local login").length == 1 &&
            (msg.splitOn "secret-pw").length == 1
          | .ok () => false))
   total := total + 1
