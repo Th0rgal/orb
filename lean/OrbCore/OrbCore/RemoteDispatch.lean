@@ -3800,18 +3800,6 @@ private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComp
     "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
     #[jid, ts]
 
-/-- The durable submission writes null for a native job and a digest for
-    a proxied one. No evidence (legacy or unreadable intent) is neither:
-    continue monitoring but do not add an unauditable second usage row. -/
-private def savedPollerProxyRef? (intent : JVal) : Option String :=
-  match intent.field? "proxy_token_sha256" with
-  | some .null => some ""
-  | some (.str digest) =>
-    if digest.length == 64 && digest.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then
-      some ("sha256:" ++ digest)
-    else none
-  | _ => none
-
 /-- Recover accounting provenance even if a restart preceded the first log page. -/
 def remotePollResume (store : CoreStore) (missionId jobId : String) : IO (Nat × Option String) := do
   let rows ← IO.ofExcept (← execParamQuery store.missionsDb
