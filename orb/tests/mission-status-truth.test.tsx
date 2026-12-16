@@ -133,20 +133,33 @@ describe("mission status truth event replay", () => {
     const missionId = "f5eacd6b-36bd-4cb5-8a57-62640f8ab3c7";
     const storedBindings: Record<string, unknown> = {};
     let rev = 100;
-    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } };
-    const prevTauri = win.__TAURI_INTERNALS__;
-    win.__TAURI_INTERNALS__ = {
-      invoke: async (cmd: string, args?: Record<string, unknown>) => {
-        if (cmd === "local_bindings_refresh") {
-          return { revision: rev, bindings: { ...storedBindings } };
-        }
-        if (cmd === "local_binding_set" && args && typeof args.id === "string") {
-          rev += 1;
-          if (args.binding) storedBindings[args.id] = args.binding;
-          else delete storedBindings[args.id];
-          return { revision: rev, bindings: { ...storedBindings } };
-        }
-        return null;
+    const win = window as unknown as {
+      __ORB_DESKTOP__?: {
+        core: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+          Channel: new <T>() => { onmessage: (value: T) => void };
+        };
+      };
+    };
+    const prevDesktop = win.__ORB_DESKTOP__;
+    win.__ORB_DESKTOP__ = {
+      core: {
+        Channel: class <T> {
+          onmessage: (value: T) => void = () => {};
+        },
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === "local_bindings_refresh") {
+            return { revision: rev, bindings: { ...storedBindings } };
+          }
+          if (cmd === "local_binding_set" && args && typeof args.id === "string") {
+            rev += 1;
+            if (args.binding) storedBindings[args.id] = args.binding;
+            else delete storedBindings[args.id];
+            return { revision: rev, bindings: { ...storedBindings } };
+          }
+          if (cmd.endsWith("_subscribe")) return 1;
+          return null;
+        },
       },
     };
     try {
@@ -190,8 +203,8 @@ describe("mission status truth event replay", () => {
         expect(view.getByRole("button", { name: "Accounts: Local login" })).toBeTruthy();
       });
     } finally {
-      if (prevTauri) win.__TAURI_INTERNALS__ = prevTauri;
-      else delete win.__TAURI_INTERNALS__;
+      if (prevDesktop) win.__ORB_DESKTOP__ = prevDesktop;
+      else delete win.__ORB_DESKTOP__;
     }
   });
 
