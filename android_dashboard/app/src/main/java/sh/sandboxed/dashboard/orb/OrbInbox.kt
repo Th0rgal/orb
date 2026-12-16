@@ -209,7 +209,7 @@ object OrbSharedInboxState {
                 for (attempt in 0 until 2) {
                     if (expected != account() || outbox[path] != currentBody) break
                     val result = orbTry(OrbLog.Category.Network, "/api/control/inbox-state") {
-                        core.request("/api/control/inbox-state/$path", method = "PUT", body = currentBody)
+                        core.request("/api/control/inbox-state/$path", method = "PUT", body = currentBody, recordError = false)
                     }
                     val error = result.exceptionOrNull()
                     if (error == null) {

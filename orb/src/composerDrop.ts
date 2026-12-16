@@ -3,13 +3,18 @@ import { nativeEvents, nativeWebview } from './native';
 import { folderOfferSources, type FolderOffer, type UploadSource } from './uploads';
 
 /** `folder` offers files found inside dropped folders (relative to the folder's parent). */
-type Drop = { paths: string[]; folder?: FolderOffer; x: number; y: number };
-type NativeDrop = { paths: string[]; position: { x: number; y: number } };
+type Drop = { paths: string[]; folder?: FolderOffer; text?: string; logical?: boolean; x: number; y: number };
+type NativeDrop = { paths?: string[]; text?: string; logical?: boolean; position: { x: number; y: number } };
 
 // Wry's macOS drag positions are window points, despite Tauri's PhysicalPosition
 // type. Dividing those by Retina DPR moves the hit target outside the composer.
-/** Native drops carry OS paths; only the composer under the pointer consumes them. */
-export function nativeComposerDrop(element: () => HTMLElement | undefined, attach: (sources: UploadSource[],target:HTMLElement) => Promise<void>, targetAt?: (x:number,y:number)=>HTMLElement|undefined) {
+/** Native drops carry OS paths (or text); only the composer under the pointer consumes them. */
+export function nativeComposerDrop(
+  element: () => HTMLElement | undefined,
+  attach: (sources: UploadSource[], target: HTMLElement) => Promise<void>,
+  targetAt?: (x: number, y: number) => HTMLElement | undefined,
+  onTextDrop?: (text: string, target: HTMLElement) => void,
+) {
   const disposers: (() => void)[] = [];
   let stopped = false, highlighted:HTMLElement|undefined;
   let deferred: { x: number; y: number; drop: Drop; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -27,16 +32,24 @@ export function nativeComposerDrop(element: () => HTMLElement | undefined, attac
     if (deferred) { clearTimeout(deferred.timer); apply(deferred.drop); }
     deferred = { x: drop.x, y: drop.y, drop, timer: setTimeout(() => { deferred = undefined; apply(drop); }, 120) };
   };
-  const apply = ({ paths, folder, x, y }: Drop) => {
-    const scale = /^Mac/.test(navigator.platform) ? 1 : (window.devicePixelRatio || 1);
+  const scaleFor = (logical?: boolean) =>
+    logical || /^Mac/.test(navigator.platform) ? 1 : (window.devicePixelRatio || 1);
+  const apply = ({ paths, folder, text, logical, x, y }: Drop) => {
+    const scale = scaleFor(logical);
     const el = targetAt?targetAt(x/scale,y/scale):element();
     highlighted?.classList.remove('drop-active');
     el?.classList.remove('drop-active');
-    if (stopped || !el || !el.getClientRects().length || (!paths.length && !folder?.files.length) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const hasFiles = paths.length > 0 || Boolean(folder?.files.length);
+    const hasText = Boolean(text && onTextDrop);
+    if (stopped || !el || !el.getClientRects().length || (!hasFiles && !hasText) || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const bounds = el.getBoundingClientRect();
     if (x / scale < bounds.left || x / scale > bounds.right || y / scale < bounds.top || y / scale > bounds.bottom) return;
-    const name = (path: string) => path.split(/[\\/]/).at(-1) ?? 'file';
-    void attach([...paths.map(path => ({ name: name(path), localPath: path })), ...folderOfferSources(folder)],el);
+    if (hasFiles) {
+      const name = (path: string) => path.split(/[\\/]/).at(-1) ?? 'file';
+      void attach([...paths.map(path => ({ name: name(path), localPath: path })), ...folderOfferSources(folder)],el);
+      return;
+    }
+    if (text && onTextDrop) onTextDrop(text, el);
   };
   onMount(() => {
     const events = nativeEvents();
@@ -48,7 +61,7 @@ export function nativeComposerDrop(element: () => HTMLElement | undefined, attac
     };
     const highlight = ({ payload }: { payload: NativeDrop }) => {
       highlighted?.classList.remove('drop-active');
-      const scale = /^Mac/.test(navigator.platform) ? 1 : (window.devicePixelRatio || 1);
+      const scale = scaleFor(payload.logical);
       const x = payload.position.x / scale, y = payload.position.y / scale;
       const el=targetAt?targetAt(x,y):element();highlighted=el;if(!el)return;
       const bounds=el.getBoundingClientRect();
@@ -61,7 +74,7 @@ export function nativeComposerDrop(element: () => HTMLElement | undefined, attac
       listen(`${prefix}://drag-over`, highlight, target);
       listen(`${prefix}://drag-leave`, () => highlighted?.classList.remove('drop-active'), target);
       listen(`${prefix}://drag-drop`, ({ payload }: { payload: NativeDrop }) => {
-        consume({ paths: payload.paths, ...payload.position }, prefix);
+        consume({ paths: payload.paths ?? [], text: payload.text, logical: payload.logical, ...payload.position }, prefix);
       }, target);
     }
     listen('orb-upload-drop', ({ payload }: { payload: Drop }) => consume(payload, 'orb'));
