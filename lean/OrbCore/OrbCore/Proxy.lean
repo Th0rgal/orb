@@ -1714,10 +1714,13 @@ def upstreamRequest (tgt : ProviderTarget) (relPath : String)
     | 'v' :: d :: _ => d.isDigit
     | _ => false
   let rel :=
-    if versioned && relPath.startsWith "/v1/" then (relPath.drop 3).toString
+    if pfx == "/v1" && relPath.startsWith "/v1beta/" then relPath
+    else if versioned && relPath.startsWith "/v1/" then (relPath.drop 3).toString
     else if versioned && relPath == "/v1" then ""
     else relPath
-  let fullPath := if pfx.isEmpty then rel else pfx ++ rel
+  let fullPath :=
+    if pfx.isEmpty || (pfx == "/v1" && relPath.startsWith "/v1beta/") then rel
+    else pfx ++ rel
   let direct := fun (name : String) => tgt.provider == name && (host.splitOn name).length > 1
   let kimiDirect := direct "kimi"
   let tgt' := if tgt.provider == "zai" && tgt.modelId.endsWith "[1m]" then { tgt with modelId := (tgt.modelId.dropEnd 4).toString } else tgt

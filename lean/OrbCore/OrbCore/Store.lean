@@ -406,6 +406,12 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN reserve_only INTEGER NOT NULL DEFAULT 0;",
+  "UPDATE ai_providers SET provider_type='infistar', " ++
+    "base_url=CASE WHEN TRIM(LOWER(RTRIM(base_url,'/'))) IN ('https://infistar.ai','https://infistar.ai/v1') THEN '' ELSE base_url END " ++
+    "WHERE provider_type='custom' AND (" ++
+      "LOWER(TRIM(base_url)) LIKE 'https://infistar.ai%' OR " ++
+      "LOWER(TRIM(base_url)) LIKE 'https://infistar.cc%' OR " ++
+      "(LOWER(TRIM(name))='infistar' AND TRIM(base_url)=''));",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_owner ON proxy_outcomes(owner_user_id);",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_mission ON proxy_outcomes(mission_id);",
   "ALTER TABLE native_shared_workspace_bindings ADD COLUMN route_kind TEXT NOT NULL DEFAULT 'vpn';",
@@ -5421,6 +5427,7 @@ def fallbackProviderTypeDisplayName (pType : String) : String :=
   | "openai" => "OpenAI"
   | "google" => "Google AI"
   | "open-router" => "OpenRouter"
+  | "infistar" => "Infistar"
   | "xai" => "xAI (Grok)"
   | "kimi" => "Kimi"
   | "antigravity" => "Antigravity"
