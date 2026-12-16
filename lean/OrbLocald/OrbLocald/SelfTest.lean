@@ -303,6 +303,112 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_proxy_preflight_parses_credentials_safely_and_fails_fast_when_unreachable"
       (parsedOk && proxyProbeOk)) then passed := passed + 1
+
+  -- When direct mesh TCP (`10.88.0.1:8318`) is unreachable, `startLocalCoreVpnBridge` tunnels
+  -- SOCKS5/HTTP-CONNECT bytes over Core's authenticated `/api/control/account-vpn-relay` WebSocket,
+  -- refuses non-loopback plain HTTP, and tears down its loopback listener when `stopBridge` runs.
+  let rewriteOk :=
+    rewriteProxyUrlHostPort "socks5h://antigravity%2Facct-b:secret-mac@10.88.0.1:8318" "127.0.0.1" 54321 ==
+      some "socks5h://antigravity%2Facct-b:secret-mac@127.0.0.1:54321" &&
+    rewriteProxyUrlHostPort "http://u:p@ss@10.88.0.1:8318" "127.0.0.1" 19080 ==
+      some "http://u:p@ss@127.0.0.1:19080" &&
+    rewriteProxyUrlHostPort "socks5h://no-creds-host:8318" "127.0.0.1" 19080 == none
+  let nonLoopbackHttpRejected ← do
+    let r ← startLocalCoreVpnBridge "http://10.88.0.1:3000" "test-jwt"
+      #[("HTTPS_PROXY", "socks5h://antigravity%2Facct-b:mac@10.88.0.1:8318")]
+    pure (!r.isOk)
+  let wsBridgeRoundtripOk ← do
+    match ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8 with
+    | .error _ => pure false
+    | .ok (wsSrvFd, wsSrvPort) =>
+      let srvStop ← IO.mkRef false
+      let authSeen ← IO.mkRef false
+      let srvTask ← IO.asTask (prio := .dedicated) do
+        while !(← srvStop.get) do
+          match ← LeanSys.Posix.tcpAcceptPoll wsSrvFd 150 with
+          | .error _ => pure ()
+          | .ok cfd =>
+            try
+              let deadline := (← IO.monoMsNow) + 2000
+              let mut reqBuf := ByteArray.empty
+              let mut gotHead := false
+              while !gotHead && (← IO.monoMsNow) < deadline do
+                if (← LeanSys.Posix.pollReadable cfd 200).isOk then
+                  let c ← LeanSys.Posix.readStreamChunk cfd 4096
+                  if c.isEmpty then break
+                  reqBuf := reqBuf ++ c
+                  let headStr := (String.fromUTF8? reqBuf).getD ""
+                  if (headStr.splitOn "\r\n\r\n").length > 1 then gotHead := true
+              let headStr := (String.fromUTF8? reqBuf).getD ""
+              let okPath := headStr.startsWith "GET /api/control/account-vpn-relay HTTP/1.1\r\n"
+              let okAuth := (headStr.splitOn "Authorization: Bearer test-jwt\r\n").length > 1
+              if okPath && okAuth then
+                authSeen.set true
+                let resp101 :=
+                  "HTTP/1.1 101 Switching Protocols\r\n" ++
+                  "Upgrade: websocket\r\n" ++
+                  "Connection: Upgrade\r\n" ++
+                  "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                discard <| LeanSys.Posix.writeAll cfd resp101.toUTF8 false
+                let mut rx := ByteArray.empty
+                let loopEnd := (← IO.monoMsNow) + 2000
+                let mut openWs := true
+                while openWs && (← IO.monoMsNow) < loopEnd do
+                  if (← LeanSys.Posix.pollReadable cfd 200).isOk then
+                    let c ← LeanSys.Posix.readStreamChunk cfd 4096
+                    if c.isEmpty then openWs := false
+                    else
+                      rx := rx ++ c
+                      match LeanSys.WebSocket.decodeFramePrefix rx true with
+                      | .ok (some (frm, _)) =>
+                        if frm.opcode == .close then
+                          openWs := false
+                        else if frm.opcode == .binary then
+                          let reply := ("ws-echo:" ++ (String.fromUTF8? frm.payload).getD "").toUTF8
+                          if let some outFrm := LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .binary, payload := reply } none then
+                            discard <| LeanSys.Posix.writeAll cfd outFrm false
+                          openWs := false
+                      | _ => pure ()
+              else
+                discard <| LeanSys.Posix.writeAll cfd "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".toUTF8 false
+            finally
+              discard <| LeanSys.Posix.closeFd cfd
+      let origEnv := #[
+        ("HTTPS_PROXY", "socks5h://antigravity%2Facct-b:secret-mac@10.88.0.1:8318"),
+        ("ALL_PROXY", "socks5h://antigravity%2Facct-b:secret-mac@10.88.0.1:8318")
+      ]
+      let res ← try
+        match ← startLocalCoreVpnBridge s!"http://127.0.0.1:{wsSrvPort}" "test-jwt" origEnv with
+        | .error _ => pure false
+        | .ok (bridgedEnv, stopBridge) =>
+          let proxyVal := ((bridgedEnv.find? (fun (k, _) => k == "HTTPS_PROXY")).map Prod.snd).getD ""
+          match parseProxyHostPort? proxyVal with
+          | none =>
+            stopBridge
+            pure false
+          | some (bHost, bPort) =>
+            let echoOk ← match ← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 1000 with
+              | .error _ => pure false
+              | .ok clientFd =>
+                try
+                  discard <| LeanSys.Posix.writeAll clientFd "socks5-payload".toUTF8 false
+                  match ← OrbNetLeaf.TlsHttp.readSocksBytes clientFd 22 ((← IO.monoMsNow) + 2000) with
+                  | some got => pure ((String.fromUTF8? got) == some "ws-echo:socks5-payload")
+                  | none => pure false
+                finally
+                  discard <| LeanSys.Posix.closeFd clientFd
+            stopBridge
+            let closedAfterStop := !(← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 250).isOk
+            pure (bHost == "127.0.0.1" && (proxyVal.splitOn "antigravity%2Facct-b:secret-mac@127.0.0.1:").length > 1 &&
+              (← authSeen.get) && echoOk && closedAfterStop)
+      finally
+        srvStop.set true
+        discard <| LeanSys.Posix.closeFd wsSrvFd
+        discard <| IO.wait srvTask
+      pure res
+  total := total + 1
+  if (← assertTrue "core_accounts_https_ws_vpn_bridge_tunnels_bytes_and_stops_cleanly"
+      (rewriteOk && nonLoopbackHttpRejected && wsBridgeRoundtripOk)) then passed := passed + 1
   return (passed, total)
 
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do

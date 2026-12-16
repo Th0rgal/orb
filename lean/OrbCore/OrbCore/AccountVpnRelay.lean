@@ -50,6 +50,13 @@ private def percentDecoded (s : String) : String := Id.run do
       i := i + 1
   return (String.fromUTF8? out).getD s
 
+/-- Valid DNS name or IPv4/IPv6 literal accepted by `AccountVpnRelay` before forwarding to
+    `wireproxy`'s SOCKS5 listener (`ATYP = 0x03`, `0x01`, or `0x04`). -/
+private def isValidRelayHost (host : String) : Bool :=
+  !host.isEmpty && host.length ≤ 253 &&
+  (host.all (fun c => c.isAlphanum || c == '.' || c == '-' || c == '_') ||
+   (host.contains ':' && host.all (fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F') || c == ':' || c == '.')))
+
 /-- An HTTP `CONNECT host:port` head with `Proxy-Authorization: Basic …`: the destination and the
     user and MAC it carries (the SOCKS greeting's credential). -/
 def parseConnect? (head : String) : Option (String × UInt16 × String × String) := do
@@ -58,11 +65,17 @@ def parseConnect? (head : String) : Option (String × UInt16 × String × String
   let parts := first.splitOn " "
   guard (parts.length == 3 && parts.head? == some "CONNECT")
   let target ← parts[1]?
-  let hostPort := target.splitOn ":"
-  guard (hostPort.length == 2)
-  let host ← hostPort.head?
-  let port ← (hostPort.getLast?).bind String.toNat?
-  guard (!host.isEmpty && host.all (fun c => c.isAlphanum || c == '.' || c == '-') && 0 < port && port < 65536)
+  let (host, portStr) ←
+    if target.startsWith "[" then
+      match target.splitOn "]:" with
+      | [h, p] => some ((h.drop 1).toString, p)
+      | _ => none
+    else
+      match target.splitOn ":" with
+      | [h, p] => some (h, p)
+      | _ => none
+  let port ← portStr.toNat?
+  guard (isValidRelayHost host && 0 < port && port < 65536)
   let auth ← lines.findSome? fun l =>
     if l.toLower.startsWith "proxy-authorization:" then some (l.drop 20).toString.trimAscii.toString else none
   guard ((auth.take 6).toString.toLower == "basic ")
@@ -101,15 +114,32 @@ private def auth? (fd : Fd) (key : String) (deadline : Nat) : IO (Option (String
   unless (← writeAll fd ⟨#[1, 0]⟩).isOk do return none
   return some named
 
+private def formatIpv6Word (hi lo : UInt8) : String :=
+  let w := (hi.toNat <<< 8) ||| lo.toNat
+  String.ofList (Nat.toDigits 16 w)
+
 private def destination? (fd : Fd) (deadline : Nat) : IO (Option (String × UInt16)) := do
   let some head ← readSocksBytes fd 4 deadline | return none
-  unless head.data == #[5, 1, 0, 3] do return none
-  let some length ← readSocksBytes fd 1 deadline | return none
-  let some name ← readSocksBytes fd length[0]!.toNat deadline | return none
-  let some host := String.fromUTF8? name | return none
-  if host.isEmpty || !host.all (fun c => c.isAlphanum || c == '.' || c == '-') then return none
+  unless head[0]! == 5 && head[1]! == 1 && head[2]! == 0 do return none
+  let host ← match head[3]! with
+    | 3 => do
+      let some length ← readSocksBytes fd 1 deadline | return none
+      if length[0]! == 0 then return none
+      let some name ← readSocksBytes fd length[0]!.toNat deadline | return none
+      let some h := String.fromUTF8? name | return none
+      if !isValidRelayHost h then return none
+      pure h
+    | 1 => do
+      let some ipv4 ← readSocksBytes fd 4 deadline | return none
+      pure s!"{ipv4[0]!}.{ipv4[1]!}.{ipv4[2]!}.{ipv4[3]!}"
+    | 4 => do
+      let some ipv6 ← readSocksBytes fd 16 deadline | return none
+      let parts := (List.range 8).map fun i => formatIpv6Word ipv6[2 * i]! ipv6[2 * i + 1]!
+      pure (String.intercalate ":" parts)
+    | _ => return none
   let some bytes ← readSocksBytes fd 2 deadline | return none
   let port := (bytes[0]!.toUInt16 <<< 8) ||| bytes[1]!.toUInt16
+  if port == 0 then return none
   return some (host, port)
 
 private def reply (fd : Fd) (code : UInt8) : IO Bool := do
@@ -169,7 +199,7 @@ def serve (fd : Fd) (key : String)
   if gateway.port == 0 || (← gateway.revoked.get) then discard <| answer 2; return
   let .ok upstream ← tcpConnectTimed "127.0.0.1" gateway.port 5000 | discard <| answer 5; return
   try
-    unless ← negotiateSocks upstream host port ((← IO.monoMsNow) + 10000) do
+    unless ← negotiateSocks upstream host port ((← IO.monoMsNow) + 15000) do
       discard <| answer 5
       return
     if ← answer 0 then pump fd upstream (do return (← gateway.revoked.get) || (← stopping))
