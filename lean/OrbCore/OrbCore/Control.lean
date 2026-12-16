@@ -134,6 +134,7 @@ structure CoreAppState where
   vpnPool? : Option AccountVpnPool.Pool := none
   vpnCoordinatorDir : String := ""
   vpnRelayPort? : Option UInt16 := none
+  vpnRelayConnectHost : String := "127.0.0.1"
   proxyStreamLimits?  : Option StreamLimits := none
   sseKeepAliveMs?     : Option Nat := none
   authRoot        : String := ""
@@ -1941,6 +1942,7 @@ private def isWsUpgradePath (cleanPath rawTarget : String) : Bool :=
   cleanPath == "/api/console/ws" ||
   cleanPath == "/api/monitoring/ws" ||
   cleanPath == "/api/control/sync" ||
+  cleanPath == "/api/control/account-vpn-relay" ||
   cleanPath == "/api/desktop/stream" ||
   (matchRoutePattern? "/api/workspaces/:id/shell" rawTarget).isSome
 
@@ -6006,6 +6008,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     -- Core compositor frame producer yet and fails closed with `501 Not Implemented`.
     if cleanPath == "/api/desktop/stream" then
       return .ok (mkJson 501 "{\"error\":\"desktop_stream_not_implemented\",\"supported\":[\"/api/control/sync\",\"/api/console/ws\",\"/api/workspaces/:id/shell\",\"/api/monitoring/ws\"]}")
+    if cleanPath == "/api/control/account-vpn-relay" && st.vpnRelayPort?.isNone then
+      return .ok (mkJson 503 "{\"error\":\"antigravity_vpn_relay_unconfigured\"}")
     if let some wsParams := matchRoutePattern? "/api/workspaces/:id/shell" rawTarget then
       let rawWid := (wsParams.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       match ← resolveWorkspaceShellCwd st rawWid with
@@ -11707,6 +11711,129 @@ def runPtyWebSocketSessionLoop
       discard <| OrbBin.PosixExt.killSig pgid 9
       discard <| OrbBin.PosixExt.waitpidBlock (Int64.ofNat childPid.toNat)
 
+/-- Authenticated WebSocket tunnel (`GET /api/control/account-vpn-relay`) into Core's local
+    `AccountVpnRelay` listener so local computers (`orb-locald`) can reach per-account AirVPN
+    exits over Core's standard HTTPS endpoint even when `wg-leanmesh0` (`10.88.0.1:8318`) is
+    unreachable or filtered. Dials `AccountVpnRelay` lazily on the first non-empty binary frame
+    so preflight liveness probes cost zero relay worker slots, and still enforces full per-account
+    HMAC verification inside `AccountVpnRelay.serve`. -/
+def runAccountVpnRelayWebSocketLoop
+    (st : CoreAppState)
+    (wsCaller : CallerPrincipal)
+    (cfd : Fd)
+    (reqHdrs : Array (String × String) := #[]) : IO Unit := do
+  let some relayPort := st.vpnRelayPort? | do
+    if let some cls := makeServerClose? 1011 "vpn_relay_unconfigured" then
+      discard <| writeAll cfd cls false
+    return ()
+  let dialRelay : IO (Option Fd) := do
+    let h1 := if st.vpnRelayConnectHost.trimAscii.toString.isEmpty then "127.0.0.1" else st.vpnRelayConnectHost.trimAscii.toString
+    match ← tcpConnectTimed h1 relayPort 5000 with
+    | .ok fd => return some fd
+    | .error _ =>
+      if h1 == "127.0.0.1" then return none
+      match ← tcpConnectTimed "127.0.0.1" relayPort 5000 with
+      | .ok fd => return some fd
+      | .error _ => return none
+  let mut relayFd? : Option Fd := none
+  try
+    let mut rxBuf := ByteArray.empty
+    let mut openConn := true
+    let startMs ← IO.monoMsNow
+    let mut lastActiveMs := startMs
+    let mut lastAuthMs := startMs
+    let mut lastPingMs := startMs
+    while openConn do
+      let nowMs ← IO.monoMsNow
+      if nowMs - lastActiveMs ≥ 300000 then
+        openConn := false
+        break
+      if nowMs - lastAuthMs ≥ 2000 then
+        lastAuthMs := nowMs
+        let live? ←
+          if !reqHdrs.isEmpty then
+            resolveCallerPrincipal? st reqHdrs (← coreEpochSec) (allowWsSubproto := true)
+          else if wsCaller.isLegacyUnscoped then pure (some wsCaller)
+          else
+            match ← getUserById? st.store wsCaller.userId with
+            | none => pure none
+            | some u => pure (if u.disabled || u.sessionEpoch != wsCaller.sessionEpoch then none else some wsCaller)
+        if live?.isNone then
+          if let some cls := makeServerClose? 1008 "session_expired" then
+            discard <| writeAll cfd cls false
+          openConn := false
+          break
+      let fds := match relayFd? with | some rfd => #[cfd, rfd] | none => #[cfd]
+      match ← pollFdSet fds 250 with
+      | .error _ =>
+        openConn := false
+      | .ok ready =>
+        if ready.isEmpty then
+          if nowMs - lastPingMs ≥ 20000 then
+            lastPingMs := nowMs
+            if let some pingFrm := encodeFrame? { fin := true, opcode := .ping, payload := "keepalive".toUTF8 } none then
+              if !(← writeAll cfd pingFrm false).isOk then openConn := false
+        else
+          if ready.contains 1 then
+            if let some rfd := relayFd? then
+              let upstreamChunk ← readStreamChunk rfd 16384
+              if upstreamChunk.isEmpty then
+                openConn := false
+              else
+                lastActiveMs := nowMs
+                if let some frm := encodeFrame? { fin := true, opcode := .binary, payload := upstreamChunk } none then
+                  if !(← writeAll cfd frm false).isOk then openConn := false
+          if openConn && ready.contains 0 then
+            let chunk ← readStreamChunk cfd 32768
+            if chunk.isEmpty then
+              openConn := false
+            else
+              rxBuf := rxBuf ++ chunk
+              let mut moreFrames := true
+              while moreFrames && openConn do
+                match decodeFramePrefix rxBuf true with
+                | .error _ =>
+                  openConn := false
+                  moreFrames := false
+                | .ok none =>
+                  moreFrames := false
+                | .ok (some (frame, consumed)) =>
+                  rxBuf := rxBuf.extract consumed rxBuf.size
+                  match frame.opcode with
+                  | .ping =>
+                    if let some pong := makeServerPong? frame.payload then
+                      if !(← writeAll cfd pong false).isOk then openConn := false
+                  | .pong =>
+                    lastPingMs := nowMs
+                  | .close =>
+                    if let some cls := makeServerClose? 1000 "" then
+                      discard <| writeAll cfd cls false
+                    openConn := false
+                  | .binary | .text =>
+                    if !frame.payload.isEmpty then
+                      lastActiveMs := nowMs
+                      let rfd ← match relayFd? with
+                        | some existing => pure (some existing)
+                        | none =>
+                          let dialed ← dialRelay
+                          relayFd? := dialed
+                          pure dialed
+                      match rfd with
+                      | none =>
+                        if let some cls := makeServerClose? 1011 "vpn_relay_unreachable" then
+                          discard <| writeAll cfd cls false
+                        openConn := false
+                      | some upstreamFd =>
+                        if !(← writeAll upstreamFd frame.payload false).isOk then
+                          openConn := false
+                  | _ => pure ()
+    if openConn then
+      if let some cls := makeServerClose? 1000 "" then
+        discard <| writeAll cfd cls false
+  finally
+    if let some rfd := relayFd? then
+      discard <| closeFd rfd
+
 private def readProcCpuTicks : IO (Nat × Nat) := do
   try
     let raw ← IO.FS.readFile "/proc/stat"
@@ -12379,6 +12506,8 @@ def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := fa
           if let some wsCaller ← resolveCallerPrincipal? st req.headers nowSec (allowWsSubproto := true) then
             if cleanP == "/api/control/sync" then
               runSyncWebSocketSessionLoop st wsCaller cfd (if allowKeepAlive then none else some 64) req.headers
+            else if cleanP == "/api/control/account-vpn-relay" then
+              runAccountVpnRelayWebSocketLoop st wsCaller cfd req.headers
             else if cleanP == "/api/monitoring/ws" then
               let qParams := parseQueryParams req.path
               let ivMs := ((qParams.find? (fun p => p.1 == "interval_ms")).bind (fun p => p.2.toNat?)).getD 1000
@@ -12583,8 +12712,11 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
       vpnPool? := some vpnPool
       vpnCoordinatorDir := vpnCoordinatorDir
       vpnMeshRelayUrl? := meshRelayUrl? }
+    let effRelayConnectHost :=
+      if vpnRelayBind == "0.0.0.0" || vpnRelayBind.isEmpty then "127.0.0.1" else vpnRelayBind
     let appState := { appState with
       vpnRelayPort? := vpnRelay?.map (·.port)
+      vpnRelayConnectHost := effRelayConnectHost
       providerHub? := some providerHub
       remoteSup? := some remoteSup }
     let lostTurns ← interruptTurnsLostToRestart store.missionsDb
