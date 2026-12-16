@@ -316,7 +316,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   let nonLoopbackHttpRejected ← do
     let r ← startLocalCoreVpnBridge "http://10.88.0.1:3000" "test-jwt"
       #[("HTTPS_PROXY", "socks5h://antigravity%2Facct-b:mac@10.88.0.1:8318")]
-    pure r.isError
+    pure (!r.isOk)
   let wsBridgeRoundtripOk ← do
     match ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8 with
     | .error _ => pure false
@@ -398,7 +398,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
                 finally
                   discard <| LeanSys.Posix.closeFd clientFd
             stopBridge
-            let closedAfterStop := (← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 250).isError
+            let closedAfterStop := !(← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 250).isOk
             pure (bHost == "127.0.0.1" && (proxyVal.splitOn "antigravity%2Facct-b:secret-mac@127.0.0.1:").length > 1 &&
               (← authSeen.get) && echoOk && closedAfterStop)
       finally
