@@ -27,7 +27,7 @@ def providerId? (providerPrefix : String) : Option String :=
   | "anthropic" | "openai" | "google" | "antigravity" | "amazon-bedrock"
   | "azure" | "open-router" | "mistral" | "groq" | "xai" | "deep-infra"
   | "cerebras" | "cohere" | "together-ai" | "perplexity" | "github-copilot"
-  | "zai" | "minimax" | "muse" | "muse-code" | "kimi" | "custom" => some providerPrefix
+  | "zai" | "minimax" | "infistar" | "muse" | "muse-code" | "kimi" | "custom" => some providerPrefix
   | _ => none
 
 def customProviderName (name : String) : String :=
@@ -86,7 +86,7 @@ def directEntry? (requested _path : String)
     a request naming `openai/…` or `anthropic/…` stays on that exact model. -/
 def customModelChain? (chains : Array RoutingChain) (provider model : String)
     (directAccounts : Array String) : Option RoutingChain :=
-  if (providerId? provider).isSome then none
+  if provider != "infistar" && (providerId? provider).isSome then none
   else
     let sorted := chains.qsort (fun a b => a.id < b.id)
     sorted.find? fun c => match c.targets[0]? with

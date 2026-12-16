@@ -68,6 +68,8 @@
     { "id": "in:inf:particle_ai:pool", "label": "Particle_ai", "expected": "Particle" },
     { "id": "particle:pool", "label": "Particle", "expected": "Particle" },
     { "id": "particle:pool", "label": "Particle AI", "expected": "Particle AI" },
+    { "id": "infistar:pool", "label": "infistar", "expected": "Infistar" },
+    { "id": "in:inf:infistar:pool", "label": "Infistar", "expected": "Infistar" },
     { "id": "anthropic:claude", "label": "Anthropic · Claude", "expected": "Anthropic · Claude" },
     { "id": "default:pool", "label": "Default", "expected": "Default" }
   ]
