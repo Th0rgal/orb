@@ -11847,7 +11847,6 @@ def runAccountVpnRelayWebSocketLoop
                       | some upstreamFd =>
                         if !(← writeAll upstreamFd frame.payload false).isOk then
                           openConn := false
-                  | _ => pure ()
     if openConn then
       if let some cls := makeServerClose? 1000 "" then
         discard <| writeAll cfd cls false

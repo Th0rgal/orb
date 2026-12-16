@@ -4755,7 +4755,7 @@ private def bridgeOneClientOverTlsWs
             if !(← OrbNetLeaf.TlsHttp.writeTlsSessionAll sess pong) then alive := false
           | .close =>
             alive := false
-          | _ => pure ()
+          | .pong => pure ()
       if !alive || (← closedFlag.get) || (← stopping.get) then break
       let w ← OrbNetLeaf.TlsHttp.waitTlsSessionOrWake sess wakeRfd 250
       if w == 3 then
@@ -4804,7 +4804,7 @@ private def bridgeOneClientOverLoopbackWs
             if !(← LeanSys.Posix.writeAll wsFd pong false).isOk then alive := false
           | .close =>
             alive := false
-          | _ => pure ()
+          | .pong => pure ()
       if !alive || (← stopping.get) then break
       let .ok ready ← LeanSys.Posix.pollFdSet #[clientFd, wsFd] 250 | break
       if ready.contains 0 then
