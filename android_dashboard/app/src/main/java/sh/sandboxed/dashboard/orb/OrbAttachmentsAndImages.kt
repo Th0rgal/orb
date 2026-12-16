@@ -101,75 +101,133 @@ data class OrbUploadedAttachment(
 )
 
 object OrbAttachmentUploader {
-    suspend fun upload(item: OrbPendingAttachment, core: OrbCore): OrbUploadedAttachment =
+    internal const val SINGLE_UPLOAD_MAX_BYTES = 18 * 1024 * 1024
+    internal const val SESSION_CHUNK_BYTES = 4 * 1024 * 1024
+    internal const val MAX_UPLOAD_NAME_UTF8_BYTES = 240
+
+    private fun utf8PrefixByCodePoints(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0 || text.isEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        var used = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (used + cpBytes > maxBytes) break
+            sb.appendCodePoint(cp)
+            used += cpBytes
+            i += Character.charCount(cp)
+        }
+        return sb.toString()
+    }
+
+    /** Normalize an upload basename the same way Core (`validateUploadName`, <=240 UTF-8 bytes) & Web accept it. */
+    internal fun cleanUploadName(name: String): String {
+        val normalized = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
+        val sb = StringBuilder(normalized.length)
+        for (ch in normalized) {
+            if (ch == '/' || ch == '\\' || ch <= '\u001f' || ch == '\u007f') {
+                sb.append('_')
+            } else {
+                sb.append(ch)
+            }
+        }
+        val clean = sb.toString().trim()
+        if (clean.isEmpty() || clean == "." || clean == "..") return "attachment"
+        if (clean.toByteArray(Charsets.UTF_8).size <= MAX_UPLOAD_NAME_UTF8_BYTES) return clean
+
+        val dotIdx = clean.lastIndexOf('.')
+        val ext = if (dotIdx > 0) clean.substring(dotIdx) else ""
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        val truncated = if (ext.isNotEmpty() && extBytes <= 24) {
+            val stem = utf8PrefixByCodePoints(clean.substring(0, dotIdx), MAX_UPLOAD_NAME_UTF8_BYTES - extBytes).trimEnd()
+            if (stem.isEmpty() || stem == "." || stem == "..") "attachment$ext" else "$stem$ext"
+        } else {
+            utf8PrefixByCodePoints(clean, MAX_UPLOAD_NAME_UTF8_BYTES).trim()
+        }
+        return if (truncated.isEmpty() || truncated == "." || truncated == "..") "attachment" else truncated
+    }
+
+    /** Route remote-node uploads directly to the target compute node; Core-hosted and auto-managed targets stay on Core. */
+    internal fun resolveUploadNodeId(rawNodeId: String?): String? {
+        val trimmed = rawNodeId?.trim().orEmpty()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("core", ignoreCase = true) ||
+            trimmed.equals("local", ignoreCase = true) ||
+            trimmed.equals("client", ignoreCase = true) ||
+            OrbManagedMachines.isAutoManagedTarget(trimmed)
+        ) {
+            return null
+        }
+        return trimmed
+    }
+
+    suspend fun upload(
+        item: OrbPendingAttachment,
+        core: OrbCore,
+        nodeId: String? = null
+    ): OrbUploadedAttachment =
         withContext(Dispatchers.IO) {
-            val encodedName = URLEncoder.encode(item.filename, Charsets.UTF_8.name()).replace("+", "%20")
-            val endpoint = "/api/uploads?filename=$encodedName"
-            val url = core.makeURL(endpoint)
-
-            // Try raw binary upload first (matches iOS OrbAttachmentUploader)
-            val rawReq = Request.Builder()
-                .url(url)
-                .post(item.data.toRequestBody(item.mimeType.toMediaType()))
-                .header("Accept", "application/json")
-                .apply {
-                    core.token?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                        header("Authorization", "Bearer $it")
-                    }
+            val cleanName = cleanUploadName(item.filename)
+            val targetNode = resolveUploadNodeId(nodeId)
+            val parsed: OrbDict? = if (item.data.size <= SINGLE_UPLOAD_MAX_BYTES) {
+                val payload = LinkedHashMap<String, Any?>().apply {
+                    put("name", cleanName)
+                    put("data_base64", android.util.Base64.encodeToString(item.data, android.util.Base64.NO_WRAP))
+                    if (targetNode != null) put("node_id", targetNode)
                 }
-                .build()
-
-            val resp = core.httpClient.newCall(rawReq).execute()
-            val code = resp.code
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
-            resp.close()
-
-            if (code in 200..299) {
-                val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
-                val remotePath = OrbJSON.str(parsed, "path", "file_path", "local_path", "url", "id")
-                    ?: item.filename
-                val remoteURL = OrbJSON.str(parsed, "url", "download_url")
-                return@withContext OrbUploadedAttachment(
-                    filename = item.filename,
-                    remotePath = remotePath,
-                    url = remoteURL,
-                    isImage = item.isImage
+                OrbJSON.dict(core.request("/api/uploads", method = "POST", body = payload))
+            } else {
+                val uploadId = "up_${UUID.randomUUID().toString().replace("-", "")}"
+                val initBody = LinkedHashMap<String, Any?>().apply {
+                    put("upload_id", uploadId)
+                    put("name", cleanName)
+                    put("size", item.data.size)
+                    put("chunk_size", SESSION_CHUNK_BYTES)
+                    if (targetNode != null) put("node_id", targetNode)
+                }
+                val session = OrbJSON.dict(core.request("/api/uploads/sessions", method = "POST", body = initBody))
+                val effectiveId = OrbJSON.str(session, "upload_id")?.takeIf { it.isNotBlank() } ?: uploadId
+                val chunkSize = ((session?.get("chunk_size") as? Number)?.toInt() ?: SESSION_CHUNK_BYTES).coerceAtLeast(64 * 1024)
+                val totalChunks = if (item.data.isEmpty()) 1 else ((item.data.size + chunkSize - 1) / chunkSize)
+                val encUid = core.encodeComponent(effectiveId)
+                val nodeQuery = if (targetNode != null) "?node_id=${core.encodeComponent(targetNode)}" else ""
+                for (idx in 0 until totalChunks) {
+                    val start = idx * chunkSize
+                    val end = minOf(item.data.size, start + chunkSize)
+                    val slice = if (start >= end) ByteArray(0) else item.data.copyOfRange(start, end)
+                    core.requestBytes(
+                        path = "/api/uploads/sessions/$encUid/chunks/$idx$nodeQuery",
+                        method = "PUT",
+                        rawBytes = slice,
+                        contentType = "application/octet-stream"
+                    )
+                }
+                val done = OrbJSON.dict(
+                    core.request(
+                        path = "/api/uploads/sessions/$encUid/complete$nodeQuery",
+                        method = "POST",
+                        body = emptyMap<String, Any?>()
+                    )
                 )
+                OrbJSON.dict(done?.get("receipt")) ?: done
             }
 
-            // Fallback to multipart
-            val multipartUrl = core.makeURL("/api/uploads")
-            val multipartBody = MultipartBody.Builder()
-                .setType(MultipartBody.FORM)
-                .addFormDataPart(
-                    "file",
-                    item.filename,
-                    item.data.toRequestBody(item.mimeType.toMediaType())
-                )
-                .build()
-            val multiReq = Request.Builder()
-                .url(multipartUrl)
-                .post(multipartBody)
-                .header("Accept", "application/json")
-                .apply {
-                    core.token?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                        header("Authorization", "Bearer $it")
-                    }
-                }
-                .build()
-            val multiResp = core.httpClient.newCall(multiReq).execute()
-            val multiCode = multiResp.code
-            val multiBytes = multiResp.body?.bytes() ?: ByteArray(0)
-            multiResp.close()
-            if (multiCode !in 200..299) {
-                throw OrbError("Upload failed (HTTP $multiCode)")
-            }
-            val parsed = OrbJSON.dict(OrbJSON.parse(multiBytes))
-            val remotePath = OrbJSON.str(parsed, "path", "file_path", "local_path", "url", "id")
-                ?: item.filename
+            val remotePath = OrbJSON.str(parsed, "path", "file_path", "local_path", "url")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: throw OrbError("Upload succeeded without returning a saved file path. Your draft is kept.")
             val remoteURL = OrbJSON.str(parsed, "url", "download_url")
+            if (item.isImage) {
+                OrbRemoteImageLoader.seed(remotePath, remoteURL, item.thumbnail, item.data)
+            }
             OrbUploadedAttachment(
-                filename = item.filename,
+                filename = cleanName,
                 remotePath = remotePath,
                 url = remoteURL,
                 isImage = item.isImage
@@ -240,6 +298,8 @@ fun OrbAttachmentStrip(
     onRemove: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var previewItem by remember { mutableStateOf<OrbPendingAttachment?>(null) }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -258,6 +318,7 @@ fun OrbAttachmentStrip(
                             .size(54.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(1.dp, OrbStyle.border, RoundedCornerShape(10.dp))
+                            .orbPressClickable { previewItem = item }
                     )
                 } else {
                     Row(
@@ -278,7 +339,7 @@ fun OrbAttachmentStrip(
                         )
                         Text(
                             text = item.filename,
-                            color = Color.White,
+                            color = OrbStyle.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -292,7 +353,7 @@ fun OrbAttachmentStrip(
                         .offset(x = 5.dp, y = (-5).dp)
                         .size(18.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.78f))
+                        .background(OrbStyle.background.copy(alpha = 0.88f))
                         .border(0.5.dp, OrbStyle.borderStrong, CircleShape)
                         .orbPressClickable { onRemove(item.id) },
                     contentAlignment = Alignment.Center
@@ -300,8 +361,77 @@ fun OrbAttachmentStrip(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Remove",
-                        tint = Color.White,
+                        tint = OrbStyle.textPrimary,
                         modifier = Modifier.size(9.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    previewItem?.let { item ->
+        val bmp = remember(item.id) { item.thumbnail ?: OrbRemoteImageLoader.decodeBounded(item.data) }
+        if (bmp != null) {
+            Dialog(
+                onDismissRequest = { previewItem = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(OrbStyle.background.copy(alpha = 0.96f))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = item.filename,
+                            color = OrbStyle.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(OrbStyle.surface)
+                                    .border(1.dp, OrbStyle.border, CircleShape)
+                                    .orbPressClickable {
+                                        onRemove(item.id)
+                                        previewItem = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Remove", color = OrbStyle.error, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(OrbStyle.surface)
+                                    .border(1.dp, OrbStyle.border, CircleShape)
+                                    .orbPressClickable { previewItem = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Close preview", tint = OrbStyle.textPrimary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.filename,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 12.dp)
                     )
                 }
             }
@@ -348,6 +478,8 @@ object OrbMessagePresentation {
 
 object OrbUserPromptParser {
     private val lineRegex = Regex("^\\s*-\\s*\\[(image|file)\\]\\s*([^:]+):\\s*(\\S+)(?:\\s*\\(([^)]+)\\))?\\s*$", RegexOption.IGNORE_CASE)
+    private val webUploadedLineRegex = Regex("^\\s*(?:\\[Image\\s*#\\d+\\]\\s*)?\\[Uploaded:\\s*([^\\]]+)\\]\\s*$", RegexOption.IGNORE_CASE)
+    private val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
 
     fun parse(raw: String): OrbParsedUserPrompt {
         val images = mutableListOf<OrbImageAttachmentRef>()
@@ -372,9 +504,25 @@ object OrbUserPromptParser {
                     url = url
                 )
                 if (kind == "image") images.add(ref) else files.add(ref)
-            } else {
-                keptLines.add(line)
+                continue
             }
+            val webMatch = webUploadedLineRegex.matchEntire(line)
+            if (webMatch != null) {
+                val path = webMatch.groupValues[1].trim()
+                val filename = path.substringAfterLast('/').substringAfterLast('\\').ifEmpty { "attachment" }
+                val ext = filename.substringAfterLast('.', "").lowercase()
+                val isImg = ext in imageExtensions || line.contains("[Image #", ignoreCase = true)
+                val kind = if (isImg) "image" else "file"
+                val ref = OrbImageAttachmentRef(
+                    id = "$kind-$filename-$path",
+                    filename = filename,
+                    path = path,
+                    url = null
+                )
+                if (isImg) images.add(ref) else files.add(ref)
+                continue
+            }
+            keptLines.add(line)
         }
         val body = keptLines.joinToString("\n").trim()
         return OrbParsedUserPrompt(body = body, images = images, files = files)
@@ -395,6 +543,18 @@ object OrbRemoteImageLoader {
     private val loadGate = kotlinx.coroutines.sync.Semaphore(MAX_CONCURRENT_LOADS)
     private val imageLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
+    private val seededByPath = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    fun seed(remotePath: String, remoteUrl: String?, thumbnail: Bitmap?, rawBytes: ByteArray) {
+        val bmp = decodeBounded(rawBytes) ?: thumbnail ?: return
+        seededByPath.put("${OrbDisk.currentScope()}|$remotePath", bmp)
+        if (!remoteUrl.isNullOrEmpty()) {
+            seededByPath.put("${OrbDisk.currentScope()}|$remoteUrl", bmp)
+        }
+    }
+
     fun key(ref: OrbImageAttachmentRef, workspaceId: String?): String =
         "${OrbDisk.currentScope()}|${workspaceId ?: ""}|${ref.path}|${ref.url ?: ""}|${System.currentTimeMillis() / 300_000}"
 
@@ -407,6 +567,16 @@ object OrbRemoteImageLoader {
     ): Bitmap? = withContext(Dispatchers.IO) {
         val cacheKey = OrbRemoteImageLoader.key(ref, workspaceId)
         cache.get(cacheKey)?.let { return@withContext it }
+        seededByPath.get("${OrbDisk.currentScope()}|${ref.path}")?.let { seeded ->
+            cache.put(cacheKey, seeded)
+            return@withContext seeded
+        }
+        if (!ref.url.isNullOrEmpty()) {
+            seededByPath.get("${OrbDisk.currentScope()}|${ref.url}")?.let { seeded ->
+                cache.put(cacheKey, seeded)
+                return@withContext seeded
+            }
+        }
 
         val account = OrbDisk.currentScope()
         val imageLock = imageLocks.computeIfAbsent(cacheKey) { kotlinx.coroutines.sync.Mutex() }

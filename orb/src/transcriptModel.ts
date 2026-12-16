@@ -1002,6 +1002,61 @@ export function hasOpenTranscriptItems(items: readonly StreamItem[]): boolean {
   return false;
 }
 
+/** True when the latest delivered user turn has a settled non-empty assistant
+ * reply covering any trailing tool calls or thinking rows. A mid-turn preamble
+ * (`text_delta` closed without an `assistant_message` receipt, or an earlier
+ * bubble whose sequence precedes later tools) is not a final reply. */
+export function hasSettledTurnReply(
+  items: readonly StreamItem[],
+  options?: { allowNonCompletedError?: boolean },
+): boolean {
+  let lastUser = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "user" && !item.queued) {
+      lastUser = i;
+      break;
+    }
+  }
+  if (lastUser < 0) return false;
+  const allowError = options?.allowNonCompletedError === true;
+  let sawTrailingActivity = false;
+  let maxToolSeq = 0;
+  let hasUnsequencedTrailingTool = false;
+  for (let i = items.length - 1; i > lastUser; i--) {
+    const item = items[i];
+    if (item.kind === "user" && item.queued) continue;
+    if (item.kind === "text") {
+      if (item.live) return false;
+      if (!item.text.trim()) continue;
+      if (!sawTrailingActivity) return true;
+      // `text_delta_latest` opens at the first streamed delta and is finalized in
+      // place by the turn's `assistant_message` (`item.sequence > maxToolSeq`),
+      // whereas an unreceipted preamble closed while unfocused has `sequence === undefined`.
+      if (
+        !hasUnsequencedTrailingTool &&
+        ((typeof item.sequence === "number" && maxToolSeq > 0 && item.sequence > maxToolSeq) ||
+          (maxToolSeq === 0 && Boolean(item.eventId)))
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (!sawTrailingActivity && allowError && item.kind === "error") return true;
+    if (item.kind === "tool") {
+      sawTrailingActivity = true;
+      if (typeof item.sequence === "number" && item.sequence > 0) {
+        if (item.sequence > maxToolSeq) maxToolSeq = item.sequence;
+      } else {
+        hasUnsequencedTrailingTool = true;
+      }
+    } else if (item.kind === "think" || item.kind === "error") {
+      sawTrailingActivity = true;
+    }
+  }
+  return false;
+}
+
 /** Close any lingering open tool/thinking/live-text rows when the mission's
  * authoritative status is already stopped/archived. Keeps array identity when
  * nothing is open so memos and keyed rows do not re-render. */

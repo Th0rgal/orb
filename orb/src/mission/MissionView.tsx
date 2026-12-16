@@ -56,6 +56,7 @@ import {
   missingReplyCursor,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
+  isTranscriptBehindMission,
   pendingMissionDetailRefresh,
   loadOlderTranscript,
   loadTranscript,
@@ -71,7 +72,7 @@ import {
   transcriptVersion,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
-import { missingQuestionList, hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
+import { missingQuestionList, hasOpenTranscriptItems, hasSettledTurnReply, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
 import { isTerminalOrStoppedStatus, parseMetadataUpdatedAt } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
@@ -1101,7 +1102,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       let next = applyStreamEvents(baseItems, [...liveEvents, ...queuedUsers]);
       next = reuseUnchanged(items(), next);
       setItems(next);
-      putTranscript(p.id, { ...snap, items: next });
+      const curMission = mission();
+      const stampUpdatedAt =
+        fresh && !isMissionDirtyWhileUnfocused(p.id)
+          ? (snap.missionUpdatedAt ?? (curMission?.updated_at || undefined))
+          : snap.missionUpdatedAt;
+      putTranscript(p.id, {
+        ...snap,
+        items: next,
+        ...(stampUpdatedAt ? { missionUpdatedAt: stampUpdatedAt } : {}),
+      });
       setQueueError(snap.queueError ?? null);
       setError(snap.answerIncomplete ? "The final answer is still missing. Retry to reload the saved conversation." : null);
       syncStale = false;
@@ -1202,17 +1212,21 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setItems(cur => reuseUnchanged(cur, readyOnMount.items));
       setAwaiting(false);
     }
+    const statusOnMount = mission()?.status ?? "";
+    const isSettledStatusOnMount = ["completed", "done", "awaiting_user", "waiting_user"].includes(statusOnMount);
+    const isCompletedOnMount = statusOnMount === "completed" || statusOnMount === "done";
+    const staleAgainstMissionOnMount = isTranscriptBehindMission(readyOnMount, mission());
     const hasSettledOutputOnMount = (() => {
       if (!readyOnMount) return false;
       const list = readyOnMount.items;
       // A cached transcript with an unfinished tool, thinking block, or live
       // text is never settled on a stopped/archived mission: always resync.
       if (hasOpenTranscriptItems(list)) return false;
+      if (staleAgainstMissionOnMount) return false;
       const lastUser = list.reduce((last, item, idx) => (item.kind === "user" && !item.queued ? idx : last), -1);
       if (lastUser < 0) return false;
-      const status = mission()?.status ?? "";
-      if (["completed", "done", "awaiting_user", "waiting_user"].includes(status)) {
-        return list.slice(lastUser + 1).some((i) => i.kind === "text" && !i.live && !!i.text.trim());
+      if (isSettledStatusOnMount) {
+        return hasSettledTurnReply(list, { allowNonCompletedError: !isCompletedOnMount });
       }
       return true;
     })();
@@ -1220,6 +1234,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       !warmLiveOnMount &&
       Boolean(readyOnMount) &&
       hasSettledOutputOnMount &&
+      !staleAgainstMissionOnMount &&
       isMultiplexSyncActive() &&
       !isMissionDirtyWhileUnfocused(id) &&
       !missionPhase(mission(), false).moving;
@@ -1231,8 +1246,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     let initialReady = true;
     let streamHealthy = warmLiveOnMount;
     const justFetchedFromNetwork = hasFreshNetworkTranscript(id);
-    const needsCompletedReply = ["completed", "done"].includes(mission()?.status ?? "") && !hasSettledOutputOnMount;
-    if (!needsCompletedReply && (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
+    const needsSettledReply =
+      (isSettledStatusOnMount && !hasSettledOutputOnMount) || staleAgainstMissionOnMount;
+    if (!needsSettledReply && (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
       queueMicrotask(() => {
         if (!disposed && !hasPendingSearchTarget(p.id)) scrollIfPinned();
       });
@@ -1336,16 +1352,18 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (nowMoving) settledEmptyVerified = false;
       // Reconcile through completion even if the live stream misses output.
       const transcript = items();
-      const lastUser = transcript.reduce((last, item, index) => item.kind === "user" && !item.queued ? index : last, -1);
-      const status = mission()?.status ?? "";
+      const curMission = mission();
+      const status = curMission?.status ?? "";
       const isCompletedStatus = status === "completed" || status === "done";
-      // Partial text, thinking, and tools are activity, not a final reply; a prior
-      // interrupted turn's error row is not a final reply once completed.
-      const hasFinalReply = transcript.slice(lastUser + 1).some(item =>
-        (item.kind === "text" && !item.live && !!item.text.trim()) || (!isCompletedStatus && item.kind === "error"));
-      const waitingForReply = ["awaiting_user", "waiting_user", "completed", "done"].includes(status)
-        && !hasFinalReply
-        && (viewItems().some(item => item.kind === "user" && !item.queued) || (!settledEmptyVerified && transcript.length === 0));
+      // Partial text, thinking, tools, and pre-tool preambles are activity, not a final reply;
+      // a prior interrupted turn's error row is not a final reply once completed.
+      const hasFinalReply = hasSettledTurnReply(transcript, { allowNonCompletedError: !isCompletedStatus });
+      const staleAgainstMission = isTranscriptBehindMission(peekReadyTranscript(p.id), curMission);
+      const waitingForReply =
+        staleAgainstMission ||
+        (["awaiting_user", "waiting_user", "completed", "done"].includes(status) &&
+          !hasFinalReply &&
+          (viewItems().some(item => item.kind === "user" && !item.queued) || (!settledEmptyVerified && transcript.length === 0)));
       // When `streamHealthy` is true and the mission is still actively moving,
       // live events are already streaming over `/api/control/sync` — re-paging
       // 400 KB raw event batches every 10 s would saturate slow links.
