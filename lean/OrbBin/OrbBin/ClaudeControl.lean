@@ -1162,6 +1162,13 @@ def getRunState? (mgr : WarmHarnessManager) (id : String) : IO (Option LocalRunS
   | some (_, r) => some <$> r.get
   | none => pure none
 
+/-- Clear any cached `sessionId?` on a finished `LocalRunState` for `id` (e.g. when a local
+    Antigravity conversation switches between `Core accounts` private home and `Local login`). -/
+def clearFinishedRunSessionId (mgr : WarmHarnessManager) (id : String) : IO Unit := do
+  let runs ← mgr.runsRef.get
+  if let some (_, r) := runs.find? (fun (k, _) => k == id) then
+    r.modify fun s => if s.done then { s with sessionId? := none } else s
+
 /-- List working directories of all currently non-done runs except `excludeId`. -/
 def activeRunCwdsExcept (mgr : WarmHarnessManager) (excludeId : String) : IO (Array String) := do
   let runs ← mgr.runsRef.get
@@ -3033,6 +3040,21 @@ private def readExitCodeFile? (path : System.FilePath) : IO (Option UInt32) := d
     match raw.trimAscii.toString.toNat? with
     | some n => return some n.toUInt32
     | none => return none
+
+/-- Clear `sessionId?` on a finished persisted spool manifest for `id` so a fresh `orb-locald`
+    restart after an Antigravity account-source switch (`Core accounts` <-> `Local login`) cannot
+    reattach and resume the previous home's thread. -/
+def clearPersistedRunSessionId (spoolDir? : Option System.FilePath) (id : String) : IO Unit := do
+  let (some spoolDir, some safeId) := (spoolDir?, sanitizeSpoolId? id) | return ()
+  let dst := spoolDir / s!"{safeId}.json"
+  let .ok raw ← (IO.FS.readFile dst).toBaseIO | return ()
+  let .ok jv := OrbBin.Json.parse raw | return ()
+  let some m := PersistedOneShotRun.fromJVal? jv | return ()
+  if m.id != id || m.sessionId?.isNone then return ()
+  let exited := (← readExitCodeFile? (System.FilePath.mk m.exitPath)).isSome ||
+    !(← isAnchoredProcessAlive m.pid m.startTicks? m.bootId?)
+  if exited then
+    discard <| (writePersistedRunManifest spoolDir safeId { m with sessionId? := none, resumed := false }).toBaseIO
 
 private def removeSpoolArtifacts (dir : System.FilePath) (safe : String) : IO Unit := do
   for ext in #[".json", ".json.tmp", ".jsonl", ".exit", ".exit.tmp"] do

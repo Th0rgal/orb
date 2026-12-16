@@ -12,6 +12,7 @@ import Std.Sync.Mutex
 import LeanSys.Spec
 import LeanSys.Http
 import LeanSys.Posix
+import LeanSys.WebSocket
 import LeanSys.H2
 import LeanSys.Quic
 import LeanSys.H3
@@ -410,6 +411,145 @@ def openHttps11Stream
   match ← openHttp11Transport host port reqWire vpFlag timeoutMs socksPort? with
   | .ok sess => return .ok sess
   | .failed | .alpnNotH2 => return .error s!"TLS stream connection failed to {host}:{port}"
+
+/-- Build a smuggling-safe HTTP/1.1 `Upgrade: websocket` request (`Connection: Upgrade`). -/
+def buildOutboundHttp11UpgradeRequest
+    (host path wsKey : String)
+    (headers : Array (String × String) := #[]) : Except String ByteArray := do
+  if !isValidRequestTarget path then
+    throw s!"invalid HTTP request target `{path}`"
+  if !isValidHostChars host || hasNoCrLfOrNul host != 1 then
+    throw "hostname contains invalid whitespace or control bytes"
+  if wsKey.isEmpty || hasNoCrLfOrNul wsKey != 1 || hasHttpFieldControlByte wsKey then
+    throw "invalid Sec-WebSocket-Key"
+  let mut hdrBlock :=
+    s!"GET {path} HTTP/1.1\r\n" ++
+    s!"Host: {host}\r\n" ++
+    "Connection: Upgrade\r\n" ++
+    "Upgrade: websocket\r\n" ++
+    "Sec-WebSocket-Version: 13\r\n" ++
+    s!"Sec-WebSocket-Key: {wsKey}\r\n"
+  let mut idx : Nat := 0
+  let nHdrs := headers.size.toUInt64
+  while verifySliceBounds idx.toUInt64 1 nHdrs == 1 do
+    let (hk, hv) := headers[idx]!
+    if hk.isEmpty || !isHttpToken hk || hasNoCrLfOrNul hv != 1 || hasHttpFieldControlByte hv then
+      throw s!"invalid outbound HTTP header `{hk}`"
+    if asciiEqIgnoreCase hk "host" || asciiEqIgnoreCase hk "connection" ||
+       asciiEqIgnoreCase hk "upgrade" || asciiEqIgnoreCase hk "transfer-encoding" ||
+       asciiEqIgnoreCase hk "content-length" || asciiEqIgnoreCase hk "sec-websocket-key" ||
+       asciiEqIgnoreCase hk "sec-websocket-version" then
+      throw s!"reserved outbound WebSocket header `{hk}`"
+    hdrBlock := hdrBlock ++ s!"{hk}: {hv}\r\n"
+    idx := idx + 1
+  return (hdrBlock ++ "\r\n").toUTF8
+
+private def findUpgradeHeaderEnd? (buf : ByteArray) : Option Nat := Id.run do
+  if buf.size < 4 then return none
+  for i in [0 : buf.size - 3] do
+    if buf.get! i == 13 && buf.get! (i + 1) == 10 && buf.get! (i + 2) == 13 && buf.get! (i + 3) == 10 then
+      return some (i + 4)
+  return none
+
+private def hasMatchingWsAcceptHeader (headStr wsKey : String) : Bool :=
+  let expected := LeanSys.WebSocket.computeAcceptKey wsKey
+  (headStr.splitOn "\r\n").drop 1 |>.any fun line =>
+    match line.splitOn ":" with
+    | [] => false
+    | k :: rest =>
+      k.trimAscii.toString.toLower == "sec-websocket-accept" &&
+      (String.intercalate ":" rest).trimAscii.toString == expected
+
+/-- Open a verified WebPKI TLS 1.3/1.2 HTTP/1.1 WebSocket stream (`101 Switching Protocols`),
+    returning `(sess, trailingBytesAfter101Head)` or closing `sess` and returning `.error`. -/
+def openHttps11WebSocketUpgrade
+    (host : String) (port : UInt16 := 443) (path : String := "/")
+    (wsKey : String := "dGhlIHNhbXBsZSBub25jZQ==")
+    (headers : Array (String × String) := #[])
+    (verifyPeer : Bool := true)
+    (timeoutMs : UInt32 := 10000) : IO (Except String (TlsSession × ByteArray)) := do
+  let noCrLf := if isValidBareHost host && hasNoCrLfOrNul host == 1 then (1 : UInt8) else 0
+  let vpFlag : UInt8 := if verifyPeer then 1 else 0
+  let hostAuth := formatHostAuthority host port 443
+  let reqWire ← match buildOutboundHttp11UpgradeRequest hostAuth path wsKey headers with
+    | .ok w => pure w
+    | .error e => return .error e
+  if verifyOutboundRequest noCrLf vpFlag port.toUInt32
+      host.toUTF8.size.toUInt64 reqWire.size.toUInt64 65536 != 1 then
+    return .error "openHttps11WebSocketUpgrade rejected by verifyOutboundRequest"
+  let sess ← match ← rawTlsOpen host port reqWire vpFlag 0 timeoutMs with
+    | .ok s => pure s
+    | .failed | .alpnNotH2 => return .error s!"TLS WebSocket connection failed to {host}:{port}"
+  let deadline := (← IO.monoMsNow) + (if timeoutMs == 0 then 10000 else timeoutMs.toNat)
+  let mut buf := ByteArray.empty
+  while buf.size < 65536 do
+    if let some endIdx := findUpgradeHeaderEnd? buf then
+      let headStr := (String.fromUTF8? (buf.extract 0 (endIdx - 4))).getD ""
+      let firstLine := ((headStr.splitOn "\r\n").headD "").trimAscii.toString
+      if firstLine.startsWith "HTTP/1.1 101 " || firstLine == "HTTP/1.1 101" then
+        if !hasMatchingWsAcceptHeader headStr wsKey then
+          closeTlsSession sess
+          return .error "WebSocket upgrade rejected: invalid Sec-WebSocket-Accept"
+        return .ok (sess, buf.extract endIdx buf.size)
+      closeTlsSession sess
+      return .error s!"WebSocket upgrade rejected: {firstLine.take 120}"
+    let now ← IO.monoMsNow
+    if now ≥ deadline then
+      closeTlsSession sess
+      return .error "WebSocket upgrade timed out"
+    let remMs := (Nat.min (deadline - now) 2000).toUInt32
+    match ← readTlsSessionChunk sess 4096 remMs with
+    | .chunk c => buf := buf ++ c
+    | .timeout => pure ()
+    | _ =>
+      closeTlsSession sess
+      return .error "WebSocket upgrade closed before 101 Switching Protocols"
+  closeTlsSession sess
+  return .error "WebSocket upgrade response headers exceeded 64 KiB"
+
+/-- Open a plaintext HTTP/1.1 WebSocket stream over loopback (`127.0.0.1` / `localhost` / `::1` only). -/
+def openLoopbackHttp11WebSocketUpgrade
+    (host : String) (port : UInt16) (path : String := "/")
+    (wsKey : String := "dGhlIHNhbXBsZSBub25jZQ==")
+    (headers : Array (String × String) := #[])
+    (timeoutMs : UInt32 := 5000) : IO (Except String (Fd × ByteArray)) := do
+  unless host == "127.0.0.1" || host == "localhost" || host == "::1" do
+    return .error "plaintext WebSocket upgrade allowed only on loopback"
+  let hostAuth := formatHostAuthority host port 80
+  let reqWire ← match buildOutboundHttp11UpgradeRequest hostAuth path wsKey headers with
+    | .ok w => pure w
+    | .error e => return .error e
+  let .ok fd ← tcpConnectTimed host port timeoutMs
+    | return .error s!"loopback WebSocket connect failed to {host}:{port}"
+  unless (← writeAll fd reqWire false).isOk do
+    discard <| closeFd fd
+    return .error "loopback WebSocket request write failed"
+  let deadline := (← IO.monoMsNow) + (if timeoutMs == 0 then 5000 else timeoutMs.toNat)
+  let mut buf := ByteArray.empty
+  while buf.size < 65536 do
+    if let some endIdx := findUpgradeHeaderEnd? buf then
+      let headStr := (String.fromUTF8? (buf.extract 0 (endIdx - 4))).getD ""
+      let firstLine := ((headStr.splitOn "\r\n").headD "").trimAscii.toString
+      if firstLine.startsWith "HTTP/1.1 101 " || firstLine == "HTTP/1.1 101" then
+        if !hasMatchingWsAcceptHeader headStr wsKey then
+          discard <| closeFd fd
+          return .error "WebSocket upgrade rejected: invalid Sec-WebSocket-Accept"
+        return .ok (fd, buf.extract endIdx buf.size)
+      discard <| closeFd fd
+      return .error s!"WebSocket upgrade rejected: {firstLine.take 120}"
+    let now ← IO.monoMsNow
+    if now ≥ deadline then
+      discard <| closeFd fd
+      return .error "WebSocket upgrade timed out"
+    let waitMs := (Nat.min (deadline - now) 1000).toUInt32
+    unless (← pollReadable fd waitMs).isOk do continue
+    let c ← readStreamChunk fd 4096
+    if c.isEmpty then
+      discard <| closeFd fd
+      return .error "WebSocket upgrade closed before 101 Switching Protocols"
+    buf := buf ++ c
+  discard <| closeFd fd
+  return .error "WebSocket upgrade response headers exceeded 64 KiB"
 
 /-- Drain a live `TlsSession` in linear $O(N)$ time (`Array ByteArray` chunk accumulation + single flatten)
     up to `maxWireCap` bytes into `[statusByte || wireBytes]` (`1` = `close_notify`, `2` = cap exceeded, `4` = TCP EOF, `5` = read timeout). -/
