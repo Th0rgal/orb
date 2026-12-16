@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { render, fireEvent, screen } from "@solidjs/testing-library";
+import { describe, expect, it, vi } from "vitest";
+import { render, fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { LocalAccountPicker } from "../src/ClaudePermissionPicker";
+import { describeError } from "../src/ErrorNotice";
+import { localBinding, rememberBinding } from "../src/localAgents";
+import { MissionDock } from "../src/mission/MissionView";
 import { MissionGlyph } from "../src/MissionGlyph";
 import { missionPhase } from "../src/missionLaunch";
 import { withLiveExecution } from "../src/nativeChromeBridge";
@@ -124,5 +127,112 @@ describe("mission status truth event replay", () => {
     fireEvent.click(screen.getByText("Local login"));
     expect(source()).toBe("local");
     expect(view.getByRole("button", { name: "Accounts: Local login" })).toBeTruthy();
+  });
+
+  it("keeps Core accounts clickable inside MissionDock when the mission tab is visible (active=true) and failed", async () => {
+    const missionId = "f5eacd6b-36bd-4cb5-8a57-62640f8ab3c7";
+    const storedBindings: Record<string, unknown> = {};
+    let rev = 100;
+    const win = window as unknown as {
+      __ORB_DESKTOP__?: {
+        core: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+          Channel: new <T>() => { onmessage: (value: T) => void };
+        };
+      };
+    };
+    const prevDesktop = win.__ORB_DESKTOP__;
+    win.__ORB_DESKTOP__ = {
+      core: {
+        Channel: class <T> {
+          onmessage: (value: T) => void = () => {};
+        },
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === "local_bindings_refresh") {
+            return { revision: rev, bindings: { ...storedBindings } };
+          }
+          if (cmd === "local_binding_set" && args && typeof args.id === "string") {
+            rev += 1;
+            if (args.binding) storedBindings[args.id] = args.binding;
+            else delete storedBindings[args.id];
+            return { revision: rev, bindings: { ...storedBindings } };
+          }
+          if (cmd.endsWith("_subscribe")) return 1;
+          return null;
+        },
+      },
+    };
+    try {
+      await rememberBinding(missionId, {
+        harness: "antigravity",
+        bin: "/usr/bin/agy",
+        cwd: "/tmp/local-ws",
+        model: "gemini-4-neon",
+        accountSource: "core",
+        coreAccount: "contact@lfglabs.dev",
+        sessionId: "private-home-sid-42",
+      });
+      const failedLocalMission = {
+        ...base,
+        id: missionId,
+        status: "failed",
+        backend: "antigravity",
+        model_override: "gemini-4-neon",
+        placement_kind: "client",
+        tags: ["placement:client"],
+      } as Mission;
+      const onClearError = vi.fn();
+      const view = render(() => (
+        <MissionDock
+          mission={failedLocalMission}
+          active={true}
+          items={[]}
+          destination="This computer"
+          onClearError={onClearError}
+        />
+      ));
+      const trigger = view.getByRole("button", { name: "Accounts: Core accounts" }) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByText("Local login"));
+      await waitFor(() => {
+        expect(localBinding(missionId)?.accountSource).toBeUndefined();
+        expect(localBinding(missionId)?.coreAccount).toBeUndefined();
+        expect(localBinding(missionId)?.sessionId).toBeUndefined();
+        expect(onClearError).toHaveBeenCalledTimes(1);
+        expect(view.getByRole("button", { name: "Accounts: Local login" })).toBeTruthy();
+      });
+    } finally {
+      if (prevDesktop) win.__ORB_DESKTOP__ = prevDesktop;
+      else delete win.__ORB_DESKTOP__;
+    }
+  });
+
+  it("surfaces tagged [orb:provider_unavailable] VPN relay timeouts and long Core accounts refusals plainly", () => {
+    const relayUnreachable = describeError(
+      "Core accounts: cannot reach Orb Core's account VPN relay (10.88.0.1:8318) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login.",
+      "Mission failed",
+      "antigravity",
+    );
+    expect(relayUnreachable.title).toBe("Can’t reach Orb Core’s account VPN relay");
+    expect(relayUnreachable.message).toContain("Local login");
+
+    const vpnTimeout = describeError(
+      "[orb:provider_unavailable] Antigravity sign-in timed out while contacting Google (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference if retries keep failing.",
+      "Mission failed",
+      "antigravity",
+    );
+    expect(vpnTimeout.title).toBe("Antigravity sign-in timed out");
+    expect(vpnTimeout.message).toContain("Local login");
+    expect(vpnTimeout.message).not.toContain("See details for the backend response");
+
+    const allExhausted = describeError(
+      "Core accounts: All 5 VPN-routed Antigravity account(s) Orb Core can lend are out of quota, waiting for Google verification, or signed out (2 other account(s) are on Direct mode without a VPN route and cannot be lent to local computers). Attach a VPN to another account in Inference, verify/wait for a quota reset, or use Local login.",
+      "Mission failed",
+      "antigravity",
+    );
+    expect(allExhausted.title).toBe("Core accounts unavailable");
+    expect(allExhausted.message).toContain("All 5 VPN-routed Antigravity account(s)");
+    expect(allExhausted.message).not.toContain("See details for the backend response");
   });
 });
