@@ -96,6 +96,7 @@ final class OrbBundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
 final class OrbWebView: WKWebView {
     var onFinderDragEvent: ((String, [URL], NSPoint) -> Void)?
+    private var activeExternalFileOrImageDrag = false
 
     private static func finderFileURLs(from info: NSDraggingInfo) -> [URL] {
         guard info.draggingSource == nil else { return [] }
@@ -104,6 +105,50 @@ final class OrbWebView: WKWebView {
             return []
         }
         return urls.filter { $0.isFileURL }
+    }
+
+    private static func hasInMemoryDraggedImage(from info: NSDraggingInfo) -> Bool {
+        guard info.draggingSource == nil else { return false }
+        let pb = info.draggingPasteboard
+        guard let types = pb.types else { return false }
+        if types.contains(.string) || types.contains(.html) || types.contains(.URL) {
+            return false
+        }
+        return types.contains(.png) || types.contains(.tiff)
+    }
+
+    private static func materializeInMemoryDraggedImage(from info: NSDraggingInfo) -> URL? {
+        guard hasInMemoryDraggedImage(from: info) else { return nil }
+        let pb = info.draggingPasteboard
+        let pngData: Data? = {
+            if let png = pb.data(forType: .png), !png.isEmpty { return png }
+            if let tiff = pb.data(forType: .tiff),
+               let rep = NSBitmapImageRep(data: tiff),
+               let converted = rep.representation(using: .png, properties: [:]) {
+                return converted
+            }
+            return nil
+        }()
+        guard let data = pngData, !data.isEmpty else { return nil }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("orb-dropped-images", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+            let cutoff = Date().addingTimeInterval(-86_400)
+            for item in items {
+                if let mtime = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                   mtime < cutoff {
+                    try? fm.removeItem(at: item)
+                }
+            }
+        }
+        let fileURL = dir.appendingPathComponent("image-\(UUID().uuidString.lowercased()).png")
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            return fileURL
+        } catch {
+            return nil
+        }
     }
 
     private func topLeftWindowPoint(for info: NSDraggingInfo) -> NSPoint {
@@ -115,23 +160,37 @@ final class OrbWebView: WKWebView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         let urls = Self.finderFileURLs(from: sender)
         if !urls.isEmpty {
+            activeExternalFileOrImageDrag = true
             onFinderDragEvent?("enter", urls, topLeftWindowPoint(for: sender))
             return .copy
         }
+        if Self.hasInMemoryDraggedImage(from: sender) {
+            activeExternalFileOrImageDrag = true
+            onFinderDragEvent?("enter", [URL(fileURLWithPath: "/tmp/image.png")], topLeftWindowPoint(for: sender))
+            return .copy
+        }
+        activeExternalFileOrImageDrag = false
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         let urls = Self.finderFileURLs(from: sender)
         if !urls.isEmpty {
+            activeExternalFileOrImageDrag = true
             onFinderDragEvent?("over", urls, topLeftWindowPoint(for: sender))
+            return .copy
+        }
+        if Self.hasInMemoryDraggedImage(from: sender) {
+            activeExternalFileOrImageDrag = true
+            onFinderDragEvent?("over", [URL(fileURLWithPath: "/tmp/image.png")], topLeftWindowPoint(for: sender))
             return .copy
         }
         return super.draggingUpdated(sender)
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        if let s = sender, !Self.finderFileURLs(from: s).isEmpty {
+        if activeExternalFileOrImageDrag {
+            activeExternalFileOrImageDrag = false
             onFinderDragEvent?("leave", [], .zero)
             return
         }
@@ -139,9 +198,14 @@ final class OrbWebView: WKWebView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        activeExternalFileOrImageDrag = false
         let urls = Self.finderFileURLs(from: sender)
         if !urls.isEmpty {
             onFinderDragEvent?("drop", urls, topLeftWindowPoint(for: sender))
+            return true
+        }
+        if let stagedURL = Self.materializeInMemoryDraggedImage(from: sender) {
+            onFinderDragEvent?("drop", [stagedURL], topLeftWindowPoint(for: sender))
             return true
         }
         return super.performDragOperation(sender)

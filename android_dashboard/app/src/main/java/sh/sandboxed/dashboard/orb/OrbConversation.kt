@@ -724,11 +724,17 @@ fun OrbConversationPage(
         else OrbSendScope(endpoint, sendAccount,
             OrbJSON.stringify(listOf(project.id, OrbMissionTree.normalizeFolder(initialFolder))), "launch")
     var errorMessage by remember(sendScope) { mutableStateOf<String?>(null) }
+    var errorRemoteLog by remember(sendScope) { mutableStateOf<String?>(null) }
+    var lastErrorWasSend by remember(sendScope) { mutableStateOf(false) }
     val journalRoot = remember(context) { java.io.File(context.noBackupFilesDir, "orb-sends") }
     var adopted by remember { mutableStateOf<Pair<OrbSendScope, OrbSendDraft>?>(null) }
     val editor = remember(sendScope, sendServer, sendAccount) {
         val store = OrbSendJournal(journalRoot, sendScope)
-        OrbSendEditor(store, scope, adopted?.takeIf { it.first == sendScope }?.second) { errorMessage = it }
+        OrbSendEditor(store, scope, adopted?.takeIf { it.first == sendScope }?.second) {
+            errorRemoteLog = null
+            lastErrorWasSend = false
+            errorMessage = it
+        }
     }
     val activeEditor by androidx.compose.runtime.rememberUpdatedState(editor)
     fun currentEditor() = editor === activeEditor && sendServer == core.baseURL && sendAccount == sessionIdentity(core.token)
@@ -2182,12 +2188,21 @@ fun OrbConversationPage(
         val clientId = UUID.randomUUID().toString()
         isSending = true
         errorMessage = null
+        errorRemoteLog = null
+        lastErrorWasSend = false
 
         scope.launch {
             try {
+                val uploadTargetNode = if (missionId != null) {
+                    currentMission?.str("remote_node_id", "node_id")
+                        ?: OrbJSON.str(currentMission?.dict("remote_job"), "node_id")
+                        ?: selectedNodeId
+                } else {
+                    if (isCloudServiceForLaunch || selectedWorkspaceId.isNotEmpty()) null else selectedNodeId
+                }
                 val uploaded = mutableListOf<OrbUploadedAttachment>()
                 for (att in attachmentsSnapshot) {
-                    uploaded.add(OrbAttachmentUploader.upload(att, core))
+                    uploaded.add(OrbAttachmentUploader.upload(att, core, nodeId = uploadTargetNode))
                 }
                 val formattedText = OrbAttachmentUploader.formatPrompt(baseText, uploaded)
                 val finalPrompt = composeMode.wrapPrompt(formattedText)
@@ -2417,6 +2432,8 @@ fun OrbConversationPage(
                 }
             } catch (e: Throwable) {
                 messages = messages.filterNot { it.id == "local-$clientId" }
+                errorRemoteLog = (e as? OrbError)?.remoteLog
+                lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
                 isSending = false
@@ -2523,6 +2540,8 @@ fun OrbConversationPage(
                 }
                 dispatch()
             } catch (e: Exception) {
+                errorRemoteLog = (e as? OrbError)?.remoteLog
+                lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
                 isSending = false
             }
@@ -2962,8 +2981,26 @@ fun OrbConversationPage(
         project.str("name", "title", "slug") ?: "Project"
     }
 
-    Column(
+    Box(
         modifier = modifier
+            .fillMaxSize()
+            .background(OrbStyle.background)
+    ) {
+    val activeSideSession = sideAgentSession
+    if (activeSideSession != null) {
+        OrbSideAgentSheet(
+            core = core,
+            session = activeSideSession,
+            onOpen = { child ->
+                sideAgentSession = null
+                currentMission = child
+            },
+            onDismiss = { sideAgentSession = null },
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
+    Column(
+        modifier = Modifier
             .fillMaxSize()
             .background(OrbStyle.background)
     ) {
@@ -3010,7 +3047,11 @@ fun OrbConversationPage(
                 core.refreshMissionsQuietly()
                 loadHistory(id)
             },
-            onError = { errorMessage = it }
+            onError = {
+                errorRemoteLog = null
+                lastErrorWasSend = false
+                errorMessage = it
+            }
         )
 
         // Pinned state comes from the reader's own drags and flings, never from content growth.
@@ -3041,10 +3082,26 @@ fun OrbConversationPage(
                 item(key = "conv_error") {
                     OrbRemoteLog(
                         title = err,
-                        log = core.lastErrorLog.collectAsState().value,
-                        onRetry = {
+                        log = errorRemoteLog,
+                        onRetry = if (lastErrorWasSend && !isSending && (inputText.trim().isNotEmpty() || pendingAttachments.isNotEmpty())) {
+                            {
+                                errorMessage = null
+                                errorRemoteLog = null
+                                lastErrorWasSend = false
+                                sendTurn()
+                            }
+                        } else if (missionId != null) {
+                            {
+                                errorMessage = null
+                                errorRemoteLog = null
+                                lastErrorWasSend = false
+                                scope.launch { loadHistory(missionId) }
+                            }
+                        } else null,
+                        onDismiss = {
                             errorMessage = null
-                            missionId?.let { scope.launch { loadHistory(it) } }
+                            errorRemoteLog = null
+                            lastErrorWasSend = false
                         }
                     )
                 }
@@ -3524,6 +3581,8 @@ fun OrbConversationPage(
             onSendTurn = { sendTurn() }
         )
     }
+    }
+    }
 
     OrbConversationAgentSheetHost(
         showAgentPicker = uiFlags.showAgentPicker,
@@ -3587,7 +3646,11 @@ fun OrbConversationPage(
         isSending = isSending,
         onIsSendingChanged = { isSending = it },
         errorMessage = errorMessage,
-        onErrorMessageChanged = { errorMessage = it },
+        onErrorMessageChanged = {
+            errorRemoteLog = null
+            lastErrorWasSend = false
+            errorMessage = it
+        },
         onUserExplicitlyPickedAgent = { userExplicitlyPickedAgent = true },
         onPersistMissionModel = { persistMissionModelIfNeeded(it) },
         onDismiss = {
@@ -3632,7 +3695,11 @@ fun OrbConversationPage(
                 currentMission = OrbRow(cur.id, cur.raw.toMutableMap().apply { put("title", next) })
             }
         },
-        onErrorMessageChanged = { errorMessage = it },
+        onErrorMessageChanged = {
+            errorRemoteLog = null
+            lastErrorWasSend = false
+            errorMessage = it
+        },
         previewFilePath = fileState.previewFilePath,
         onDismissPreviewFile = { fileState.previewFilePath = null }
     )
@@ -5087,6 +5154,32 @@ private fun OrbConversationTopBar(
             }
         }
 
+        if (missionId != null && !isParticipant && !isCloudMission) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(OrbStyle.surface)
+                    .border(1.dp, OrbStyle.border, CircleShape)
+                    .orbPressClickable {
+                        onStartSideAgent(OrbSideAgentSession(parentId = missionId, initialQuestion = "", contextTurns = latestTurns))
+                        UsageTelemetry.trackAction(UsageTelemetry.Action.Btw, "top_bar")
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("conversation.btw"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "/btw",
+                    color = OrbStyle.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
         if (missionId != null || onOpenDocuments != null) {
             if (missionBoard != null) {
                 Box(
@@ -5210,6 +5303,11 @@ private fun OrbConversationComposerArea(
     var showQueuedDrawer by remember { mutableStateOf(true) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showDictationLanguages by remember { mutableStateOf(false) }
+    var expandedComposer by remember { mutableStateOf(false) }
+    val isLongDraft = inputText.length > 180 || inputText.count { it == '\n' } >= 4
+    LaunchedEffect(inputText.isEmpty()) {
+        if (inputText.isEmpty()) expandedComposer = false
+    }
 
     val coverScreen = LocalOrbCoverScreen.current
     Column(
@@ -5374,10 +5472,44 @@ private fun OrbConversationComposerArea(
                     )
                 }
 
+                if (isLongDraft) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(OrbStyle.card)
+                                .border(0.5.dp, OrbStyle.border, CircleShape)
+                                .orbPressClickable { expandedComposer = !expandedComposer }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (expandedComposer) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                contentDescription = if (expandedComposer) "Collapse draft" else "Expand draft",
+                                tint = OrbStyle.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (expandedComposer) "Compact" else "Expand",
+                                color = OrbStyle.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 24.dp, max = 140.dp)
+                        .heightIn(min = 24.dp, max = if (expandedComposer) 280.dp else 148.dp)
                         .padding(horizontal = 4.dp)
                 ) {
                     if (inputText.isEmpty()) {
@@ -6052,14 +6184,7 @@ private fun OrbConversationAuxiliaryOverlays(
     previewFilePath: String?,
     onDismissPreviewFile: () -> Unit
 ) {
-    sideAgentSession?.let { session ->
-        OrbSideAgentSheet(
-            core = core,
-            session = session,
-            onOpen = onOpenSideAgent,
-            onDismiss = onDismissSideAgent
-        )
-    }
+    // Full-screen /btw tab renders directly inside OrbConversationPage's root Box above.
 
     commandBanner?.let { msg ->
         LaunchedEffect(msg) {

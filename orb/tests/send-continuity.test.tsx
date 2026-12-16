@@ -998,3 +998,120 @@ it.each(["claimed","delivered","unknown"])("waits for the initial poll and settl
  await waitFor(async()=>expect(await journal.recoverRemoteSends(scope)).toEqual([]));
  await waitFor(()=>expect(screen.queryByText(/Queue removal unconfirmed/)).toBeNull());
 });
+
+it('immediately resyncs a completed mission on open when cached transcript ends with tools after a preamble or lags mission.updated_at',async()=>{
+ const {getMission}=await import('../src/api');
+ const {putTranscript,applyLiveEventsToTranscriptCache}=await import('../src/missionCache');
+ const {cacheReset}=await import('../src/pageCache');
+ const {setMultiplexSyncEnabledForTest}=await import('../src/stream');
+ const {buildTranscript}=await import('../src/transcriptModel');
+ setMultiplexSyncEnabledForTest(true);
+ try{
+  cacheReset();
+  const id='5a837bf3-1f45-47c1-8286-444285e63348';
+  const staleMidTurn=[
+   {type:'user_message' as const,eventId:'u-26479',sequence:26479,data:{id:'u-26479',content:'Review and merge turbo-lean PRs cleanly',queued:false,at:'2026-12-16T10:17:33Z'}},
+   {type:'text_delta' as const,sequence:26491,data:{content:'Mirroring Th0rgal/turbo-lean into /tmp/main-ref.git before launching reviewers.',at:'2026-12-16T10:20:52Z'}},
+   {type:'tool_call' as const,eventId:'tc-26558',sequence:26558,data:{tool_call_id:'call-28',name:'call_mcp_tool',args:{ToolName:'list_managed_machines'}}},
+   {type:'tool_result' as const,eventId:'tr-26559',sequence:26559,data:{tool_call_id:'call-28',name:'call_mcp_tool',result:'{"active_machines":0}'}},
+  ];
+  putTranscript(id,{items:buildTranscript(staleMidTurn),stream:staleMidTurn,fromLog:true,cursor:26559});
+  applyLiveEventsToTranscriptCache(id,[{type:'mission_status_changed',data:{status:'completed',at:'2026-12-16T10:38:51Z'}}]);
+
+  const completedMission:Mission={
+   id,
+   status:'completed',
+   remote_node_id:'ashur',
+   history:[],
+   created_at:'2026-12-15T00:00:00Z',
+   updated_at:'2026-12-16T10:38:51Z',
+  };
+  vi.mocked(getMission).mockResolvedValue(completedMission);
+  const fetchedUrls:string[]=[];
+  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>{
+   const url=String(input);
+   fetchedUrls.push(url);
+   if(url.includes('/queue?'))return Response.json([]);
+   if(url.includes(`/missions/${id}/events?`)){
+    return new Response(JSON.stringify([
+     {
+      id:26109168,
+      mission_id:id,
+      sequence:26952,
+      event_type:'assistant_message',
+      event_id:'a-26952',
+      timestamp:'2026-12-16T10:38:51Z',
+      content:'PR #754 (37b67b54) passed all required checks and merged into main.',
+      metadata:{success:true},
+     },
+    ]),{
+     status:200,
+     headers:{
+      'Content-Type':'application/json',
+      'X-Orb-Events-Protocol':'1',
+      'X-Has-More':'false',
+      'X-Next-Cursor':'26952',
+      'X-Page-Max-Sequence':'26952',
+      'X-Max-Sequence':'26953',
+     },
+    });
+   }
+   return Response.json([]);
+  }));
+
+  const view=render(()=><NativeMissionView id={id} initial={completedMission}/>);
+  await waitFor(()=>expect(screen.getByText('PR #754 (37b67b54) passed all required checks and merged into main.')).toBeDefined());
+  expect(fetchedUrls.some(u=>u.includes(`/missions/${id}/events?`)&&u.includes('since_seq=26559'))).toBe(true);
+  view.unmount();
+
+  // Also verify offscreen followup turn: cached transcript ends on Turn 151 settled text (10:34:11Z),
+  // while `mission.updated_at` advanced to Turn 152 (10:38:51Z).
+  cacheReset();
+  const id2='5a837bf3-watermark-ahead';
+  const settledTurn151=[
+   {type:'user_message' as const,eventId:'u-1',sequence:26479,data:{id:'u-1',content:'Run wave 41',queued:false,at:'2026-12-16T10:17:33Z'}},
+   {type:'assistant_message' as const,eventId:'a-151',sequence:26824,data:{id:'a-151',content:'Turn 151 interim reply.',success:true,at:'2026-12-16T10:34:11Z'}},
+  ];
+  putTranscript(id2,{items:buildTranscript(settledTurn151),stream:settledTurn151,fromLog:true,cursor:26824,missionUpdatedAt:'2026-12-16T10:34:11Z'});
+  const completedTurn152:Mission={...completedMission,id:id2,updated_at:'2026-12-16T10:38:51Z'};
+  vi.mocked(getMission).mockResolvedValue(completedTurn152);
+  fetchedUrls.length=0;
+  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>{
+   const url=String(input);
+   fetchedUrls.push(url);
+   if(url.includes('/queue?'))return Response.json([]);
+   if(url.includes(`/missions/${id2}/events?`)){
+    return new Response(JSON.stringify([
+     {
+      id:26109169,
+      mission_id:id2,
+      sequence:26952,
+      event_type:'assistant_message',
+      event_id:'a-152',
+      timestamp:'2026-12-16T10:38:51Z',
+      content:'Turn 152 final reply after wakeup.',
+      metadata:{success:true},
+     },
+    ]),{
+     status:200,
+     headers:{
+      'Content-Type':'application/json',
+      'X-Orb-Events-Protocol':'1',
+      'X-Has-More':'false',
+      'X-Next-Cursor':'26952',
+      'X-Page-Max-Sequence':'26952',
+      'X-Max-Sequence':'26953',
+     },
+    });
+   }
+   return Response.json([]);
+  }));
+  const view2=render(()=><NativeMissionView id={id2} initial={completedTurn152}/>);
+  await waitFor(()=>expect(screen.getByText('Turn 152 final reply after wakeup.')).toBeDefined());
+  expect(fetchedUrls.some(u=>u.includes(`/missions/${id2}/events?`)&&u.includes('since_seq=26824'))).toBe(true);
+  view2.unmount();
+ }finally{
+  setMultiplexSyncEnabledForTest(false);
+  cacheReset();
+ }
+});
