@@ -11735,7 +11735,7 @@ def runAccountVpnRelayWebSocketLoop
       match ← tcpConnectTimed "127.0.0.1" relayPort 5000 with
       | .ok fd => return some fd
       | .error _ => return none
-  let mut relayFd? : Option Fd := none
+  let relayFdRef ← IO.mkRef (none : Option Fd)
   try
     let mut rxBuf := ByteArray.empty
     let mut openConn := true
@@ -11763,7 +11763,8 @@ def runAccountVpnRelayWebSocketLoop
             discard <| writeAll cfd cls false
           openConn := false
           break
-      let fds := match relayFd? with | some rfd => #[cfd, rfd] | none => #[cfd]
+      let curRelayFd? ← relayFdRef.get
+      let fds := match curRelayFd? with | some rfd => #[cfd, rfd] | none => #[cfd]
       match ← pollFdSet fds 250 with
       | .error _ =>
         openConn := false
@@ -11775,7 +11776,7 @@ def runAccountVpnRelayWebSocketLoop
               if !(← writeAll cfd pingFrm false).isOk then openConn := false
         else
           if ready.contains 1 then
-            if let some rfd := relayFd? then
+            if let some rfd := curRelayFd? then
               let upstreamChunk ← readStreamChunk rfd 16384
               if upstreamChunk.isEmpty then
                 openConn := false
@@ -11812,11 +11813,11 @@ def runAccountVpnRelayWebSocketLoop
                   | .binary | .text =>
                     if !frame.payload.isEmpty then
                       lastActiveMs := nowMs
-                      let rfd ← match relayFd? with
+                      let rfd ← match ← relayFdRef.get with
                         | some existing => pure (some existing)
                         | none =>
                           let dialed ← dialRelay
-                          relayFd? := dialed
+                          relayFdRef.set dialed
                           pure dialed
                       match rfd with
                       | none =>
@@ -11831,7 +11832,7 @@ def runAccountVpnRelayWebSocketLoop
       if let some cls := makeServerClose? 1000 "" then
         discard <| writeAll cfd cls false
   finally
-    if let some rfd := relayFd? then
+    if let some rfd ← relayFdRef.get then
       discard <| closeFd rfd
 
 private def readProcCpuTicks : IO (Nat × Nat) := do

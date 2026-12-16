@@ -131,45 +131,68 @@ describe("mission status truth event replay", () => {
 
   it("keeps Core accounts clickable inside MissionDock when the mission tab is visible (active=true) and failed", async () => {
     const missionId = "f5eacd6b-36bd-4cb5-8a57-62640f8ab3c7";
-    await rememberBinding(missionId, {
-      harness: "antigravity",
-      bin: "/usr/bin/agy",
-      cwd: "/tmp/local-ws",
-      model: "gemini-4-neon",
-      accountSource: "core",
-      coreAccount: "contact@lfglabs.dev",
-      sessionId: "private-home-sid-42",
-    });
-    const failedLocalMission = {
-      ...base,
-      id: missionId,
-      status: "failed",
-      backend: "antigravity",
-      model_override: "gemini-4-neon",
-      placement_kind: "client",
-      tags: ["placement:client"],
-    } as Mission;
-    const onClearError = vi.fn();
-    const view = render(() => (
-      <MissionDock
-        mission={failedLocalMission}
-        active={true}
-        items={[]}
-        destination="This computer"
-        onClearError={onClearError}
-      />
-    ));
-    const trigger = view.getByRole("button", { name: "Accounts: Core accounts" }) as HTMLButtonElement;
-    expect(trigger.disabled).toBe(false);
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByText("Local login"));
-    await waitFor(() => {
-      expect(localBinding(missionId)?.accountSource).toBeUndefined();
-      expect(localBinding(missionId)?.coreAccount).toBeUndefined();
-      expect(localBinding(missionId)?.sessionId).toBeUndefined();
-      expect(onClearError).toHaveBeenCalledTimes(1);
-      expect(view.getByRole("button", { name: "Accounts: Local login" })).toBeTruthy();
-    });
+    const storedBindings: Record<string, unknown> = {};
+    let rev = 100;
+    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "local_bindings_refresh") {
+          return { revision: rev, bindings: { ...storedBindings } };
+        }
+        if (cmd === "local_binding_set" && args && typeof args.id === "string") {
+          rev += 1;
+          if (args.binding) storedBindings[args.id] = args.binding;
+          else delete storedBindings[args.id];
+          return { revision: rev, bindings: { ...storedBindings } };
+        }
+        return null;
+      },
+    };
+    try {
+      await rememberBinding(missionId, {
+        harness: "antigravity",
+        bin: "/usr/bin/agy",
+        cwd: "/tmp/local-ws",
+        model: "gemini-4-neon",
+        accountSource: "core",
+        coreAccount: "contact@lfglabs.dev",
+        sessionId: "private-home-sid-42",
+      });
+      const failedLocalMission = {
+        ...base,
+        id: missionId,
+        status: "failed",
+        backend: "antigravity",
+        model_override: "gemini-4-neon",
+        placement_kind: "client",
+        tags: ["placement:client"],
+      } as Mission;
+      const onClearError = vi.fn();
+      const view = render(() => (
+        <MissionDock
+          mission={failedLocalMission}
+          active={true}
+          items={[]}
+          destination="This computer"
+          onClearError={onClearError}
+        />
+      ));
+      const trigger = view.getByRole("button", { name: "Accounts: Core accounts" }) as HTMLButtonElement;
+      expect(trigger.disabled).toBe(false);
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByText("Local login"));
+      await waitFor(() => {
+        expect(localBinding(missionId)?.accountSource).toBeUndefined();
+        expect(localBinding(missionId)?.coreAccount).toBeUndefined();
+        expect(localBinding(missionId)?.sessionId).toBeUndefined();
+        expect(onClearError).toHaveBeenCalledTimes(1);
+        expect(view.getByRole("button", { name: "Accounts: Local login" })).toBeTruthy();
+      });
+    } finally {
+      if (prevTauri) win.__TAURI_INTERNALS__ = prevTauri;
+      else delete win.__TAURI_INTERNALS__;
+    }
   });
 
   it("surfaces tagged [orb:provider_unavailable] VPN relay timeouts and long Core accounts refusals plainly", () => {
