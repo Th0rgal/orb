@@ -4768,7 +4768,6 @@ private def bridgeOneClientOverTlsWs
   finally
     closedFlag.set true
     OrbNetLeaf.TlsHttp.closeTlsSession sess
-    discard <| LeanSys.Posix.closeFd clientFd
     discard <| IO.wait readerTask
     OrbNetLeaf.TlsHttp.closeTlsWakePipe wakeRfd wakeWfd
 
@@ -4822,7 +4821,6 @@ private def bridgeOneClientOverLoopbackWs
         else rx := rx ++ c
   finally
     discard <| LeanSys.Posix.closeFd wsFd
-    discard <| LeanSys.Posix.closeFd clientFd
 
 /-- Start a turn-scoped loopback proxy listener (`127.0.0.1:<ephemeralPort>`) that tunnels local
     `Core accounts` traffic over Core's authenticated HTTPS WebSocket relay
@@ -4842,6 +4840,8 @@ def startLocalCoreVpnBridge
         else
           return .error "plaintext WebSocket VPN bridge allowed only on loopback"
       | _ => return .error "invalid Core URL for WebSocket VPN bridge"
+    else if !cleanUrl.isEmpty && !cleanUrl.toLower.startsWith "https://" then
+      return .error "invalid Core URL scheme for WebSocket VPN bridge"
     else
       pure (candidateOriginsFor apiUrl)
   let tok ←
@@ -4889,17 +4889,20 @@ def startLocalCoreVpnBridge
       while !(← stopping.get) do
         let .ok clientFd ← LeanSys.Posix.tcpAcceptPoll listenFd 200 | continue
         let live ← (← workers.get).filterM (fun t => return !(← IO.hasFinished t))
-        if live.size ≥ 64 || (← stopping.get) then
+        if live.size ≥ 24 || (← stopping.get) then
           discard <| LeanSys.Posix.closeFd clientFd
         else
           let liveTok ←
             if useTls then freshSessionToken apiUrl tok
             else pure tok
           let w ← IO.asTask (prio := .dedicated) do
-            if useTls then
-              bridgeOneClientOverTlsWs clientFd upHost upPort wsPath liveTok stopping
-            else
-              bridgeOneClientOverLoopbackWs clientFd upHost upPort wsPath liveTok stopping
+            try
+              if useTls then
+                bridgeOneClientOverTlsWs clientFd upHost upPort wsPath liveTok stopping
+              else
+                bridgeOneClientOverLoopbackWs clientFd upHost upPort wsPath liveTok stopping
+            finally
+              discard <| LeanSys.Posix.closeFd clientFd
           workers.set (live.push w)
     finally
       discard <| LeanSys.Posix.closeFd listenFd

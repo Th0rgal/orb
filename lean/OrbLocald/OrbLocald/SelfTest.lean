@@ -323,6 +323,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
     | .ok (wsSrvFd, wsSrvPort) =>
       let srvStop ← IO.mkRef false
       let authSeen ← IO.mkRef false
+      let rejectNext ← IO.mkRef false
       let srvTask ← IO.asTask (prio := .dedicated) do
         while !(← srvStop.get) do
           match ← LeanSys.Posix.tcpAcceptPoll wsSrvFd 150 with
@@ -346,7 +347,9 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
                 if ln.toLower.startsWith "sec-websocket-key:" then
                   some (ln.drop 18).trimAscii.toString
                 else none
-              if okPath && okAuth && wsKey?.isSome then
+              if ← rejectNext.get then
+                discard <| LeanSys.Posix.writeAll cfd "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n".toUTF8 false
+              else if okPath && okAuth && wsKey?.isSome then
                 authSeen.set true
                 let acceptVal := LeanSys.WebSocket.computeAcceptKey (wsKey?.getD "")
                 let resp101 :=
@@ -402,10 +405,20 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
                   | none => pure false
                 finally
                   discard <| LeanSys.Posix.closeFd clientFd
+            rejectNext.set true
+            let rejectedClosesClientOk ← match ← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 1000 with
+              | .error _ => pure false
+              | .ok clientFd2 =>
+                try
+                  if (← LeanSys.Posix.pollReadable clientFd2 1500).isOk then
+                    pure (← LeanSys.Posix.readStreamChunk clientFd2 16).isEmpty
+                  else pure false
+                finally
+                  discard <| LeanSys.Posix.closeFd clientFd2
             stopBridge
             let closedAfterStop := !(← OrbNetLeaf.TlsHttp.tcpConnectTimed bHost bPort 250).isOk
             pure (bHost == "127.0.0.1" && (proxyVal.splitOn "antigravity%2Facct-b:secret-mac@127.0.0.1:").length > 1 &&
-              (← authSeen.get) && echoOk && closedAfterStop)
+              (← authSeen.get) && echoOk && rejectedClosesClientOk && closedAfterStop)
       finally
         srvStop.set true
         discard <| LeanSys.Posix.closeFd wsSrvFd
