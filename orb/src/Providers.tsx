@@ -138,6 +138,7 @@ const KINDS: Kind[] = [
   },
   { id: "muse", name: "Meta Muse", methods: [{ label: "API key", kind: "api", desc: "META_API_KEY" }] },
   { id: "open-router", name: "OpenRouter", methods: [{ label: "API key", kind: "api", desc: "OPENROUTER_API_KEY" }] },
+  { id: "infistar", name: "Infistar", methods: [{ label: "API key", kind: "api", desc: "INFISTAR_API_KEY" }] },
   { id: "groq", name: "Groq", methods: [{ label: "API key", kind: "api", desc: "GROQ_API_KEY" }] },
   {
     id: "mistral",
@@ -730,13 +731,14 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   );
 }
 
-const API_KEY_HINTS: Record<string, { env: string; placeholder: string }> = {
+const API_KEY_HINTS: Record<string, { env: string; placeholder: string; baseUrl?: string; docsUrl?: string }> = {
   openai: { env: "OPENAI_API_KEY", placeholder: "sk-proj-…" },
   anthropic: { env: "ANTHROPIC_API_KEY", placeholder: "sk-ant-…" },
   xai: { env: "XAI_API_KEY", placeholder: "xai-…" },
   google: { env: "GEMINI_API_KEY", placeholder: "AIza…" },
   muse: { env: "META_API_KEY", placeholder: "Meta API key" },
   "open-router": { env: "OPENROUTER_API_KEY", placeholder: "sk-or-v1-…" },
+  infistar: { env: "INFISTAR_API_KEY", placeholder: "sk-…", baseUrl: "https://infistar.ai/v1", docsUrl: "https://doc.infistar.ai/en" },
   groq: { env: "GROQ_API_KEY", placeholder: "gsk_…" },
   mistral: { env: "MISTRAL_API_KEY", placeholder: "Mistral API key" },
   minimax: { env: "MINIMAX_API_KEY", placeholder: "eyJ…" },
@@ -860,6 +862,26 @@ function ApiKeyDialog(p: {provider?: AIProvider; onClose: () => void; onDone: ()
         <Field label="Base URL">
           <input class="s-input" type="url" value={url()} onInput={e=>setUrl(e.currentTarget.value)} placeholder="https://api.example.com/v1" />
         </Field>
+      </Show>
+      <Show when={!canEditBaseUrl() && hint()?.baseUrl}>
+        <p class="s-row-desc" data-testid="preset-endpoint-hint">
+          Endpoint: <code>{p.provider?.base_url?.trim() || hint()!.baseUrl}</code>
+          <Show when={hint()?.docsUrl}>
+            {" · "}
+            <a
+              href={hint()!.docsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="p-directory-link"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(hint()!.docsUrl!);
+              }}
+            >
+              Docs <span class="p-directory-ext" aria-hidden="true">↗</span>
+            </a>
+          </Show>
+        </p>
       </Show>
       <Show when={canEditCredentials()}>
         <div class="field">
