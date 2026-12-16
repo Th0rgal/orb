@@ -231,6 +231,7 @@ export function LocalAccountPicker(p: {
   onChange?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  let triggerBtn: HTMLButtonElement | undefined;
   const coreCapable = () => supportsCoreAccounts(p.harness);
   const value = () => p.value ?? localAccountSource(p.harness);
   const buttonTitle = () => {
@@ -243,6 +244,7 @@ export function LocalAccountPicker(p: {
       <span class={p.compact ? "under-sep" : "picks-sep"} aria-hidden={p.compact ? "true" : undefined}>·</span>
       <div class="under-model-wrap model-wrap">
         <button
+          ref={el => { triggerBtn = el; }}
           type="button"
           class={`${p.compact ? "under-model" : "model under-model"} ${open() ? "on" : ""}`}
           disabled={p.disabled}
@@ -256,6 +258,7 @@ export function LocalAccountPicker(p: {
         </button>
         <Show when={open()}>
           <Picker
+            anchor={triggerBtn}
             label="Accounts"
             searchable={false}
             placement="top-start"
