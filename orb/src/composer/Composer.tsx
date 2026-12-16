@@ -798,7 +798,7 @@ export function Composer(p: {
     }
     thumbDragging = true;
     suppressFocusClickUntil = performance.now() + 400;
-    thumbPtr = { x: e.clientX, y: e.clientY };
+    thumbPtr = e.pointerType === "touch" ? null : { x: e.clientX, y: e.clientY };
     trEl.setPointerCapture?.(pid);
     el.classList.add("dragging", "visible", "hovered");
     const finishDrag = () => {
@@ -814,12 +814,13 @@ export function Composer(p: {
     cancelThumbDrag = finishDrag;
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pid) return;
+      const nextPtr = ev.pointerType === "touch" ? null : { x: ev.clientX, y: ev.clientY };
       if (ev.buttons !== undefined && (ev.buttons & 1) === 0) {
-        thumbPtr = { x: ev.clientX, y: ev.clientY };
+        thumbPtr = nextPtr;
         finishDrag();
         return;
       }
-      thumbPtr = { x: ev.clientX, y: ev.clientY };
+      thumbPtr = nextPtr;
       const cur = thumbMetrics();
       if (!cur || !trackEl || cur.travel <= 0) return;
       const curRect = trackEl.getBoundingClientRect();
@@ -833,7 +834,7 @@ export function Composer(p: {
     const toggle = (on: boolean) => (["pointermove", "pointerup", "pointercancel"] as const).forEach((k, i) => window[on ? "addEventListener" : "removeEventListener"](k, (i ? onUp : onMove) as EventListener, true));
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pid) return;
-      thumbPtr = { x: ev.clientX, y: ev.clientY };
+      thumbPtr = ev.pointerType === "touch" ? null : { x: ev.clientX, y: ev.clientY };
       finishDrag();
     };
     toggle(true);

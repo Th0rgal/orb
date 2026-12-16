@@ -223,26 +223,28 @@ test("New Agent big input auto-hides scrollbar when unhovered, expands to 8px on
   const thumb = composer.locator(".composer-scroll-thumb");
   await expect(input).toBeVisible();
 
-  // Move pointer away from right gutter and populate a long 55-line prompt at rest (scrollTop = 0).
+  // Move pointer away from right gutter and populate a long 55-line prompt (autofocus follows caret to bottom).
   await page.mouse.move(40, 40);
   await input.fill(Array.from({ length: 55 }, (_, i) => `New Agent prompt line ${i + 1}: verify scrollbar consistency`).join("\n"));
   const maxTop = await input.evaluate((el: HTMLTextAreaElement) => el.scrollHeight - el.clientHeight);
   expect(maxTop).toBeGreaterThan(200);
 
-  // 1) Bar does NOT stay there when not hovered at rest.
-  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity)).toBe("0");
+  // 1) Bar does NOT stay there when not hovered once idle.
+  await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity), { timeout: 2500 }).toBe("0");
 
-  // 2) Two-finger WPE touchpad gesture + kinetic coasting directly over <textarea> scrolls smoothly,
+  // 2) Two-finger WPE touchpad gesture + kinetic coasting UPWARD directly over <textarea> scrolls smoothly,
   //    reveals the slim 5px bar while scrolling, and auto-hides once scrolling stops.
   const taBox = (await input.boundingBox())!;
   const cx = taBox.x + taBox.width / 2;
   const cy = taBox.y + taBox.height / 2;
+  const startTop = await input.evaluate(el => el.scrollTop);
+  expect(startTop).toBeGreaterThan(200);
   await page.evaluate(({ x, y }) => {
     const fn = (window as unknown as { __orbWpeScroll: (x: number, y: number, dx: number, dy: number, m: number) => void }).__orbWpeScroll;
-    fn(x, y, 0, 140, 0);
-    for (let i = 0; i < 10; i++) fn(x, y, 0, 0.45, 16);
+    fn(x, y, 0, -140, 0);
+    for (let i = 0; i < 10; i++) fn(x, y, 0, -0.45, 16);
   }, { x: cx, y: cy });
-  await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeGreaterThan(142);
+  await expect.poll(() => input.evaluate(el => el.scrollTop)).toBeLessThan(startTop - 142);
   await expect(thumb).toHaveClass(/visible/);
   await expect.poll(async () => Math.round((await thumb.boundingBox())!.width)).toBe(5);
   await expect.poll(() => thumb.evaluate(el => getComputedStyle(el).opacity), { timeout: 2500 }).toBe("0");
