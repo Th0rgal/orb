@@ -670,6 +670,7 @@ def defaultProviderBaseUrl (provType : String) : String :=
   | "anthropic"   => "https://api.anthropic.com"
   | "xai"         => "https://api.x.ai"
   | "open-router" => "https://openrouter.ai/api"
+  | "infistar"    => "https://infistar.ai/v1"
   | "cerebras"    => "https://api.cerebras.ai"
   | "groq"        => "https://api.groq.com/openai"
   | "mistral"     => "https://api.mistral.ai"
@@ -751,7 +752,8 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("openai/gpt-6.1-sol", "GPT-6.1 Sol", "OpenAI GPT-6.1 Sol via OpenRouter"),
     ("openai/gpt-6.3-astra", "OpenAI GPT-6.3 Astra", "OpenAI GPT-6.3 Astra via OpenRouter"),
     ("openai/gpt-6-astra", "OpenAI GPT-6 Astra", "OpenAI GPT-6 Astra via OpenRouter")
-  ])
+  ]),
+  ("infistar", "Infistar (API Key)", "pay-per-token", "Unified OpenAI, Anthropic, and Gemini gateway via infistar.ai/v1", #[])
 ]
 
 private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (caller : CallerPrincipal) : IO String := do
@@ -799,7 +801,7 @@ private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (ca
     if hp.enabled && (hp.hasApiKey || hp.hasOAuth) &&
         (caller.isLegacyUnscoped || isUserProviderEnabled uPrefs hp.id) then
       let pid := if hp.providerType == "custom" then s!"custom:{hp.id}" else hp.providerType
-      let aliases := #[pid, hp.id, providerSlugOf hp.name]
+      let aliases := #[pid, hp.id, s!"custom:{hp.id}", providerSlugOf hp.name]
       for key in aliases do
         if !key.isEmpty && !configuredIds.contains key then configuredIds := configuredIds.push key
       let mut models : Array (String × String × String) := #[]

@@ -2779,6 +2779,7 @@ def run : IO Unit := do
         ("xai", "grok-4.6", "https://api.x.ai/v1/chat/completions"),
         ("muse", "muse-spark-1.3", "https://api.meta.ai/v1/chat/completions"),
         ("groq", "m", "https://api.groq.com/openai/v1/chat/completions"),
+        ("infistar", "gemini-4-neon", "https://infistar.ai/v1/chat/completions"),
         ("google", "gemini-4-argon", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")] do
       let (gotUrl, hdrs, body) := sent provider (defaultProviderBaseUrl provider) model
       check (gotUrl == url) s!"{provider} upstream URL: {gotUrl}"
@@ -2787,6 +2788,32 @@ def run : IO Unit := do
       check (hdrs.any (fun h => h.1 == "User-Agent") == (provider == "kimi") &&
           ((body.field? "temperature").isSome == (provider == "kimi"))) s!"{provider}: only Kimi's own endpoint gets its CLI agent and temperature"
     check ((sent "custom:lab" "https://llm.example/v1" "m").1 == "https://llm.example/v1/chat/completions") "custom base ending in /v1"
+    let infTarget := { (chain "a" "a" "gemini-4-neon").targets[0]! with provider := "infistar", baseUrl := defaultProviderBaseUrl "infistar", apiKey := "k" }
+    let (_, infHost1, _, infPath1, _, _) := upstreamRequest infTarget "/v1/responses" #[] "{}".toUTF8
+    let (_, infHost2, _, infPath2, _, _) := upstreamRequest infTarget "/v1/messages" #[] "{}".toUTF8
+    let (_, infHost3, _, infPath3, _, _) := upstreamRequest infTarget "/v1beta/models/gemini-4-neon:generateContent" #[] "{}".toUTF8
+    check (infHost1 == "infistar.ai" && infPath1 == "/v1/responses" &&
+        infHost2 == "infistar.ai" && infPath2 == "/v1/messages" &&
+        infHost3 == "infistar.ai" && infPath3 == "/v1beta/models/gemini-4-neon:generateContent")
+      s!"infistar preset supports OpenAI responses, Anthropic messages, and Gemini /v1beta endpoints: {infPath1} {infPath2} {infPath3}"
+    -- Startup migration upgrades custom Infistar rows (`https://infistar.ai/v1`) to built-in `provider_type = 'infistar'`
+    let migDir := s!"/tmp/orb-infistar-mig-{← newUuidV4}"
+    try
+      let .ok migSt1 ← openCoreStore migDir | throw (IO.userError "infistar mig open 1 failed")
+      discard <| upsertAIProvider migSt1 {
+        id := "prov-legacy-inf", providerType := "custom", name := "Infistar",
+        enabled := true, baseUrl := "https://infistar.ai/v1/", apiKey := "sk-inf-mig",
+        rpmLimit? := some 240, maxConcurrency? := some 12
+      }
+      let .ok migSt2 ← openCoreStore migDir | throw (IO.userError "infistar mig open 2 failed")
+      let some migrated ← getAIProvider? migSt2 "prov-legacy-inf"
+        | throw (IO.userError "migrated infistar row missing")
+      check (migrated.providerType == "infistar" && migrated.baseUrl == "" &&
+          migrated.apiKey == "sk-inf-mig" && migrated.rpmLimit? == some 240 &&
+          migrated.maxConcurrency? == some 12)
+        s!"custom Infistar row migrated in place to built-in infistar preset: type={migrated.providerType} url={migrated.baseUrl}"
+    finally
+      discard <| IO.Process.output { cmd := "rm", args := #["-rf", migDir] }
     check ((sent "kimi" "http://127.0.0.1:8317" "kimi-k3").1 == "http://127.0.0.1/v1/chat/completions") "CLIProxy base without a version"
     check (((sent "zai" (defaultProviderBaseUrl "zai") "glm-5.3[1m]").2.2.fieldStr? "model") == some "glm-5.3") "z.ai has no [1m] suffix"
     -- strip_thinking injects `"reasoning_effort":"none"` on /v1/chat/completions unless caller specified it.
