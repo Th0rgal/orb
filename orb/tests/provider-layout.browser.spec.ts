@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 test.use({browserName:'webkit'});
 test('compact quota rows, separate account actions and API key add/edit',async({page})=>{
  await page.addInitScript(()=>{localStorage.setItem('orb.apiUrl',location.origin);localStorage.setItem('orb.jwt','test');});
- const accounts=[{id:'quota',name:'OpenAI (person@example.com)',account_email:'person@example.com',provider_type:'openai',uses_oauth:true,status:{type:'connected'}},{id:'key',name:'Work key',provider_type:'openai',uses_oauth:false,status:{type:'connected'}},{id:'ef',name:'Ethereum Foundation',provider_type:'custom',uses_oauth:false,status:{type:'connected'}},{id:'particle',name:'Particle',provider_type:'custom',uses_oauth:false,status:{type:'connected'}}];
+ const accounts=[{id:'quota',name:'OpenAI (person@example.com)',account_email:'person@example.com',provider_type:'openai',uses_oauth:true,status:{type:'connected'}},{id:'key',name:'Work key',provider_type:'openai',uses_oauth:false,status:{type:'connected'}},{id:'ef',name:'Ethereum Foundation',provider_type:'custom',uses_oauth:false,status:{type:'connected'}},{id:'particle',name:'Particle',provider_type:'custom',uses_oauth:false,status:{type:'connected'}},{id:'inf',name:'Infistar',provider_type:'infistar',provider_type_name:'Infistar',uses_oauth:false,status:{type:'connected'}}];
  const usage={provider_type:'openai',codex_primary_used_percent:100,codex_primary_window_minutes:10080,codex_primary_reset_at:Math.floor(Date.now()/1000)+7200};
  const writes:any[]=[];
  await page.route('**/api/**',route=>{
@@ -14,6 +14,7 @@ test('compact quota rows, separate account actions and API key add/edit',async({
  await expect(page.getByRole('heading',{name:'Inference',exact:true})).toBeVisible();
  await expect(page.locator('.p-acc-wrap').filter({hasText:'Ethereum Foundation'}).locator('.provider-logo > span')).toHaveAttribute('style',/ethereum\.svg/);
  await expect(page.locator('.p-acc-wrap').filter({hasText:'Particle'}).locator('.provider-logo > span')).toHaveAttribute('style',/particle\.svg/);
+ await expect(page.locator('.p-acc-wrap').filter({hasText:'Infistar'}).locator('.provider-logo > span')).toHaveAttribute('style',/infistar\.svg/);
  const account=page.locator('.p-acc-wrap').filter({hasText:'person@example.com'});
  await account.locator('.p-acc-btn').click();
  await expect(account.getByRole('button',{name:'Reconnect',exact:true})).toHaveCount(0);
@@ -37,6 +38,11 @@ test('compact quota rows, separate account actions and API key add/edit',async({
  await page.getByRole('button',{name:'Add API key',exact:true}).click();
  const dialog=page.getByRole('dialog');
  await expect(dialog.getByRole('link',{name:/Compare model prices & check API authenticity on Mozhenzhen/})).toHaveAttribute('href','https://mozhenzhen.com/go/orb');
+ await expect(dialog.getByRole('radio',{name:'Infistar'}).locator('.provider-logo > span')).toHaveAttribute('style',/infistar\.svg/);
+ await dialog.getByRole('radio',{name:'Infistar'}).click();
+ await expect(dialog.getByTestId('preset-endpoint-hint')).toContainText('https://infistar.ai/v1');
+ await expect(dialog.getByTestId('preset-endpoint-hint').getByRole('link',{name:/Docs/})).toHaveAttribute('href','https://doc.infistar.ai/en');
+ await dialog.getByRole('radio',{name:'OpenAI'}).click();
  await dialog.locator('input').nth(0).fill('New account');await dialog.locator('input[type=password]').fill('test-only-secret');
  await dialog.getByRole('button',{name:'Save',exact:true}).click();await expect(dialog).toHaveCount(0);
  expect(writes[0]).toEqual({method:'POST',body:{provider_type:'openai',name:'New account',api_key:'test-only-secret'}});

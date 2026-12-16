@@ -2103,8 +2103,21 @@ fun OrbProvidersSettingsPage(
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OrbMiniField("Provider type (openai, anthropic, google, xai, custom…)", addKeyProviderType, enabled = !savingKey) {
+                                OrbMiniField("Provider type (openai, anthropic, infistar, google, xai, custom…)", addKeyProviderType, enabled = !savingKey) {
                                     addKeyProviderType = it
+                                }
+                                if (addKeyProviderType.trim().equals("infistar", ignoreCase = true)) {
+                                    Text(
+                                        text = "Endpoint: https://infistar.ai/v1 · Docs ↗",
+                                        color = OrbStyle.textMuted,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        modifier = Modifier.orbPressClickable {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://doc.infistar.ai/en")))
+                                            }
+                                        }
+                                    )
                                 }
                                 OrbMiniField("Name", nameDraft, enabled = !savingKey) { nameDraft = it }
                                 OrbMiniField("API key", apiKeyDraft, secret = true, enabled = !savingKey) { apiKeyDraft = it }

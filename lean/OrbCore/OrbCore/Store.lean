@@ -385,6 +385,31 @@ def askMidturnPendingIndexSql : String :=
 def idempotencySchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS idempotency_keys (scope TEXT NOT NULL, request_key TEXT NOT NULL, response_json TEXT NOT NULL, status_code INTEGER NOT NULL DEFAULT 200, committed_oversize INTEGER NOT NULL DEFAULT 0, body_bytes INTEGER NOT NULL DEFAULT 0, phase TEXT NOT NULL DEFAULT 'committed', created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(scope, request_key));"
 
+/-- Upgrade a legacy `custom` Infistar provider row in place to `provider_type = "infistar"`
+    only when its host is strictly `https://infistar.ai` or `https://infistar.cc` (or empty with
+    an Infistar name) and its label slug matches `infistar` (so custom rows with distinct direct
+    route prefixes such as `"Infistar CN"` or lookalike hosts are never retyped). -/
+def normalizeLegacyInfistarProvider (rawType rawName rawBaseUrl : String) : String × String :=
+  let pType := rawType.trimAscii.toString
+  let bTrim := rawBaseUrl.trimAscii.toString
+  let lowBase := (bTrim.dropEndWhile (· == '/')).toString.toLower
+  let lowName := rawName.trimAscii.toString.toLower
+  let officialHost :=
+    lowBase == "https://infistar.ai" || lowBase.startsWith "https://infistar.ai/" ||
+    lowBase == "https://infistar.cc" || lowBase.startsWith "https://infistar.cc/"
+  let allowedName :=
+    lowName.isEmpty || lowName == "infistar" || lowName == "infistar key" ||
+    lowName == "infistar.ai" || lowName == "infistar.cc"
+  let emptyBaseNamedInfistar :=
+    lowBase.isEmpty && (lowName == "infistar" || lowName == "infistar.ai" || lowName == "infistar.cc")
+  if pType == "custom" && allowedName && (officialHost || emptyBaseNamedInfistar) then
+    let normUrl :=
+      if lowBase == "https://infistar.ai" || lowBase == "https://infistar.ai/v1" then ""
+      else bTrim
+    ("infistar", normUrl)
+  else
+    (pType, bTrim)
+
 def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
   "ALTER TABLE mission_continuations ADD COLUMN scheduler_generation INTEGER;",
@@ -406,6 +431,14 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN reserve_only INTEGER NOT NULL DEFAULT 0;",
+  "UPDATE ai_providers SET provider_type='infistar', " ++
+    "base_url=CASE WHEN RTRIM(LOWER(TRIM(base_url)),'/') IN ('https://infistar.ai','https://infistar.ai/v1') THEN '' ELSE TRIM(base_url) END " ++
+    "WHERE provider_type='custom' AND " ++
+      "LOWER(TRIM(name)) IN ('','infistar','infistar key','infistar.ai','infistar.cc') AND (" ++
+        "RTRIM(LOWER(TRIM(base_url)),'/') IN ('https://infistar.ai','https://infistar.cc') OR " ++
+        "LOWER(TRIM(base_url)) LIKE 'https://infistar.ai/%' OR " ++
+        "LOWER(TRIM(base_url)) LIKE 'https://infistar.cc/%' OR " ++
+        "(LOWER(TRIM(name)) IN ('infistar','infistar.ai','infistar.cc') AND TRIM(base_url)=''));",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_owner ON proxy_outcomes(owner_user_id);",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_mission ON proxy_outcomes(mission_id);",
   "ALTER TABLE native_shared_workspace_bindings ADD COLUMN route_kind TEXT NOT NULL DEFAULT 'vpn';",
@@ -5421,6 +5454,7 @@ def fallbackProviderTypeDisplayName (pType : String) : String :=
   | "openai" => "OpenAI"
   | "google" => "Google AI"
   | "open-router" => "OpenRouter"
+  | "infistar" => "Infistar"
   | "xai" => "xAI (Grok)"
   | "kimi" => "Kimi"
   | "antigravity" => "Antigravity"

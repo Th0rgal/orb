@@ -726,10 +726,11 @@ def hydrateLegacyDataDir
           let pid := ((p.fieldStr? "id").getD "").trimAscii.toString
           if !pid.isEmpty then
             if (← getAIProvider? st pid).isNone then
-              let pType := ((p.fieldStr? "provider_type").getD "custom").trimAscii.toString
-              let nm := ((p.fieldStr? "name").getD pType).trimAscii.toString
+              let rawType := ((p.fieldStr? "provider_type").getD "custom").trimAscii.toString
+              let nm := ((p.fieldStr? "name").getD rawType).trimAscii.toString
               let en := (p.fieldBool? "enabled").getD true
-              let bUrl := ((p.fieldStr? "base_url").getD "").trimAscii.toString
+              let rawBaseUrl := ((p.fieldStr? "base_url").getD "").trimAscii.toString
+              let (pType, bUrl) := normalizeLegacyInfistarProvider rawType nm rawBaseUrl
               let aKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
               let rpm? := (p.fieldNat? "rpm_limit").map Nat.toUInt32
               let conc? := (p.fieldNat? "max_concurrency").map Nat.toUInt32
