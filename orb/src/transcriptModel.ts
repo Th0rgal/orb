@@ -1002,6 +1002,39 @@ export function hasOpenTranscriptItems(items: readonly StreamItem[]): boolean {
   return false;
 }
 
+/** True when the latest delivered user turn ends with a settled non-empty
+ * assistant reply after any trailing tool calls or thinking rows. A mid-turn
+ * preamble bubble followed by tool activity is not a final reply. */
+export function hasSettledTurnReply(
+  items: readonly StreamItem[],
+  options?: { allowNonCompletedError?: boolean },
+): boolean {
+  let lastUser = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "user" && !item.queued) {
+      lastUser = i;
+      break;
+    }
+  }
+  if (lastUser < 0) return false;
+  const allowError = options?.allowNonCompletedError === true;
+  for (let i = items.length - 1; i > lastUser; i--) {
+    const item = items[i];
+    if (item.kind === "user" && item.queued) continue;
+    if (item.kind === "text") {
+      if (item.live) return false;
+      if (item.text.trim()) return true;
+      continue;
+    }
+    if (allowError && item.kind === "error") return true;
+    if (item.kind === "tool" || item.kind === "think" || item.kind === "error") {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** Close any lingering open tool/thinking/live-text rows when the mission's
  * authoritative status is already stopped/archived. Keeps array identity when
  * nothing is open so memos and keyed rows do not re-render. */

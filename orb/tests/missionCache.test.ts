@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { missingReplyCursor, peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, refreshPresentationPreview, retainTranscript } from "../src/missionCache";
+import { applyLiveEventsToTranscriptCache, flushPendingPersistedTranscripts, isMissionDirtyWhileUnfocused, isTranscriptBehindMission, missingReplyCursor, peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, refreshPresentationPreview, retainTranscript } from "../src/missionCache";
 import { cacheReset, prefetchProjectLimit } from "../src/pageCache";
-import { buildTranscript, type StreamItem } from "../src/transcriptModel";
+import { buildTranscript, hasSettledTurnReply, type StreamItem } from "../src/transcriptModel";
+import { clearConnection, setConnection } from "../src/api";
+import { clearPersistentCache } from "../src/persistentCache";
 
 const user = (text: string): StreamItem => ({ kind: "user", key: "u", text });
 
@@ -199,4 +201,63 @@ it("rewinds past tool activity when completion skips the receipt", () => {
     {type:"tool_result",sequence:162,data:{}},
     {type:"mission_status_changed",sequence:165,data:{status:"completed"}},
   ])).toBe(127);
+});
+
+it("requires settled text after trailing tools and preserves dirty state across disk-only loadTranscript", async () => {
+  await clearPersistentCache();
+  setConnection("http://persist-dirty.test", "jwt-dirty");
+  try {
+    const midTurnAt26559 = [
+      { type: "user_message" as const, sequence: 26479, eventId: "u-26479", data: { id: "u-26479", content: "Review and merge turbo-lean PRs", at: "2026-12-16T10:17:33Z" } },
+      { type: "tool_call" as const, sequence: 26487, eventId: "tc-1", data: { tool_call_id: "c-1", name: "read_file", args: { Path: "/repo/SKILL.md" } } },
+      { type: "tool_result" as const, sequence: 26488, eventId: "tr-1", data: { tool_call_id: "c-1", name: "read_file", result: "ok" } },
+      { type: "text_delta" as const, sequence: 26491, data: { content: "Mirroring Th0rgal/turbo-lean into /tmp/main-ref.git before launching reviewers.", at: "2026-12-16T10:20:52Z" } },
+      { type: "tool_call" as const, sequence: 26558, eventId: "tc-28", data: { tool_call_id: "c-28", name: "call_mcp_tool", args: { ToolName: "list_managed_machines" } } },
+      { type: "tool_result" as const, sequence: 26559, eventId: "tr-28", data: { tool_call_id: "c-28", name: "call_mcp_tool", result: "{}" } },
+    ];
+    putTranscript("m-5a837bf3", {
+      items: buildTranscript(midTurnAt26559),
+      stream: midTurnAt26559,
+      fromLog: true,
+      cursor: 26559,
+      missionUpdatedAt: "2026-12-16T10:30:14Z",
+    });
+    // Unfocused terminal status closes the live preamble bubble (`live: false`) without advancing `cursor`.
+    applyLiveEventsToTranscriptCache("m-5a837bf3", [
+      { type: "mission_status_changed", data: { status: "completed", at: "2026-12-16T10:38:51Z", content: "PR #754 merged into main." } },
+    ]);
+    const closedMidTurn = peekReadyTranscript("m-5a837bf3")!;
+    expect(closedMidTurn.cursor).toBe(26559);
+    expect(hasSettledTurnReply(closedMidTurn.items)).toBe(false);
+    expect(isTranscriptBehindMission(closedMidTurn, { updated_at: "2026-12-16T10:38:51Z" })).toBe(true);
+
+    // Persist to disk, evict RAM, and call `loadTranscript`: disk hydration must stay marked dirty!
+    flushPendingPersistedTranscripts();
+    await new Promise((r) => setTimeout(r, 25));
+    forgetPrefetchPauses();
+    cacheReset();
+    const diskLoaded = await loadTranscript("m-5a837bf3");
+    expect(diskLoaded.cursor).toBe(26559);
+    expect(isMissionDirtyWhileUnfocused("m-5a837bf3")).toBe(true);
+
+    // Once the final post-tool assistant reply lands and `missionUpdatedAt` catches up, both checks settle.
+    const completedStream = [
+      ...midTurnAt26559,
+      { type: "assistant_message" as const, sequence: 26952, eventId: "a-26952", data: { id: "a-26952", content: "PR #754 merged into main.", success: true, at: "2026-12-16T10:38:51Z" } },
+    ];
+    const settledSnap = {
+      items: buildTranscript(completedStream),
+      stream: completedStream,
+      fromLog: true,
+      cursor: 26952,
+      missionUpdatedAt: "2026-12-16T10:38:51Z",
+    };
+    expect(hasSettledTurnReply(settledSnap.items)).toBe(true);
+    expect(isTranscriptBehindMission(settledSnap, { updated_at: "2026-12-16T10:38:51Z" })).toBe(false);
+  } finally {
+    clearConnection();
+    await clearPersistentCache();
+    forgetPrefetchPauses();
+    cacheReset();
+  }
 });
