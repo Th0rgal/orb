@@ -97,6 +97,46 @@ def run : IO Unit := do
       expect goodV4 "pong4".toUTF8
     finally discard <| closeFd goodV4
     IO.ofExcept (← IO.wait peerV4)
+    -- Verify SOCKS5 IPv6 (`ATYP = 0x04`) destinations are forwarded cleanly as `"2001:db8:0:0:0:0:0:1"`.
+    let ipv6Req : ByteArray := ⟨#[5, 1, 0, 4, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 187]⟩
+    let ipv6Str := "2001:db8:0:0:0:0:0:1"
+    let expectedV6Req : ByteArray := ⟨#[5, 1, 0, 3, ipv6Str.utf8ByteSize.toUInt8]⟩ ++ ipv6Str.toUTF8 ++ ⟨#[1, 187]⟩
+    let peerV6 ← IO.asTask (prio := .dedicated) do
+      let .ok fd ← tcpAcceptPoll gateway 5000 | throw (IO.userError "inner v6 connection missing")
+      try
+        expect fd ⟨#[5, 1, 0]⟩
+        write fd ⟨#[5, 0]⟩
+        expect fd expectedV6Req
+        write fd accepted
+        expect fd "ping6".toUTF8
+        write fd "pong6".toUTF8
+      finally discard <| closeFd fd
+    let goodV6 ← connect
+    try
+      login goodV6 user mac
+      expect goodV6 ⟨#[1, 0]⟩
+      write goodV6 ipv6Req
+      expect goodV6 accepted
+      write goodV6 "ping6".toUTF8
+      expect goodV6 "pong6".toUTF8
+    finally discard <| closeFd goodV6
+    IO.ofExcept (← IO.wait peerV6)
+    -- Verify port `0` is rejected (`0x08` address/destination unsupported) before touching upstream.
+    let zeroPortClient ← connect
+    try
+      login zeroPortClient user mac
+      expect zeroPortClient ⟨#[1, 0]⟩
+      write zeroPortClient ⟨#[5, 1, 0, 1, 127, 0, 0, 1, 0, 0]⟩
+      expect zeroPortClient ⟨#[5, 8, 0, 1, 0, 0, 0, 0, 0, 0]⟩
+    finally discard <| closeFd zeroPortClient
+    -- Verify bracketed IPv6 HTTP `CONNECT [2001:db8::1]:443` parses and rejects port `0`.
+    let some (cHost, cPort, cUser, cMac) :=
+        parseConnect? "CONNECT [2001:db8::1]:443 HTTP/1.1\r\nHost: [2001:db8::1]:443\r\nProxy-Authorization: Basic b3BlbmFpJTJGYWNjdDptYWM=\r\n\r\n"
+      | throw (IO.userError "bracketed IPv6 CONNECT failed to parse")
+    unless cHost == "2001:db8::1" && cPort == 443 && cUser == "openai/acct" && cMac == "mac" do
+      throw (IO.userError s!"unexpected bracketed IPv6 CONNECT fields: {cHost} {cPort} {cUser} {cMac}")
+    if (parseConnect? "CONNECT [2001:db8::1]:0 HTTP/1.1\r\nProxy-Authorization: Basic b3BlbmFpJTJGYWNjdDptYWM=\r\n\r\n").isSome then
+      throw (IO.userError "port 0 CONNECT must be rejected")
   finally
     listener.stop
     discard <| closeFd gateway

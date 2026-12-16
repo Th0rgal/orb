@@ -119,10 +119,16 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   if (silentStop) return err(`${inferLaunchHarness(raw, backend)} stopped without a written reply`, `The run${silentStop[2] ? ` on ${silentStop[2]}` : ""} completed its tool or reasoning step without emitting a final message. ${PRESERVED} Resume or send a follow-up to ask for the summary.`, "warning");
   let cleaned = raw.trim().replace(/^(?:(?:Error|TypeError|DOMException|ApiError|RequestTimeoutError|TimeoutError|Local launch rejected):\s*)+/i, "").trim();
   cleaned = cleaned.replace(/^\[orb:[a-z0-9_:-]+\]\s*/i, "").trim() || raw.trim();
-  if (/cannot reach Orb Core['’]s account VPN relay|Antigravity sign-in timed out while contacting Google/i.test(cleaned)) {
+  if (/cannot reach Orb Core['’]s account VPN relay/i.test(cleaned)) {
     return err(
       "Can’t reach Orb Core’s account VPN relay",
       "This computer could not reach Orb Core’s account VPN exit for Core accounts. Check your connection and retry, or switch Core accounts to Local login below.",
+    );
+  }
+  if (/Antigravity sign-in timed out while contacting Google/i.test(cleaned)) {
+    return err(
+      "Antigravity sign-in timed out",
+      "Antigravity could not reach Google to complete sign-in. Check the account’s VPN or network connection and retry, or switch a local Core accounts conversation to Local login below.",
     );
   }
   const coreAccountsRefusal = cleaned.match(/^Core accounts:\s+(.+)$/);

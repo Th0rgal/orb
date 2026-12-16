@@ -12,6 +12,7 @@ import Std.Sync.Mutex
 import LeanSys.Spec
 import LeanSys.Http
 import LeanSys.Posix
+import LeanSys.WebSocket
 import LeanSys.H2
 import LeanSys.Quic
 import LeanSys.H3
@@ -450,6 +451,15 @@ private def findUpgradeHeaderEnd? (buf : ByteArray) : Option Nat := Id.run do
       return some (i + 4)
   return none
 
+private def hasMatchingWsAcceptHeader (headStr wsKey : String) : Bool :=
+  let expected := LeanSys.WebSocket.computeAcceptKey wsKey
+  (headStr.splitOn "\r\n").drop 1 |>.any fun line =>
+    match line.splitOn ":" with
+    | [] => false
+    | k :: rest =>
+      k.trimAscii.toString.toLower == "sec-websocket-accept" &&
+      (String.intercalate ":" rest).trimAscii.toString == expected
+
 /-- Open a verified WebPKI TLS 1.3/1.2 HTTP/1.1 WebSocket stream (`101 Switching Protocols`),
     returning `(sess, trailingBytesAfter101Head)` or closing `sess` and returning `.error`. -/
 def openHttps11WebSocketUpgrade
@@ -477,6 +487,9 @@ def openHttps11WebSocketUpgrade
       let headStr := (String.fromUTF8? (buf.extract 0 (endIdx - 4))).getD ""
       let firstLine := ((headStr.splitOn "\r\n").headD "").trimAscii.toString
       if firstLine.startsWith "HTTP/1.1 101 " || firstLine == "HTTP/1.1 101" then
+        if !hasMatchingWsAcceptHeader headStr wsKey then
+          closeTlsSession sess
+          return .error "WebSocket upgrade rejected: invalid Sec-WebSocket-Accept"
         return .ok (sess, buf.extract endIdx buf.size)
       closeTlsSession sess
       return .error s!"WebSocket upgrade rejected: {firstLine.take 120}"
@@ -487,6 +500,7 @@ def openHttps11WebSocketUpgrade
     let remMs := (Nat.min (deadline - now) 2000).toUInt32
     match ← readTlsSessionChunk sess 4096 remMs with
     | .chunk c => buf := buf ++ c
+    | .timeout => pure ()
     | _ =>
       closeTlsSession sess
       return .error "WebSocket upgrade closed before 101 Switching Protocols"
@@ -517,6 +531,9 @@ def openLoopbackHttp11WebSocketUpgrade
       let headStr := (String.fromUTF8? (buf.extract 0 (endIdx - 4))).getD ""
       let firstLine := ((headStr.splitOn "\r\n").headD "").trimAscii.toString
       if firstLine.startsWith "HTTP/1.1 101 " || firstLine == "HTTP/1.1 101" then
+        if !hasMatchingWsAcceptHeader headStr wsKey then
+          discard <| closeFd fd
+          return .error "WebSocket upgrade rejected: invalid Sec-WebSocket-Accept"
         return .ok (fd, buf.extract endIdx buf.size)
       discard <| closeFd fd
       return .error s!"WebSocket upgrade rejected: {firstLine.take 120}"

@@ -135,6 +135,7 @@ structure CoreAppState where
   vpnCoordinatorDir : String := ""
   vpnRelayPort? : Option UInt16 := none
   vpnRelayConnectHost : String := "127.0.0.1"
+  vpnRelayWsCountsRef? : Option (IO.Ref (Array (String × Nat))) := none
   proxyStreamLimits?  : Option StreamLimits := none
   sseKeepAliveMs?     : Option Nat := none
   authRoot        : String := ""
@@ -6008,8 +6009,14 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     -- Core compositor frame producer yet and fails closed with `501 Not Implemented`.
     if cleanPath == "/api/desktop/stream" then
       return .ok (mkJson 501 "{\"error\":\"desktop_stream_not_implemented\",\"supported\":[\"/api/control/sync\",\"/api/console/ws\",\"/api/workspaces/:id/shell\",\"/api/monitoring/ws\"]}")
-    if cleanPath == "/api/control/account-vpn-relay" && st.vpnRelayPort?.isNone then
-      return .ok (mkJson 503 "{\"error\":\"antigravity_vpn_relay_unconfigured\"}")
+    if cleanPath == "/api/control/account-vpn-relay" then
+      if st.vpnRelayPort?.isNone then
+        return .ok (mkJson 503 "{\"error\":\"antigravity_vpn_relay_unconfigured\"}")
+      if let some cntRef := st.vpnRelayWsCountsRef? then
+        let uid := if wsCaller.userId.isEmpty then "__legacy__" else wsCaller.userId
+        let cur := ((← cntRef.get).find? (fun (k, _) => k == uid) |>.map Prod.snd).getD 0
+        if cur ≥ 24 then
+          return .ok (mkJson 429 "{\"error\":\"too_many_vpn_relay_connections\"}")
     if let some wsParams := matchRoutePattern? "/api/workspaces/:id/shell" rawTarget then
       let rawWid := (wsParams.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       match ← resolveWorkspaceShellCwd st rawWid with
@@ -11735,6 +11742,19 @@ def runAccountVpnRelayWebSocketLoop
       match ← tcpConnectTimed "127.0.0.1" relayPort 5000 with
       | .ok fd => return some fd
       | .error _ => return none
+  let uid := if wsCaller.userId.isEmpty then "__legacy__" else wsCaller.userId
+  if let some cntRef := st.vpnRelayWsCountsRef? then
+    let admitted ← cntRef.modifyGet fun arr =>
+      let cur := (arr.find? (fun (k, _) => k == uid) |>.map Prod.snd).getD 0
+      if cur ≥ 24 then
+        (false, arr)
+      else
+        let rest := arr.filter (fun (k, _) => k != uid)
+        (true, rest.push (uid, cur + 1))
+    if !admitted then
+      if let some cls := makeServerClose? 1008 "too_many_vpn_relay_connections" then
+        discard <| writeAll cfd cls false
+      return ()
   let relayFdRef ← IO.mkRef (none : Option Fd)
   try
     let mut rxBuf := ByteArray.empty
@@ -11810,7 +11830,7 @@ def runAccountVpnRelayWebSocketLoop
                     if let some cls := makeServerClose? 1000 "" then
                       discard <| writeAll cfd cls false
                     openConn := false
-                  | .binary | .text =>
+                  | .binary | .continuation | .text =>
                     if !frame.payload.isEmpty then
                       lastActiveMs := nowMs
                       let rfd ← match ← relayFdRef.get with
@@ -11834,6 +11854,11 @@ def runAccountVpnRelayWebSocketLoop
   finally
     if let some rfd ← relayFdRef.get then
       discard <| closeFd rfd
+    if let some cntRef := st.vpnRelayWsCountsRef? then
+      cntRef.modify fun arr =>
+        let cur := (arr.find? (fun (k, _) => k == uid) |>.map Prod.snd).getD 0
+        let rest := arr.filter (fun (k, _) => k != uid)
+        if cur > 1 then rest.push (uid, cur - 1) else rest
 
 private def readProcCpuTicks : IO (Nat × Nat) := do
   try
@@ -12715,9 +12740,11 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
       vpnMeshRelayUrl? := meshRelayUrl? }
     let effRelayConnectHost :=
       if vpnRelayBind == "0.0.0.0" || vpnRelayBind.isEmpty then "127.0.0.1" else vpnRelayBind
+    let vpnRelayWsCountsRef ← IO.mkRef (#[] : Array (String × Nat))
     let appState := { appState with
       vpnRelayPort? := vpnRelay?.map (·.port)
       vpnRelayConnectHost := effRelayConnectHost
+      vpnRelayWsCountsRef? := some vpnRelayWsCountsRef
       providerHub? := some providerHub
       remoteSup? := some remoteSup }
     let lostTurns ← interruptTurnsLostToRestart store.missionsDb

@@ -209,12 +209,20 @@ describe("mission status truth event replay", () => {
   });
 
   it("surfaces tagged [orb:provider_unavailable] VPN relay timeouts and long Core accounts refusals plainly", () => {
+    const relayUnreachable = describeError(
+      "Core accounts: cannot reach Orb Core's account VPN relay (10.88.0.1:8318) from this computer. Check your Lean-Mesh connection (wg-leanmesh0) or switch this conversation to Local login.",
+      "Mission failed",
+      "antigravity",
+    );
+    expect(relayUnreachable.title).toBe("Can’t reach Orb Core’s account VPN relay");
+    expect(relayUnreachable.message).toContain("Local login");
+
     const vpnTimeout = describeError(
       "[orb:provider_unavailable] Antigravity sign-in timed out while contacting Google (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference if retries keep failing.",
       "Mission failed",
       "antigravity",
     );
-    expect(vpnTimeout.title).toBe("Can’t reach Orb Core’s account VPN relay");
+    expect(vpnTimeout.title).toBe("Antigravity sign-in timed out");
     expect(vpnTimeout.message).toContain("Local login");
     expect(vpnTimeout.message).not.toContain("See details for the backend response");
 

@@ -4692,17 +4692,23 @@ private def encodeMaskedWsClose : IO ByteArray := do
   let mask ← nextWsMask4
   return (LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .close, payload := ByteArray.empty } (some mask)).getD ByteArray.empty
 
+private def nextWsSecKey : IO String := do
+  let b0 ← nextWsMask4
+  let b1 ← nextWsMask4
+  let b2 ← nextWsMask4
+  let b3 ← nextWsMask4
+  return LeanSys.WebSocket.base64Encode (b0 ++ b1 ++ b2 ++ b3)
+
 private def bridgeOneClientOverTlsWs
     (clientFd : LeanSys.Posix.Fd)
     (host : String) (port : UInt16) (wsPath tok : String)
-    (stopping : IO.Ref Bool)
-    (wakeReg : IO.Ref (Array UInt32)) : IO Unit := do
+    (stopping : IO.Ref Bool) : IO Unit := do
   let hdrs := #[("Authorization", s!"Bearer {tok}")]
+  let wsKey ← nextWsSecKey
   let .ok (sess, initRx) ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade
-      host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs true 8000 | return ()
+      host port wsPath wsKey hdrs true 8000 | return ()
   let some (wakeRfd, wakeWfd) ← OrbNetLeaf.TlsHttp.openTlsWakePipe
     | OrbNetLeaf.TlsHttp.closeTlsSession sess; return ()
-  wakeReg.modify (·.push wakeWfd)
   let closedFlag ← IO.mkRef false
   let readerTask ← IO.asTask (prio := .dedicated) do
     try
@@ -4740,7 +4746,7 @@ private def bridgeOneClientOverTlsWs
         | .ok (some (frm, consumed)) =>
           rx := rx.extract consumed rx.size
           match frm.opcode with
-          | .binary | .text =>
+          | .binary | .continuation | .text =>
             if !frm.payload.isEmpty then
               if !(← LeanSys.Posix.writeAll clientFd frm.payload false).isOk then
                 alive := false
@@ -4761,7 +4767,6 @@ private def bridgeOneClientOverTlsWs
         | _ => alive := false
   finally
     closedFlag.set true
-    wakeReg.modify (·.filter (· != wakeWfd))
     OrbNetLeaf.TlsHttp.closeTlsSession sess
     discard <| LeanSys.Posix.closeFd clientFd
     discard <| IO.wait readerTask
@@ -4772,8 +4777,9 @@ private def bridgeOneClientOverLoopbackWs
     (host : String) (port : UInt16) (wsPath tok : String)
     (stopping : IO.Ref Bool) : IO Unit := do
   let hdrs := #[("Authorization", s!"Bearer {tok}")]
+  let wsKey ← nextWsSecKey
   let .ok (wsFd, initRx) ← OrbNetLeaf.TlsHttp.openLoopbackHttp11WebSocketUpgrade
-      host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs 4000 | return ()
+      host port wsPath wsKey hdrs 4000 | return ()
   try
     let mut rx := initRx
     let mut alive := true
@@ -4789,7 +4795,7 @@ private def bridgeOneClientOverLoopbackWs
         | .ok (some (frm, consumed)) =>
           rx := rx.extract consumed rx.size
           match frm.opcode with
-          | .binary | .text =>
+          | .binary | .continuation | .text =>
             if !frm.payload.isEmpty then
               if !(← LeanSys.Posix.writeAll clientFd frm.payload false).isOk then
                 alive := false
@@ -4826,9 +4832,24 @@ def startLocalCoreVpnBridge
     (apiUrlRaw tokenRaw : String)
     (env : Array (String × String)) : IO (Except String (Array (String × String) × IO Unit)) := do
   let apiUrl := apiUrlRaw.trimAscii.toString
-  let tok ← freshSessionToken apiUrl tokenRaw.trimAscii.toString
+  let cleanUrl := OrbBin.PosixExt.stripTrailingSlash apiUrl
+  let origins : Array String ←
+    if cleanUrl.toLower.startsWith "http://" then
+      match parseOriginHostPort cleanUrl with
+      | some (false, host, _, _) =>
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" then
+          pure #[cleanUrl]
+        else
+          return .error "plaintext WebSocket VPN bridge allowed only on loopback"
+      | _ => return .error "invalid Core URL for WebSocket VPN bridge"
+    else
+      pure (candidateOriginsFor apiUrl)
+  let tok ←
+    if cleanUrl.toLower.startsWith "http://" then
+      pure tokenRaw.trimAscii.toString
+    else
+      freshSessionToken apiUrl tokenRaw.trimAscii.toString
   if tok.isEmpty then return .error "missing Core session token"
-  let origins := candidateOriginsFor apiUrl
   let mut selected? : Option (Bool × String × UInt16 × String) := none
   let mut lastErr := "no reachable HTTPS Core origin for /api/control/account-vpn-relay"
   for orig in origins do
@@ -4836,8 +4857,9 @@ def startLocalCoreVpnBridge
       if let some (isTls, host, port, pfx) := parseOriginHostPort orig then
         let wsPath := pfx ++ "/api/control/account-vpn-relay"
         let hdrs := #[("Authorization", s!"Bearer {tok}")]
+        let probeKey ← nextWsSecKey
         if isTls then
-          match ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs true 4000 with
+          match ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade host port wsPath probeKey hdrs true 4000 with
           | .ok (sess, _) =>
             let cls ← encodeMaskedWsClose
             discard <| OrbNetLeaf.TlsHttp.writeTlsSessionAll sess cls
@@ -4845,7 +4867,7 @@ def startLocalCoreVpnBridge
             selected? := some (true, host, port, wsPath)
           | .error e => lastErr := e
         else if host == "127.0.0.1" || host == "localhost" || host == "::1" then
-          match ← OrbNetLeaf.TlsHttp.openLoopbackHttp11WebSocketUpgrade host port wsPath "dGhlIHNhbXBsZSBub25jZQ==" hdrs 2500 with
+          match ← OrbNetLeaf.TlsHttp.openLoopbackHttp11WebSocketUpgrade host port wsPath probeKey hdrs 2500 with
           | .ok (fd, _) =>
             let cls ← encodeMaskedWsClose
             discard <| LeanSys.Posix.writeAll fd cls false
@@ -4861,7 +4883,6 @@ def startLocalCoreVpnBridge
       discard <| LeanSys.Posix.closeFd listenFd
       return .error "could not rewrite proxy environment for local VPN bridge"
   let stopping ← IO.mkRef false
-  let wakeReg ← IO.mkRef (#[] : Array UInt32)
   let loopTask ← IO.asTask (prio := .dedicated) do
     let workers ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
     try
@@ -4871,10 +4892,12 @@ def startLocalCoreVpnBridge
         if live.size ≥ 64 || (← stopping.get) then
           discard <| LeanSys.Posix.closeFd clientFd
         else
-          let liveTok ← freshSessionToken apiUrl tok
+          let liveTok ←
+            if useTls then freshSessionToken apiUrl tok
+            else pure tok
           let w ← IO.asTask (prio := .dedicated) do
             if useTls then
-              bridgeOneClientOverTlsWs clientFd upHost upPort wsPath liveTok stopping wakeReg
+              bridgeOneClientOverTlsWs clientFd upHost upPort wsPath liveTok stopping
             else
               bridgeOneClientOverLoopbackWs clientFd upHost upPort wsPath liveTok stopping
           workers.set (live.push w)
@@ -4883,8 +4906,6 @@ def startLocalCoreVpnBridge
       for w in ← workers.get do discard <| IO.wait w
   let stopBridge : IO Unit := do
     stopping.set true
-    for wfd in ← wakeReg.get do
-      OrbNetLeaf.TlsHttp.signalTlsWakePipe wfd
     discard <| IO.wait loopTask
   return .ok (rewrittenEnv, stopBridge)
 
@@ -6947,10 +6968,11 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     let cwdCanon? ← match bval.fieldStr? "cwd" with
       | some c => canonicalizeExistingPath? c
       | none => pure none
-    let (snap, didChange, stAfter) ← stRef.modifyGet fun s =>
+    let (snap, didChange, prevEntry?, stAfter) ← stRef.modifyGet fun s =>
       if bid.isEmpty || (ifAbsent && (s.bindingsEntries.any (fun (k, _) => k == bid))) then
-        ((s.bindingsSnapshotJson, false, s), s)
+        ((s.bindingsSnapshotJson, false, none, s), s)
       else
+        let prev? := (s.bindingsEntries.find? (fun (k, _) => k == bid)).map Prod.snd
         let filtered := s.bindingsEntries.filter (fun (k, _) => k != bid)
         -- `binding: null` forgets it (the conversation moved to another machine).
         let nextEntries := if bval.isNull then filtered else filtered.push (bid, bval)
@@ -6961,11 +6983,16 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           | none => s.grantedBrowseRoots
         let s1 := { s with bindingsRevision := nextRev, bindingsEntries := nextEntries, grantedBrowseRoots := nextRoots }
         let s2 := s1.publishChannelEvent "local_bindings" nextSnap
-        ((nextSnap, true, s2), s2)
+        ((nextSnap, true, prev?, s2), s2)
     if didChange then
-      if !bval.isNull && (bval.fieldStr? "sessionId").isNone then
+      let isAgy := (bval.fieldStr? "harness").getD "" == "antigravity"
+      let prevHadSid := prevEntry?.any (fun p => !((p.fieldStr? "sessionId").getD "").trimAscii.toString.isEmpty)
+      let prevSrc := prevEntry?.bind (fun p => p.fieldStr? "accountSource") |>.getD ""
+      let nextSrc := (bval.fieldStr? "accountSource").getD ""
+      if !bval.isNull && isAgy && (bval.fieldStr? "sessionId").isNone && (prevHadSid || prevSrc != nextSrc) then
         if let some mgr := stAfter.warmMgr? then
           OrbBin.ClaudeControl.clearFinishedRunSessionId mgr bid
+        OrbBin.ClaudeControl.clearPersistedRunSessionId ((resolveOrbStateDir stAfter).map (· / "local-runs")) bid
       persistBindingsSnapshot stAfter
     return .ok snap
   | "local_bindings_subscribe" =>

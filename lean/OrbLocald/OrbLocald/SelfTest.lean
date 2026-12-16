@@ -314,9 +314,9 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
       some "http://u:p@ss@127.0.0.1:19080" &&
     rewriteProxyUrlHostPort "socks5h://no-creds-host:8318" "127.0.0.1" 19080 == none
   let nonLoopbackHttpRejected ← do
-    let r ← startLocalCoreVpnBridge "http://10.88.0.1:3000" "test-jwt"
+    let r ← startLocalCoreVpnBridge "http://198.51.100.9:8317" "test-jwt"
       #[("HTTPS_PROXY", "socks5h://antigravity%2Facct-b:mac@10.88.0.1:8318")]
-    pure (!r.isOk)
+    pure (match r with | .error msg => (msg.splitOn "loopback").length > 1 | .ok _ => false)
   let wsBridgeRoundtripOk ← do
     match ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8 with
     | .error _ => pure false
@@ -342,13 +342,18 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
               let headStr := (String.fromUTF8? reqBuf).getD ""
               let okPath := headStr.startsWith "GET /api/control/account-vpn-relay HTTP/1.1\r\n"
               let okAuth := (headStr.splitOn "Authorization: Bearer test-jwt\r\n").length > 1
-              if okPath && okAuth then
+              let wsKey? := (headStr.splitOn "\r\n").findSome? fun ln =>
+                if ln.toLower.startsWith "sec-websocket-key:" then
+                  some (ln.drop 18).trimAscii.toString
+                else none
+              if okPath && okAuth && wsKey?.isSome then
                 authSeen.set true
+                let acceptVal := LeanSys.WebSocket.computeAcceptKey (wsKey?.getD "")
                 let resp101 :=
                   "HTTP/1.1 101 Switching Protocols\r\n" ++
                   "Upgrade: websocket\r\n" ++
                   "Connection: Upgrade\r\n" ++
-                  "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                  s!"Sec-WebSocket-Accept: {acceptVal}\r\n\r\n"
                 discard <| LeanSys.Posix.writeAll cfd resp101.toUTF8 false
                 let mut rx := ByteArray.empty
                 let loopEnd := (← IO.monoMsNow) + 2000
