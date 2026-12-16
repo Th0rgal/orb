@@ -336,11 +336,14 @@ class OrbSendFlowTest {
                 mapOf("id" to "a", "content" to "x", "mission_id" to "m", "source" to "remote-queue"),
                 mapOf("id" to "b", "content" to "y", "mission_id" to "m", "inflight" to true),
                 mapOf("id" to "c", "content" to "z", "mission_id" to "other"),
-                mapOf("id" to "d", "content" to "w", "mission_id" to "m", "source" to "host-queue:api:1", "queue_error" to "node full")
+                mapOf("id" to "d", "content" to "w", "mission_id" to "m", "source" to "host-queue:api:1", "queue_error" to "node full"),
+                mapOf("id" to "e", "content" to "ctrl", "mission_id" to "m", "source" to "control"),
+                mapOf("id" to "f", "content" to "usr", "mission_id" to "m", "source" to "user:admin"),
+                mapOf("id" to "g", "content" to "legacy", "mission_id" to "m", "source" to "api")
             ),
             "m"
         )
-        assertEquals(listOf("a", "d"), rows.map { it.id })
+        assertEquals(listOf("a", "d", "e", "f"), rows.map { it.id })
         assertEquals("node full", rows[1].queueError)
     }
 

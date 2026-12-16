@@ -540,6 +540,13 @@ export function installNativeChromeWindowHandlers(
   };
 }
 
+/** Max serialized `native_chrome_sync_state` payload sent over `orbNative.postMessage`.
+ *  Linux WPE (`orb-webview-host`) caps `SOCK_SEQPACKET` packets at 1 MiB (`ORB_WV_MAX_PACKET`)
+ *  and bounces `native_chrome_sync_state` back through `evalJs` (`jsSync`), which escapes quotes
+ *  and backslashes again. Above 192 KiB, call `invoke("native_chrome_sync_state")` directly
+ *  (orb-locald HTTP RPC accepts up to 36 MiB) and send a tiny `__leanui_rows_changed` nudge. */
+export const NATIVE_SYNC_BRIDGE_MAX_CHARS = 196_608;
+
 /** Monotonic microtask/timer-coalesced `native_chrome_sync_state` dispatcher.
  *  Seeds `revision` from `Date.now() * 1024` so WebView reloads (`Cmd+R` or process crash recovery)
  *  always outrank revisions retained in `orb-locald` from an earlier page lifetime. */
@@ -582,13 +589,22 @@ export function createNativeChromeSyncer(
     args.revision = revision;
     inFlight = true;
     try {
-      if (postNative) {
+      const wire = postNative ? JSON.stringify({ command: "native_chrome_sync_state", args }) : "";
+      const usePostNative = Boolean(postNative) && (!invoke || wire.length <= NATIVE_SYNC_BRIDGE_MAX_CHARS);
+      if (usePostNative && postNative) {
         postNative.postMessage({
           command: "native_chrome_sync_state",
-          args: JSON.stringify({ command: "native_chrome_sync_state", args }),
+          args: wire,
         });
       } else if (invoke) {
         await invoke("native_chrome_sync_state", args);
+        if (postNative) {
+          try {
+            postNative.postMessage({ command: "__leanui_rows_changed" });
+          } catch {
+            // Best-effort refresh nudge for WPE; orb-locald SSE also emits native_chrome_rows_changed.
+          }
+        }
       }
       lastPayloadJson = dedupJson;
     } catch (err) {
