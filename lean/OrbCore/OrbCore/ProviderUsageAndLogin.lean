@@ -396,6 +396,7 @@ def allProviderTypes : Array ProviderTypeMeta := #[
   { id := "openai", name := "OpenAI", usesOAuth := true, envVar? := some "OPENAI_API_KEY" },
   { id := "google", name := "Google AI", usesOAuth := true, envVar? := some "GOOGLE_GENERATIVE_AI_API_KEY" },
   { id := "open-router", name := "OpenRouter", usesOAuth := false, envVar? := some "OPENROUTER_API_KEY" },
+  { id := "infistar", name := "Infistar", usesOAuth := false, envVar? := some "INFISTAR_API_KEY" },
   { id := "xai", name := "xAI (Grok)", usesOAuth := true, envVar? := some "XAI_API_KEY" },
   { id := "kimi", name := "Kimi", usesOAuth := true, envVar? := some "KIMI_API_KEY" },
   { id := "antigravity", name := "Antigravity", usesOAuth := true, envVar? := none },
@@ -832,10 +833,11 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
     if !lid.isEmpty && !seenIds.contains lid then
       seenIds := seenIds.push lid
-      let pType := ((leg.fieldStr? "provider_type").getD "custom").trimAscii.toString
-      let nm := ((leg.fieldStr? "name").getD pType).trimAscii.toString
+      let rawType := ((leg.fieldStr? "provider_type").getD "custom").trimAscii.toString
+      let nm := ((leg.fieldStr? "name").getD rawType).trimAscii.toString
       let en := (leg.fieldBool? "enabled").getD true
-      let bUrl := ((leg.fieldStr? "base_url").getD "").trimAscii.toString
+      let rawBaseUrl := ((leg.fieldStr? "base_url").getD "").trimAscii.toString
+      let (pType, bUrl) := normalizeLegacyInfistarProvider rawType nm rawBaseUrl
       let aKey := ((leg.fieldStr? "api_key").getD "").trimAscii.toString
       let email := ((leg.fieldStr? "account_email").getD "").trimAscii.toString
       let gProj := ((leg.fieldStr? "google_project_id").getD "").trimAscii.toString
@@ -4719,6 +4721,7 @@ def builtinModelsUrl? : String → Option String
   | "minimax"     => some "https://api.minimax.io/v1/models"
   | "zai"         => some "https://api.z.ai/api/coding/paas/v4/models"
   | "open-router" => some "https://openrouter.ai/api/v1/models"
+  | "infistar"    => some "https://infistar.ai/v1/models"
   | "cerebras"    => some "https://api.cerebras.ai/v1/models"
   | "groq"        => some "https://api.groq.com/openai/v1/models"
   | "mistral"     => some "https://api.mistral.ai/v1/models"
@@ -4760,7 +4763,9 @@ def recordAccountModelLimits (accounts : JVal) (providerType accountId modelsUrl
     ("models", .obj budgets)])
 
 private def endpointModelDefaults (providerType baseUrl modelId : String) : OrbBin.HarnessProxy.ModelLimits :=
-  let url := customModelsUrl baseUrl
+  let url :=
+    if baseUrl.trimAscii.isEmpty then (builtinModelsUrl? providerType).getD (customModelsUrl baseUrl)
+    else customModelsUrl baseUrl
   match url, modelId with
   | "https://infistar.ai/v1/models", "gemini-4-neon"
   | "https://api.surplusintelligence.ai/v1/models", "gemini-4-neon" => ⟨1048576, 65536⟩
@@ -4822,7 +4827,10 @@ def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub :
         let token := if kimiOAuth then hp.oauthToken else hp.apiKey
         let extraHeaders : Array (String × String) :=
           if pType == "kimi" then #[("User-Agent", "KimiCLI/1.5")] else #[]
-        let previous := (connections.find? (fun c => c.fieldStr? "provider_id" == some pid)).getD (.obj #[])
+        let legacyCustomPid := s!"custom:{hp.id}"
+        let previous := (connections.find? (fun c =>
+          let cid := c.fieldStr? "provider_id"
+          cid == some pid || (pType != "custom" && cid == some legacyCustomPid))).getD (.obj #[])
         let mut observation := previous.setField "provider_id" (.str pid)
           |>.setField "access_profile" (.str (if kimiOAuth then "coding" else "api"))
           |>.setField "checked_at" (.str stamp)
@@ -4849,7 +4857,9 @@ def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub :
                 |>.setField "last_success" (.obj #[("observed_at", .str stamp),
                   ("completeness", .str "complete"), ("models", .arr membership)])
         | _ => pure ()
-        connections := (connections.filter (fun c => c.fieldStr? "provider_id" != some pid)).push observation
+        connections := (connections.filter (fun c =>
+          let cid := c.fieldStr? "provider_id"
+          cid != some pid && !(pType != "custom" && cid == some legacyCustomPid))).push observation
   if touched then
     writeDataJsonFile workingDir store.rootDir "model-discovery.json"
       (.obj #[("schema_version", JVal.nat 1), ("connections", .arr connections), ("account_limits", accountLimits)])
@@ -4894,7 +4904,7 @@ def discoveredOpenCodeOptions (store : CoreStore) (workingDir userId : String) (
         isUserProviderEnabled prefs hp.id then
       let routePrefix := if pType == "custom" then customProviderName hp.name else pType
       let pid := if pType == "custom" then s!"custom:{hp.id}" else pType
-      let aliases := #[pid, hp.id, pType, customProviderName hp.name]
+      let aliases := #[pid, hp.id, s!"custom:{hp.id}", pType, customProviderName hp.name]
       let groupName :=
         if pType == "custom" then
           if admin then hp.name else memberProviderDisplayName hps hp
