@@ -545,7 +545,11 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
     // Let this window's in-flight reconciliation release its native lock first.
     await nativeRecoveries.get(req.id);
     await import("./localWakeups").then(m=>m.replayLocalWakeupStops());
-    const normalizedModel = await resolveLocalHarnessModel(req.harness, req.bin, req.model, req.accountSource ?? localBinding(req.id)?.accountSource);
+    const liveBinding = localBinding(req.id);
+    const effectiveSource: LocalAccountSource = req.accountSource ?? (liveBinding?.accountSource === "core" ? "core" : "local");
+    const effectiveSessionId =
+      liveBinding && req.harness === "antigravity" && !liveBinding.sessionId ? undefined : req.sessionId;
+    const normalizedModel = await resolveLocalHarnessModel(req.harness, req.bin, req.model, effectiveSource);
     if (normalizedModel && normalizedModel !== req.model) {
       req = { ...req, model: normalizedModel };
       const existingBinding = localBinding(req.id);
@@ -569,14 +573,14 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
       connection: { api_url: getApiUrl(), token: getJwt(), client_build: import.meta.env.VITE_ORB_BUILD ?? "" },
       request: {
         ...req,
-        session_id: req.sessionId,
+        session_id: effectiveSessionId,
         image_paths: req.imagePaths ?? [],
         shared_cwd_with: req.sharedCwdWith,
         ...(req.displayPrompt !== undefined ? { display_prompt: req.displayPrompt } : {}),
         ...(req.messageId ? { message_id: req.messageId } : {}),
         ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
         ...(req.worktreeMode ? { worktree_mode: req.worktreeMode } : {}),
-        ...((req.accountSource ?? localBinding(req.id)?.accountSource) === "core" ? { account_source: "core" } : {}),
+        account_source: effectiveSource,
       },
     });
     pendingLaunches.set(req.id,launch);
