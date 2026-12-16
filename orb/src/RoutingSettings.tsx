@@ -523,7 +523,7 @@ export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab 
                 dragged = -1;
               }}
             >
-              <span class="routing-grip" draggable title="Drag to reorder" onDragStart={e => { dragged = index; e.dataTransfer?.setData("text/plain", String(index)); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}>⠿</span>
+              <span class="routing-grip" draggable title="Drag to reorder" onDragStart={e => { dragged = index; e.dataTransfer?.setData("application/x-orb-routing-index", String(index)); e.dataTransfer?.setData("text/plain", String(index)); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}>⠿</span>
               <RoutingPicker label={`Provider ${index + 1}`} value={e().provider_id} displayValue={routingProviderLabel(catalog().providers, e().provider_id)} options={catalog().providers}
                 onInput={value => entry(index, { provider_id: value })} />
               <RoutingPicker label={`Model ${index + 1}`} value={e().model_id}

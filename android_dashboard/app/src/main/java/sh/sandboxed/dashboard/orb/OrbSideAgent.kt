@@ -1,5 +1,6 @@
 package sh.sandboxed.dashboard.orb
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -7,9 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,16 +21,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshotFlow
@@ -731,9 +736,9 @@ fun OrbSideAgentSheet(
     core: OrbCore,
     session: OrbSideAgentSession,
     onOpen: (OrbRow) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val reducedMotion = orbReducedMotion()
@@ -1392,100 +1397,225 @@ fun OrbSideAgentSheet(
         { owner, ref -> preview = owner to ref }
     }
     FollowSideTail(scrollState, session.parentId, localAskedAtMs)
+    BackHandler(onBack = onDismiss)
+    val coverScreen = LocalOrbCoverScreen.current
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = OrbStyle.background,
-        contentColor = Color.White
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = OrbStyle.background
     ) {
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("btw.screen")
+    ) {
+        // Full-screen /btw Top Bar matching OrbConversationTopBar
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(OrbStyle.surface)
+                    .border(1.dp, OrbStyle.border, CircleShape)
+                    .orbPressClickable { onDismiss() }
+                    .testTag("btw.back"),
+                contentAlignment = Alignment.Center
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Side questions", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${serviceName(OrbBtwSettings.harness)} · ${OrbBtwSettings.model}", color = OrbStyle.textMuted, fontSize = 11.sp)
-                }
-                if (working) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to conversation",
+                    tint = OrbStyle.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = when {
-                            status == "pending" || status == "queued" -> "Waiting to start…"
-                            status == "paused" -> "Paused"
-                            openTurn?.answer?.isNotEmpty() == true -> "Writing$elapsedSuffix"
-                            else -> "Working$elapsedSuffix"
-                        },
-                        color = OrbStyle.textMuted,
-                        fontSize = 12.sp
+                        text = "Side questions",
+                        color = OrbStyle.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                } else if (boundMission != null) {
-                    Text(statusLabel(status.ifEmpty { "completed" }), color = OrbStyle.textMuted, fontSize = 12.sp)
-                }
-                boundMission?.let { m ->
-                    if (!working) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(OrbStyle.card)
-                                .border(1.dp, OrbStyle.border, CircleShape)
-                                .orbPressClickable(enabled = !freshSession) {
-                                    freshSession = true
-                                    error = null
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (freshSession) "New session" else "New",
-                                color = if (freshSession) OrbStyle.textMuted else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                    Box(
+                    Text(
+                        text = "/btw",
+                        color = OrbStyle.textSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(OrbStyle.card)
+                            .background(OrbStyle.surface)
                             .border(1.dp, OrbStyle.border, CircleShape)
-                            .orbPressClickable { onOpen(m) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text("Open", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${serviceName(OrbBtwSettings.harness)} · ${OrbBtwSettings.model}",
+                        color = OrbStyle.textMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (working) {
+                        Text(
+                            text = "· " + when {
+                                status == "pending" || status == "queued" -> "Waiting to start…"
+                                status == "paused" -> "Paused"
+                                openTurn?.answer?.isNotEmpty() == true -> "Writing$elapsedSuffix"
+                                else -> "Working$elapsedSuffix"
+                            },
+                            color = OrbStyle.textSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    } else if (boundMission != null) {
+                        Text(
+                            text = "· ${statusLabel(status.ifEmpty { "completed" })}",
+                            color = OrbStyle.textMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
 
-            error?.let { Text(it, color = OrbStyle.error, fontSize = 12.sp) }
+            if (working) {
+                CircularProgressIndicator(
+                    color = OrbStyle.textPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 100.dp, max = 380.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(OrbStyle.surface)
-                    .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
-                    .verticalScroll(scrollState)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                val activeQuestion = openTurn?.question ?: pendingQuestion
-                if (loading && turns.isEmpty() && activeQuestion == null) {
-                    Text("Loading side questions…", color = OrbStyle.textMuted, fontSize = 13.sp)
-                } else if (turns.isEmpty() && activeQuestion == null) {
+            boundMission?.let { m ->
+                if (!working) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, CircleShape)
+                            .orbPressClickable(enabled = !freshSession) {
+                                freshSession = true
+                                error = null
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("btw.new")
+                    ) {
+                        Text(
+                            text = if (freshSession) "New session" else "New",
+                            color = if (freshSession) OrbStyle.textMuted else OrbStyle.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(OrbStyle.surface)
+                        .border(1.dp, OrbStyle.border, CircleShape)
+                        .orbPressClickable { onOpen(m) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("btw.open")
+                ) {
                     Text(
-                        "Ask a quick side question without interrupting the main conversation.",
-                        color = OrbStyle.textMuted,
-                        fontSize = 13.sp
+                        text = "Open",
+                        color = OrbStyle.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                } else {
+                }
+            }
+        }
+
+        HorizontalDivider(color = OrbStyle.border)
+
+        error?.let { err ->
+            Box(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
+                OrbRemoteLog(
+                    title = err,
+                    log = null,
+                    onDismiss = { error = null }
+                )
+            }
+        }
+
+        // Full-height /btw Conversation Transcript occupying the entire viewport space
+        val activeQuestion = openTurn?.question ?: pendingQuestion
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("btw.transcript")
+        ) {
+            if (loading && turns.isEmpty() && activeQuestion == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Loading side questions…", color = OrbStyle.textMuted, fontSize = 13.sp)
+                }
+            } else if (turns.isEmpty() && activeQuestion == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "Ask a side question",
+                        color = OrbStyle.textPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = "Explore details or check context in full screen without interrupting the main conversation.",
+                        color = OrbStyle.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
                     val visibleTurnLimit = OrbTranscriptGates.visibleTurnCount(
                         total = turns.size,
                         baseLimit = OrbSideAgent.INITIAL_VISIBLE_TURNS,
@@ -1503,7 +1633,7 @@ fun OrbSideAgentSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.03f))
+                                .background(OrbStyle.surface)
                                 .border(1.dp, OrbStyle.border, CircleShape)
                                 .orbPressClickable { expandedSteps += 1 }
                                 .padding(vertical = 8.dp),
@@ -1544,7 +1674,16 @@ fun OrbSideAgentSheet(
                     }
                 }
             }
+        }
 
+        // Bottom /btw Composer Dock
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = coverScreen.bottomBarEndPadding(0.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             OrbFollowUpQueueView(
                 rows = followUps.rows,
                 expanded = queueExpanded,
@@ -1561,14 +1700,14 @@ fun OrbSideAgentSheet(
 
             if (editingQueuedId != null) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 4.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("Editing queued side question", color = OrbStyle.textSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Text(
                         "Cancel",
-                        color = Color.White,
+                        color = OrbStyle.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.orbPressClickable {
@@ -1585,14 +1724,15 @@ fun OrbSideAgentSheet(
                     .clip(RoundedCornerShape(OrbStyle.panelRadius))
                     .background(OrbStyle.surface)
                     .border(1.dp, OrbStyle.borderStrong, RoundedCornerShape(OrbStyle.panelRadius))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 24.dp, max = 96.dp)
+                        .heightIn(min = 24.dp, max = 140.dp)
+                        .padding(horizontal = 4.dp)
                 ) {
                     if (inputText.isEmpty()) {
                         Text(
@@ -1603,22 +1743,25 @@ fun OrbSideAgentSheet(
                                 else -> "Ask a side question…"
                             },
                             color = OrbStyle.textMuted,
-                            fontSize = 14.sp
+                            fontSize = 15.sp
                         )
                     }
                     BasicTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp, lineHeight = 19.sp),
-                        cursorBrush = SolidColor(Color.White),
-                        modifier = Modifier.fillMaxWidth().containComposerScroll()
+                        textStyle = TextStyle(color = OrbStyle.textPrimary, fontSize = 15.sp, lineHeight = 20.sp),
+                        cursorBrush = SolidColor(OrbStyle.textPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .containComposerScroll()
+                            .testTag("btw.input")
                     )
                 }
 
                 if (running) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
                             .background(OrbStyle.card)
                             .border(1.dp, OrbStyle.borderStrong, CircleShape)
@@ -1628,7 +1771,7 @@ fun OrbSideAgentSheet(
                         Icon(
                             imageVector = Icons.Default.Stop,
                             contentDescription = "Stop side agent",
-                            tint = Color.White,
+                            tint = OrbStyle.textPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1637,21 +1780,23 @@ fun OrbSideAgentSheet(
                 val canSend = inputText.trim().isNotEmpty() && !sending
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (canSend) Color.White else OrbStyle.card)
-                        .orbPressClickable(enabled = canSend) { onSendComposer() },
+                        .background(if (canSend) OrbStyle.textPrimary else OrbStyle.card)
+                        .orbPressClickable(enabled = canSend) { onSendComposer() }
+                        .testTag("btw.send"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.ArrowUpward,
                         contentDescription = if (working) "Queue side question" else "Send side question",
-                        tint = if (canSend) Color.Black else OrbStyle.textMuted,
+                        tint = if (canSend) OrbStyle.background else OrbStyle.textMuted,
                         modifier = Modifier.size(16.dp)
                     )
                 }
             }
         }
+    }
     }
     preview?.let { (owner, ref) ->
         OrbFileViewerSheet(core = core, ref = ref, scope = owner, onDismiss = { preview = null })
