@@ -5,7 +5,7 @@
     ["anthropic","anthropic"],["openai","openai"],["codex","openai"],["google","google"],["gemini","google"],["antigravity","antigravity"],
     ["amazon-bedrock","amazon-bedrock"],["azure","azure"],["open-router","open-router"],["mistral","mistral"],["groq","groq"],["xai","xai"],
     ["deep-infra","deep-infra"],["cerebras","cerebras"],["cohere","cohere"],["together-ai","together-ai"],["perplexity","perplexity"],
-    ["github-copilot","github-copilot"],["zai","zai"],["minimax","minimax"],["muse","muse"],["meta","muse"],["muse-code","muse-code"],["kimi","kimi"],["custom","custom"]
+    ["github-copilot","github-copilot"],["zai","zai"],["minimax","minimax"],["infistar","infistar"],["muse","muse"],["meta","muse"],["muse-code","muse-code"],["kimi","kimi"],["custom","custom"]
   ],
   "bare_cases": [
     {"model":"gpt-example","path":"/v1/responses","expected":["openai","gpt-example"]},
