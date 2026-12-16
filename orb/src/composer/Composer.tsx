@@ -847,11 +847,13 @@ export function Composer(p: {
     const onDocOut = (e: MouseEvent) => {
       if (!e.relatedTarget) clearThumbPointer();
     };
-    document.addEventListener("pointermove", onDocPointerOrMouseMove, { passive: true, capture: true });
-    document.addEventListener("mousemove", onDocPointerOrMouseMove, { passive: true, capture: true });
-    document.addEventListener("pointerout", onDocOut, { passive: true });
-    document.addEventListener("mouseout", onDocOut, { passive: true });
-    window.addEventListener("blur", clearThumbPointer);
+    const toggleDoc = (on: boolean) => {
+      const fn = on ? "addEventListener" : "removeEventListener";
+      (["pointermove", "mousemove"] as const).forEach(k => document[fn](k, onDocPointerOrMouseMove as EventListener, true));
+      (["pointerout", "mouseout"] as const).forEach(k => document[fn](k, onDocOut as EventListener));
+      window[fn]("blur", clearThumbPointer);
+    };
+    toggleDoc(true);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
       if (width <= 0) { wasHidden = true; hideThumbImmediate(); return; }
@@ -863,11 +865,7 @@ export function Composer(p: {
     onCleanup(() => {
       if (thumbHideTimer !== undefined) clearTimeout(thumbHideTimer);
       observer?.disconnect();
-      document.removeEventListener("pointermove", onDocPointerOrMouseMove, true);
-      document.removeEventListener("mousemove", onDocPointerOrMouseMove, true);
-      document.removeEventListener("pointerout", onDocOut);
-      document.removeEventListener("mouseout", onDocOut);
-      window.removeEventListener("blur", clearThumbPointer);
+      toggleDoc(false);
     });
   });
   const resize = (followCaret = false) => {

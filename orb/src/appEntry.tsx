@@ -66,7 +66,7 @@ export function installWebKitZoomScrollByFix(
     }
   };
   const origBy = target.scrollBy;
-  if (origBy && !(origBy as { __orbSubpixelScrollSafe?: boolean }).__orbSubpixelScrollSafe) {
+  if (!(origBy as { __orbSubpixelScrollSafe?: boolean } | undefined)?.__orbSubpixelScrollSafe) {
     const patchedBy = function (this: Element, a?: ScrollToOptions | number, b?: number) {
       if (typeof a === "number") {
         if (a) stepAxis(this, "x", a);
@@ -78,7 +78,7 @@ export function installWebKitZoomScrollByFix(
         if (a.top) stepAxis(this, "y", a.top);
         return;
       }
-      if (a !== undefined) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
+      if (a !== undefined && origBy) (origBy as (this: Element, opts?: ScrollToOptions) => void).call(this, a);
     } as typeof Element.prototype.scrollBy & { __orbZoomSafe?: boolean; __orbSubpixelScrollSafe?: boolean };
     patchedBy.__orbZoomSafe = true;
     patchedBy.__orbSubpixelScrollSafe = true;

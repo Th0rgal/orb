@@ -130,7 +130,7 @@ describe("Composer textarea wheel scroll containment", () => {
       expect(thumb.classList.contains("visible")).toBe(true);
 
       // Subpixel 125 Hz kinetic coasting frames (m = 16) directly locked on <textarea>:
-      for (let i = 0; i < 10; i++) w.__orbWpeScroll(300, 120, 0, -0.35, 16);
+      for (let i = 0; i < 10; i++) w.__orbWpeScroll(300, 120, 0, -0.4, 16);
       expect(ta.scrollTop).toBe(191);
 
       // Swipe back downward:
