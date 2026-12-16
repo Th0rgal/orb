@@ -730,13 +730,7 @@ def hydrateLegacyDataDir
               let nm := ((p.fieldStr? "name").getD rawType).trimAscii.toString
               let en := (p.fieldBool? "enabled").getD true
               let rawBaseUrl := ((p.fieldStr? "base_url").getD "").trimAscii.toString
-              let lowBase := (rawBaseUrl.dropEndWhile (· == '/')).toString.toLower
-              let isLegacyInfistar := rawType == "custom" && (
-                lowBase.startsWith "https://infistar.ai" ||
-                lowBase.startsWith "https://infistar.cc" ||
-                (nm.toLower == "infistar" && lowBase.isEmpty))
-              let pType := if isLegacyInfistar then "infistar" else rawType
-              let bUrl := if isLegacyInfistar && (lowBase == "https://infistar.ai" || lowBase == "https://infistar.ai/v1") then "" else rawBaseUrl
+              let (pType, bUrl) := normalizeLegacyInfistarProvider rawType nm rawBaseUrl
               let aKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
               let rpm? := (p.fieldNat? "rpm_limit").map Nat.toUInt32
               let conc? := (p.fieldNat? "max_concurrency").map Nat.toUInt32

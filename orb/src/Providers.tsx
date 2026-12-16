@@ -865,7 +865,7 @@ function ApiKeyDialog(p: {provider?: AIProvider; onClose: () => void; onDone: ()
       </Show>
       <Show when={!canEditBaseUrl() && hint()?.baseUrl}>
         <p class="s-row-desc" data-testid="preset-endpoint-hint">
-          Endpoint: <code>{hint()!.baseUrl}</code>
+          Endpoint: <code>{p.provider?.base_url?.trim() || hint()!.baseUrl}</code>
           <Show when={hint()?.docsUrl}>
             {" · "}
             <a

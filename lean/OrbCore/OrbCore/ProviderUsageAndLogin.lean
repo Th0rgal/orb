@@ -837,13 +837,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       let nm := ((leg.fieldStr? "name").getD rawType).trimAscii.toString
       let en := (leg.fieldBool? "enabled").getD true
       let rawBaseUrl := ((leg.fieldStr? "base_url").getD "").trimAscii.toString
-      let lowBase := (rawBaseUrl.dropEndWhile (· == '/')).toString.toLower
-      let isLegacyInfistar := rawType == "custom" && (
-        lowBase.startsWith "https://infistar.ai" ||
-        lowBase.startsWith "https://infistar.cc" ||
-        (nm.toLower == "infistar" && lowBase.isEmpty))
-      let pType := if isLegacyInfistar then "infistar" else rawType
-      let bUrl := if isLegacyInfistar && (lowBase == "https://infistar.ai" || lowBase == "https://infistar.ai/v1") then "" else rawBaseUrl
+      let (pType, bUrl) := normalizeLegacyInfistarProvider rawType nm rawBaseUrl
       let aKey := ((leg.fieldStr? "api_key").getD "").trimAscii.toString
       let email := ((leg.fieldStr? "account_email").getD "").trimAscii.toString
       let gProj := ((leg.fieldStr? "google_project_id").getD "").trimAscii.toString

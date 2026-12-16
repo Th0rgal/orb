@@ -33,16 +33,40 @@ private def verifyInfistarPresetAndMigration : IO Unit := do
       enabled := true, baseUrl := "https://infistar.ai/v1/", apiKey := "sk-inf-mig",
       rpmLimit? := some 240, maxConcurrency? := some 12
     }
+    let untouchedSeeds : Array (String × String × String) := #[
+      ("prov-lookalike-1", "Infistar", "https://infistar.ai.evil.example/v1"),
+      ("prov-lookalike-2", "Infistar", "https://infistar.airouter.io/v1"),
+      ("prov-lookalike-3", "Infistar", "https://infistar.ai@collector.example/v1"),
+      ("prov-lookalike-4", "Infistar", "https://infistar.cc.example.net/v1"),
+      ("prov-distinct-slug", "Infistar CN", "https://infistar.ai/v1")
+    ]
+    for (sid, sname, surl) in untouchedSeeds do
+      discard <| upsertAIProvider migSt1 {
+        id := sid, providerType := "custom", name := sname,
+        enabled := true, baseUrl := surl, apiKey := "sk-keep-custom"
+      }
+      let (normT, normU) := normalizeLegacyInfistarProvider "custom" sname surl
+      check (normT == "custom" && normU == surl)
+        s!"normalizeLegacyInfistarProvider must keep {sid} ({sname} / {surl}) as custom, got {normT} / {normU}"
+    check (normalizeLegacyInfistarProvider "custom" "Infistar" "https://infistar.ai/v1/" == ("infistar", "") &&
+        normalizeLegacyInfistarProvider "custom" "Infistar" "https://infistar.cc/v1" == ("infistar", "https://infistar.cc/v1"))
+      "normalizeLegacyInfistarProvider upgrades official Infistar .ai/.cc rows"
     closeCoreStore migSt1
     let .ok migSt2 ← openCoreStore migDir | throw (IO.userError "infistar mig open 2 failed")
     let migrated? ← getAIProvider? migSt2 "prov-legacy-inf"
+    let mut keptCustomOk := true
+    for (sid, _, surl) in untouchedSeeds do
+      match ← getAIProvider? migSt2 sid with
+      | some row =>
+        if row.providerType != "custom" || row.baseUrl != surl then keptCustomOk := false
+      | none => keptCustomOk := false
     closeCoreStore migSt2
     let some migrated := migrated?
       | throw (IO.userError "migrated infistar row missing")
     check (migrated.providerType == "infistar" && migrated.baseUrl == "" &&
         migrated.apiKey == "sk-inf-mig" && migrated.rpmLimit? == some 240 &&
-        migrated.maxConcurrency? == some 12)
-      s!"custom Infistar row migrated in place to built-in infistar preset: type={migrated.providerType} url={migrated.baseUrl}"
+        migrated.maxConcurrency? == some 12 && keptCustomOk)
+      s!"custom Infistar row migrated in place and lookalike/distinct-slug custom rows stayed custom: type={migrated.providerType} url={migrated.baseUrl} keptCustomOk={keptCustomOk}"
   finally
     discard <| (IO.FS.removeDirAll migDir).toBaseIO
 

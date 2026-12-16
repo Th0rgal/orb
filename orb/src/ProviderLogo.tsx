@@ -12,7 +12,7 @@ export function resolveProviderBrand(type: string, name?: string): string | unde
   if (/spark|nvidia|local/.test(combined)) return "nvidia";
   if (/ethereum|\bef\b/.test(combined)) return "ethereum";
   if (/\bparticle\b|particle[._-]?ai/.test(combined)) return "particle";
-  if (/\binfistar\b|infistar\.(?:ai|cc)/.test(combined)) return "infistar";
+  if (/\binfistar\b|infistar[._-]?(?:ai|cc)/.test(combined)) return "infistar";
   if (/anthropic|claude/.test(key)) return "anthropic";
   if (/openai|codex|chatgpt/.test(key)) return "openai";
   if (/kimi|moonshot/.test(key)) return "kimi";
