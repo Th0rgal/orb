@@ -22,7 +22,7 @@ import {messagePresentation} from "../messagePresentation";
 import {createPlanProgress, type PlanProgressData} from "../PlanProgress";
 const SideQuestions = lazy(() => import("../SideQuestionPanel").then(module => ({ default: module.SideQuestions })));
 import type { SideQuestionsHandle } from "../SideQuestionPanel";
-import { peekSavedSideQuestion, peekSideQuestionOpen, readSideQuestion, rememberSideQuestionOpen, sideQuestionKey } from "../sideQuestionStorage";
+import { consumeSideQuestionOpenHint, peekSavedSideQuestion, peekSideQuestionOpen, readSideQuestion, rememberSideQuestionOpen, sideQuestionKey } from "../sideQuestionStorage";
 import { useSidePanel } from "../FilePanel";
 import { AgentActivity, activityShouldCollapse } from "../AgentActivity";
 import { localRunKnown } from "../localAgents";
@@ -938,6 +938,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   let remoteQueue: RemoteQueueHandle | undefined;
   const sidePanel = useSidePanel();
   const [sideQuestionsRequested, setSideQuestionsRequested] = createSignal(false);
+  const [sideQuestionsMounted, setSideQuestionsMounted] = createSignal(false);
   const shouldMountSideQuestions = createMemo(() => {
     if (!p.id) return false;
     if (sideQuestionsRequested()) return true;
@@ -953,15 +954,25 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     | undefined;
   const attachSideQuestionsHandle = (handle: SideQuestionsHandle | undefined) => {
     sideQuestions = handle;
+    setSideQuestionsMounted(Boolean(handle));
     if (!handle) return;
     if (pendingSideOpen) {
       pendingSideOpen = false;
-      handle.open();
+      queueMicrotask(() => {
+        if (sideQuestions !== handle) return;
+        handle.open();
+      });
     }
     if (pendingSideAsk) {
       const queued = pendingSideAsk;
       pendingSideAsk = undefined;
-      void Promise.resolve(handle.ask(...queued.args)).then(queued.resolve, () => queued.resolve(false));
+      queueMicrotask(() => {
+        if (sideQuestions !== handle) {
+          queued.resolve(false);
+          return;
+        }
+        void Promise.resolve(handle.ask(...queued.args)).then(queued.resolve, () => queued.resolve(false));
+      });
     }
   };
   const openSideQuestions = () => {
@@ -982,18 +993,22 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   };
   createEffect(on(() => p.id, () => {
     setSideQuestionsRequested(false);
+    pendingSideOpen = false;
+    pendingSideAsk?.resolve(false);
+    pendingSideAsk = undefined;
   }, { defer: true }));
   createEffect(() => {
     if (!shouldMountSideQuestions()) {
       sideQuestions = undefined;
+      setSideQuestionsMounted(false);
     }
   });
-  // Keep the `/btw` toolbar button and `⌘⇧J` shortcut active before the lazy
-  // `SideQuestions` chunk mounts, and auto-mount if a persisted side thread is
-  // already marked open in storage (e.g. reload or test fixture).
+  // Keep the `/btw` toolbar button and `⌘⇧J` shortcut active until the lazy
+  // `SideQuestions` chunk actually mounts and registers its own handle, and
+  // reconcile the shared `FilePanel` side-column visibility for this mission.
   createEffect(() => {
     const id = p.id;
-    if (!id || !isSlotActive() || shouldMountSideQuestions()) return;
+    if (!id || !isSlotActive() || sideQuestionsMounted()) return;
     const sideKey = sideQuestionKey(id);
     const unregister = sidePanel?.register({
       open: () => {
@@ -1008,6 +1023,25 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         sidePanel.hide({ restore: true });
       },
     });
+    const hinted = consumeSideQuestionOpenHint(sideKey);
+    const knownOpen = peekSideQuestionOpen(sideKey);
+    if (hinted || knownOpen) {
+      if (hinted) rememberSideQuestionOpen(sideKey, true);
+      setSideQuestionsRequested(true);
+      sidePanel?.show(hinted ? undefined : { restore: true });
+    } else if (!pendingSideOpen && !pendingSideAsk) {
+      sidePanel?.hide({ restore: true });
+    }
+    onCleanup(() => {
+      unregister?.();
+    });
+  });
+  // Auto-mount the lazy `SideQuestions` chunk if a persisted side thread is
+  // already marked open or pending in storage (e.g. reload or test fixture).
+  createEffect(() => {
+    const id = p.id;
+    if (!id || !isSlotActive() || shouldMountSideQuestions()) return;
+    const sideKey = sideQuestionKey(id);
     let cancelled = false;
     void readSideQuestion(sideKey).then(saved => {
       if (cancelled || !saved) return;
@@ -1015,10 +1049,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     });
     onCleanup(() => {
       cancelled = true;
-      unregister?.();
     });
   });
   onCleanup(() => {
+    sideQuestions = undefined;
     pendingSideAsk?.resolve(false);
     pendingSideAsk = undefined;
     pendingSideOpen = false;

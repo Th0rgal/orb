@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import type { Mission } from "../src/api";
 import {
@@ -16,6 +16,10 @@ import {
 import { VirtualTurns } from "../src/VirtualTurns";
 import { setScrollKeeper } from "../src/mission/scrollPolicy";
 import { NativeMissionView } from "../src/mission/MissionView";
+import {
+  resetSideQuestionStorageForTest,
+  sideQuestionKey,
+} from "../src/sideQuestionStorage";
 
 const streamMock = vi.hoisted(() => ({
   onEvent: undefined as undefined | ((ev: any) => void),
@@ -94,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetSideQuestionStorageForTest();
   vi.unstubAllGlobals();
 });
 
@@ -544,6 +549,271 @@ describe("2. Mount & post-turn HTTP storm elimination (MissionView.tsx)", () => 
       return btn!;
     });
     expect(btwBtn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("F4a: clicking Side question button mounts SideQuestions without flickering closed and focuses /btw", async () => {
+    const id = "m-f4a-click-btw";
+    const initial: Mission = {
+      id,
+      title: "F4a click btw",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    const view = render(() => (
+      <FilePanelProvider scope={{ mission: initial }} missionOpen={id}>
+        <FilePanelButton />
+        <NativeMissionView id={id} initial={initial} />
+      </FilePanelProvider>
+    ));
+
+    const btwBtn = await waitFor(() => {
+      const btn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Side question"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(btwBtn.getAttribute("aria-expanded")).toBe("false");
+
+    const expandedAfterClick: Array<string | null> = [];
+    const observer = new MutationObserver(() => {
+      expandedAfterClick.push(btwBtn.getAttribute("aria-expanded"));
+    });
+    observer.observe(btwBtn, { attributes: true, attributeFilter: ["aria-expanded"] });
+
+    try {
+      fireEvent.click(btwBtn);
+      expect(btwBtn.getAttribute("aria-expanded")).toBe("true");
+
+      const sideTextarea = await waitFor(() => {
+        const ta = view.container.querySelector<HTMLTextAreaElement>(
+          'aside[aria-label="Side question panel"] .btw-sidebar-content textarea',
+        );
+        expect(ta).not.toBeNull();
+        return ta!;
+      });
+
+      await waitFor(() => {
+        expect(btwBtn.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(sideTextarea);
+      });
+
+      const sideAside = view.container.querySelector<HTMLElement>('aside[aria-label="Side question panel"]');
+      expect(sideAside?.style.display).not.toBe("none");
+      expect(expandedAfterClick).not.toContain("false");
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it("F4b: opening /btw via composer while Files panel is open closes Files and opens /btw", async () => {
+    const id = "m-f4b-files-open-btw";
+    const initial: Mission = {
+      id,
+      title: "F4b files open",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    const view = render(() => (
+      <FilePanelProvider scope={{ mission: initial }} missionOpen={id}>
+        <FilePanelButton />
+        <NativeMissionView id={id} initial={initial} />
+      </FilePanelProvider>
+    ));
+
+    const filesBtn = await waitFor(() => {
+      const btn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Files"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    fireEvent.click(filesBtn);
+    await waitFor(() => {
+      expect(filesBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(view.container.querySelector('aside[aria-label="Files"]')).not.toBeNull();
+    });
+
+    // Submit `/btw` in the main composer to invoke `openSideQuestions` while SideQuestions is unmounted
+    const mainTextarea = await waitFor(() => {
+      const ta = view.container.querySelector<HTMLTextAreaElement>(".dock textarea");
+      expect(ta).not.toBeNull();
+      return ta!;
+    });
+    mainTextarea.value = "/btw";
+    fireEvent.input(mainTextarea, { target: { value: "/btw" } });
+    fireEvent.keyDown(mainTextarea, { key: "Enter" });
+
+    const sideTextarea = await waitFor(() => {
+      const ta = view.container.querySelector<HTMLTextAreaElement>(
+        'aside[aria-label="Side question panel"] .btw-sidebar-content textarea',
+      );
+      expect(ta).not.toBeNull();
+      return ta!;
+    });
+
+    await waitFor(() => {
+      expect(filesBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(view.container.querySelector('aside[aria-label="Files"]')).toBeNull();
+      const btwBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Side question"]');
+      expect(btwBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(sideTextarea);
+    });
+  });
+
+  it("F4c: readSideQuestion persisted open state auto-mounts SideQuestions", async () => {
+    const id = "m-f4c-persisted-open";
+    const key = sideQuestionKey(id);
+    resetSideQuestionStorageForTest();
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        history: [{ question: "Persisted question", answer: "Persisted side answer" }],
+        draft: "",
+        model: "",
+        open: true,
+        docked: false,
+      }),
+    );
+
+    const initial: Mission = {
+      id,
+      title: "F4c persisted open",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    try {
+      const view = render(() => (
+        <FilePanelProvider scope={{ mission: initial }} missionOpen={id}>
+          <FilePanelButton />
+          <NativeMissionView id={id} initial={initial} />
+        </FilePanelProvider>
+      ));
+
+      await waitFor(() => {
+        const content = view.container.querySelector<HTMLElement>(
+          'aside[aria-label="Side question panel"] .btw-sidebar-content',
+        );
+        expect(content?.querySelector("textarea")).not.toBeNull();
+        expect(content?.textContent).toContain("Persisted side answer");
+      });
+
+      const btwBtn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Side question"]');
+      expect(btwBtn?.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it("F4d: switching from a mission with /btw open to a sibling mission with unmounted SideQuestions hides /btw and restores it on return", async () => {
+    const missionA: Mission = {
+      id: "m-f4d-open-a",
+      title: "Mission A",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+    const missionB: Mission = {
+      id: "m-f4d-closed-b",
+      title: "Mission B",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockImplementation(async (id: string) => (id === missionA.id ? missionA : missionB));
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    const [activeId, setActiveId] = createSignal(missionA.id);
+    const view = render(() => (
+      <FilePanelProvider
+        scope={{ mission: activeId() === missionA.id ? missionA : missionB }}
+        missionOpen={activeId()}
+      >
+        <FilePanelButton />
+        <NativeMissionView id={missionA.id} initial={missionA} active={activeId() === missionA.id} />
+        <NativeMissionView id={missionB.id} initial={missionB} active={activeId() === missionB.id} />
+      </FilePanelProvider>
+    ));
+
+    const btwBtn = await waitFor(() => {
+      const btn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Side question"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+
+    // Open /btw on Mission A
+    fireEvent.click(btwBtn);
+    await waitFor(() => {
+      expect(btwBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(
+        view.container.querySelector('aside[aria-label="Side question panel"] .btw-sidebar-content textarea'),
+      ).not.toBeNull();
+    });
+
+    // Switch to sibling Mission B (where SideQuestions is unmounted and /btw is closed)
+    setActiveId(missionB.id);
+    await waitFor(() => {
+      expect(btwBtn.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    // Switch back to Mission A: /btw restores automatically
+    setActiveId(missionA.id);
+    await waitFor(() => {
+      expect(btwBtn.getAttribute("aria-expanded")).toBe("true");
+    });
   });
 
   it("F5: keeps RemoteQueue eagerly mounted on idle remote missions so cross-client queue reconciliation still polls", async () => {
