@@ -444,7 +444,10 @@ def sliceJobLogWindow
     }
   let cap := max 4 (min 262144 maxBytes)
   let rawLen := min window.size cap
-  let atEof := offset + rawLen.toUInt64 >= fileLen
+  -- `preadByteArray` can observe bytes appended after `fstatSize` on a live log.
+  -- Advance `effFileLen` to at least `offset + rawLen` so `nextOffset ≤ logLen` always holds.
+  let effFileLen := max fileLen (offset + rawLen.toUInt64)
+  let atEof := offset + rawLen.toUInt64 >= effFileLen
   let mut cutLen := rawLen
   if !atEof then
     let mut k := rawLen
@@ -459,7 +462,7 @@ def sliceJobLogWindow
   return {
     offset := offset
     nextOffset := offset + trimmed.size.toUInt64
-    logLen := fileLen
+    logLen := effFileLen
     data := text
   }
 
