@@ -322,6 +322,17 @@ partial def shapeWithRowMemo (shape : ShapeFn) (old : RowShapeMemo) (sc : Nat) :
     match shell with
     | .mk i f h st p _ => return .mk i f h st p kids
 
+/-- One prepared sidebar frame: scene and hit regions ready for `WpeShell` / Vulkan composition. -/
+structure SidebarFrame where
+  theme : Theme
+  scene : SceneOutput
+  hitPayload : String
+  devW : Nat
+  devH : Nat
+  wlDisplay : USize
+  wlSurface : USize
+  deriving Inhabited
+
 /-- Frame-to-frame state of the native sidebar renderer (`--leanui-wpe`). Scroll-only and
     spinner-phase frames reuse the parsed rows, the shaped tree, and every unchanged shaped row
     instead of re-parsing and re-shaping them. -/
@@ -354,17 +365,6 @@ structure EmbeddedSidebarCache where
   frameReuses : Nat := 0
   rowReuses : Nat := 0
   rowShapes : Nat := 0
-  deriving Inhabited
-
-/-- One prepared sidebar frame: scene and hit regions ready for `WpeShell` / Vulkan composition. -/
-structure SidebarFrame where
-  theme : Theme
-  scene : SceneOutput
-  hitPayload : String
-  devW : Nat
-  devH : Nat
-  wlDisplay : USize
-  wlSurface : USize
   deriving Inhabited
 
 /-- Parse the sidebar request and build its scene, consulting and updating `cacheRef`.
