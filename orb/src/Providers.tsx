@@ -481,10 +481,12 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
     const prio = foreground ? "p1" : "p2";
     const version = connectionVersion();
     try {
-      const snapshot =
-        ((!forceBulk && foreground && cachePeek<Record<string, ProviderUsage>>("providers:usage")) ||
-          (await (forceBulk ? getAllProviderUsage(prio) : cacheLoad("providers:usage", () => getAllProviderUsage(prio))))) ??
+      const bulk =
+        (await (forceBulk || foreground
+          ? getAllProviderUsage(prio)
+          : cacheLoad("providers:usage", () => getAllProviderUsage(prio)))) ??
         {};
+      const snapshot = { ...(cachePeek<Record<string, ProviderUsage>>("providers:usage") ?? {}), ...bulk };
       if (!disposed) {
         setUsage(prev => {
           const merged = { ...prev, ...snapshot };
@@ -493,16 +495,23 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         });
       }
       // The bulk endpoint returns its cache before starting background probes.
-      // Probe only missing/stale subscription accounts with bounded concurrency (4)
+      // Probe only missing/stale enabled subscription accounts with bounded concurrency (4)
       // at P2 so slow upstream OAuth quota probes never occupy P1 foreground slots.
       const candidates = p.list.filter(a => {
+        if (a.enabled === false) return false;
         const cached = snapshot[a.id];
         if (cached && cached.stale === false && !foreground) return false;
+        const anthropicMissingQuota =
+          !cached ||
+          cached.stale !== false ||
+          (cached.unified_5h_utilization == null &&
+            cached.unified_7d_utilization == null &&
+            cached.status !== "needs_reauth");
         return (
           ["kimi", "minimax", "zai", "muse-code", "mistral"].includes(a.provider_type) ||
           // Core starts an Antigravity probe in the background when the bulk snapshot lacks one.
-          (a.provider_type === "antigravity" && a.enabled !== false && !cached) ||
-          (a.uses_oauth && (a.provider_type === "openai" || a.provider_type === "xai" || (a.provider_type === "anthropic" && !cached)))
+          (a.provider_type === "antigravity" && !cached) ||
+          (a.uses_oauth && (a.provider_type === "openai" || a.provider_type === "xai" || (a.provider_type === "anthropic" && anthropicMissingQuota)))
         );
       });
       let idx = 0;
@@ -533,6 +542,15 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
     const stop = pollWhileVisible(() => refreshUsage(false, true), 30_000, "providers.usage");
     onCleanup(() => { disposed = true; stop(); });
   });
+  createEffect(on(
+    () => p.list.filter(a => a.enabled !== false).map(a => a.id).join(","),
+    () => {
+      const cur = usage();
+      const missing = p.list.some(a => a.enabled !== false && a.uses_oauth && !cur[a.id]);
+      if (missing) void refreshUsage(false, false).catch(swallow("providers.usage"));
+    },
+    { defer: true },
+  ));
 
   const availableLoginProviders = () =>
     (loginOptions()?.providers ?? []).filter(x => isAdminUser() || x.id !== "mistral");
