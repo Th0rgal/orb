@@ -5947,7 +5947,14 @@ def queryMissionEventsPage
   let resolvedHungNodeFilter :=
     "NOT (event_type='error' AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.reason') END,'')='hung_node' " ++
     "AND NOT EXISTS (SELECT 1 FROM node_api_hangs h WHERE h.node_id=COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.node_id') END,'') AND h.strikes>=2))"
-  let mut whereSql := s!"WHERE mission_id=?1 AND {resolvedHungNodeFilter}"
+  -- Omit `text_delta` events already superseded by a later `assistant_message` (e.g. hundreds of
+  -- cumulative `agy` deltas on settled turns), while keeping live in-flight `text_delta` events
+  -- after the latest `assistant_message` and respecting explicit `types=text_delta` requests.
+  let settledTextDeltaFilter :=
+    if !effTypes.isEmpty && effTypes.contains "text_delta" then ""
+    else
+      s!" AND NOT (event_type='text_delta' AND {effSeqExpr} < COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' AND seq>0), 0))"
+  let mut whereSql := s!"WHERE mission_id=?1 AND {resolvedHungNodeFilter}{settledTextDeltaFilter}"
   let forwardOrder ← do
     match sinceSeq?, beforeSeq? with
     | some s, _ =>

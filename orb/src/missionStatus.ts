@@ -241,6 +241,10 @@ const FAILED_JOB_STATES = new Set(["failed", "lost", "cancelled", "canceled"]);
 const NON_FAILURE_JOB_TERMINAL_REASONS = new Set([
   "remote_node_job",
   "remote_job_succeeded",
+  "remote_goal_complete",
+  "remote_goal_continuation",
+  "goal_complete",
+  "goal_completed",
   "superseded",
   "idle_wait_exhausted",
   "completed",
@@ -306,7 +310,7 @@ export function missionActivity(mission: ActivityMission, items: readonly Activi
   const handoff = opts.handoff !== undefined ? opts.handoff : missionHandoff(mission.id);
   if (handoffPending(status, handoff, opts.now)) return { working: true, reason: "handoff", label: "Sending" };
   if (job && remoteJobEnded(job)) {
-    const failed = remoteJobFailed(job) || isFailedStatus(status);
+    const failed = !DONE_STATUSES.has(status) && (remoteJobFailed(job) || isFailedStatus(status));
     return failed ? { working: false, reason: "failed" } : pendingActivity(mission) ?? { working: false, reason: "idle" };
   }
   if (mission.execution?.state === "stopping") return { working: true, reason: "stopping" };

@@ -7,6 +7,7 @@ import { ErrorToast } from "./toast";
  * composer shows no microphone.
  */
 import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { isConnected } from "./api";
 import * as Ic from "./icons";
 import { hasOverlay } from "./overlayLayer";
 import {
@@ -19,11 +20,13 @@ import {
   startRecording,
   nativeVoiceBridge,
   toVoiceError,
+  transcribeViaCore,
   voiceAvailable,
   voiceLanguage,
   type Recorder,
   type RecorderFactory,
   type VoiceBridge,
+  type VoiceTranscript,
 } from "./voice";
 
 export { ensureVoiceProbe, resetVoiceAvailability, voiceAvailable };
@@ -77,9 +80,14 @@ export function VoiceButton(p: {
   /** Injection points for tests. */
   bridge?: VoiceBridge | null;
   recorder?: RecorderFactory;
+  transcribeCore?: ((wav: Uint8Array, language: string, signal?: AbortSignal) => Promise<VoiceTranscript>) | null;
 }) {
   const bridge = () => (p.bridge === undefined ? nativeVoiceBridge() : p.bridge);
   const record = () => p.recorder ?? startRecording;
+  const coreTranscriber = () => {
+    if (p.transcribeCore !== undefined) return p.transcribeCore;
+    return p.bridge === undefined && isConnected() ? transcribeViaCore : null;
+  };
   const [status, setStatus] = createSignal<VoiceStatus>("idle");
   const [elapsed, setElapsed] = createSignal(0);
   const [bars, setBars] = createSignal<number[]>(silentWave());
@@ -87,6 +95,7 @@ export function VoiceButton(p: {
   const [langOpen, setLangOpen] = createSignal(false);
   const isSlotActive = createMemo(() => p.active !== false);
   let rec: Recorder | null = null;
+  let coreAbort: AbortController | null = null;
   let tick: number | undefined;
   let errTimer: number | undefined;
   let waveTimer: number | undefined;
@@ -121,11 +130,13 @@ export function VoiceButton(p: {
     const scope = p.scope;
     activeScope = scope;
     setState("starting");
-    // Warm the model while the user is still talking so the cold start is
-    // hidden behind the utterance. Failures surface when they stop.
+    // Warm the local model while the user is still talking so offline/fallback
+    // cold starts are hidden behind the utterance. When Core transcription
+    // (ElevenLabs) is available, a missing local model does not abort recording.
     let warmFailure: VoiceError | null = null;
+    const hasCore = !!coreTranscriber();
     const warm = b.prewarm().catch((e) => {
-      warmFailure = toVoiceError(e);
+      if (!hasCore) warmFailure = toVoiceError(e);
     });
     // Still the recording the UI is showing, in the conversation it was started for.
     const live = () => my === token && !disposed && p.scope === scope && p.active !== false;
@@ -190,7 +201,25 @@ export function VoiceButton(p: {
       const wav = await r.stop();
       if (my !== token || disposed) return;
       if (wav.length === 0) throw new VoiceError("empty", "Nothing was recorded.");
-      const result = await b.transcribe(wav, voiceLanguage());
+      const lang = voiceLanguage();
+      const coreFn = coreTranscriber();
+      let result: VoiceTranscript;
+      if (coreFn) {
+        coreAbort?.abort();
+        const ac = new AbortController();
+        coreAbort = ac;
+        try {
+          result = await coreFn(wav, lang, ac.signal);
+        } catch (coreErr) {
+          if (ac.signal.aborted || my !== token || disposed) return;
+          // Core/ElevenLabs unavailable — fall back to local on-device transcription.
+          result = await b.transcribe(wav, lang);
+        } finally {
+          if (coreAbort === ac) coreAbort = null;
+        }
+      } else {
+        result = await b.transcribe(wav, lang);
+      }
       if (my !== token || disposed || p.active === false) return; // cancelled or navigated away meanwhile
       if (scope !== p.scope) return; // composer now belongs to another conversation
       const text = result.text.trim();
@@ -226,6 +255,8 @@ export function VoiceButton(p: {
 
   const cancelTranscribing = () => {
     token++;
+    coreAbort?.abort();
+    coreAbort = null;
     setState("idle");
     void bridge()?.cancel().catch(() => {});
   };
@@ -291,6 +322,8 @@ export function VoiceButton(p: {
     window.removeEventListener("keydown", onKey, true);
     clearTimeout(errTimer);
     clearInterval(waveTimer);
+    coreAbort?.abort();
+    coreAbort = null;
     if (status() === "transcribing") void bridge()?.cancel().catch(() => {});
     cancelRecording();
   });

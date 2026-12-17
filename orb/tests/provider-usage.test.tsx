@@ -2,10 +2,11 @@ import { render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import { Providers } from "../src/Providers";
 import { clearConnection, resetCurrentUserState, setConnection, type AIProvider, type ProviderUsage } from "../src/api";
+import { cachePut, cacheReset } from "../src/pageCache";
 import { effectiveProviderStatus, hasProviderUsageDetails, usageWindows, verificationUrl } from "../src/providerUsage";
 const account = (id: string) => ({ id, provider_type: "openai", name: id, enabled: true, uses_oauth: true, credential_owner: "sandboxed_sh", status: { type: "connected" } }) as AIProvider;
 const usage = (used: number) => ({ provider_type: "openai", codex_primary_used_percent: used, codex_primary_window_minutes: 10080, codex_secondary_used_percent: 0, codex_secondary_window_minutes: 0 }) as ProviderUsage;
-afterEach(() => { clearConnection(); vi.unstubAllGlobals(); });
+afterEach(() => { clearConnection(); cacheReset(); vi.unstubAllGlobals(); });
 it("shows both account quotas on the first visit even when the bulk cache is empty", async () => {
   setConnection("http://core.test", "test-token");
   vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/providers") ? [account("ben"), account("thomas")] : url.includes("/ben/usage") ? usage(45) : url.includes("/thomas/usage") ? usage(100) : {}))));
@@ -334,4 +335,50 @@ it("keeps a disabled account's quota visible without showing cached login errors
   await waitFor(() => expect(container.textContent).toContain("40%"));
   expect(container.textContent).not.toContain("provider rejected");
   expect(container.textContent).not.toContain("Reconnect this account");
+});
+
+it("refreshes Anthropic usage on mount even when a pre-warmed cache lacks Anthropic windows", async () => {
+  setConnection("http://core.test", "test-token");
+  // Simulate a pre-warmed bulk cache from earlier in the session that has xAI
+  // and an incomplete Anthropic entry without utilization windows.
+  cachePut("providers:usage", {
+    "xai-1": { provider_type: "xai", xai_credit_label: "Weekly", xai_credit_used_percent: 4 } as ProviderUsage,
+    "anth-1": { provider_type: "anthropic", status: "connected" } as ProviderUsage,
+  });
+  const anthDisabled = { ...account("anth-disabled"), provider_type: "anthropic", name: "Anthropic (disabled@test.io)", enabled: false };
+  const anth1 = { ...account("anth-1"), provider_type: "anthropic", name: "Anthropic (a@test.io)", enabled: true };
+  const anth2 = { ...account("anth-2"), provider_type: "anthropic", name: "Anthropic (b@test.io)", enabled: true };
+  const probed: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/providers")) return new Response(JSON.stringify([anthDisabled, anth1, anth2]));
+    if (url.endsWith("/providers/usage")) {
+      return new Response(JSON.stringify({
+        entries: {
+          "anth-1": { provider_type: "anthropic", status: "connected" },
+        },
+      }));
+    }
+    if (url.includes("/anth-1/usage")) {
+      probed.push("anth-1");
+      return new Response(JSON.stringify({ provider_type: "anthropic", status: "connected", unified_7d_utilization: 0.14 }));
+    }
+    if (url.includes("/anth-2/usage")) {
+      probed.push("anth-2");
+      return new Response(JSON.stringify({ provider_type: "anthropic", status: "connected", unified_5h_utilization: 0.38, unified_7d_utilization: 0.53 }));
+    }
+    if (url.includes("/anth-disabled/usage")) {
+      probed.push("anth-disabled");
+      return new Response(JSON.stringify({}));
+    }
+    return new Response(JSON.stringify({}));
+  }));
+  const { container } = render(() => <Providers />);
+  await waitFor(() => expect(container.querySelector(".p-group-head")).not.toBeNull());
+  (container.querySelector(".p-group-head") as HTMLButtonElement).click();
+  await waitFor(() => expect(container.textContent).toContain("14%"));
+  await waitFor(() => expect(container.textContent).toContain("38%"));
+  expect(container.textContent).toContain("53%");
+  expect(probed).toContain("anth-1");
+  expect(probed).toContain("anth-2");
+  expect(probed).not.toContain("anth-disabled");
 });

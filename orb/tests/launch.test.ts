@@ -230,7 +230,7 @@ import { destinationStartupOutcome } from "../src/ForkMission";
 import { localHistoryToStreamEvents, mergeIncomingMission } from "../src/mission/MissionView";
 
 describe("neutral remote_job completion tags and stale poll reconciliation", () => {
-  it.each(["remote_node_job", "remote_job_succeeded", "superseded", "idle_wait_exhausted"])(
+  it.each(["remote_node_job", "remote_job_succeeded", "remote_goal_complete", "remote_goal_continuation", "superseded", "idle_wait_exhausted"])(
     "treats neutral terminal_reason %s on a succeeded remote job as finished, never failed",
     (terminal_reason) => {
       const m = mission({
@@ -254,6 +254,24 @@ describe("neutral remote_job completion tags and stale poll reconciliation", () 
       expect(destinationStartupOutcome({ ...m, status: "completed" })).toBe("running");
     },
   );
+
+  it("keeps a completed remote goal green even when remote_job carries remote_goal_complete", () => {
+    const m = mission({
+      status: "completed",
+      terminal_reason: "remote_goal_complete",
+      remote_job: {
+        job_id: "job-goal",
+        node_id: "nippur",
+        phase: "finished",
+        node_state: "succeeded",
+        exit_code: 0,
+        terminal_reason: "remote_goal_complete",
+      },
+    });
+    expect(remoteJobFailed(m.remote_job)).toBe(false);
+    expect(missionActivity(m)).toEqual({ working: false, reason: "idle" });
+    expect(presentedStatus(m)).toBe("completed");
+  });
 
   it("prevents a lagging active poll from reverting a settled mission back to active", () => {
     const settled = mission({
