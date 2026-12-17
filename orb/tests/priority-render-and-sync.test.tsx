@@ -4,8 +4,10 @@ import { createSignal } from "solid-js";
 import type { Mission } from "../src/api";
 import {
   applyInlinePresentationPatch,
+  evaluateInlinePresentationPatch,
   PRESENTATION_FALLBACK_COALESCE_MS,
 } from "../src/App";
+import { FilePanelButton, FilePanelProvider } from "../src/FilePanel";
 import {
   MdView,
   parsedMarkdownCacheStatsForTest,
@@ -25,6 +27,7 @@ const streamMock = vi.hoisted(() => ({
 const apiMock = vi.hoisted(() => ({
   getMission: vi.fn(),
   seedCachedMission: vi.fn(),
+  listQueuedMessages: vi.fn(),
 }));
 
 const cacheMock = vi.hoisted(() => ({
@@ -52,6 +55,7 @@ vi.mock("../src/api", async () => {
   return {
     ...actual,
     getMission: apiMock.getMission,
+    listQueuedMessages: apiMock.listQueuedMessages,
     seedCachedMission: (...args: unknown[]) => {
       apiMock.seedCachedMission(...args);
       return (actual.seedCachedMission as (...a: unknown[]) => void)(...args);
@@ -81,6 +85,8 @@ beforeEach(() => {
   streamMock.getMissionOpenBundle.mockReset();
   apiMock.getMission.mockReset();
   apiMock.seedCachedMission.mockReset();
+  apiMock.listQueuedMessages.mockReset();
+  apiMock.listQueuedMessages.mockResolvedValue([]);
   cacheMock.warmLive = false;
   cacheMock.behindMission = false;
   cacheMock.refreshTranscript.mockReset();
@@ -179,6 +185,51 @@ describe("1. Sidebar badge lag & presentation poll storm (App.tsx)", () => {
     expect(next!.updated_at).toBe("2026-12-17T10:09:00Z");
     expect(next!.title).toBe("Confirmed rename");
     expect(next!.metadata_updated_at).toBe("2026-12-17T10:08:00Z");
+  });
+
+  it("F1: never writes unparseable updated_at and distinguishes ambiguous conflicting status from known_stale", () => {
+    const row = baseMission({
+      status: "completed",
+      updated_at: "2026-12-17T10:10:00Z",
+      state_revision: 10,
+    });
+
+    // Strictly older timestamp -> known_stale (ignored quietly)
+    const knownStale = evaluateInlinePresentationPatch(row, {
+      mission_id: row.id,
+      status: "active",
+      updated_at: "2026-12-17T10:05:00Z",
+    });
+    expect(knownStale).toEqual({ kind: "known_stale" });
+
+    // Conflicting status lacking BOTH valid updated_at and state_revision -> ambiguous (triggers HTTP fallback)
+    const ambiguousUnstamped = evaluateInlinePresentationPatch(row, {
+      mission_id: row.id,
+      status: "active",
+    });
+    expect(ambiguousUnstamped).toEqual({ kind: "ambiguous" });
+    expect(applyInlinePresentationPatch(row, { mission_id: row.id, status: "active" })).toBeNull();
+
+    // Conflicting status with unparseable updated_at and no state_revision -> ambiguous
+    const ambiguousUnparseable = evaluateInlinePresentationPatch(row, {
+      mission_id: row.id,
+      status: "active",
+      updated_at: "not-a-date",
+    });
+    expect(ambiguousUnparseable).toEqual({ kind: "ambiguous" });
+
+    // Same status with unparseable updated_at -> applied, but NEVER overwrites updated_at with garbage
+    const sameStatusGarbageDate = evaluateInlinePresentationPatch(row, {
+      mission_id: row.id,
+      status: "completed",
+      updated_at: "not-a-date",
+      status_message: "Still done",
+    });
+    expect(sameStatusGarbageDate.kind).toBe("applied");
+    if (sameStatusGarbageDate.kind === "applied") {
+      expect(sameStatusGarbageDate.mission.updated_at).toBe("2026-12-17T10:10:00Z");
+      expect(sameStatusGarbageDate.mission.status_message).toBe("Still done");
+    }
   });
 });
 
@@ -341,6 +392,219 @@ describe("2. Mount & post-turn HTTP storm elimination (MissionView.tsx)", () => 
     });
 
     await waitFor(() => expect(apiMock.getMission).toHaveBeenCalledTimes(1));
+  });
+
+  it("F2: never skips resync(true) on failed/cancelled/interrupted status or client-placed missions", async () => {
+    const { putTranscript } = await import("../src/missionCache");
+    for (const scenario of [
+      { id: "m-f2-failed", placementKind: undefined, nextStatus: "failed" },
+      { id: "m-f2-cancelled", placementKind: undefined, nextStatus: "cancelled" },
+      { id: "m-f2-client", placementKind: "client", nextStatus: "completed" },
+    ]) {
+      cleanup();
+      streamMock.onEvent = undefined;
+      streamMock.onReady = undefined;
+      cacheMock.refreshTranscript.mockReset();
+      apiMock.getMission.mockReset();
+      const initial: Mission = {
+        id: scenario.id,
+        title: `F2 ${scenario.id}`,
+        status: "active",
+        ...(scenario.placementKind ? { placement_kind: scenario.placementKind } : {}),
+        history: [],
+        created_at: "2026-12-17T10:00:00Z",
+        updated_at: "2026-12-17T10:00:00Z",
+      };
+      cacheMock.warmLive = true;
+      cacheMock.behindMission = false;
+      putTranscript(scenario.id, {
+        stream: [
+          { type: "user_message", sequence: 1, eventId: "u1", data: { id: "u1", content: "Run" } },
+          { type: "assistant_message", sequence: 2, eventId: "a1", data: { content: "Partial", success: true } },
+        ],
+        items: settledItems,
+        cursor: 2,
+        fromLog: true,
+        hasOlder: false,
+        spineComplete: true,
+      });
+      apiMock.getMission.mockResolvedValue({ ...initial, status: scenario.nextStatus });
+      cacheMock.refreshTranscript.mockResolvedValue({
+        stream: [],
+        items: settledItems,
+        cursor: 2,
+        fromLog: true,
+        hasOlder: false,
+        spineComplete: true,
+      });
+
+      render(() => <NativeMissionView id={scenario.id} initial={initial} />);
+      await waitFor(() => expect(streamMock.onEvent).toBeTypeOf("function"));
+      streamMock.onReady?.();
+
+      streamMock.onEvent!({
+        type: "mission_status_changed",
+        data: { status: scenario.nextStatus },
+      });
+
+      await waitFor(() => expect(cacheMock.refreshTranscript).toHaveBeenCalledTimes(1));
+    }
+  });
+
+  it("F3: consumes handledStreamStatus one-shot so a later generic status -> refresh(true) returning failed still triggers resync(true)", async () => {
+    const { putTranscript } = await import("../src/missionCache");
+    const id = "m-f3-one-shot";
+    const initial: Mission = {
+      id,
+      title: "F3 one-shot",
+      status: "active",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    putTranscript(id, {
+      stream: [
+        { type: "user_message", sequence: 1, eventId: "u1", data: { id: "u1", content: "Run" } },
+        { type: "assistant_message", sequence: 2, eventId: "a1", data: { content: "Done", success: true } },
+      ],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+    apiMock.getMission
+      .mockResolvedValueOnce({ ...initial, status: "completed", updated_at: "2026-12-17T10:01:00Z" })
+      .mockResolvedValueOnce({ ...initial, status: "failed", updated_at: "2026-12-17T10:02:00Z" });
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    render(() => <NativeMissionView id={id} initial={initial} />);
+    await waitFor(() => expect(streamMock.onEvent).toBeTypeOf("function"));
+    streamMock.onReady?.();
+
+    // First transition: settled completed -> no resync(true)
+    streamMock.onEvent!({
+      type: "mission_status_changed",
+      data: { status: "completed" },
+    });
+    await waitFor(() => expect(apiMock.getMission).toHaveBeenCalledTimes(1));
+    expect(cacheMock.refreshTranscript).toHaveBeenCalledTimes(0);
+
+    // Later generic `status` event -> triggers refresh(true) returning `failed`
+    streamMock.onEvent!({ type: "status", data: {} });
+    await waitFor(() => expect(apiMock.getMission).toHaveBeenCalledTimes(2));
+    // Must NOT be suppressed by the earlier completed transition
+    await waitFor(() => expect(cacheMock.refreshTranscript).toHaveBeenCalledTimes(1));
+  });
+
+  it("F4: registers a lightweight side-panel stub before lazy SideQuestions mounts so the /btw toolbar button stays visible", async () => {
+    const id = "m-f4-side-stub";
+    const initial: Mission = {
+      id,
+      title: "F4 side stub",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    const view = render(() => (
+      <FilePanelProvider scope={{ mission: initial }} missionOpen={id}>
+        <FilePanelButton />
+        <NativeMissionView id={id} initial={initial} />
+      </FilePanelProvider>
+    ));
+
+    // Toolbar button for `/btw` must be present immediately even while SideQuestions is lazy/unmounted
+    const btwBtn = await waitFor(() => {
+      const btn = view.container.querySelector<HTMLButtonElement>('button[aria-label="Side question"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(btwBtn.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("F5: keeps RemoteQueue eagerly mounted on idle remote missions so cross-client queue reconciliation still polls", async () => {
+    const id = "m-f5-remote-queue";
+    const initial: Mission = {
+      id,
+      title: "F5 remote queue",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = true;
+    cacheMock.behindMission = false;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [],
+      items: settledItems,
+      cursor: 2,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+    });
+
+    render(() => <NativeMissionView id={id} initial={initial} />);
+    await waitFor(() => expect(apiMock.listQueuedMessages).toHaveBeenCalled());
+  });
+
+  it("F6: deferred mount refresh() completing successfully never clears a transcript answerIncomplete error", async () => {
+    const id = "m-f6-transcript-error";
+    const initial: Mission = {
+      id,
+      title: "F6 transcript error",
+      status: "completed",
+      history: [],
+      created_at: "2026-12-17T10:00:00Z",
+      updated_at: "2026-12-17T10:00:00Z",
+    };
+
+    cacheMock.warmLive = false;
+    cacheMock.behindMission = false;
+    cacheMock.refreshTranscript.mockResolvedValue({
+      stream: [
+        { type: "user_message", sequence: 1, eventId: "u1", data: { id: "u1", content: "Original question" } },
+      ],
+      items: [{ kind: "user" as const, key: "u1", messageId: "u1", text: "Original question" }],
+      cursor: 1,
+      fromLog: true,
+      hasOlder: false,
+      spineComplete: true,
+      answerIncomplete: true,
+    });
+    apiMock.getMission.mockResolvedValue(initial);
+
+    render(() => <NativeMissionView id={id} initial={initial} />);
+    await waitFor(() => expect(apiMock.getMission).toHaveBeenCalledTimes(1));
+    // Even after deferred refresh() succeeded, the transcript error must remain visible
+    await waitFor(() =>
+      expect(document.body.textContent).toContain("The final answer is still missing"),
+    );
   });
 });
 

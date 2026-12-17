@@ -222,43 +222,73 @@ const SETTINGS_ICONS: Record<string, () => JSX.Element> = {
 const PAGES = new Set(["inbox", "cloud-agent", "machines", "providers", "resources", ...SETTINGS_PAGE_IDS]);
 export const PRESENTATION_FALLBACK_COALESCE_MS = 120;
 
+export type InlinePresentationPatchResult =
+  | { kind: "none" }
+  | { kind: "known_stale" }
+  | { kind: "ambiguous" }
+  | { kind: "applied"; mission: Mission };
+
 /**
- * Patch a sidebar mission row immediately from inline `mission_presentation`
- * metadata, preserving monotonic `updated_at` / `metadata_updated_at` /
- * `state_revision` so stale hints never clobber newer state.
- * Returns `null` when the frame does not carry inline `status`.
+ * Evaluate whether an inline `mission_presentation` frame can safely patch a
+ * sidebar mission row without HTTP fallback:
+ * - `"none"`: frame does not carry inline `status`
+ * - `"known_stale"`: strictly older `updated_at` or `state_revision` (ignore quietly)
+ * - `"ambiguous"`: conflicting `status` against a row that already has valid
+ *   `updated_at` or `state_revision` while the incoming frame lacks BOTH a valid
+ *   `updated_at` and `state_revision` (must fall back to HTTP refresh)
+ * - `"applied"`: safe monotonic patch ready to commit
  */
-export function applyInlinePresentationPatch(
+export function evaluateInlinePresentationPatch(
   row: Mission,
   data: Record<string, unknown>,
-): Mission | null {
+): InlinePresentationPatchResult {
   const status = typeof data.status === "string" && data.status.trim() ? data.status.trim() : undefined;
-  if (!status) return null;
+  if (!status) return { kind: "none" };
 
-  const incUpdatedAt = typeof data.updated_at === "string" && data.updated_at.trim() ? data.updated_at.trim() : undefined;
-  const incUpdatedMs = parseMetadataUpdatedAt(incUpdatedAt);
+  const rawIncUpdatedAt =
+    typeof data.updated_at === "string" && data.updated_at.trim()
+      ? data.updated_at.trim()
+      : undefined;
+  const incUpdatedMs = parseMetadataUpdatedAt(rawIncUpdatedAt);
+  const incUpdatedAt = incUpdatedMs !== null ? rawIncUpdatedAt : undefined;
   const curUpdatedMs = parseMetadataUpdatedAt(row.updated_at);
   if (incUpdatedMs !== null && curUpdatedMs !== null && incUpdatedMs < curUpdatedMs) {
-    return row;
+    return { kind: "known_stale" };
   }
 
   const incStateRevision =
     typeof data.state_revision === "number" && Number.isFinite(data.state_revision)
       ? data.state_revision
       : undefined;
+  const curStateRevision =
+    typeof row.state_revision === "number" && Number.isFinite(row.state_revision)
+      ? row.state_revision
+      : undefined;
   if (
     incStateRevision !== undefined &&
-    typeof row.state_revision === "number" &&
-    incStateRevision < row.state_revision
+    curStateRevision !== undefined &&
+    incStateRevision < curStateRevision
   ) {
-    return row;
+    return { kind: "known_stale" };
   }
 
-  const incMetaUpdatedAt =
+  // Never let an unstamped/unparseable conflicting status overwrite a row that
+  // already has a valid timestamp or state_revision; fall back to HTTP refresh.
+  if (
+    status !== row.status &&
+    (curUpdatedMs !== null || curStateRevision !== undefined) &&
+    incUpdatedMs === null &&
+    incStateRevision === undefined
+  ) {
+    return { kind: "ambiguous" };
+  }
+
+  const rawIncMetaUpdatedAt =
     typeof data.metadata_updated_at === "string" && data.metadata_updated_at.trim()
       ? data.metadata_updated_at.trim()
       : undefined;
-  const incMetaMs = parseMetadataUpdatedAt(incMetaUpdatedAt);
+  const incMetaMs = parseMetadataUpdatedAt(rawIncMetaUpdatedAt);
+  const incMetaUpdatedAt = incMetaMs !== null ? rawIncMetaUpdatedAt : undefined;
   const curMetaMs = parseMetadataUpdatedAt(row.metadata_updated_at);
   const allowMetaWrite = curMetaMs === null || (incMetaMs !== null && incMetaMs >= curMetaMs);
 
@@ -280,7 +310,23 @@ export function applyInlinePresentationPatch(
     ...(incStatusMessage !== undefined ? { status_message: incStatusMessage } : {}),
     ...(incStateRevision !== undefined ? { state_revision: incStateRevision } : {}),
   };
-  return mergeMission(row, patch, "partial");
+  return { kind: "applied", mission: mergeMission(row, patch, "partial") };
+}
+
+/**
+ * Patch a sidebar mission row immediately from inline `mission_presentation`
+ * metadata, preserving monotonic `updated_at` / `metadata_updated_at` /
+ * `state_revision` so stale hints never clobber newer state.
+ * Returns `null` when the frame does not carry inline `status` or is ambiguous.
+ */
+export function applyInlinePresentationPatch(
+  row: Mission,
+  data: Record<string, unknown>,
+): Mission | null {
+  const result = evaluateInlinePresentationPatch(row, data);
+  if (result.kind === "applied") return result.mission;
+  if (result.kind === "known_stale") return row;
+  return null;
 }
 
 export default function App() {
@@ -1988,17 +2034,22 @@ export default function App() {
             if (typeof event.data.preview === "string" && event.data.preview.trim()) {
               recordPresentationActivity(id, event.data.preview);
             }
-            let matched = false;
+            let matchedGlobal = false;
+            let ambiguous = false;
             batch(() => {
               setMissions(prev => {
                 let updated = false;
                 const next = prev.map(row => {
                   if (row.id !== id) return row;
-                  matched = true;
-                  const patched = applyInlinePresentationPatch(row, event.data);
-                  if (!patched || patched === row) return row;
+                  matchedGlobal = true;
+                  const result = evaluateInlinePresentationPatch(row, event.data);
+                  if (result.kind === "ambiguous" || result.kind === "none") {
+                    ambiguous = true;
+                    return row;
+                  }
+                  if (result.kind === "known_stale" || result.mission === row) return row;
                   updated = true;
-                  return patched;
+                  return result.mission;
                 });
                 return updated ? next : prev;
               });
@@ -2009,11 +2060,14 @@ export default function App() {
                   let slugChanged = false;
                   const nextRows = rows.map(row => {
                     if (row.id !== id) return row;
-                    matched = true;
-                    const patched = applyInlinePresentationPatch(row, event.data);
-                    if (!patched || patched === row) return row;
+                    const result = evaluateInlinePresentationPatch(row, event.data);
+                    if (result.kind === "ambiguous" || result.kind === "none") {
+                      ambiguous = true;
+                      return row;
+                    }
+                    if (result.kind === "known_stale" || result.mission === row) return row;
                     slugChanged = true;
-                    return patched;
+                    return result.mission;
                   });
                   if (slugChanged) {
                     next[slug] = nextRows;
@@ -2023,10 +2077,16 @@ export default function App() {
                 return anyChanged ? next : cur;
               });
             });
-            if (matched) return;
-            needsList = true;
-            presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
-            return;
+            if (matchedGlobal && !ambiguous) return;
+            if (!ambiguous) {
+              // Missing from global `missions()` (even if patched in `projectMissions()`):
+              // still refresh the global list at the 120ms coalesce interval.
+              needsList = true;
+              presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
+              return;
+            }
+            // Ambiguous conflicting status: fall through to `changed.add(id)`,
+            // `needsList = true`, and the 120ms `flushPresentation` timer.
           }
           if (typeof id === "string" && changed.size < 12) changed.add(id);
           if (event.data.kind !== "mission_activity") needsList = true;
