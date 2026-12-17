@@ -3230,6 +3230,110 @@ def run : IO Unit := do
              evs[1]!.eventType == "assistant_message" &&
              evs[2]!.eventType == "mission_status_changed")
         s!"400 full-text text_delta bursts coalesce without stream_lagged or dropping terminal events: dropped={dropped} size={evs.size}"
+      -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,
+      -- incremental vs legacy WS framing, ?tail_turns=N, POST /ack-read, and GET /bootstrap.
+      let midDelta := "m-delta-100"
+      discard <| execParamQuery store.missionsDb
+        "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Delta 100','active','claudecode','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','');"
+        #[midDelta]
+      discard <| appendMissionEvent store midDelta "user_message" "{\"content\":\"stream 100\"}" "2026-12-17T00:00:01Z"
+      let mut accFull := ""
+      for i in [0:100] do
+        let piece := s!"tok-{i} "
+        accFull := accFull ++ piece
+        upsertMissionTextDeltaAndBroadcast store none midDelta
+          (renderCompact (.obj #[("content", .str accFull)]))
+          (renderCompact (.obj #[("content", .str accFull), ("delta", .str piece)]))
+          "2026-12-17T00:00:02Z" none
+      let cntStreaming ← cellOf store.missionsDb
+        "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midDelta]
+      check (cntStreaming == "1") s!"100 streamed deltas leave <=1 text_delta row during streaming, got {cntStreaming}"
+      let snapContent ← cellOf store.missionsDb
+        "SELECT json_extract(payload,'$.content') FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' LIMIT 1;" #[midDelta]
+      check (snapContent == accFull) "in-place text_delta row preserves full cumulative snapshot"
+      match ← queryMissionSyncReplayFrames store midDelta (some 50) (some 4096) 500 with
+      | .ok (replayFrames, replaySeq, lagged) =>
+        check (!lagged && replayFrames.size == 1 && replaySeq == 101 && replayFrames[0]!.contains "tok-99 ")
+          s!"since_seq reconnect sees 1 snapshot row: frames={replayFrames.size} seq={replaySeq}"
+      | .error e => check false s!"since_seq replay failed: {e}"
+      discard <| appendMissionEvent store midDelta "assistant_message"
+        (renderCompact (.obj #[("content", .str accFull)])) "2026-12-17T00:00:03Z"
+      let cntAfterFinal ← cellOf store.missionsDb
+        "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midDelta]
+      check (cntAfterFinal == "0") s!"assistant_message deletes superseded text_delta rows, got {cntAfterFinal}"
+      -- Codex Goal with two distinct codex_item_id values via upsertMissionTextDeltaAndBroadcast
+      let midCodexUp := "m-codex-upsert"
+      let cJob := "codex-upsert-job"
+      let cMarker := "<!-- GOAL_COMPLETE -->"
+      discard <| execParamQuery store.missionsDb
+        "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Codex Upsert','active','codex','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','');"
+        #[midCodexUp]
+      discard <| appendMissionEvent store midCodexUp "user_message" "{\"content\":\"goal\"}" "2026-12-17T00:00:01Z"
+      let item1 := "Done summary"
+      let item2 := item1 ++ "\n" ++ cMarker
+      let rawCodex := item1 ++ "\n\n" ++ item2
+      let p1 := renderCompact (.obj #[("content", .str item1), ("codex_goal_job", .str cJob), ("codex_item_id", .str "item-1"), ("codex_item_chars", .nat item1.length)])
+      let p2 := renderCompact (.obj #[("content", .str rawCodex), ("codex_goal_job", .str cJob), ("codex_item_id", .str "item-2"), ("codex_item_chars", .nat item2.length)])
+      upsertMissionTextDeltaAndBroadcast store none midCodexUp p1 p1 "2026-12-17T00:00:02Z" (some "item-1")
+      upsertMissionTextDeltaAndBroadcast store none midCodexUp p1 p1 "2026-12-17T00:00:02Z" (some "item-1")
+      upsertMissionTextDeltaAndBroadcast store none midCodexUp p2 p2 "2026-12-17T00:00:03Z" (some "item-2")
+      let cntCodex ← cellOf store.missionsDb
+        "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midCodexUp]
+      check (cntCodex == "2") s!"distinct codex_item_id values keep 2 text_delta rows, got {cntCodex}"
+      let foldedCodex ← codexGoalFinalText store midCodexUp cJob rawCodex
+      check (foldedCodex == item1 ++ "\n" ++ cMarker) s!"codexGoalFinalText folds two distinct upserted items: {foldedCodex}"
+      -- Incremental vs legacy WS text_delta frame rendering
+      let dualPayload := renderCompact (.obj #[("content", .str "hello world"), ("delta", .str "world")])
+      let incFrame := renderSyncWsEventJson midDelta 7 "text_delta" dualPayload "2026-12-17T00:00:02Z" (some 4096) false true
+      let legFrame := renderSyncWsEventJson midDelta 7 "text_delta" dualPayload "2026-12-17T00:00:02Z" (some 4096) false false
+      let incJv := (OrbBin.Json.parse incFrame).toOption.getD .null
+      let legJv := (OrbBin.Json.parse legFrame).toOption.getD .null
+      check (incJv.fieldStr? "delta" == some "world" && incJv.fieldStr? "mode" == some "delta" && (incJv.field? "content").isNone)
+        s!"delta_mode:incremental strips content and emits delta+mode: {incFrame}"
+      check (legJv.fieldStr? "content" == some "hello world" && (legJv.field? "mode").isNone && (legJv.field? "delta").isNone)
+        s!"legacy WS subscriber receives full content without mode=delta: {legFrame}"
+      -- ?tail_turns=N on /open, POST /ack-read, and GET /bootstrap
+      let midTail := "m-tail-turns"
+      discard <| execParamQuery store.missionsDb
+        "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Tail Turns','awaiting_user','codex','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','goal-test-admin');"
+        #[midTail]
+      for t in [1:5] do
+        discard <| appendMissionEvent store midTail "user_message"
+          (renderCompact (.obj #[("content", .str s!"turn-{t}")])) s!"2026-12-17T00:00:0{t}Z"
+        if t == 3 then
+          discard <| appendMissionEvent store midTail "user_message"
+            (renderCompact (.obj #[("content", .str "queued-mid-turn"), ("queued", .bool true)])) "2026-12-17T00:00:03Z"
+        discard <| appendMissionEvent store midTail "assistant_message"
+          (renderCompact (.obj #[("content", .str s!"reply-{t}")])) s!"2026-12-17T00:00:0{t}Z"
+      let syncJwt := mintSessionTokenV2 cfg.jwtSecret "goal-test-admin" "goal-test-admin" 1 3600
+      let sendCtrl := fun (method path body : String) => do
+        let rawReq := s!"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {syncJwt}\r\nContent-Type: application/json\r\nContent-Length: {body.utf8ByteSize}\r\n\r\n{body}"
+        let .ok req := LeanSys.Http.parseRequest rawReq.toUTF8 none | throw (IO.userError s!"parseRequest failed: {method} {path}")
+        let .ok resp ← dispatchCoreRequest app req 100 | throw (IO.userError s!"dispatch failed: {method} {path}")
+        return resp
+      let openResp ← sendCtrl "GET" s!"/api/control/missions/{midTail}/open?tail_turns=2" ""
+      check (openResp.status == 200) s!"/open?tail_turns=2 status={openResp.status}"
+      let openBodyStr := (String.fromUTF8? openResp.body).getD ""
+      let openJv := (OrbBin.Json.parse openBodyStr).toOption.getD .null
+      let evArr := (openJv.fieldArr? "events").getD #[]
+      check (openJv.fieldBool? "has_more" == some true && evArr.size == 5 &&
+             (evArr[0]?.bind (·.fieldStr? "content")) == some "turn-3")
+        s!"/open?tail_turns=2 slices at 2nd newest non-queued user_message with has_more=true: {openBodyStr}"
+      let ackResp ← sendCtrl "POST" s!"/api/control/missions/{midTail}/ack-read" "{}"
+      check (ackResp.status == 200) s!"/ack-read status={ackResp.status}"
+      let ackBodyStr := (String.fromUTF8? ackResp.body).getD ""
+      let ackJv := (OrbBin.Json.parse ackBodyStr).toOption.getD .null
+      check (ackJv.fieldBool? "ok" == some true && ackJv.fieldBool? "opened" == some true)
+        s!"/ack-read returns ok+opened: {ackBodyStr}"
+      let openedAt ← cellOf store.missionsDb "SELECT COALESCE(opened_at,'') FROM missions WHERE id=?1;" #[midTail]
+      check (!openedAt.isEmpty) "/ack-read updates missions.opened_at"
+      let bootResp ← sendCtrl "GET" "/api/control/bootstrap" ""
+      check (bootResp.status == 200) s!"/bootstrap status={bootResp.status}"
+      let bootBodyStr := (String.fromUTF8? bootResp.body).getD ""
+      let bootJv := (OrbBin.Json.parse bootBodyStr).toOption.getD .null
+      check ((bootJv.fieldArr? "missions").isSome && (bootJv.fieldArr? "projects").isSome &&
+             ((bootJv.field? "inbox_state").bind (·.field? s!"seen:{midTail}")).isSome)
+        s!"/bootstrap returns missions, projects, and updated inbox_state: {bootBodyStr}"
     finally
       closeCoreStore store
     -- The resume fixture shuts down its mock node without a terminal job reply.

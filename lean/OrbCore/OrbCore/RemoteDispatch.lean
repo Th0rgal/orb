@@ -2112,6 +2112,18 @@ def emitMissionEventAndBroadcast
     (missionId evType payloadJson nowIso : String) : IO Unit :=
   discard <| emitMissionEventAndBroadcastSeq store broadcastHub? missionId evType payloadJson nowIso
 
+def upsertMissionTextDeltaAndBroadcast
+    (store : CoreStore)
+    (broadcastHub? : Option BroadcastHub)
+    (missionId fullPayloadJson livePayloadJson nowIso : String)
+    (codexItemId? : Option String := none) : IO Unit := do
+  match ← upsertMissionTextDelta store missionId fullPayloadJson livePayloadJson nowIso codexItemId? with
+  | .ok seq =>
+    if !(← isBroadcastHubBridged broadcastHub?) then
+      publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId) (some seq)
+  | .error _ =>
+    publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId)
+
 private def resumableGoalSession (backend sid : String) : Bool :=
   match RemoteGoal.normalizeHarness backend with
   | "codex" | "antigravity" => parseUuidCanonical? sid == some sid
@@ -2710,8 +2722,10 @@ private def ingestClaudeStreamLine
         if !piece.isEmpty then
           let full := next.text ++ piece
           next := { next with text := full, sawPartialDeltas := true }
-          emitMissionEventAndBroadcast store broadcastHub? missionId "text_delta"
-            (renderCompact (.obj #[("content", .str full)])) nowIso
+          upsertMissionTextDeltaAndBroadcast store broadcastHub? missionId
+            (renderCompact (.obj #[("content", .str full)]))
+            (renderCompact (.obj #[("content", .str full), ("delta", .str piece)]))
+            nowIso none
       else if dty == "thinking_delta" then
         let th := (delta.fieldStr? "thinking").getD ""
         if !th.isEmpty then
@@ -2732,10 +2746,13 @@ private def ingestClaudeStreamLine
       else if bty == "text" && !next.sawPartialDeltas then
         let piece := (blk.fieldStr? "text").getD ""
         if !piece.isEmpty then
-          let full := if next.text.isEmpty then piece else next.text ++ "\n\n" ++ piece
+          let deltaPiece := if next.text.isEmpty then piece else "\n\n" ++ piece
+          let full := next.text ++ deltaPiece
           next := { next with text := full }
-          emitMissionEventAndBroadcast store broadcastHub? missionId "text_delta"
-            (renderCompact (.obj #[("content", .str full)])) nowIso
+          upsertMissionTextDeltaAndBroadcast store broadcastHub? missionId
+            (renderCompact (.obj #[("content", .str full)]))
+            (renderCompact (.obj #[("content", .str full), ("delta", .str deltaPiece)]))
+            nowIso none
   else if ty == "user" then
     let msg := jv.fieldOrNull "message"
     let blocks := (msg.fieldArr? "content").getD #[]
@@ -2771,8 +2788,10 @@ private def ingestClaudeStreamLine
       next := { next with lastError? := some resTxt }
     else if !isErr && next.text.isEmpty && !resTxt.isEmpty then
       next := { next with text := resTxt }
-      emitMissionEventAndBroadcast store broadcastHub? missionId "text_delta"
-        (renderCompact (.obj #[("content", .str resTxt)])) nowIso
+      upsertMissionTextDeltaAndBroadcast store broadcastHub? missionId
+        (renderCompact (.obj #[("content", .str resTxt)]))
+        (renderCompact (.obj #[("content", .str resTxt), ("delta", .str resTxt)]))
+        nowIso none
   return next
 
 private def ingestRemoteHarnessLine
@@ -2820,13 +2839,17 @@ private def ingestRemoteHarnessLine
       let full := next.text ++ piece
       next := { next with text := full, lastMessageId? := lastMsg? }
       let mut fields : Array (String × JVal) := #[("content", .str full)]
+      let mut codexItemId? : Option String := none
       if let some jobId := goalJobId? then
         if harness == "codex" && parsed.wholeMessage then
           if let some itemId := parsed.messageId? then
+            codexItemId? := some itemId
             fields := fields ++ #[("codex_goal_job", .str jobId), ("codex_item_id", .str itemId),
               ("codex_item_chars", JVal.nat parsed.textDelta.length)]
-      emitMissionEventAndBroadcast store broadcastHub? missionId "text_delta"
-        (renderCompact (.obj fields)) nowIso
+      let fullPayload := renderCompact (.obj fields)
+      let livePayload := renderCompact (.obj (fields.push ("delta", .str piece)))
+      upsertMissionTextDeltaAndBroadcast store broadcastHub? missionId
+        fullPayload livePayload nowIso codexItemId?
     return next
 
 /-- Preserve the streamed snapshots. Only the final display folds a verbatim echo from

@@ -5613,6 +5613,17 @@ def appendPreparedMissionEvent {α : Type}
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
         return .error e
       | .ok _ =>
+        if eventType == "assistant_message" || eventType == "assistant_message_canonical" then
+          discard <| execParamQueryUnlocked st.missionsDb
+            ("DELETE FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
+             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) > COALESCE(" ++
+             "(SELECT MAX(CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) FROM mission_events " ++
+             "WHERE mission_id=?1 AND event_type='user_message' " ++
+             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
+             "AND COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.metadata.queued'),json_type(payload,'$.queued')) END," ++
+             "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true'), 0);")
+            #[missionId, s!"{nextSeq}"]
         match ← sqliteExecRaw st.missionsDb.handle "COMMIT;" with
         | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5657,6 +5668,102 @@ def appendMissionEvent
       | .ok rows => if rows.size ≤ 1 then return .error "event_generation_fenced"
     return .ok (some payloadJson, ())
   return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
+
+/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
+    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
+    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
+    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
+    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
+    and incremental `"delta"`) to live event listeners in commit order. -/
+def upsertMissionTextDelta
+    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
+    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+  let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
+    match st.eventDispatchState? with
+    | none => pure false
+    | some dMu =>
+      dMu.atomically do
+        let s ← get
+        let nextQ := s.queue.push n
+        if s.draining then
+          set { s with queue := nextQ, draining := true }
+          return false
+        else
+          set { s with queue := nextQ, draining := true }
+          return true
+  let codexKey := codexItemId?.getD ""
+  let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
+    if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
+    match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
+    | .error e => return .error s!"tx_begin_failed:{e}"
+    | .ok () =>
+      let seqRes ← execParamQueryUnlocked st.missionsDb nextEventSeqSql #[missionId]
+      let .ok srs := seqRes
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error "mission_events_seq_failed"
+      let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
+      let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
+        "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
+        #[missionId]
+      let lastNonDeltaId : Nat :=
+        match nonDeltaRes with
+        | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+        | .error _ => 0
+      let openRes ← execParamQueryUnlocked st.missionsDb
+        ("SELECT id FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+         "AND id>CAST(?2 AS INTEGER) " ++
+         "AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'')=?3 " ++
+         "ORDER BY id DESC LIMIT 1;")
+        #[missionId, s!"{lastNonDeltaId}", codexKey]
+      let existingId? : Option Nat :=
+        match openRes with
+        | .ok rows => (rows[1]?.bind (·[0]?)).bind String.toNat?
+        | .error _ => none
+      let writeRes : Except String Unit ←
+        match existingId? with
+        | some rowId =>
+          match ← execParamQueryUnlocked st.missionsDb
+              "UPDATE mission_events SET seq=CAST(?1 AS INTEGER), sequence=CAST(?1 AS INTEGER), payload=?2, timestamp=?3 WHERE id=CAST(?4 AS INTEGER);"
+              #[s!"{nextSeq}", fullPayloadJson, createdAt, s!"{rowId}"] with
+          | .error e => pure (.error e)
+          | .ok _ => pure (.ok ())
+        | none =>
+          insertPreparedEventUnlocked st.missionsDb missionId nextSeq "text_delta" fullPayloadJson createdAt
+      match writeRes with
+      | .error e =>
+        discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+        return .error e
+      | .ok () =>
+        match ← sqliteExecRaw st.missionsDb.handle "COMMIT;" with
+        | .error e =>
+          discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error s!"tx_commit_failed:{e}"
+        | .ok () =>
+          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, "text_delta", livePayloadJson, createdAt⟩
+          return .ok (nextSeq, shouldSpawn)
+  match txRes with
+  | .error e => return .error e
+  | .ok (committedSeq, shouldSpawn) =>
+    match st.eventListenersRef?, st.eventDispatchState? with
+    | some ref, some dMu =>
+      if shouldSpawn then
+        spawnMissionEventDrainer ref dMu
+    | some ref, none =>
+      let listeners ← ref.get
+      for (_, cb) in listeners do
+        try cb missionId committedSeq "text_delta" livePayloadJson createdAt catch _ => pure ()
+    | none, _ => pure ()
+    return .ok committedSeq
+
+/-- Strip internal `"delta"` field from a `text_delta` payload that already carries full `"content"`,
+    keeping legacy SSE and non-incremental subscribers on exact full-snapshot semantics. -/
+def stripInternalDeltaFromPayload (payloadJson : String) : String := Id.run do
+  if let .ok (.obj pairs) := OrbBin.Json.parse payloadJson then
+    let hasContent := pairs.any (fun (k, _) => k == "content")
+    let hasDelta := pairs.any (fun (k, _) => k == "delta")
+    if hasContent && hasDelta then
+      return renderCompact (.obj (pairs.filter (fun (k, _) => k != "delta")))
+  return payloadJson
 
 /-- Synthesize canonical `payload` JSON when reading legacy `mission_events` rows whose `payload`
     is `'{}'` or `''` and whose structured fields live in `event_id`, `tool_call_id`, `tool_name`,
@@ -5773,7 +5880,8 @@ def renderSyncWsEventJson
     (missionId : String) (seq : UInt64)
     (evType rawPayload createdAt : String)
     (maxPayload? : Option Nat := none)
-    (inboxPush : Bool := false) : String := Id.run do
+    (inboxPush : Bool := false)
+    (incrementalDelta : Bool := false) : String := Id.run do
   let wireType := if inboxPush then "inbox_answer_push" else evType
   let mut kvs : Array (String × JVal) := #[
     ("type", .str wireType),
@@ -5792,39 +5900,52 @@ def renderSyncWsEventJson
     let mut hasContent := false
     let mut hasMode := false
     let mut deltaStr? : Option String := none
+    let pairsHasContent := pairs.any (fun (k, _) => k == "content")
+    let pairsDeltaStr? := (pairs.find? (fun (k, _) => k == "delta")).bind (fun (_, v) => v.asStr?)
+    let emitIncrementalDelta := evType == "text_delta" && incrementalDelta && pairsDeltaStr?.isSome
+    let stripInternalDelta := evType == "text_delta" && !incrementalDelta && pairsHasContent && pairsDeltaStr?.isSome
     for (k, v) in pairs do
       -- The envelope is authoritative. Duplicate keys resolve differently
       -- across parsers even if Core itself reads the first occurrence.
       if k != "type" && k != "event_type" && k != "inbox_push" && k != "id_synthetic" &&
           k != "mission_id" && k != "sequence" && k != "timestamp" && k != "at" then
-        if k == "id" || k == "event_id" then hasId := true
-        if k == "name" then hasName := true
-        if k == "tool_name" then hasToolName := true
-        if k == "content" then hasContent := true
-        if k == "mode" then hasMode := true
-        if k == "delta" then deltaStr? := v.asStr?
-        if let some maxP := maxPayload? then
-          if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && (k == "args" || k == "result" || k == "content") then
-            let asStr := match v with | .str s => s | other => renderCompact other
-            if asStr.utf8ByteSize > maxP then
-              kvs := kvs.push (k, .str (asStr.take maxP).toString)
-              kvs := kvs.push ("truncated", .bool true)
+        if emitIncrementalDelta && k == "content" then
+          pure ()
+        else if stripInternalDelta && k == "delta" then
+          pure ()
+        else
+          if k == "id" || k == "event_id" then hasId := true
+          if k == "name" then hasName := true
+          if k == "tool_name" then hasToolName := true
+          if k == "content" then hasContent := true
+          if k == "mode" then hasMode := true
+          if k == "delta" then deltaStr? := v.asStr?
+          if let some maxP := maxPayload? then
+            if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && (k == "args" || k == "result" || k == "content") then
+              let asStr := match v with | .str s => s | other => renderCompact other
+              if asStr.utf8ByteSize > maxP then
+                kvs := kvs.push (k, .str (asStr.take maxP).toString)
+                kvs := kvs.push ("truncated", .bool true)
+              else
+                kvs := kvs.push (k, v)
             else
               kvs := kvs.push (k, v)
           else
             kvs := kvs.push (k, v)
-        else
-          kvs := kvs.push (k, v)
     if !hasId then
       kvs := kvs.push ("id", .str s!"seq-{seq}")
     -- Keep legacy id strings while distinguishing a genuine "seq-N" ID.
     kvs := kvs.push ("id_synthetic", .bool (!hasId))
     if evType == "text_delta" then
-      if let some dChunk := deltaStr? then
-        if !hasContent then
-          kvs := kvs.push ("content", .str dChunk)
+      if emitIncrementalDelta then
         if !hasMode then
           kvs := kvs.push ("mode", .str "delta")
+      else if !stripInternalDelta then
+        if let some dChunk := deltaStr? then
+          if !hasContent then
+            kvs := kvs.push ("content", .str dChunk)
+          if !hasMode then
+            kvs := kvs.push ("mode", .str "delta")
     if hasToolName && !hasName then
       if let some (_, v) := pairs.find? (fun (k, _) => k == "tool_name") then
         kvs := kvs.push ("name", v)
@@ -5878,6 +5999,27 @@ private def queryMissionSeqMeta (db : SqliteDb) (missionId : String) : IO (Excep
   let useIndexedSequence := hasNullSeq == 0 && hasZeroSeq == 0 && (maxSeqCol == 0 || maxSeqCol == maxSequenceCol)
   return .ok (maxSeq, useIndexedSequence)
 
+/-- Find the effective sequence number of the `nTurns`-th newest non-queued `user_message`
+    for `GET /api/control/missions/:id/open?tail_turns=N` (`1..20`). Returns `none` when the
+    mission has fewer than `nTurns` non-queued user turns (no slicing needed). -/
+def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat) : IO (Option UInt64) := do
+  let clamped := max 1 (min 20 nTurns)
+  let sql :=
+    "SELECT (CASE WHEN COALESCE(seq,0)>0 THEN seq ELSE COALESCE(sequence,0) END) AS eff_seq " ++
+    "FROM mission_events " ++
+    "WHERE mission_id=?1 AND event_type='user_message' " ++
+    "AND COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.metadata.queued'),json_type(payload,'$.queued')) END," ++
+    "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true' " ++
+    "ORDER BY eff_seq DESC, id DESC LIMIT CAST(?2 AS INTEGER);"
+  match ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped}"] with
+  | .error _ => return none
+  | .ok rows =>
+    if rows.size ≤ clamped then
+      return none
+    let boundarySeq := (((rows[clamped]?.bind (·[0]?)).bind String.toNat?).getD 0).toUInt64
+    if boundarySeq == 0 then return none
+    return some boundarySeq
+
 /-- Query a cursor-paginated slice of `mission_events` matching `X-Orb-Events-Protocol: 1` semantics
     across both native `seq`/`payload` rows and legacy `sequence`/`content` rows.
     Pushes `typesFilter` / `view=transcript` into SQL `WHERE` *before* `LIMIT` and projects oversized
@@ -5888,7 +6030,8 @@ def queryMissionEventsPage
     (limit : Nat := 200)
     (typesFilter : Array String := #[])
     (maxPayload? : Option Nat := none)
-    (view? : Option String := none) : IO (Except String MissionEventsPage) := do
+    (view? : Option String := none)
+    (minSeq? : Option UInt64 := none) : IO (Except String MissionEventsPage) := do
   let clampedLim := max 1 (min 500 limit)
   let fetchLim := clampedLim + 1
   let (maxSeq, useIndexedSequence) ←
@@ -5959,6 +6102,9 @@ def queryMissionEventsPage
       whereSql := whereSql ++ s!" AND {effSeqExpr}<CAST(?{params.size} AS INTEGER)"
       pure false
     | none, none =>
+      if let some minS := minSeq? then
+        params := params.push s!"{minS}"
+        whereSql := whereSql ++ s!" AND {effSeqExpr}>=CAST(?{params.size} AS INTEGER)"
       pure false
   if !effTypes.isEmpty then
     let mut tPhs : Array String := Array.mkEmpty effTypes.size
@@ -5986,9 +6132,22 @@ def queryMissionEventsPage
       ((r[8]?).getD "") ((r[9]?).getD "") ((r[10]?).getD "")
     let ts := (r[4]?).getD ""
     rawItems := rawItems.push (rid, seq, et, pl, ts)
-  let hasMore := rawItems.size > clampedLim
-  let pageSlice := if hasMore then rawItems.extract 0 clampedLim else rawItems
+  let hasMoreFromLimit := rawItems.size > clampedLim
+  let pageSlice := if hasMoreFromLimit then rawItems.extract 0 clampedLim else rawItems
   let ordered := if forwardOrder then pageSlice else pageSlice.reverse
+  let hasOlderBeforeMin ←
+    if !hasMoreFromLimit && sinceSeq?.isNone && beforeSeq?.isNone then
+      match minSeq? with
+      | some minS =>
+        match ← execParamQuery st.missionsDb
+            s!"SELECT 1 FROM mission_events WHERE mission_id=?1 AND {resolvedHungNodeFilter} AND {effSeqExpr}<CAST(?2 AS INTEGER) LIMIT 1;"
+            #[missionId, s!"{minS}"] with
+        | .ok olderRows => pure (olderRows.size > 1)
+        | .error _ => pure false
+      | none => pure false
+    else
+      pure false
+  let hasMore := hasMoreFromLimit || hasOlderBeforeMin
   let mut jsonItems : Array String := Array.mkEmpty ordered.size
   for (rid, seq, et, pl, ts) in ordered do
     jsonItems := jsonItems.push (renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?)
