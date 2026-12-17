@@ -46,9 +46,21 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
   firstKey=rows[0]?.item.key;
   if(previousIndex>0&&scroller){
    // Retain the visible turns before virtualization can unmount the old anchor.
+   // When pinned at the bottom, keep the bottom anchor pinned through scrollKeeper
+   // instead of shifting by an estimated prepend delta.
    const delta=rows[previousIndex].top,target=scroller,scrollTop=target.scrollTop;
+   const atBottom=isScrollPinned(target)??target.scrollHeight-scrollTop-target.clientHeight<80;
    setViewport(value=>({...value,top:value.top+delta}));
-   queueMicrotask(()=>{if(target.isConnected){target.scrollTop=scrollTop+delta;schedule();}});
+   queueMicrotask(()=>{
+    if(!target.isConnected)return;
+    if(atBottom){
+     const keeper=scrollKeeper(target);
+     if(keeper)keeper();else target.scrollTop=target.scrollHeight;
+    }else{
+     target.scrollTop=scrollTop+delta;
+    }
+    schedule();
+   });
   }
   return rows;
  }));
