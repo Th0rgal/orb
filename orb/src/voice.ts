@@ -409,3 +409,25 @@ export const startRecording: RecorderFactory = async (opts) => {
     },
   };
 };
+
+const [available, setAvailable] = createSignal(false);
+const [, setCapability] = createSignal<VoiceCapability | null>(null);
+/** True once the native side reported a usable local voice runtime. */
+export const voiceAvailable = available;
+
+let probed = false;
+/** Ask the native side once; safe to call from every composer. */
+export function ensureVoiceProbe(bridge?: VoiceBridge | null) {
+  if (probed) return;
+  probed = true;
+  void probeVoice(bridge === undefined ? nativeVoiceBridge() : bridge).then((cap) => {
+    setCapability(cap);
+    setAvailable(!!cap);
+  });
+}
+/** Test hook. */
+export function resetVoiceAvailability() {
+  probed = false;
+  setAvailable(false);
+  setCapability(null);
+}

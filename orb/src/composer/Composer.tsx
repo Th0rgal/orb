@@ -34,8 +34,8 @@ import { batch, For, Show, Suspense, createMemo, createSignal, createEffect, laz
 import type { JSX } from "solid-js";
 import * as Ic from "../icons";
 import { defaultEffortLabel, effortLabel, harnessSupportsEffort, normalizeEffort, supportedEfforts } from "../effort";
-import { VoiceButton, ensureVoiceProbe, voiceAvailable } from "../VoiceButton";
-import { insertAtCaret } from "../voice";
+const VoiceButton = lazy(() => import("../VoiceButton").then(m => ({ default: m.VoiceButton })));
+import { ensureVoiceProbe, insertAtCaret, voiceAvailable } from "../voice";
 import { scrollKeeper } from "../mission/scrollPolicy";
 import {
   localInstalled,
@@ -67,6 +67,18 @@ type DetachedSend = {
   mode: ComposerMode | null;
   uploads: UploadedFile[];
 };
+
+const draftSignature = (d: {
+  text: string;
+  images: DraftImage[];
+  mode?: ComposerMode | null;
+  uploads?: Array<{ path: string }>;
+}) =>
+  `${d.mode ?? ""}\0${d.text}\0${d.images.map(img => `${img.reference ?? ""}:${img.dataUrl.length}`).join(",")}\0${(d.uploads ?? []).map(u => u.path).join(",")}`;
+const EMPTY_DRAFT_SIG = draftSignature({ text: "", images: [], mode: null, uploads: [] });
+const latestDraftSigByScope = new Map<string, string>();
+type AcceptedClearListener = (scope: string, version: number, sigA: string, sigB: string) => void;
+const acceptedClearListeners = new Set<AcceptedClearListener>();
 
 export function Composer(p: {
   revision?: { text: string; append?: boolean };
@@ -397,18 +409,29 @@ export function Composer(p: {
   const [storedId, setStoredId] = createSignal<string>();
   const backup = () => pendingSend()?.id === storedId() ? null : pendingSend();
   const [draftReady, setDraftReady] = createSignal(false);
-  const draftSignature = (d: {
-    text: string;
-    images: DraftImage[];
-    mode?: ComposerMode | null;
-    uploads?: Array<{ path: string }>;
-  }) =>
-    `${d.mode ?? ""}\0${d.text}\0${d.images.map(img => `${img.reference ?? ""}:${img.dataUrl.length}`).join(",")}\0${(d.uploads ?? []).map(u => u.path).join(",")}`;
-  const EMPTY_DRAFT_SIG = draftSignature({ text: "", images: [], mode: null, uploads: [] });
+  const exitedPendingIntents = new WeakSet<object>();
+  let clearedHydratingSigs: Set<string> | null = null;
   let lastSavedScope: string | undefined = p.scope;
   let lastSavedSig = EMPTY_DRAFT_SIG;
   let draftTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingDraftSave: { scope: string; draft: Parameters<typeof saveComposerDraft>[1]; sig: string } | null = null;
+  const onAcceptedClear: AcceptedClearListener = (clearedScope, version, sigA, sigB) => {
+    if (disposed || clearedScope !== p.scope || version !== connectionVersion() || pendingSend()) return;
+    if (!draftReady()) (clearedHydratingSigs ??= new Set()).add(sigA).add(sigB);
+    const liveSig = draftSignature({ text: text(), images: images(), mode: mode(), uploads: uploaded });
+    if (liveSig !== sigA && liveSig !== sigB) return;
+    if (draftTimer !== undefined) { clearTimeout(draftTimer); draftTimer = undefined; }
+    pendingDraftSave = null;
+    lastSavedScope = clearedScope;
+    lastSavedSig = EMPTY_DRAFT_SIG;
+    batch(() => {
+      uploaded = []; bumpUploads(n => n + 1);
+      setText(""); setImages([]); setMode(null);
+    });
+    if (ta?.isConnected) { ta.value = ""; resize(); }
+  };
+  acceptedClearListeners.add(onAcceptedClear);
+  onCleanup(() => { acceptedClearListeners.delete(onAcceptedClear); });
   const flushDraftSave = () => {
     if (draftTimer !== undefined) {
       clearTimeout(draftTimer);
@@ -419,6 +442,7 @@ export function Composer(p: {
       pendingDraftSave = null;
       lastSavedScope = scope;
       lastSavedSig = sig;
+      latestDraftSigByScope.set(scope, sig);
       void saveComposerDraft(scope, draft).catch(swallow("composer.saveDraft", { scope }));
     }
   };
@@ -433,11 +457,14 @@ export function Composer(p: {
     }
     lastSavedScope = scope;
     lastSavedSig = EMPTY_DRAFT_SIG;
+    clearedHydratingSigs = null;
     setDraftReady(false);
     if (!scope) { setDraftReady(true); return; }
     let current=true;
     onCleanup(() => {
       current=false;
+      const activePending = pendingSend();
+      if (activePending) exitedPendingIntents.add(activePending);
       if (draftTimer !== undefined) {
         clearTimeout(draftTimer);
         draftTimer = undefined;
@@ -459,20 +486,31 @@ export function Composer(p: {
       ) {
         lastSavedScope = scope;
         lastSavedSig = closeSig;
+        latestDraftSigByScope.set(scope, closeSig);
         void saveComposerDraft(scope, closeDraft).catch(swallow("composer.saveDraft", { scope, phase: "close" }));
       }
     });
     void readComposerDraft(scope).then(draft => {
       if (!current) return;
-      lastSavedScope = scope;
-      lastSavedSig = draft
+      const hydratedSig = draft
         ? draftSignature({ text: draft.text, images: draft.images, mode: draft.mode ?? null, uploads: draft.uploads })
         : EMPTY_DRAFT_SIG;
-      if (draft && !pendingSend() && !text() && !images().length) {
-        uploaded = (draft.uploads ?? []).map(file => ({...file, connection: file.endpoint === getApiUrl() ? connectionVersion() : -1})); bumpUploads(n => n + 1);
-        setText(draft.text);setImages(draft.images);
-        if(draft.mode) setMode(draft.mode);
-        queueMicrotask(() => { if (ta?.isConnected) { ta.value=draft.text; resize(); } });
+      if (clearedHydratingSigs?.has(hydratedSig)) {
+        lastSavedScope = scope;
+        lastSavedSig = EMPTY_DRAFT_SIG;
+        latestDraftSigByScope.set(scope, EMPTY_DRAFT_SIG);
+        return;
+      }
+      lastSavedScope = scope;
+      lastSavedSig = hydratedSig;
+      if (!pendingSend() && !text() && !images().length && !mode() && !uploaded.length) {
+        if (draft && (draft.text || draft.images.length || draft.mode || draft.uploads?.length)) {
+          uploaded = (draft.uploads ?? []).map(file => ({...file, connection: file.endpoint === getApiUrl() ? connectionVersion() : -1})); bumpUploads(n => n + 1);
+          setText(draft.text);setImages(draft.images);
+          if(draft.mode) setMode(draft.mode);
+          queueMicrotask(() => { if (current && ta?.isConnected && text() === draft.text) { ta.value=draft.text; resize(); } });
+        }
+        latestDraftSigByScope.set(scope, lastSavedSig);
       }
     }).catch(swallow("composer.readDraft", { scope })).finally(() => { if (current) setDraftReady(true); });
   }));
@@ -483,7 +521,7 @@ export function Composer(p: {
     const curImages = backup()?.images ?? images();
     const curMode = backup()?.mode ?? mode();
     uploadTick();
-    if (!ready || !scope) return;
+    if (!scope) return;
     const draft = {
       text: curText,
       images: curImages,
@@ -491,6 +529,8 @@ export function Composer(p: {
       uploads: (backup()?.uploads ?? uploaded).map((file) => ({ ...file, source: file.source })),
     };
     const sig = draftSignature(draft);
+    if (ready || sig !== EMPTY_DRAFT_SIG) latestDraftSigByScope.set(scope, sig);
+    if (!ready) return;
     if (lastSavedScope === scope && sig === lastSavedSig) {
       if (draftTimer !== undefined) {
         clearTimeout(draftTimer);
@@ -1030,6 +1070,8 @@ export function Composer(p: {
     const version = connectionVersion();
     const intent = { id, scope: JSON.stringify([version, draftScope]), revision: ++nextRevision,
       text: original, images: sentImages, mode: originalMode, uploads: originalUploads };
+    const preSendSig = replay ? draftSignature(intent) : draftSignature({ text: text(), images: images(), mode: mode(), uploads: uploaded });
+    const intentSig = draftSignature(intent);
     const currentScope = () => !disposed && draftScope === p.scope && version === connectionVersion();
     if (!sideMode) {
       const stored = async () => {
@@ -1042,6 +1084,7 @@ export function Composer(p: {
         pendingDraftSave = null;
         lastSavedScope = draftScope;
         lastSavedSig = EMPTY_DRAFT_SIG;
+        latestDraftSigByScope.set(draftScope, EMPTY_DRAFT_SIG);
         setStoredId(id);
         await saveComposerDraft(draftScope, {text:"", images:[]});
         return true;
@@ -1054,6 +1097,7 @@ export function Composer(p: {
       if (p.missionId) p.onPending?.({ ...draft, stored, ...(replay && { replaces: replay.id }) }, id);
       else p.onPending?.(draft);
     }
+    if (!replay && draftScope) latestDraftSigByScope.set(draftScope, intentSig);
     batch(() => {
       setSendingCount(c => c + 1);
       if (replay) return;
@@ -1089,19 +1133,35 @@ export function Composer(p: {
       // Only a per-attempt acknowledgement can transfer retry ownership.
       retained = outcome === "retained";
       accepted = outcome !== false && !retained;
-      if (accepted && currentScope() && reconcileSend(intent, "pending",
-          { kind: "confirmed", key: intent }, pendingSend() ?? undefined).clear) {
-        if (sideMode) p.onAttachments?.([]);
-        setUploadError(null);
-        if (draftTimer !== undefined) {
-          clearTimeout(draftTimer);
-          draftTimer = undefined;
+      const liveInScope = currentScope();
+      const liveSig = liveInScope ? draftSignature({ text: text(), images: images(), mode: mode(), uploads: uploaded }) : "";
+      const roundTripped = liveInScope && exitedPendingIntents.has(intent) && (liveSig === intentSig || liveSig === preSendSig);
+      const shouldClearAccepted =
+        accepted &&
+        version === connectionVersion() &&
+        (liveInScope
+          ? reconcileSend(intent, "pending", { kind: "confirmed", key: intent }, pendingSend() ?? undefined).clear || roundTripped
+          : exitedPendingIntents.has(intent));
+      if (shouldClearAccepted) {
+        if (liveInScope) {
+          if (sideMode) p.onAttachments?.([]);
+          setUploadError(null);
+          if (draftTimer !== undefined) { clearTimeout(draftTimer); draftTimer = undefined; }
+          pendingDraftSave = null;
+          if (lastSavedScope === draftScope) lastSavedSig = EMPTY_DRAFT_SIG;
+          setPendingSend(null);
+          if (roundTripped) {
+            batch(() => { uploaded = []; bumpUploads(n => n + 1); setText(""); setImages([]); setMode(null); });
+            if (ta?.isConnected) { ta.value = ""; resize(); }
+          }
         }
-        pendingDraftSave = null;
-        if (lastSavedScope === draftScope) lastSavedSig = EMPTY_DRAFT_SIG;
-        setPendingSend(null);
-        if (draftScope) {
-          await saveComposerDraft(draftScope, {text:"",images:[]}).catch(swallow("composer.clearDraft", { scope: draftScope }));
+        const curSig = draftScope ? latestDraftSigByScope.get(draftScope) : undefined;
+        if (draftScope && (liveInScope || !curSig || curSig === EMPTY_DRAFT_SIG || curSig === intentSig || curSig === preSendSig)) {
+          latestDraftSigByScope.set(draftScope, EMPTY_DRAFT_SIG);
+          if (!liveInScope) {
+            for (const listener of acceptedClearListeners) listener(draftScope, version, intentSig, preSendSig);
+          }
+          await saveComposerDraft(draftScope, { text: "", images: [] }).catch(swallow("composer.clearDraft", { scope: draftScope }));
         }
       }
     } catch (error) {
@@ -1458,9 +1518,11 @@ export function Composer(p: {
   );
   const voice = (
     <Show when={voiceAvailable()}>
-      <div class="voice-slot" onPointerDown={(e) => e.stopPropagation()}>
-        <VoiceButton scope={p.scope} active={p.active} onText={insertDictation} onActive={setVoiceActive} />
-      </div>
+      <Suspense>
+        <div class="voice-slot" onPointerDown={(e) => e.stopPropagation()}>
+          <VoiceButton scope={p.scope} active={p.active} onText={insertDictation} onActive={setVoiceActive} />
+        </div>
+      </Suspense>
     </Show>
   );
   const atMenu=<Show when={at()}>{s=><MentionPicker anchor={ta} onClose={() => setAtOff(true)} items={s().items} index={atHi()} highlight={setAtHi} pick={pickAttach} folder={s().folder || undefined} onBack={()=>{const cur=s().folder;const idx=cur.lastIndexOf("/");setAtFolder(idx>=0?cur.slice(0,idx):"");}} onOpenFolder={setAtFolder}/>}</Show>;
