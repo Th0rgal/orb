@@ -2525,9 +2525,11 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
       let mut sawDupSeq3Delta := false
       for f in frames do
         let jv := (OrbBin.Json.parse f).toOption.getD .null
-        if jv.fieldStr? "type" == some "event" && jv.fieldStr? "event_type" == some "text_delta" then
+        if jv.fieldStr? "type" == some "text_delta" &&
+            jv.fieldStr? "event_type" == some "text_delta" &&
+            jv.fieldStr? "mission_id" == some midHandoff then
           if jv.fieldStr? "mode" == some "delta" then
-            if jv.fieldNat? "seq" == some 3 then sawDupSeq3Delta := true
+            if jv.fieldNat? "sequence" == some 3 then sawDupSeq3Delta := true
             foldedWs := foldedWs ++ (jv.fieldStr? "delta").getD ""
           else
             foldedWs := (jv.fieldStr? "content").getD foldedWs

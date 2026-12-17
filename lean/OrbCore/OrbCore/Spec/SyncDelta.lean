@@ -1,7 +1,7 @@
 /-! ## Incremental Text Delta Folding & Replay-to-Live Watermark Spec
 
 ### Human Spec Card (`feat/core-incremental-delta-and-sync-framing`)
-- **Repo / Base Commit**: `Th0rgal/orb` @ `4e5201d2f82d78359f56fc2ebd35c105c7d3be5a`
+- **Repo / Base Commit**: `Th0rgal/orb` @ `b31fc80427ee45b4d6fb3b456d2859c08e3a60f8`
 - **Covered Files**:
   - `lean/OrbCore/OrbCore/Store.lean`
     (`upsertMissionTextDelta`, `renderSyncWsEventJson`, `appendPreparedMissionEvent`)
