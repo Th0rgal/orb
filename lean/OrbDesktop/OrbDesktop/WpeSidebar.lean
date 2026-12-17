@@ -322,6 +322,59 @@ def hasVisibleRunningRow (m : Model) (viewportH : Int) : Bool :=
         | none => false
       else false
 
+/-- Pure 3-flag spinner timer gate shared by `spinnerTimerActive` and `WpeShell`'s pure
+    `runWindow` callbacks (which cache `runningVisible := hasVisibleRunningRow sbNow logicalH`
+    each `pollFrame` because `App.sidebar` lives in an `IO.Ref`). -/
+def spinnerAnimationActive (windowFocused runningVisible sidebarVisible : Bool) : Bool :=
+  windowFocused && sidebarVisible && runningVisible
+
+/-- Production spinner timer gate: arms the 12 Hz sidebar spinner animation only when the window
+    is focused, the sidebar is visible, and a running mission row intersects `[0, viewportH)`.
+    Independent timer owners (`sbCoasting`, `pendingSelect`, `PageWatchdog`) are managed separately
+    by `WpeShell`. -/
+def spinnerTimerActive (windowFocused sidebarVisible : Bool) (m : Model) (viewportH : Int) : Bool :=
+  spinnerAnimationActive windowFocused (hasVisibleRunningRow m viewportH) sidebarVisible
+
+/-- Clipped device-pixel bounding box `(lx0, ly0, lx1, ly1)` of a mission row's `18×18`
+    live loader icon (`leadX = r.x + 10 + depth * 16` in `Chrome.lean`, clipped only by the
+    sidebar roster width `sbDevW` and viewport height `devH`). -/
+def clippedLoaderBox (r : Rect) (depth : Nat) (viewportH : Int) (scale120 : Nat)
+    (sbDevW devH : Int) : Int × Int × Int × Int :=
+  let sc : Int := max 1 scale120
+  let leadX := r.x + 10 + (depth : Int) * 16
+  let y0 := max 0 r.y
+  let y1 := min viewportH (r.y + r.h)
+  ( max 0 (leadX * sc / 120)
+  , max 0 (y0 * sc / 120)
+  , min sbDevW (((leadX + 18) * sc + 119) / 120)
+  , min devH ((y1 * sc + 119) / 120) )
+
+/-- Accumulate one hit entry `(id, r)` into the logical spinner-column bounding box.
+    `Chrome.lean` mission rows do not clip their `18×18` lead container to `r.x + r.w`;
+    only the sidebar roster clips to `sbDevW`, so `x1 := leadX + 22` relies on device-space
+    clipping to `sbDevW` and skips a row only when its scaled `rowDx0 ≥ sbDevW`. -/
+def visibleSpinnerBoundsStep (m : Model) (viewportH sc sbDevW : Int)
+    (acc : Option (Int × Int × Int × Int)) (entry : Nat × Rect) : Option (Int × Int × Int × Int) :=
+  let (id, r) := entry
+  if id ≥ 1000 && id < 4000000 then
+    match m.rowMeta[id - 1000]? with
+    | some row =>
+      if isRunningRow row && rectIntersectsViewport r viewportH then
+        let leadX := r.x + 10 + (row.depth : Int) * 16
+        let x0 := max 0 (leadX - 4)
+        let x1 := leadX + 22
+        let rowDx0 := max 0 (x0 * sc / 120 - 1)
+        if rowDx0 < sbDevW then
+          let y0 := max 0 r.y
+          let y1 := min viewportH (r.y + r.h)
+          match acc with
+          | none => some (x0, y0, x1, y1)
+          | some (ax0, ay0, ax1, ay1) => some (min ax0 x0, min ay0 y0, max ax1 x1, max ay1 y1)
+        else acc
+      else acc
+    | none => acc
+  else acc
+
 /-- Tight device-pixel `Damage` rect covering only the visible spinner icon column(s) of running
     mission rows intersecting `[0, viewportH)`. Returns `none` when no running row is visible. -/
 def visibleSpinnerDamage (m : Model) (viewportH : Int) (scale120 : Nat) (sbDevW devH : Int) : Option Rect :=
@@ -329,28 +382,11 @@ def visibleSpinnerDamage (m : Model) (viewportH : Int) (scale120 : Nat) (sbDevW 
   else if m.hitsStale then
     some ⟨0, 0, sbDevW, devH⟩
   else
-    let bounds := m.hits.foldl (init := (none : Option (Int × Int × Int × Int))) fun acc (id, r) =>
-      if id ≥ 1000 && id < 4000000 then
-        match m.rowMeta[id - 1000]? with
-        | some row =>
-          if isRunningRow row && rectIntersectsViewport r viewportH then
-            let leadX := r.x + 10 + (row.depth : Int) * 16
-            let rawX0 := max 0 (leadX - 4)
-            let rawX1 := min (r.x + r.w) (leadX + 22)
-            let x0 := if rawX1 > rawX0 then rawX0 else max 0 r.x
-            let x1 := if rawX1 > rawX0 then rawX1 else r.x + r.w
-            let y0 := max 0 r.y
-            let y1 := min viewportH (r.y + r.h)
-            match acc with
-            | none => some (x0, y0, x1, y1)
-            | some (ax0, ay0, ax1, ay1) => some (min ax0 x0, min ay0 y0, max ax1 x1, max ay1 y1)
-          else acc
-        | none => acc
-      else acc
+    let sc : Int := max 1 scale120
+    let bounds := m.hits.foldl (visibleSpinnerBoundsStep m viewportH sc sbDevW) none
     match bounds with
     | none => none
     | some (minX, minY, maxX, maxY) =>
-      let sc : Int := max 1 scale120
       let dx0 := max 0 (minX * sc / 120 - 1)
       let dy0 := max 0 (minY * sc / 120 - 1)
       let dx1 := min sbDevW ((maxX * sc + 119) / 120 + 1)
@@ -778,5 +814,26 @@ def selfTest : IO Unit := do
     "culled/offscreen running row absent from hits disables spinner"
   check (!hasVisibleRunningRow { mVis with visible := false } 600)
     "hidden sidebar disables spinner"
+  check (spinnerTimerActive true true mVis 600 &&
+         !spinnerTimerActive false true mVis 600 &&
+         !spinnerTimerActive true false mVis 600 &&
+         !spinnerTimerActive true true mBelow 600)
+    "spinnerTimerActive gates on focus, sidebar visibility, and onscreen running rows"
+  -- Deep nesting (`depth = 8`, `r = ⟨6, 80, 148, 30⟩`): lead container is NOT clipped to `r.x + r.w`.
+  let deepJson := "{\"rows\":[" ++
+    "{\"row_id\":\"m:deep\",\"kind\":\"mission\",\"title\":\"Deep\",\"depth\":8,\"status\":\"running\",\"target\":\"m:deep\"}]," ++
+    "\"scope\":\"s-deep\"}"
+  let .ok deepRes := Json.parse deepJson | throw (IO.userError "wpe sidebar: deep JSON")
+  let mDeep := applyHits (applyRows {} deepRes) "0 0\n1000 6 80 148 30"
+  for (sc, sbDevW, devH) in ([(120, (160 : Int), (600 : Int)), (192, 256, 960), (240, 320, 1200)] : List (Nat × Int × Int)) do
+    let (lx0, ly0, lx1, ly1) := clippedLoaderBox ⟨6, 80, 148, 30⟩ 8 600 sc sbDevW devH
+    let ok := match visibleSpinnerDamage mDeep 600 sc sbDevW devH with
+      | some dmg =>
+        0 ≤ dmg.x && 0 ≤ dmg.y &&
+        dmg.x + dmg.w ≤ sbDevW && dmg.y + dmg.h ≤ devH &&
+        dmg.x ≤ lx0 && lx1 ≤ dmg.x + dmg.w &&
+        dmg.y ≤ ly0 && ly1 ≤ dmg.y + dmg.h
+      | none => false
+    check ok s!"depth=8 visibleSpinnerDamage contains clipped loader box at scale120={sc}"
 
 end OrbDesktop.WpeSidebar

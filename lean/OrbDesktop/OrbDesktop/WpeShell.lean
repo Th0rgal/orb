@@ -1400,7 +1400,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   let logicalH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
   let runningVisible := WpeSidebar.hasVisibleRunningRow sbNow logicalH
   let mut nextPhase := app.lastSpinnerPhase
-  if rt.windowFocused && runningVisible && visible then
+  if WpeSidebar.spinnerTimerActive rt.windowFocused visible sbNow logicalH then
     let now ← IO.monoMsNow
     let phase := (now / 83 % 12) * 5
     if phase != app.lastSpinnerPhase then
@@ -1672,9 +1672,12 @@ def cursorAt (rt : RuntimeState App) : Option UInt32 :=
       let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible rt.app.sidebarWidth
       if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
 
-/-- Whether the 12 Hz sidebar spinner timer should be armed for the current frame. -/
+/-- Whether the 12 Hz sidebar spinner timer should be armed for the current frame.
+    Delegates directly to `WpeSidebar.spinnerAnimationActive` (the same gate used by
+    `WpeSidebar.spinnerTimerActive` in `pollFrame`). Independent timer owners
+    (`sbCoasting`, `pendingSelect`, `PageWatchdog`) are managed separately in `runWindow`. -/
 def spinnerAnimationActive (windowFocused runningVisible sidebarVisible : Bool) : Bool :=
-  windowFocused && runningVisible && sidebarVisible
+  WpeSidebar.spinnerAnimationActive windowFocused runningVisible sidebarVisible
 
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
 abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
