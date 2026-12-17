@@ -867,6 +867,13 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
             else { st with pressedFleetMachine := none }
           | none => { st with pressedFleetMachine := none }
         else st
+      | .pointerButton x y 0x110 false =>
+        match st.pressedFleetMachine with
+        | some (pIdx, _) =>
+          if hitTest rt.hitRegions x y != some (liveMachineWidgetId pIdx) then
+            { st with pressedFleetMachine := none }
+          else st
+        | none => st
       | .pointerLeave | .windowFocus false => { st with pressedFleetMachine := none }
       | _ => st
     let cloud := st.screen == .cloud

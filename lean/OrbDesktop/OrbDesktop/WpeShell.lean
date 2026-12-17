@@ -695,16 +695,36 @@ private def openSidebarMenuAt (app : App) (lx ly : Int) : IO (App × Bool) := do
                          grab := none, pressedHit := none, buttons := [] }, true)
   return ({ app with contextMenu := none, grab := none, pressedHit := none, buttons := [] }, false)
 
+/-- Project `App`'s pane grab onto `LeanUI.WebView.HybridInputSession` (`false` = web stage).
+    `activeScale120 = 0` means no fractional scale has been adopted yet. -/
+def hybridInputOf (app : App) (activeScale120 : Nat := 0) : WebView.HybridInputSession :=
+  let sc : Int := if activeScale120 == 0 then 120 else activeScale120
+  { grab := app.grab.map fun toSidebar => if toSidebar then .sidebar else .webStage
+    held := app.buttons.map (·.toUInt32)
+    lastSubX := app.pointer.1 * 64 * 120 / sc
+    lastSubY := app.pointer.2 * 64 * 120 / sc
+    activeScale120 }
+
 /-- Whether the web pane owns an active primary-button drag (e.g. text selection), so page scroll
     notifications (`__leanui_scrolled` from edge-autoscroll or wheel) replay pointer motion to
     extend the selection under a stationary cursor. -/
 def webPrimaryDragActive (app : App) : Bool :=
-  app.grab == some false && app.buttons.contains 0x110
+  (hybridInputOf app).webPrimaryDragActive
 
 /-- Held web-pane buttons that must be released before clearing `app.buttons` on `pointerLeave`
     or `windowFocus false`, so `orb-webview-host` and WebKit never stay wedged in drag mode. -/
 def webButtonsToReleaseOnLeave (app : App) : List Nat :=
-  if app.grab == some false then app.buttons else []
+  (hybridInputOf app).buttonsToReleaseOnLeave.map (·.toNat)
+
+/-- Fractional-scale change: release an active grab exactly when `LeanUI.WebView.HybridInputSession.onScaleChange` does.
+    `hadWebGrab` is true only when the web stage owned the grab. A first scale (`0 → sc`) is adopted without a drop. -/
+def onScaleChange (app : App) (activeScale120 newScale120 : Nat) : App × Bool :=
+  let (session, hadWeb) := (hybridInputOf app activeScale120).onScaleChange newScale120
+  if session.grab.isNone && session.held.isEmpty &&
+      (app.grab.isSome || !app.buttons.isEmpty || app.pressedHit.isSome || app.resizingSidebar) then
+    ({ app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false }, hadWeb)
+  else
+    (app, hadWeb)
 
 /-- Web-pane position to replay as a pointer motion once the page moved under a still pointer, so
     hover (or an active primary selection drag) follows the content; `none` when the pointer is
@@ -827,6 +847,16 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     let (bw, bh) := rt.wayland.deviceBufferSize
     let sz := (bw - min bw curSbW, bh, sc)
     if sz != a.sentSize && sz.1 > 0 && sz.2.1 > 0 then
+      let mut a := a
+      if a.sentSize.2.2 > 0 && sc != a.sentSize.2.2 then
+        let relBtns := webButtonsToReleaseOnLeave a
+        let (next, hadWeb) := onScaleChange a a.sentSize.2.2 sc
+        if hadWeb then
+          let sbWi : Int := curSbW
+          for b in relBtns do
+            WebView.sendInput a.wv (.pointerButton (Int32.ofInt (a.pointer.1 - sbWi)) (Int32.ofInt a.pointer.2)
+              b.toUInt32 false (wpeMods a.mods))
+        a := next
       WebView.resize a.wv sz.1.toUInt32 sz.2.1.toUInt32 sz.2.2.toUInt32
       return { a with sentSize := sz, hoverStale := true }
     return a

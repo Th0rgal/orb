@@ -800,27 +800,16 @@ def DesktopState.voiceDraft (st : DesktopState) : Bool :=
   st.hasLiveConnection && st.openMission.isNone && st.writeRequest.isNone &&
     (st.screen == .controlEmpty || st.screen == .controlPopulated)
 
-structure ImeCaret where
-  scalar : Option Nat := none
-  hidden : Bool := false
-  deriving Repr, Inhabited, BEq
+abbrev ImeCaret := LeanUI.ImeCaret
 
-def ImeCaret.shouldHide (text : String) (cb ce : Int) : Bool :=
-  !text.isEmpty && cb < 0 && ce < 0
+@[inline] def ImeCaret.shouldHide (text : String) (cb ce : Int) : Bool :=
+  LeanUI.ImeCaret.shouldHide text cb ce
 
-def ImeCaret.fromBytes (text : String) (cursorBegin cursorEnd : Int) : ImeCaret := Id.run do
-  if text.isEmpty then return {}
-  if shouldHide text cursorBegin cursorEnd then return { hidden := true }
-  let mut remaining := (if cursorBegin < 0 then cursorEnd else cursorBegin).toNat
-  let mut offset := 0
-  for ch in text.toList do
-    if remaining < ch.utf8Size then break
-    remaining := remaining - ch.utf8Size
-    offset := offset + 1
-  return { scalar := some offset }
+@[inline] def ImeCaret.fromBytes (text : String) (cursorBegin cursorEnd : Int) : ImeCaret :=
+  LeanUI.ImeCaret.fromBytes text cursorBegin cursorEnd
 
-def ImeCaret.offset (caret : ImeCaret) (text : String) : Nat :=
-  min text.length (caret.scalar.getD text.length)
+@[inline] def ImeCaret.offset (caret : ImeCaret) (text : String) : Nat :=
+  LeanUI.ImeCaret.offset caret text
 
 def deleteImeSurrounding (text : String) (cursor before after : Nat) : ComposerBuffer :=
   let buf : ComposerBuffer := { text, cursorOffset := cursor }
