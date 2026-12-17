@@ -1653,7 +1653,8 @@ def attachSseEventBridge (store : CoreStore) (hub : BroadcastHub) : IO (IO Unit)
         let sanitized := renderSsePresentation mid kind none effBtw?
         publishControlEvent (some hub) "mission_presentation" sanitized (some mid) none
     else
-      publishControlEvent (some hub) evType payloadJson (some mid) (some seq)
+      let ssePayload := if evType == "text_delta" then stripInternalDeltaFromPayload payloadJson else payloadJson
+      publishControlEvent (some hub) evType ssePayload (some mid) (some seq)
       if evType == "tool_call" || evType == "thinking" then
         let dbBtw? ← lookupBtwParent? mid
         let lbl := (deriveEventActivityLabel? evType payloadJson).getD (if evType == "thinking" then "Thinking…" else "Working…")
@@ -4772,7 +4773,12 @@ private def dispatchMissionControlAndGitRoutes?
         let sinceSeq? := ((qParams.find? (fun p => p.1 == "since_seq")).bind (fun p => p.2.toNat?)).map Nat.toUInt64
         let maxPayload := ((qParams.find? (fun p => p.1 == "max_payload")).bind (fun p => p.2.toNat?)).getD 4096
         let spineLim := ((qParams.find? (fun p => p.1 == "spine_limit")).bind (fun p => p.2.toNat?)).getD 80
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none with
+        let tailTurns? := ((qParams.find? (fun p => p.1 == "tail_turns")).bind (fun p => p.2.toNat?)).map (fun n => max 1 (min 20 n))
+        let minSeq? ←
+          match sinceSeq?, tailTurns? with
+          | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns
+          | _, _ => pure none
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
           let queueJson ← match ← listRemoteQueueJson st.store "core" mid with
@@ -7670,6 +7676,77 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
       | .ok () => return .ok (mkJson 200 "{\"ok\":true}")
 
+  -- Mission Ack-Read (`POST /api/control/missions/:id/ack-read`):
+  -- authorized atomic combination of `opened` + `inbox-state/seen/:id` + optional `inbox-digest`.
+  if let some params := matchRoutePattern? "/api/control/missions/:id/ack-read" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      if !isSafeMissionId mid then
+        return .ok (mkJson 400 "{\"error\":\"invalid_mission_id\"}")
+      if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
+        return .ok (mkJson cCode cBody)
+      let reqJv ←
+        if req.bodySlice.toByteArray.isEmpty then
+          pure (JVal.obj #[])
+        else
+          match OrbBin.Json.parseBytes req.bodySlice.toByteArray with
+          | .ok jv => pure jv
+          | .error _ => return .ok (mkJson 400 "{\"error\":\"invalid_json\"}")
+      match ← mark_mission_opened st.store mid (formatEpochIso8601Utc nowEpochSec) with
+      | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+      | .ok () => pure ()
+      let inboxUidOpt := if caller.isLegacyUnscoped then none else some caller.userId
+      let seenJv := (reqJv.field? "seen").getD reqJv
+      let explicitCas := (seenJv.field? "expectedVersion").isSome
+      let (seenCode, seenBody) ←
+        if explicitCas then
+          match parseInboxPut s!"seen/{mid}" seenJv with
+          | .error e => return .ok (mkJson 400 s!"\{\"error\":{jsonEscape e}}")
+          | .ok putReq => putInboxState st.store putReq inboxUidOpt
+        else
+          let seenKey := s!"seen:{mid}"
+          let curVer ← do
+            let q ← match inboxUidOpt with
+              | none => execParamQuery st.store.askDb "SELECT version FROM inbox_state WHERE entry_key=?1;" #[seenKey]
+              | some uid => execParamQuery st.store.askDb "SELECT version FROM user_inbox_state WHERE user_id=?1 AND entry_key=?2;" #[uid, seenKey]
+            match q with
+            | .ok rs => pure (if rs.size > 1 then ((rs[1]![0]?).bind String.toNat?).getD 0 else 0)
+            | .error _ => pure 0
+          let stampVal : Int :=
+            match seenJv.fieldInt? "stamp" with
+            | some s => if s != 0 then s else Int.ofNat (nowEpochSec.toNat * 1000)
+            | none => Int.ofNat (nowEpochSec.toNat * 1000)
+          let cidVal := ((seenJv.fieldStr? "clientId").filter (!·.isEmpty)).getD "ack-read"
+          let seqVal := max 1 ((seenJv.fieldNat? "mutationSeq").getD (nowEpochSec.toNat + 1))
+          let putReq : InboxPut := {
+            key := seenKey, kind := "seen", payload := "", stamp := stampVal,
+            clientId := cidVal, mutationSeq := seqVal, expected := curVer
+          }
+          let (c1, b1) ← putInboxState st.store putReq inboxUidOpt
+          if c1 == 409 then
+            let retryVer :=
+              match OrbBin.Json.parse b1 with
+              | .ok bJv => ((bJv.field? "_versions").bind (·.fieldNat? seenKey)).getD (curVer + 1)
+              | .error _ => curVer + 1
+            putInboxState st.store { putReq with expected := retryVer } inboxUidOpt
+          else
+            pure (c1, b1)
+      if seenCode != 200 then
+        return .ok (mkJson seenCode s!"\{\"ok\":false,\"mission_id\":{jsonEscape mid},\"opened\":true,\"seen\":{seenBody}}")
+      let wantDigest : Bool :=
+        reqJv.fieldBool? "include_digest" == some true ||
+        reqJv.fieldBool? "digest" == some true ||
+        (match reqJv.field? "digest" with | some (.obj _) => true | _ => false)
+      let digestField ←
+        if wantDigest then
+          let digestReqJv := match reqJv.field? "digest" with | some (.obj ps) => .obj ps | _ => reqJv
+          let (_, _, dBytes) ← handleMissionInboxDigest st.store mid caller.userId digestReqJv
+          let dStr := (String.fromUTF8? dBytes).getD "{}"
+          pure s!",\"digest\":{dStr}"
+        else
+          pure ""
+      return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"opened\":true,\"seen\":{seenBody}{digestField}}")
+
   -- Mission Budget, Reset Cadence, VM Concurrency & Bandwidth Pacing (`GET|PUT /api/control/missions/:id/budget`)
   if let some params := matchRoutePattern? "/api/control/missions/:id/budget" rawTarget then
     let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
@@ -8317,6 +8394,30 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           s!"\{\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape status},\"health_verdict\":{jsonEscape verdict}," ++
           s!"\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
         ))
+
+  -- Bootstrap Bundle (`GET /api/control/bootstrap`): `{missions, projects, inbox_state}` in 1 authorized response.
+  if cleanPath == "/api/control/bootstrap" && req.method == "GET" then
+    let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
+    let qParams := parseQueryParams rawTarget
+    let qLookup (k : String) : Option String :=
+      (qParams.find? (fun p => p.1 == k)).bind (fun p => percentDecodeStrict p.2)
+    let allParam? := (qLookup "all").map (·.trimAscii.toString.toLower)
+    let includeArchived := allParam? == some "true" || allParam? == some "1"
+    let filter : MissionListFilter := {
+      limit?           := (qLookup "limit").bind String.toNat? |>.orElse (fun _ => some 500)
+      updatedSince?    := (qLookup "updated_since").orElse (fun _ => qLookup "since_updated_at")
+      includeArchived  := includeArchived
+      bootstrapAdminId := st.bootstrapAdminId
+    }
+    let missionsJson ← match ← listMissionsJson st.store none callerOpt filter with
+      | .ok j => pure j
+      | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+    let projectsArr ← listProjectsJVal st.store caller.userId st.bootstrapAdminId caller.isLegacyUnscoped includeArchived
+    let projectsJson := renderCompact (.arr projectsArr)
+    let inboxStateJson ← match ← readInboxStateJson st.store callerOpt with
+      | .ok j => pure j
+      | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+    return .ok (mkJson 200 s!"\{\"missions\":{missionsJson},\"projects\":{projectsJson},\"inbox_state\":{inboxStateJson}}")
 
   -- Missions Collection (`GET|POST /api/control/missions`)
   if cleanPath == "/api/control/missions" then
@@ -12059,9 +12160,37 @@ def runMonitoringWebSocketSessionLoop
 /-- Per-mission subscription entry on `/api/control/sync`, buffering concurrent live events
     while `replaying == true` so replay frames always precede live frames in strict `seq` order. -/
 private structure SyncMissionSubState where
-  maxPayload : Nat
-  replaying  : Bool := false
-  queuedLive : Array (UInt64 × String) := #[]
+  maxPayload       : Nat
+  replaying        : Bool := false
+  queuedLive       : Array (UInt64 × String) := #[]
+  incrementalDelta : Bool := false
+  lastDeliveredSeq : UInt64 := 0
+
+/-- Optional inline mission metadata attached to authorized `mission_presentation` frames
+    (excluding `mission_deleted` and `mission_activity`) so clients can patch sidebar rows in 0ms. -/
+private structure SyncPresentationMeta where
+  status?    : Option String := none
+  updatedAt? : Option String := none
+  maxSeq?    : Option UInt64 := none
+  title?     : Option String := none
+  preview?   : Option String := none
+
+/-- Normalize and clamp a plain-text sidebar preview snippet to at most 180 characters. -/
+private def extractPresentationPreview? (evType payloadJson : String) (fallback : String := "") : Option String := Id.run do
+  let fromEvent : String :=
+    if evType == "assistant_message" || evType == "assistant_message_canonical" ||
+       evType == "user_message" || evType == "error" then
+      match OrbBin.Json.parse payloadJson with
+      | .ok jv =>
+        ((jv.fieldStr? "content").orElse (fun _ => jv.fieldStr? "message")).getD ""
+      | .error _ => ""
+    else ""
+  let raw := if !fromEvent.trimAscii.toString.isEmpty then fromEvent else fallback
+  let collapsed := raw.replace "\r" " " |>.replace "\n" " " |>.replace "\t" " "
+  let trimmed := collapsed.trimAscii.toString
+  if trimmed.isEmpty then
+    return none
+  return some (trimmed.take 180).toString
 
 private structure SyncWsOutboundState where
   frames   : Array ByteArray := #[]
@@ -12263,7 +12392,8 @@ def runSyncWebSocketSessionLoop
           return (false, none)
   let isAuthorizedForMission (mid : String) : IO Bool := do
     return (← authorizeAndGetMissionBtwParent? mid).1
-  let renderSyncPresentationJson (mid kind : String) (label? btwParent? : Option String) : String := Id.run do
+  let renderSyncPresentationJson (mid kind : String) (label? btwParent? : Option String)
+      (presMeta : SyncPresentationMeta := {}) : String := Id.run do
     let mut fields : Array String := #[
       "\"type\":\"mission_presentation\"",
       s!"\"mission_id\":{jsonEscape mid}",
@@ -12274,7 +12404,54 @@ def runSyncWebSocketSessionLoop
     if let some bp := btwParent? then
       if !bp.isEmpty then
         fields := fields.push s!"\"btw_parent_id\":{jsonEscape bp}"
+    if let some stStr := presMeta.status? then
+      if !stStr.isEmpty then
+        fields := fields.push s!"\"status\":{jsonEscape stStr}"
+    if let some upd := presMeta.updatedAt? then
+      if !upd.isEmpty then
+        fields := fields.push s!"\"updated_at\":{jsonEscape upd}"
+    if let some ms := presMeta.maxSeq? then
+      fields := fields.push s!"\"max_seq\":{ms}"
+    if let some ttl := presMeta.title? then
+      if !ttl.isEmpty then
+        fields := fields.push s!"\"title\":{jsonEscape ttl}"
+    if let some prev := presMeta.preview? then
+      if !prev.isEmpty then
+        fields := fields.push s!"\"preview\":{jsonEscape prev}"
     return "{" ++ String.intercalate "," fields.toList ++ "}"
+  let lookupAuthorizedPresentationMeta (mid evType payloadJson : String) (seq : UInt64) : IO SyncPresentationMeta := do
+    match ← execParamQuery st.store.missionsDb
+        ("SELECT COALESCE(m.status,''), COALESCE(m.updated_at,''), COALESCE(m.title,''), COALESCE(m.short_description,''), " ++
+         "MAX(COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=m.id AND seq>0),0), " ++
+         "COALESCE((SELECT MAX(sequence) FROM mission_events WHERE mission_id=m.id),0)) " ++
+         "FROM missions m WHERE m.id=?1 LIMIT 1;")
+        #[mid] with
+    | .ok rows =>
+      if rows.size > 1 then
+        let r := rows[1]!
+        let stStr := (r[0]?).getD ""
+        let updAt := (r[1]?).getD ""
+        let ttl := (r[2]?).getD ""
+        let sDesc := (r[3]?).getD ""
+        let dbMaxSeq : UInt64 := ((r[4]?.bind String.toNat?).getD 0).toUInt64
+        let effMaxSeq := max seq dbMaxSeq
+        return {
+          status? := if stStr.isEmpty then none else some stStr
+          updatedAt? := if updAt.isEmpty then none else some updAt
+          maxSeq? := some effMaxSeq
+          title? := if ttl.isEmpty then none else some ttl
+          preview? := extractPresentationPreview? evType payloadJson sDesc
+        }
+      else
+        return {
+          maxSeq? := if seq > 0 then some seq else none
+          preview? := extractPresentationPreview? evType payloadJson ""
+        }
+    | .error _ =>
+      return {
+        maxSeq? := if seq > 0 then some seq else none
+        preview? := extractPresentationPreview? evType payloadJson ""
+      }
   let unregister ← registerMissionEventListener st.store fun mid seq evType payloadJson createdAt => do
     if (← aliveRef.get) then
       if evType != "__presentation__" then
@@ -12295,10 +12472,12 @@ def runSyncWebSocketSessionLoop
             subMu.atomically do
               let m ← get
               if let some sub := m[mid]? then
-                let frameJson := renderSyncWsEventJson mid seq evType payloadJson createdAt (some sub.maxPayload) false
+                let frameJson := renderSyncWsEventJson mid seq evType payloadJson createdAt (some sub.maxPayload) false sub.incrementalDelta
                 if sub.replaying then
                   set (m.insert mid { sub with queuedLive := sub.queuedLive.push (seq, frameJson) })
-                else
+                else if seq == 0 || seq > sub.lastDeliveredSeq then
+                  if seq > sub.lastDeliveredSeq then
+                    set (m.insert mid { sub with lastDeliveredSeq := seq })
                   discard <| sendWsText frameJson
         else if (evType == "assistant_message" || evType == "assistant_message_canonical") && payloadJson.utf8ByteSize ≤ 8192 then
           if ← isAuthorizedForMission mid then
@@ -12331,7 +12510,8 @@ def runSyncWebSocketSessionLoop
             let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
             if isAuth then
               let effBtw? : Option String := match hintBtw? with | some b => some b | none => dbBtw?
-              discard <| sendWsText (renderSyncPresentationJson mid kind none effBtw?)
+              let presMeta ← if kind == "mission_activity" then pure {} else lookupAuthorizedPresentationMeta mid kind payloadJson seq
+              discard <| sendWsText (renderSyncPresentationJson mid kind none effBtw? presMeta)
         else if evType == "tool_call" || evType == "thinking" then
           let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
           if isAuth then
@@ -12342,7 +12522,8 @@ def runSyncWebSocketSessionLoop
                 evType == "mission_settings_updated" || evType == "error" then
           let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
           if isAuth then
-            discard <| sendWsText (renderSyncPresentationJson mid evType none dbBtw?)
+            let presMeta ← lookupAuthorizedPresentationMeta mid evType payloadJson seq
+            discard <| sendWsText (renderSyncPresentationJson mid evType none dbBtw? presMeta)
   try
     discard <| sendWsText "{\"type\":\"sync_ready\",\"server\":\"sandboxed-sh\",\"server_build\":\"orb-core-lean\"}"
     let replayForMission (mid : String) (sinceSeq? : Option UInt64) (maxP : Nat) : IO Unit := do
@@ -12357,15 +12538,15 @@ def runSyncWebSocketSessionLoop
         | .error _ =>
           subMu.atomically do
             let m ← get
-            if m.contains mid then
-              set (m.insert mid { maxPayload := maxP, replaying := false, queuedLive := #[] })
+            if let some sub := m[mid]? then
+              set (m.insert mid { sub with maxPayload := maxP, replaying := false, queuedLive := #[] })
           discard <| sendWsText s!"\{\"type\":\"stream_lagged\",\"mission_id\":{jsonEscape mid}}"
         | .ok (frames, curSeq, lagged) =>
           subMu.atomically do
             let m ← get
             if let some sub := m[mid]? then
               if lagged then
-                set (m.insert mid { sub with replaying := false, queuedLive := #[] })
+                set (m.insert mid { sub with replaying := false, queuedLive := #[], lastDeliveredSeq := max sub.lastDeliveredSeq curSeq })
                 discard <| sendWsText s!"\{\"type\":\"stream_lagged\",\"mission_id\":{jsonEscape mid}}"
               else
                 for f in frames do
@@ -12377,7 +12558,7 @@ def runSyncWebSocketSessionLoop
                     if qSeq > finalSeq then finalSeq := qSeq
                     sentCount := sentCount + 1
                     discard <| sendWsText qFrame
-                set (m.insert mid { sub with replaying := false, queuedLive := #[] })
+                set (m.insert mid { sub with replaying := false, queuedLive := #[], lastDeliveredSeq := finalSeq })
                 discard <| sendWsText s!"\{\"type\":\"sync_caught_up\",\"mission_id\":{jsonEscape mid},\"cursor\":{finalSeq},\"replayed\":{sentCount}}"
     let mut rxBuf := ByteArray.empty
     let mut steps : Nat := 0
@@ -12446,6 +12627,7 @@ def runSyncWebSocketSessionLoop
                       let mid := (jv.fieldStr? "mission_id").getD ""
                       let maxP := max 256 (min 65536 ((jv.fieldNat? "max_payload").getD 4096))
                       let sinceSeq? := (jv.fieldNat? "since_seq").map Nat.toUInt64
+                      let incDelta := (jv.fieldStr? "delta_mode").map (·.trimAscii.toString.toLower) == some "incremental"
                       if !isSafeMissionId mid then
                         discard <| sendWsText s!"\{\"type\":\"unsubscribed\",\"mission_id\":{jsonEscape mid},\"error\":\"invalid_mission_id\"}"
                       else if !(← isAuthorizedForMission mid) then
@@ -12453,7 +12635,7 @@ def runSyncWebSocketSessionLoop
                           discard <| sendWsText s!"\{\"type\":\"unsubscribed\",\"mission_id\":{jsonEscape mid},\"error\":\"forbidden\"}"
                       else
                         subMu.atomically do
-                          modify (fun m => m.insert mid { maxPayload := maxP, replaying := true, queuedLive := #[] })
+                          modify (fun m => m.insert mid { maxPayload := maxP, replaying := true, queuedLive := #[], incrementalDelta := incDelta, lastDeliveredSeq := 0 })
                         replayForMission mid sinceSeq? maxP
                     else if op == "sync_resume" then
                       if let some (.obj pairs) := jv.field? "cursors" then
@@ -12463,7 +12645,8 @@ def runSyncWebSocketSessionLoop
                             let maxP ← subMu.atomically do
                               let m ← get
                               let mp := (m[mid]?.map (·.maxPayload)).getD 4096
-                              set (m.insert mid { maxPayload := mp, replaying := true, queuedLive := #[] })
+                              let incD := (m[mid]?.map (·.incrementalDelta)).getD false
+                              set (m.insert mid { maxPayload := mp, replaying := true, queuedLive := #[], incrementalDelta := incD, lastDeliveredSeq := 0 })
                               return mp
                             replayForMission mid sinceSeq? maxP
                           else if isSafeMissionId mid then
