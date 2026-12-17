@@ -1675,11 +1675,16 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
     ("__headers", .obj #[("x-language", .str "fr")])
   ])
   let vCancel ← dispatchRpcCommand stInv "voice_cancel" (.obj #[])
+  let vRecStart ← dispatchRpcCommand stInv "voice_record_start" (.obj #[("max_seconds", JVal.nat 30)])
+  let vRecLvl ← dispatchRpcCommand stInv "voice_record_level" (.obj #[])
+  let vRecStop ← dispatchRpcCommand stInv "voice_record_stop" (.obj #[])
+  let vRecStart2 ← dispatchRpcCommand stInv "voice_record_start" (.obj #[("max_seconds", JVal.nat 30)])
+  let vRecCancel ← dispatchRpcCommand stInv "voice_record_cancel" (.obj #[])
   OrbBin.PosixExt.unsetenvVar "ORB_VOICE_FAKE"
   OrbBin.PosixExt.unsetenvVar "ORB_VOICE_WORKER"
   total := total + 1
   let voiceOk :=
-    (match vCap with | .ok jv => jv.fieldBool? "supported" == some true && jv.fieldBool? "python_ready" == some true | _ => false) &&
+    (match vCap with | .ok jv => jv.fieldBool? "supported" == some true && jv.fieldBool? "python_ready" == some true && jv.fieldBool? "native_recorder" == some true | _ => false) &&
     vWarm.isOk &&
     (match vTx with
      | .ok jv =>
@@ -1689,6 +1694,26 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
      | _ => false) &&
     (match vCancel with | .ok (.bool true) => true | _ => false)
   if (← assertTrue "voice_worker_protocol_v1_fake_backend_transcribe_and_cancel" voiceOk) then passed := passed + 1
+
+  total := total + 1
+  let voiceRecOk :=
+    (match vRecStart with | .ok jv => jv.fieldStr? "recorder" == some "fake" | _ => false) &&
+    (match vRecLvl with | .ok jv => jv.fieldBool? "running" == some true && (jv.fieldNat? "bytes").getD 0 == 8000 | _ => false) &&
+    (match vRecStop with
+     | .ok jv =>
+       match jv.fieldStr? "wav_base64" with
+       | some b64 =>
+         match OrbBin.PosixExt.base64Decode? b64 with
+         | some raw =>
+           raw.size == 8044 &&
+           (String.fromUTF8? (raw.extract 0 4)) == some "RIFF" &&
+           (String.fromUTF8? (raw.extract 8 12)) == some "WAVE"
+         | none => false
+       | none => false
+     | _ => false) &&
+    vRecStart2.isOk &&
+    (match vRecCancel with | .ok (.bool true) => true | _ => false)
+  if (← assertTrue "voice_native_recorder_start_level_stop_and_cancel" voiceRecOk) then passed := passed + 1
 
   -- H. Large HTTP request framing (> 4 MiB: 5 MiB proxy & RPC framing) + live `/__orb_events` SSE latency (< 50ms)
   let fiveMbBody := ByteArray.mk (Array.replicate (5 * 1024 * 1024) (0x41 : UInt8))

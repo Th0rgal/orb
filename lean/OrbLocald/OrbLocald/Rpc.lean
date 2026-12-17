@@ -222,6 +222,7 @@ def supportedDesktopCommands : Array String := #[
   "software_inventory", "software_update", "software_cancel",
   "local_skills_status", "local_skills_sync", "local_skill_source_files", "local_invocable_skills",
   "voice_capability", "voice_prewarm", "voice_transcribe", "voice_cancel",
+  "voice_record_start", "voice_record_level", "voice_record_stop", "voice_record_cancel",
   "local_checkpoints_list", "local_checkpoint_diff", "local_checkpoint_restore",
   "local_worktree_status", "local_worktree_create", "local_worktree_remove",
   "local_permission_mode_set"
@@ -2576,6 +2577,266 @@ private def cancelVoiceWorker : IO Bool := do
     | some srv =>
       stopVoiceWorkerProc (some srv)
       return true
+
+/-! ### Native Host Microphone Recorder (`pw-record` / `parec` / `arecord`) -/
+
+private def voiceRecorderSampleRate : Nat := 16000
+
+private def formatMilliJson (milli : Nat) : JVal :=
+  let whole := milli / 1000
+  let frac := milli % 1000
+  let pad :=
+    if frac < 10 then s!"00{frac}"
+    else if frac < 100 then s!"0{frac}"
+    else toString frac
+  .num s!"{whole}.{pad}"
+
+private def encodePcm16MonoWav (pcm : ByteArray) : ByteArray := Id.run do
+  let alignedLen := pcm.size - (pcm.size % 2)
+  let body := if alignedLen == pcm.size then pcm else pcm.extract 0 alignedLen
+  let dataBytes := body.size
+  let riffChunkSize := 36 + dataBytes
+  let pushU16LE (b : ByteArray) (v : Nat) : ByteArray :=
+    (b.push (v &&& 0xFF).toUInt8).push ((v >>> 8) &&& 0xFF).toUInt8
+  let pushU32LE (b : ByteArray) (v : Nat) : ByteArray :=
+    (((b.push (v &&& 0xFF).toUInt8).push ((v >>> 8) &&& 0xFF).toUInt8).push ((v >>> 16) &&& 0xFF).toUInt8).push ((v >>> 24) &&& 0xFF).toUInt8
+  let mut out := ByteArray.emptyWithCapacity (44 + dataBytes)
+  out := out ++ "RIFF".toUTF8
+  out := pushU32LE out riffChunkSize
+  out := out ++ "WAVEfmt ".toUTF8
+  out := pushU32LE out 16
+  out := pushU16LE out 1       -- PCM
+  out := pushU16LE out 1       -- mono
+  out := pushU32LE out 16000   -- 16 kHz
+  out := pushU32LE out 32000   -- byte rate
+  out := pushU16LE out 2       -- block align
+  out := pushU16LE out 16      -- 16-bit
+  out := out ++ "data".toUTF8
+  out := pushU32LE out dataBytes
+  return out ++ body
+
+private def levelMilliFromPcmChunk (chunk : ByteArray) : Nat := Id.run do
+  let sampleCount := chunk.size / 2
+  if sampleCount == 0 then return 0
+  let mut sumSq : Float := 0.0
+  for i in [0:sampleCount] do
+    let lo := chunk.get! (i * 2) |>.toNat
+    let hi := chunk.get! (i * 2 + 1) |>.toNat
+    let u16 := lo ||| (hi <<< 8)
+    let signed : Int := if u16 ≥ 32768 then (u16 : Int) - 65536 else (u16 : Int)
+    let norm : Float := Float.ofInt signed / 32768.0
+    sumSq := sumSq + norm * norm
+  let rms := Float.sqrt (sumSq / Float.ofNat sampleCount)
+  let clampedRms := if rms > 1.0e-6 then rms else 1.0e-6
+  let db := 20.0 * (Float.log clampedRms / 2.302585092994046)
+  let raw := (db + 55.0) / 45.0
+  let clamped := if raw < 0.0 then 0.0 else if raw > 1.0 then 1.0 else raw
+  return (clamped * 1000.0).toUInt64.toNat
+
+private def stopVoiceRecorderProc (rec? : Option VoiceRecorderProc) : IO Unit := do
+  if let some r := rec? then
+    r.runningRef.set false
+    if let some child := r.child? then
+      try child.kill catch _ => pure ()
+      try discard <| child.wait catch _ => pure ()
+    if let some t := r.readerTask? then
+      try discard <| IO.wait t catch _ => pure ()
+
+private def resolveVoiceRecorderCandidates (maxSamples : Nat) : IO (Array (String × String × Array String)) := do
+  let mut out : Array (String × String × Array String) := #[]
+  if let some pw ← resolveExecutableInPath? "pw-record" #[
+      "/run/current-system/sw/bin/pw-record",
+      "/usr/bin/pw-record",
+      "/usr/local/bin/pw-record"
+    ] then
+    out := out.push ("pw-record", pw, #[
+      "--raw", "--rate=16000", "--channels=1", "--format=s16",
+      s!"--sample-count={maxSamples}", "-"
+    ])
+  if let some pa ← resolveExecutableInPath? "parec" #[
+      "/run/current-system/sw/bin/parec",
+      "/usr/bin/parec",
+      "/usr/local/bin/parec"
+    ] then
+    out := out.push ("parec", pa, #[
+      "--raw", "--rate=16000", "--channels=1", "--format=s16le"
+    ])
+  if let some ar ← resolveExecutableInPath? "arecord" #[
+      "/run/current-system/sw/bin/arecord",
+      "/usr/bin/arecord",
+      "/usr/local/bin/arecord"
+    ] then
+    out := out.push ("arecord", ar, #[
+      "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", "-"
+    ])
+  return out
+
+private def hasNativeVoiceRecorder : IO Bool := do
+  let fakeMode := ((← OrbBin.PosixExt.getEnvNonEmpty "ORB_VOICE_FAKE").getD "") == "1"
+  if fakeMode then return true
+  let cands ← resolveVoiceRecorderCandidates 16000
+  return !cands.isEmpty
+
+private def startVoiceRecorder (maxSeconds : Nat) : IO (Except String JVal) := do
+  let clampedSecs := if maxSeconds == 0 then 120 else Nat.min maxSeconds 600
+  let maxSamples := clampedSecs * voiceRecorderSampleRate
+  let maxBytes := maxSamples * 2
+  let nowMs := (← OrbBin.PosixExt.nowEpoch).toNat * 1000
+  let fakeMode := ((← OrbBin.PosixExt.getEnvNonEmpty "ORB_VOICE_FAKE").getD "") == "1"
+  -- Always stop any previous recorder before starting a new one.
+  let prev? ← voiceRecorderMutex.atomically do
+    let cur ← get
+    set (none : Option VoiceRecorderProc)
+    return cur
+  stopVoiceRecorderProc prev?
+  if fakeMode then
+    -- Synthetic 0.25s @ 16kHz non-silent s16le tone (amplitude 4000) for deterministic tests.
+    let mut synth := ByteArray.emptyWithCapacity 8000
+    let lo : UInt8 := (4000 &&& 0xFF).toUInt8
+    let hi : UInt8 := ((4000 >>> 8) &&& 0xFF).toUInt8
+    for _ in [0:4000] do
+      synth := (synth.push lo).push hi
+    let pcmRef ← IO.mkRef synth
+    let levelMilliRef ← IO.mkRef (levelMilliFromPcmChunk synth)
+    let runningRef ← IO.mkRef true
+    let maxReachedRef ← IO.mkRef false
+    let proc : VoiceRecorderProc := {
+      recorder := "fake"
+      startedAtMs := nowMs
+      maxBytes := maxBytes
+      child? := none
+      readerTask? := none
+      pcmRef := pcmRef
+      levelMilliRef := levelMilliRef
+      runningRef := runningRef
+      maxReachedRef := maxReachedRef
+    }
+    voiceRecorderMutex.atomically do set (some proc)
+    return .ok (.obj #[("started_at", JVal.nat nowMs), ("recorder", .str "fake")])
+  let cands ← resolveVoiceRecorderCandidates maxSamples
+  if cands.isEmpty then
+    return .error "no_device: No microphone recorder (pw-record/parec/arecord) was found on this host."
+  let mut lastErr := "No microphone was found."
+  for (recName, binPath, binArgs) in cands do
+    try
+      let child ← IO.Process.spawn {
+        cmd := binPath
+        args := binArgs
+        stdin := .null
+        stdout := .piped
+        stderr := .null
+      }
+      let pcmRef ← IO.mkRef ByteArray.empty
+      let levelMilliRef ← IO.mkRef 0
+      let runningRef ← IO.mkRef true
+      let maxReachedRef ← IO.mkRef false
+      let readerTask ← IO.asTask (prio := .dedicated) do
+        let mut reading := true
+        while reading do
+          let chunk ← try child.stdout.read (1024 : USize) catch _ => pure ByteArray.empty
+          if chunk.isEmpty then
+            reading := false
+          else
+            let lvl := levelMilliFromPcmChunk chunk
+            levelMilliRef.set lvl
+            let curPcm ← pcmRef.get
+            let remain := if maxBytes > curPcm.size then maxBytes - curPcm.size else 0
+            if remain == 0 then
+              maxReachedRef.set true
+              reading := false
+              try child.kill catch _ => pure ()
+            else
+              let slice := if chunk.size ≤ remain then chunk else chunk.extract 0 remain
+              pcmRef.set (curPcm ++ slice)
+              if slice.size == remain then
+                maxReachedRef.set true
+                reading := false
+                try child.kill catch _ => pure ()
+        runningRef.set false
+      -- Give the recorder a brief moment to fail fast if PipeWire/PulseAudio has no source.
+      IO.sleep 40
+      let exited? ← try child.tryWait catch _ => pure (some 1)
+      let gotBytes := (← pcmRef.get).size
+      if let some rc := exited? then
+        if rc != 0 && gotBytes == 0 then
+          runningRef.set false
+          try discard <| IO.wait readerTask catch _ => pure ()
+          lastErr := s!"{recName} exited with status {rc}"
+          continue
+      let proc : VoiceRecorderProc := {
+        recorder := recName
+        startedAtMs := nowMs
+        maxBytes := maxBytes
+        child? := some child
+        readerTask? := some readerTask
+        pcmRef := pcmRef
+        levelMilliRef := levelMilliRef
+        runningRef := runningRef
+        maxReachedRef := maxReachedRef
+      }
+      voiceRecorderMutex.atomically do set (some proc)
+      return .ok (.obj #[("started_at", JVal.nat nowMs), ("recorder", .str recName)])
+    catch e =>
+      lastErr := s!"{recName}: {e}"
+  return .error s!"no_device: No microphone was found ({lastErr})."
+
+private def pollVoiceRecorderLevel : IO JVal := do
+  let rec? ← voiceRecorderMutex.atomically do get
+  match rec? with
+  | none =>
+    return .obj #[
+      ("level", formatMilliJson 0),
+      ("bytes", JVal.nat 0),
+      ("running", .bool false),
+      ("max_reached", .bool false)
+    ]
+  | some r =>
+    let lvl ← r.levelMilliRef.get
+    let bytes := (← r.pcmRef.get).size
+    let running ← r.runningRef.get
+    let maxReached ← r.maxReachedRef.get
+    return .obj #[
+      ("level", formatMilliJson lvl),
+      ("bytes", JVal.nat bytes),
+      ("running", .bool running),
+      ("max_reached", .bool maxReached)
+    ]
+
+private def stopVoiceRecorder : IO (Except String JVal) := do
+  let rec? ← voiceRecorderMutex.atomically do
+    let cur ← get
+    set (none : Option VoiceRecorderProc)
+    return cur
+  match rec? with
+  | none => return .error "empty: No active recording."
+  | some r =>
+    stopVoiceRecorderProc (some r)
+    let pcm ← r.pcmRef.get
+    let alignedBytes := pcm.size - (pcm.size % 2)
+    if alignedBytes == 0 then
+      return .ok (.obj #[
+        ("wav_base64", .str ""),
+        ("duration_secs", formatMilliJson 0),
+        ("bytes", JVal.nat 0)
+      ])
+    let wav := encodePcm16MonoWav pcm
+    let durMilli := (alignedBytes * 1000) / (voiceRecorderSampleRate * 2)
+    return .ok (.obj #[
+      ("wav_base64", .str (OrbBin.PosixExt.base64Encode wav)),
+      ("duration_secs", formatMilliJson durMilli),
+      ("bytes", JVal.nat wav.size)
+    ])
+
+private def cancelVoiceRecorder : IO Bool := do
+  let rec? ← voiceRecorderMutex.atomically do
+    let cur ← get
+    set (none : Option VoiceRecorderProc)
+    return cur
+  match rec? with
+  | none => return false
+  | some r =>
+    stopVoiceRecorderProc (some r)
+    return true
 
 /-! ### Local CLI Agent Discovery, Execution & Skills Sync -/
 
@@ -7366,6 +7627,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       let cur ← get
       return cur.isSome
     let hasLinuxCohere ← (OrbBin.PosixExt.getEnvNonEmpty "VOICED_COHERE_LIB").map Option.isSome
+    let nativeRec ← hasNativeVoiceRecorder
     let supported := fakeMode || (st.hostOs == "macos" && arch == "aarch64") || (st.hostOs == "linux" && (hasLinuxCohere || arch == "aarch64" || arch == "x86_64"))
     let reasonVal : JVal :=
       if !supported then .str "Speech-to-text requires Orb Desktop on Apple Silicon or Linux (aarch64/x86_64)."
@@ -7380,6 +7642,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       ("arch", .str arch),
       ("python", match py? with | some p => .str p | none => .null),
       ("python_ready", .bool pyReady),
+      ("native_recorder", .bool nativeRec),
       ("model_repo", .str effRepo),
       ("model_revision", .str effRev),
       ("model_dir", .str modelDir),
@@ -7409,6 +7672,16 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
   | "voice_cancel" =>
     let killed ← cancelVoiceWorker
     return .ok (.bool killed)
+  | "voice_record_start" =>
+    let maxSecs := (args.fieldNat? "max_seconds").getD 120
+    startVoiceRecorder maxSecs
+  | "voice_record_level" =>
+    return .ok (← pollVoiceRecorderLevel)
+  | "voice_record_stop" =>
+    stopVoiceRecorder
+  | "voice_record_cancel" =>
+    let cancelled ← cancelVoiceRecorder
+    return .ok (.bool cancelled)
   | "software_inventory" =>
     let overrides := (args.field? "overrides").getD (.obj #[])
     let force := (args.fieldBool? "force").getD false

@@ -271,4 +271,75 @@ describe("recorder", () => {
       Object.defineProperty(navigator, "mediaDevices", { value: undefined, configurable: true });
     }
   });
+
+  it("uses orb-locald native microphone recording on Linux desktop", async () => {
+    const prevPlatform = document.documentElement.dataset.platform;
+    document.documentElement.dataset.platform = "linux";
+    const sampleWav = encodeWav(new Float32Array(320).fill(0.25), 16000);
+    const sampleB64 = btoa(String.fromCharCode(...sampleWav));
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === "voice_record_start") return { started_at: 12345, recorder: "pw-record" };
+      if (cmd === "voice_record_level") return { level: 0.65, bytes: 640, running: true, max_reached: false };
+      if (cmd === "voice_record_stop") return { wav_base64: sampleB64, duration_secs: 0.02, bytes: sampleWav.length };
+      if (cmd === "voice_record_cancel") return true;
+      return null;
+    });
+    tauri(invoke);
+    try {
+      const levels: number[] = [];
+      const rec = await startRecording({ maxSeconds: 30, onLevel: (l) => levels.push(l) });
+      expect(rec.startedAt).toBe(12345);
+      expect(invoke).toHaveBeenCalledWith("voice_record_start", { max_seconds: 30 });
+      await new Promise((r) => setTimeout(r, 70));
+      expect(levels.length).toBeGreaterThan(0);
+      expect(levels[0]).toBeCloseTo(0.65, 2);
+      const wav = await rec.stop();
+      expect(wav).toEqual(sampleWav);
+      expect(invoke).toHaveBeenCalledWith("voice_record_stop");
+    } finally {
+      if (prevPlatform === undefined) delete document.documentElement.dataset.platform;
+      else document.documentElement.dataset.platform = prevPlatform;
+    }
+  });
+
+  it("falls back to orb-locald native recorder when getUserMedia reports NotFoundError", async () => {
+    const prevPlatform = document.documentElement.dataset.platform;
+    document.documentElement.dataset.platform = "macos";
+    const sampleWav = encodeWav(new Float32Array(160).fill(0.1), 16000);
+    const sampleB64 = btoa(String.fromCharCode(...sampleWav));
+    const getUserMedia = vi.fn(async () => {
+      const err = new Error("Requested device not found");
+      err.name = "NotFoundError";
+      throw err;
+    });
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+    const invoke = vi.fn(async (cmd: string) => {
+      if (cmd === "voice_record_start") return { started_at: 999, recorder: "pw-record" };
+      if (cmd === "voice_record_stop") return { wav_base64: sampleB64, duration_secs: 0.01, bytes: sampleWav.length };
+      return true;
+    });
+    tauri(invoke);
+    try {
+      const rec = await startRecording({});
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith("voice_record_start", { max_seconds: 120 });
+      const wav = await rec.stop();
+      expect(wav).toEqual(sampleWav);
+    } finally {
+      if (prevPlatform === undefined) delete document.documentElement.dataset.platform;
+      else document.documentElement.dataset.platform = prevPlatform;
+      Object.defineProperty(navigator, "mediaDevices", { value: undefined, configurable: true });
+    }
+  });
+
+  it("parses prefixed orb-locald voice error strings", () => {
+    expect(toVoiceError("no_device: No microphone was found.")).toMatchObject({
+      code: "no_device",
+      message: "No microphone was found.",
+    });
+    expect(toVoiceError(new Error("model_missing: Speech model not downloaded"))).toMatchObject({
+      code: "model_missing",
+      message: "Speech model not downloaded",
+    });
+  });
 });
