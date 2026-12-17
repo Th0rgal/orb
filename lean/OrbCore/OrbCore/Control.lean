@@ -12392,7 +12392,7 @@ def runSyncWebSocketSessionLoop
   let isAuthorizedForMission (mid : String) : IO Bool := do
     return (← authorizeAndGetMissionBtwParent? mid).1
   let renderSyncPresentationJson (mid kind : String) (label? btwParent? : Option String)
-      (meta : SyncPresentationMeta := {}) : String := Id.run do
+      (presMeta : SyncPresentationMeta := {}) : String := Id.run do
     let mut fields : Array String := #[
       "\"type\":\"mission_presentation\"",
       s!"\"mission_id\":{jsonEscape mid}",
@@ -12403,18 +12403,18 @@ def runSyncWebSocketSessionLoop
     if let some bp := btwParent? then
       if !bp.isEmpty then
         fields := fields.push s!"\"btw_parent_id\":{jsonEscape bp}"
-    if let some stStr := meta.status? then
+    if let some stStr := presMeta.status? then
       if !stStr.isEmpty then
         fields := fields.push s!"\"status\":{jsonEscape stStr}"
-    if let some upd := meta.updatedAt? then
+    if let some upd := presMeta.updatedAt? then
       if !upd.isEmpty then
         fields := fields.push s!"\"updated_at\":{jsonEscape upd}"
-    if let some ms := meta.maxSeq? then
+    if let some ms := presMeta.maxSeq? then
       fields := fields.push s!"\"max_seq\":{ms}"
-    if let some ttl := meta.title? then
+    if let some ttl := presMeta.title? then
       if !ttl.isEmpty then
         fields := fields.push s!"\"title\":{jsonEscape ttl}"
-    if let some prev := meta.preview? then
+    if let some prev := presMeta.preview? then
       if !prev.isEmpty then
         fields := fields.push s!"\"preview\":{jsonEscape prev}"
     return "{" ++ String.intercalate "," fields.toList ++ "}"
@@ -12507,8 +12507,8 @@ def runSyncWebSocketSessionLoop
             let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
             if isAuth then
               let effBtw? : Option String := match hintBtw? with | some b => some b | none => dbBtw?
-              let meta ← if kind == "mission_activity" then pure {} else lookupAuthorizedPresentationMeta mid kind payloadJson seq
-              discard <| sendWsText (renderSyncPresentationJson mid kind none effBtw? meta)
+              let presMeta ← if kind == "mission_activity" then pure {} else lookupAuthorizedPresentationMeta mid kind payloadJson seq
+              discard <| sendWsText (renderSyncPresentationJson mid kind none effBtw? presMeta)
         else if evType == "tool_call" || evType == "thinking" then
           let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
           if isAuth then
@@ -12519,8 +12519,8 @@ def runSyncWebSocketSessionLoop
                 evType == "mission_settings_updated" || evType == "error" then
           let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
           if isAuth then
-            let meta ← lookupAuthorizedPresentationMeta mid evType payloadJson seq
-            discard <| sendWsText (renderSyncPresentationJson mid evType none dbBtw? meta)
+            let presMeta ← lookupAuthorizedPresentationMeta mid evType payloadJson seq
+            discard <| sendWsText (renderSyncPresentationJson mid evType none dbBtw? presMeta)
   try
     discard <| sendWsText "{\"type\":\"sync_ready\",\"server\":\"sandboxed-sh\",\"server_build\":\"orb-core-lean\"}"
     let replayForMission (mid : String) (sinceSeq? : Option UInt64) (maxP : Nat) : IO Unit := do
