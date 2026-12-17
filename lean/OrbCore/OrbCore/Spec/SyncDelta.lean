@@ -4,7 +4,7 @@
 - **Repo / Base Commit**: `Th0rgal/orb` @ `b31fc80427ee45b4d6fb3b456d2859c08e3a60f8`
 - **Covered Files**:
   - `lean/OrbCore/OrbCore/Store.lean`
-    (`upsertMissionTextDelta`, `renderSyncWsEventJson`, `appendPreparedMissionEvent`)
+    (`upsertMissionTextDelta`, `renderSyncWsEventJson`, `queryMissionEventsPage`)
   - `lean/OrbCore/OrbCore/RemoteDispatch.lean`
     (`upsertMissionTextDeltaAndBroadcast`, `codexGoalFinalText`,
      `ingestClaudeStreamLine`, `ingestRemoteHarnessLine`)

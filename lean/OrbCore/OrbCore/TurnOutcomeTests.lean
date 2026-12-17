@@ -2405,7 +2405,8 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
     (renderCompact (.obj #[("content", .str accFull)])) "2026-12-17T00:00:03Z"
   let cntAfterFinal ← cellOf store.missionsDb
     "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midDelta]
-  check (cntAfterFinal == "0") s!"assistant_message deletes superseded text_delta rows, got {cntAfterFinal}"
+  check (cntAfterFinal == "1")
+    s!"assistant_message retains the 1 coalesced text_delta snapshot row (ACP ingest/smoke parity), got {cntAfterFinal}"
   -- F1 + F3: Codex Goal with two distinct codex_item_id values, reattach-after-commit recovery, and A, B, A ordering
   let midCodexUp := "m-codex-upsert"
   let cJob := "codex-upsert-job"

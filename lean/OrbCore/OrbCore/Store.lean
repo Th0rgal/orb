@@ -5613,22 +5613,6 @@ def appendPreparedMissionEvent {α : Type}
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
         return .error e
       | .ok _ =>
-        if eventType == "assistant_message" || eventType == "assistant_message_canonical" then
-          let delRes ← execParamQueryUnlocked st.missionsDb
-            ("DELETE FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
-             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
-             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) > COALESCE(" ++
-             "(SELECT MAX(CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) FROM mission_events " ++
-             "WHERE mission_id=?1 AND event_type='user_message' " ++
-             "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
-             "AND COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.metadata.queued'),json_type(payload,'$.queued')) END," ++
-             "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true'), 0) " ++
-             "AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_goal_job') END,'') = '' " ++
-             "AND (CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END) IS NULL;")
-            #[missionId, s!"{nextSeq}"]
-          if let .error e := delRes then
-            discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
-            return .error e
         match ← sqliteExecRaw st.missionsDb.handle "COMMIT;" with
         | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
