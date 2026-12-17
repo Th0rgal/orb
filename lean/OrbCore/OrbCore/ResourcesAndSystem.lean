@@ -2709,7 +2709,8 @@ private def clientEvidence (query : String → Array String → IO (Except Strin
 /-- Status can overtake its body. Only repair the latest incomplete notice
     for this exact receipt. A replay of a complete notice is read-only. -/
 private def settleClientReceipt (store : CoreStore) (hub : Option BroadcastHub)
-    (mid rid : String) (gen : Nat) (status nowIso : String) (cancelled : Bool := false) :
+    (mid rid : String) (gen : Nat) (status nowIso : String) (cancelled : Bool := false)
+    (errorMsg? : Option String := none) :
     IO (Except String Unit) := do
   let query := execParamQueryUnlocked store.missionsDb
   let prepare : IO (Except String (Option String × Unit)) := do
@@ -2748,6 +2749,9 @@ private def settleClientReceipt (store : CoreStore) (hub : Option BroadcastHub)
     let mut evidence := #[("answer_generation", JVal.str (toString gen)), ("answer_job", .str rid),
       ("answer_source", .str "client"), ("answer_outcome", .str outcome)]
     if outcome == "text" then evidence := evidence.push ("answer_sequence", .str (current.seq?.getD ""))
+    if status == "failed" then
+      if let some err := errorMsg?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
+        evidence := evidence.push ("error", .str (err.take 500).toString)
     let payload := renderCompact (.obj #[("type", .str "mission_status_changed"), ("mission_id", .str mid),
       ("status", .str status), ("updated_at", .str nowIso), ("metadata", .obj evidence)])
     return .ok (some payload, ())
@@ -3778,7 +3782,8 @@ def dispatchResourcesAndSystemRoute
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
         let cancelled := reqJv.fieldBool? "cancelled" == some true
         if cancelled && stVal != "interrupted" then return some (jsonErr 400 "Invalid cancellation status")
-        match ← settleClientReceipt store broadcastHub? mid rid gen stVal nowIso cancelled with
+        let errMsg? := (reqJv.fieldStr? "error").map (fun s => (s.trimAscii.toString.take 500).toString) |>.filter (!·.isEmpty)
+        match ← settleClientReceipt store broadcastHub? mid rid gen stVal nowIso cancelled errMsg? with
         | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
         | .error _ => return some (jsonErr 500 "client_status_write_failed")
         | .ok () => return some (jsonResp 200 (.obj #[("ok", .bool true)]))

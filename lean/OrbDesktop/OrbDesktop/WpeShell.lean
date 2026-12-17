@@ -337,7 +337,7 @@ structure App where
   /-- Single-owner fallback clipboard buffer for native palette & inline rename (`wl-copy`/`wl-paste` backed). -/
   clipText : String := ""
   /-- Unconfirmed mission selection `(kind, target, lastSentMs, retries)` replayed across page load / slow hydration. -/
-  pendingSelect : Option (String × String × Nat × Nat) := none
+  pendingSelect : Option (String × String × Option String × Nat × Nat) := none
   /-- Pings the page while the window is in use; `hung` shows the Restart notice (`PageWatchdog`). -/
   watchdog : PageWatchdog.Model := {}
 
@@ -605,8 +605,12 @@ private partial def paletteEffect (app : App) : WpePalette.Effect → IO App
     runJs app.wv (WpePalette.jsBlur false)
     runJs app.wv (WpeSidebar.jsAction (.select kind target))
     if kind == "mission" && !target.isEmpty then
+      let curPrimary := (← app.sidebar.get).primaryTarget
+      let prevPrimary := match app.pendingSelect with
+        | some (_, _, p, _, _) => p
+        | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
-      return { app with pendingSelect := some (kind, target, ← IO.monoMsNow, 0) }
+      return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
     return { app with pendingSelect := none }
   | .blur on => do runJs app.wv (WpePalette.jsBlur on); return app
   | .copy txt script => do
@@ -748,9 +752,9 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
       runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsHoverReplay
       runJs app.wv WpeSidebar.jsFetchRows
-      if let some (kind, target, _, tries) := nextPending then
+      if let some (kind, target, prevPrimary, _, tries) := nextPending then
         runJs app.wv (WpeSidebar.jsAction (.select kind target))
-        nextPending := some (kind, target, ← IO.monoMsNow, tries + 1)
+        nextPending := some (kind, target, prevPrimary, ← IO.monoMsNow, tries + 1)
     let watchdog := PageWatchdog.pageLoaded app.watchdog (← IO.monoMsNow)
     return ({ app with listening := true, pendingSelect := nextPending, watchdog }, app.watchdog.hung)
   | "__leanui_pong" =>
@@ -765,8 +769,12 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     let rawM := WpeSidebar.applyRows (← app.sidebar.get) args
     let mut m := rawM
     let mut nextPending := app.pendingSelect
-    if let some ("mission", target, _, _) := nextPending then
+    if let some ("mission", target, prevPrimary, _, _) := nextPending then
       if rawM.primaryTarget == some target then
+        nextPending := none
+      else if rawM.primaryTarget != prevPrimary then
+        -- The webview's authoritative selection moved elsewhere (e.g. Back/Forward, Inbox,
+        -- Cmd+K, or a newer navigation); accept `rawM` instead of re-imposing a stale click.
         nextPending := none
       else if rawM.rowMeta.any (fun r => r.kind == "mission" && r.target == target) then
         m := WpeSidebar.applyOptimisticSelect rawM target
@@ -825,8 +833,12 @@ private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
   | .select kind target =>
     runJs app.wv (WpeSidebar.jsAction a)
     if kind == "mission" && !target.isEmpty then
+      let curPrimary := (← app.sidebar.get).primaryTarget
+      let prevPrimary := match app.pendingSelect with
+        | some (_, _, p, _, _) => p
+        | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
-      return { app with pendingSelect := some (kind, target, ← IO.monoMsNow, 0) }
+      return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
     return { app with pendingSelect := none }
   | .expand _ =>
     runJs app.wv (WpeSidebar.jsAction a)
@@ -1331,14 +1343,18 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     damage := full rt
   app := { app with watchdog := wd }
   -- Replay an unconfirmed mission selection if the page was still booting or busy on the first send.
-  if let some (kind, target, sentMs, tries) := app.pendingSelect then
+  if let some (kind, target, prevPrimary, sentMs, tries) := app.pendingSelect then
     let nowMs ← IO.monoMsNow
     if tries >= 8 then
       app := { app with pendingSelect := none }
+      -- Re-fetch canonical rows so any unconfirmed optimistic highlight snaps back to the
+      -- webview's real active mission instead of staying stuck on a stale row.
+      if app.wv.raw != 0 then
+        runJs app.wv WpeSidebar.jsFetchRows
     else if nowMs >= sentMs + 250 then
       if app.wv.raw != 0 then
         runJs app.wv (WpeSidebar.jsAction (.select kind target))
-      app := { app with pendingSelect := some (kind, target, nowMs, tries + 1) }
+      app := { app with pendingSelect := some (kind, target, prevPrimary, nowMs, tries + 1) }
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
   let palNow ← app.palette.get
   let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩

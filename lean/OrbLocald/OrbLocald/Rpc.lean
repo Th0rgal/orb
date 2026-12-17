@@ -4406,7 +4406,8 @@ private def settleCoreClientRunReceipt
     (status : String := "interrupted")
     (assistantText : String := "")
     (activities : Array OrbBin.ClaudeControl.LocalActivityItem := #[])
-    (cancelled : Bool := false) : IO (Except String Unit) := do
+    (cancelled : Bool := false)
+    (errorMessage? : Option String := none) : IO (Except String Unit) := do
   if OrbBin.PosixExt.parseUuidCanonical? runId != some runId || gen == 0 || gen > 0x7fffffffffffffff then
     return .error "Invalid local settlement receipt"
   let trimmedText := assistantText.trimAscii.toString
@@ -4439,8 +4440,20 @@ private def settleCoreClientRunReceipt
   ]
   -- An interrupted launch or dead process alone does not establish a user stop.
   let stopped := cancelled && status == "interrupted"
-  let settlePayload : JVal := .obj (if stopped then
-    settleFields.push ("cancelled", .bool true) else settleFields)
+  let failureDiag? : Option String :=
+    if status != "failed" then none
+    else
+      match errorMessage?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) with
+      | some msg => some (msg.take 500).toString
+      | none =>
+        match activities.reverse.find? (fun a => !a.done && a.kind != "status") with
+        | some hung => some (s!"Harness exited while tool '{hung.label}' was still running".take 500).toString
+        | none => none
+  let mut payloadFields := if stopped then
+    settleFields.push ("cancelled", .bool true) else settleFields
+  if let some diag := failureDiag? then
+    payloadFields := payloadFields.push ("error", .str diag)
+  let settlePayload : JVal := .obj payloadFields
   -- A desktop interruption may have arrived without the stop evidence.
   let suffix := if stopped then ":cancelled" else ""
   let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}{suffix}")]
@@ -5890,6 +5903,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             discard <| settleCoreClientRunReceipt
               stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
               settledRunId settledGen termStatus finalRs.text finalRs.activities finalRs.stopping
+              cleanTurnErr
             let hook ← postSettleInboxSyncHookRef.get
             hook stRef (.obj #[("connection", .obj #[("api_url", .str epRaw), ("token", .str tokRaw)])])
     }
@@ -5913,7 +5927,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         if acquiredCoreReceipt then
           let stSettle ← stRef.get
           discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString
-            tokRaw.trimAscii.toString runReceiptId nextGen "failed"
+            tokRaw.trimAscii.toString runReceiptId nextGen "failed" (errorMessage? := some e)
         if cmd == "local_origin_launch" then
           failCoreAccountsOrigin stRef targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString e
         else
