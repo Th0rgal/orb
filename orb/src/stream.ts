@@ -107,6 +107,14 @@ export interface StreamEvent {
 function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex: boolean): StreamEvent {
   const sequence = typeof data.sequence === "number" ? data.sequence : undefined;
   const inbox = type === "inbox_answer_push";
+  if (
+    type === "text_delta" &&
+    data.mode === "delta" &&
+    typeof data.delta === "string" &&
+    data.content === undefined
+  ) {
+    data.content = data.delta;
+  }
   if (!inbox && type !== "assistant_message" && type !== "assistant_message_canonical") {
     return { type, data, sequence, eventId: (data.event_id ?? data.id) as string | undefined };
   }
@@ -694,6 +702,7 @@ function getOrCreateSyncHub(): MultiplexSyncHub | null {
           op: "subscribe",
           mission_id: mid,
           max_payload: SYNC_MAX_PAYLOAD_BYTES,
+          delta_mode: "incremental",
           ...(sinceSeq !== undefined ? { since_seq: sinceSeq } : {}),
         });
       }
