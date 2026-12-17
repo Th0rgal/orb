@@ -335,9 +335,13 @@ structure EmbeddedSidebarCache where
   /-- Inputs that, with `body` and the spinner phase, determine the tree up to scroll:
       `(w, h, scale, light, flags)`. -/
   treeKey : Nat × Nat × Nat × Bool × Nat := (0, 0, 0, false, 0)
-  /-- Shaped trees for `treeKey` and `body` by spinner phase (up to 60 phases across the spinner period),
-      valid for `atlasGen` at `scale`. Scroll and spinner frames after the first cycle reuse one. -/
-  shapedPhases : List (Nat × WidgetNode) := []
+  /-- Shaped trees for `treeKey` and `body` by `(spinnerPhase, hoverRow)` (up to 64 entries),
+      valid for `atlasGen` at `scale`. Scroll, hover, and spinner frames reuse cached entries
+      without wiping other phases or hover states. -/
+  shapedPhases : List ((Nat × Option WidgetId) × WidgetNode) := []
+  /-- Last fully laid-out and lowered sidebar frame, reused in O(1) on webview-only repaints
+      when `(phase, hoverRow, offsetPx, opacity)` and `treeKey` are unchanged. -/
+  lastFrame? : Option ((Nat × Option WidgetId × Nat × Nat) × Nat × List String × SidebarFrame) := none
   atlasGen : UInt64 := 0
   memoScale : Nat := 0
   rowMemo : RowShapeMemo := {}
@@ -347,6 +351,7 @@ structure EmbeddedSidebarCache where
   /-- Counters for cache self-tests. -/
   parses : Nat := 0
   treeReuses : Nat := 0
+  frameReuses : Nat := 0
   rowReuses : Nat := 0
   rowShapes : Nat := 0
   deriving Inhabited
@@ -385,7 +390,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   let phaseN := phase.toNat?.getD 0
   let c0 ← cacheRef.get
   -- A disabled cache still tracks scroll history (the scrollbar fade) but never reuses work.
-  let c0 := if c0.enabled then c0 else { c0 with parses := 0, shapedPhases := [], rowMemo := {} }
+  let c0 := if c0.enabled then c0 else { c0 with parses := 0, shapedPhases := [], lastFrame? := none, rowMemo := {} }
   -- Rows are display-only and re-sent verbatim; parse them only when they or the theme polarity change.
   let bodySame := c0.enabled && c0.parses > 0 && c0.body == body && c0.treeKey.2.2.2.1 == isLight
   let (c1, rows, expanded) :=
@@ -394,20 +399,32 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
       let projected := body.filterMap (projectedRow isLight)
       let rows := projected.map Prod.fst
       let expanded := (projected.filter Prod.snd).map Prod.fst
-      ({ c0 with body, rows, expanded, parses := c0.parses + 1 }, rows, expanded)
+      ({ c0 with body, rows, expanded, lastFrame? := none, parses := c0.parses + 1 }, rows, expanded)
   -- Auto-hide scrollbar: any change of roster offset (wheel, kinetic, clamp) counts as scrolling.
   let lastScrollMs := if offsetPx != c1.lastOffset then some nowMs else c1.lastScrollMs
   let (opacity, wakeMs) := scrollbarFade (lastScrollMs.map (nowMs - ·))
   let theme := Theme.withWindowEffects (if isLight then orbLightTheme else orbDarkTheme)
-  let flags : Nat := (if gtkParity then 1 else 0) + (if canBack then 2 else 0) + (if canForward then 4 else 0) + hoverRow.getD 0 * 8
+  let flags : Nat := (if gtkParity then 1 else 0) + (if canBack then 2 else 0) + (if canForward then 4 else 0)
   let key := (width, height, factor, isLight, flags)
   let ac0 := (← atlas.get).beginUploads
   let sameAtlas := c1.atlasGen == ac0.generation && c1.memoScale == sc
   let treesValid := c1.enabled && sameAtlas && bodySame && c1.treeKey == key
-  let cachedTree := if treesValid then c1.shapedPhases.lookup phaseN else none
+  let phaseHoverKey : Nat × Option WidgetId := (phaseN, hoverRow)
+  let frameKey : Nat × Option WidgetId × Nat × Nat := (phaseN, hoverRow, offsetPx, opacity)
+  if treesValid then
+    if let some (fk, limitPx, hits, fr) := c1.lastFrame? then
+      if fk == frameKey && fr.wlDisplay == wlDisplay && fr.wlSurface == wlSurface then
+        atlas.set ac0.finishUploads
+        cacheRef.set { c1 with lastOffset := offsetPx, lastScrollMs, frameReuses := c1.frameReuses + 1 }
+        if opacity == 0 && wakeMs == 0 then
+          return fr
+        else
+          let limitLine := s!"{limitPx} {wakeMs}"
+          return { fr with hitPayload := String.intercalate "\n" (limitLine :: hits) }
+  let cachedTree := if treesValid then c1.shapedPhases.lookup phaseHoverKey else none
   let (ac, tree, c2) ← do
     if let some cached := cachedTree then
-      -- Same rows, geometry and spinner phase: identical tree up to the viewport offset.
+      -- Same rows, geometry, hover and spinner phase: identical tree up to the viewport offset.
       pure (ac0, cached, { c1 with treeReuses := c1.treeReuses + 1 })
     else
       let st := { DesktopState.liveUnavailable with
@@ -432,23 +449,31 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
             let (t, (ac', memo', n', m')) ← (shapeWithRowMemo shape {} sc root).run (ac, {}, 0, 0)
             pure (ac', t, memo', n', m')
           else pure (ac, tree, memo, reused, reshaped)
-        let phases := if treesValid && ac.generation == ac0.generation then (c1.shapedPhases.take 59) else []
+        let phases :=
+          if treesValid && ac.generation == ac0.generation then
+            (c1.shapedPhases.filter (fun (k, _) => k != phaseHoverKey)).take 63
+          else []
         pure (ac, tree, { c1 with
-          treeKey := key, shapedPhases := (phaseN, tree) :: phases, atlasGen := ac.generation, memoScale := sc, rowMemo := memo
+          treeKey := key, shapedPhases := (phaseHoverKey, tree) :: phases, atlasGen := ac.generation, memoScale := sc, rowMemo := memo
           rowReuses := c1.rowReuses + reused, rowShapes := c1.rowShapes + reshaped })
   let tree := withRosterScroll (pxToSub offsetPx) opacity tree
   let box := layoutNode sc none theme.palette.focusRing 0 0 (pxToSub width) (pxToSub height) tree.toLayoutNode
   let scene := buildSceneFromLayout sc {} theme tree box (recordNodes := false)
   atlas.set ac.finishUploads
-  cacheRef.set { c2 with lastOffset := offsetPx, lastScrollMs }
   let hits := scene.hitRegionsSub.filterMap fun (id, r) =>
     if id == rosterViewportId then none else
       let p := roundRect 120 r
       some s!"{id} {p.x} {p.y} {p.w} {p.h}"
+  let limitPx := scrollLimit box / subPerPx
   -- First line: `<scroll limit px> <ms until the next paint is needed>`.
-  let limitLine := s!"{scrollLimit box / subPerPx} {wakeMs}"
-  return { theme, scene, hitPayload := String.intercalate "\n" (limitLine :: hits)
-           devW := width * sc / 120, devH := height * sc / 120, wlDisplay, wlSurface }
+  let limitLine := s!"{limitPx} {wakeMs}"
+  let fr : SidebarFrame := {
+    theme, scene, hitPayload := String.intercalate "\n" (limitLine :: hits)
+    devW := width * sc / 120, devH := height * sc / 120, wlDisplay, wlSurface
+  }
+  let nextLastFrame := if c2.enabled then some (frameKey, limitPx, hits, fr) else none
+  cacheRef.set { c2 with lastOffset := offsetPx, lastScrollMs, lastFrame? := nextLastFrame }
+  return fr
 
 /-- Shape, lay out and lower one palette request (no rasterization). -/
 def buildPaletteScene (req : PaletteRequest) (ac0 : Text.GlyphAtlasCache) (shape : ShapeFn)
@@ -546,6 +571,31 @@ def embeddedSidebarCacheSelfTest : IO Unit := do
     let after ← cached.get
     unless after.rowReuses == before.rowReuses && after.treeReuses == before.treeReuses do
       throw (IO.userError "atlas reset did not invalidate the sidebar memo")
+    -- 6. Hover transitions must not wipe cached shaped trees across scroll/hover frames.
+    let reqHov := sidebarRequest 260 420 1 false 60 3 rows
+    let fh1 ← prepareSidebarFrame reqHov atlasA cached shape 2010 (hoverRow := some 1002)
+    let fp1 ← prepareSidebarFrame reqHov atlasB plain shape 2010 (hoverRow := some 1002)
+    unless fh1.scene.prims == fp1.scene.prims && fh1.hitPayload == fp1.hitPayload do
+      throw (IO.userError "hovered sidebar frame diverged from uncached reference")
+    let beforeBack ← cached.get
+    -- Returning to unhovered at the same phase (scrolled by 12 px) must reuse the cached tree.
+    let reqBack := sidebarRequest 260 420 1 false 72 3 rows
+    let fh2 ← prepareSidebarFrame reqBack atlasA cached shape 2020 (hoverRow := none)
+    let fp2 ← prepareSidebarFrame reqBack atlasB plain shape 2020 (hoverRow := none)
+    let afterBack ← cached.get
+    unless fh2.scene.prims == fp2.scene.prims && fh2.hitPayload == fp2.hitPayload do
+      throw (IO.userError "post-hover scroll frame diverged from uncached reference")
+    unless afterBack.treeReuses == beforeBack.treeReuses + 1 do
+      throw (IO.userError s!"hover transition wiped shapedPhases: treeReuses {beforeBack.treeReuses} -> {afterBack.treeReuses}")
+    -- 7. Identical sidebar frames (e.g. webview-only repaints) reuse the full laid-out frame in O(1).
+    let beforeSame ← cached.get
+    let fh3 ← prepareSidebarFrame reqBack atlasA cached shape 2040 (hoverRow := none)
+    let fp3 ← prepareSidebarFrame reqBack atlasB plain shape 2040 (hoverRow := none)
+    let afterSame ← cached.get
+    unless fh3.scene.prims == fp3.scene.prims && fh3.hitPayload == fp3.hitPayload do
+      throw (IO.userError "frame-reused sidebar frame diverged from uncached reference")
+    unless afterSame.frameReuses == beforeSame.frameReuses + 1 do
+      throw (IO.userError s!"identical sidebar frame did not reuse cached SidebarFrame: frameReuses {beforeSame.frameReuses} -> {afterSame.frameReuses}")
   finally
     Runtime.shutdownRuntime rt
 

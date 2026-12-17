@@ -1223,7 +1223,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
           app.sidebar.modify fun m =>
             let next : Int := (m.scroll : Int) + step
             { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
-          damage := full rt
+          damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
       else
         pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
     | .scrollStop finger =>
@@ -1372,9 +1372,15 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     if let some (x, y) := hoverReplayAt? app sbWiNow palNow.isOpen then
       WebView.sendInput app.wv (.pointerMove (Int32.ofInt x) (Int32.ofInt y) (wpeMods app.mods))
     app := { app with hoverStale := false }
+  let sbScrollActive ← do
+    if app.sbCoasting then pure true
+    else if app.sbLastMs == 0 then pure false
+    else
+      let now ← IO.monoMsNow
+      pure (now >= app.sbLastMs && now - app.sbLastMs < 120)
   let nextHover : Option Nat :=
     if !palNow.isOpen && app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
-       visible && app.grab != some false && app.pointer.1 < sbWiNow &&
+       !sbScrollActive && visible && app.grab != some false && app.pointer.1 < sbWiNow &&
        !nearSidebarDivider visible app.sidebarWidth sc app.pointer.1 then
       let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
       WpeSidebar.hitAt sbNow lx ly
