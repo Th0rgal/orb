@@ -246,11 +246,140 @@ export function extractMissionSettingsPatch(
 }
 
 const PERSIST_TRANSCRIPT_DEBOUNCE_MS = 3_500;
+const PERSIST_TERMINAL_SETTLE_MS = 1_000;
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingPersistSnapshots = new Map<
   string,
   { persistScope: string; missionId: string; ver: number; snapshot: TranscriptSnap }
 >();
+
+const COLD_STAGE_EVENT_THRESHOLD = 80;
+const COLD_STAGE_TAIL_TURNS = 4;
+const COLD_STAGE_BUDGET_MS = 6;
+const COLD_STAGE_CHUNK_EVENTS = 40;
+const pendingStageHydrations = new Map<string, { cancel: () => void; gen: number }>();
+let stageHydrationGen = 0;
+
+function cancelStageHydration(scope: string): void {
+  const pending = pendingStageHydrations.get(scope);
+  if (pending) {
+    pending.cancel();
+    pendingStageHydrations.delete(scope);
+  }
+}
+
+function findTailTurnSplitIndex(
+  events: readonly StreamEvent[],
+  keepTurns = COLD_STAGE_TAIL_TURNS,
+): number {
+  if (events.length <= COLD_STAGE_EVENT_THRESHOLD) return -1;
+  let turnsSeen = 0;
+  let splitIdx = -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.type === "user_message" && ev.data?.queued !== true) {
+      turnsSeen++;
+      if (turnsSeen === keepTurns) {
+        splitIdx = i;
+      }
+    }
+  }
+  return turnsSeen > keepTurns && splitIdx > 0 ? splitIdx : -1;
+}
+
+function scheduleIdleHydration(fn: () => void): () => void {
+  const g = globalThis as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  };
+  if (typeof g.requestIdleCallback === "function") {
+    const handle = g.requestIdleCallback(fn, { timeout: 50 });
+    return () => g.cancelIdleCallback?.(handle);
+  }
+  const timer = setTimeout(fn, 0);
+  return () => clearTimeout(timer);
+}
+
+function buildColdTranscriptStaged(
+  id: string,
+  scope: string,
+  allEvents: StreamEvent[],
+  session: string,
+  queueEvents: readonly StreamEvent[] = [],
+): { items: StreamItem[]; scheduleHydration?: () => void } {
+  cancelStageHydration(scope);
+  const splitIdx = findTailTurnSplitIndex(allEvents);
+  if (splitIdx <= 0) {
+    return { items: buildTranscript(allEvents, session) };
+  }
+  const startedAt = performance.now();
+  const tailEvents = allEvents.slice(splitIdx);
+  const tailItems = buildTranscript(tailEvents, session);
+  const olderEvents = allEvents.slice(0, splitIdx);
+  let budgetExceeded = performance.now() - startedAt >= COLD_STAGE_BUDGET_MS;
+  let olderItems: StreamItem[] = [];
+  if (!budgetExceeded) {
+    const chunkSession = `${session}:cold-stage`;
+    olderItems = buildTranscript(olderEvents.slice(0, COLD_STAGE_CHUNK_EVENTS), chunkSession);
+    for (
+      let offset = COLD_STAGE_CHUNK_EVENTS;
+      offset < olderEvents.length;
+      offset += COLD_STAGE_CHUNK_EVENTS
+    ) {
+      if (performance.now() - startedAt >= COLD_STAGE_BUDGET_MS) {
+        budgetExceeded = true;
+        break;
+      }
+      olderItems = applyStreamEvents(
+        olderItems,
+        olderEvents.slice(offset, offset + COLD_STAGE_CHUNK_EVENTS),
+        chunkSession,
+      );
+    }
+    dropTranscriptSession(chunkSession);
+  }
+  if (!budgetExceeded) {
+    const fullItems = applyStreamEvents(
+      rehydrateTranscript(olderItems, session),
+      tailEvents,
+      session,
+    );
+    return { items: fullItems };
+  }
+  const ver = connectionVersionSafe();
+  const scheduleHydration = () => {
+    cancelStageHydration(scope);
+    const gen = ++stageHydrationGen;
+    const cancel = scheduleIdleHydration(() => {
+      if (pendingStageHydrations.get(scope)?.gen !== gen) return;
+      pendingStageHydrations.delete(scope);
+      if (ver !== connectionVersionSafe()) return;
+      const latest = peekTranscript(id);
+      if (!latest || !latest.fromLog || latest.detailsPending) return;
+      const fullSource = [...latest.stream, ...(latest.liveTail ?? []), ...queueEvents];
+      const hydratedItems = withOptimisticUsers(
+        buildTranscript(fullSource, session),
+        latest.items,
+        session,
+      );
+      saveSnapshot(scope, { ...latest, items: hydratedItems }, false);
+    });
+    pendingStageHydrations.set(scope, { cancel, gen });
+  };
+  return { items: tailItems, scheduleHydration };
+}
+
+function hasTerminalAssistantTail(snapshot: TranscriptSnap): boolean {
+  if (snapshot.liveTail && snapshot.liveTail.length > 0) return false;
+  const stream = snapshot.stream;
+  if (!stream?.length) return false;
+  for (let i = stream.length - 1; i >= 0; i--) {
+    const ev = stream[i];
+    if (isNonTranscriptMetaEvent(ev)) continue;
+    return ev.type === "assistant_message" && ev.data?.partial !== true;
+  }
+  return false;
+}
 
 function missionIdFromScope(scope: string): string | null {
   const m = /^c:\d+:m:(.+):tx$/.exec(scope);
@@ -411,9 +540,12 @@ function schedulePersistReadySnapshot(scope: string, snapshot: TranscriptSnap) {
     ver: connectionVersionSafe(),
     snapshot,
   });
+  const delayMs = hasTerminalAssistantTail(snapshot)
+    ? PERSIST_TERMINAL_SETTLE_MS
+    : PERSIST_TRANSCRIPT_DEBOUNCE_MS;
   const timer = setTimeout(() => {
     flushPersistScope(scope);
-  }, PERSIST_TRANSCRIPT_DEBOUNCE_MS);
+  }, delayMs);
   persistTimers.set(scope, timer);
 }
 
@@ -462,6 +594,12 @@ function cleanupStaleConnectionState(nextVer: number) {
     if (!scope.startsWith(prefix)) {
       clearTimeout(timer);
       persistTimers.delete(scope);
+    }
+  }
+  for (const [scope, pending] of [...pendingStageHydrations]) {
+    if (!scope.startsWith(prefix)) {
+      pending.cancel();
+      pendingStageHydrations.delete(scope);
     }
   }
   for (const [scope, sub] of [...warmSubs]) {
@@ -564,6 +702,7 @@ export function hydrateTranscriptFromDisk(
         const hydratedStream =
           prefixSpine.length > 0 ? mergeStreamBySequence(prefixSpine, tailStream) : tailStream;
         let rebuiltItems: StreamItem[];
+        let scheduleColdHydration: (() => void) | undefined;
         const prebuiltBase =
           startIdx === 0 && Array.isArray(persisted.settledItems) && persisted.settledItems.length > 0
             ? persisted.settledItems
@@ -581,10 +720,14 @@ export function hydrateTranscriptFromDisk(
             ? applyStreamEvents(boundBase, tail, session)
             : boundBase;
         } else {
-          rebuiltItems = buildTranscript(
+          const built = buildColdTranscriptStaged(
+            id,
+            scope,
             [...hydratedStream, ...(hydratedLiveTail ?? [])],
             session,
           );
+          rebuiltItems = built.items;
+          scheduleColdHydration = built.scheduleHydration;
         }
         const origHasOlder = persisted.serverHasOlder ?? persisted.hasOlder;
         const tailMinSeq = tailStream.find((e) => typeof e.sequence === "number")?.sequence;
@@ -625,6 +768,7 @@ export function hydrateTranscriptFromDisk(
           }
         }
         saveSnapshot(scope, hydrated, false, options?.syncBump === true);
+        scheduleColdHydration?.();
         dirtyMissions.add(scope);
       }
       return peekReadyTranscript(id);
@@ -932,16 +1076,18 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     }
   };
 
-  const isWindowUnfocused = () =>
-    typeof document !== "undefined" &&
-    (document.hidden || document.documentElement?.dataset?.windowFocused === "false");
+  const isDocumentHidden = () =>
+    typeof document !== "undefined" && document.hidden === true;
 
   const handleBatch = (evs: StreamEvent[]) => {
     if (!evs.length) return;
     if (sub.views.size > 0) {
       for (const ev of evs) noteSeq(ev);
       for (const v of sub.views) v.onBatch(evs);
-    } else if (!isWindowUnfocused() && peekTranscript(id) && !sub.unfocusedDirty && !dirtyMissions.has(scope)) {
+    } else if (peekTranscript(id) && !sub.unfocusedDirty && !dirtyMissions.has(scope)) {
+      // Fold already-received WS frames in-memory even when the window is unfocused
+      // (Hyprland tiled blur) or hidden so `sub.caughtUp` & `isMissionWarmLive` stay
+      // true and refocusing requires 0 network round-trips and 0 replayed frames.
       for (const ev of evs) noteSeq(ev);
       applyLiveEventsToTranscriptCache(id, evs);
     } else {
@@ -990,9 +1136,9 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
         for (const v of sub.views) v.onEvent(ev);
       } else if (ev.type === "mission_status_changed" && peekTranscript(id)) {
         // Close open live bubbles and record terminal error notices in the unfocused cache
-        // without advancing `snap.cursor` past skipped unfocused transcript events.
+        // without advancing `snap.cursor` past skipped dirty transcript events.
         const safeEv =
-          sub.unfocusedDirty || dirtyMissions.has(scope) || isWindowUnfocused()
+          sub.unfocusedDirty || dirtyMissions.has(scope)
             ? { ...ev, sequence: undefined }
             : ev;
         applyLiveEventsToTranscriptCache(id, [safeEv]);
@@ -1019,7 +1165,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
       dirtyMissions.add(scope);
       if (sub.views.size > 0) {
         for (const v of sub.views) v.onLagged();
-      } else if (!isWindowUnfocused() && peekReadyTranscript(id)) {
+      } else if (!isDocumentHidden() && peekReadyTranscript(id)) {
         void refreshTranscript(id)
           .then((refreshed) => {
             if (warmSubs.get(scope) === sub && sub.healthy) {
@@ -1104,7 +1250,7 @@ export function warmRecentMissionIds(includeBtw = false): string[] {
   }
   const liveIds: string[] = [];
   for (const [scope, mid] of liveMissionIds) {
-    if (scope.startsWith(prefix) && peekReadyTranscript(mid)) {
+    if (scope.startsWith(prefix)) {
       liveIds.push(mid);
     }
   }
@@ -1171,8 +1317,30 @@ export function reconcileWarmSubscriptions(): void {
     if (Boolean(streamModule.isMultiplexSyncActive?.()) && isBackgroundSyncActive()) {
       for (const mid of wanted) {
         const scope = key(mid);
-        if (!warmSubs.has(scope) && peekReadyTranscript(mid)) {
-          ensureWarmSub(mid);
+        if (!warmSubs.has(scope)) {
+          if (peekReadyTranscript(mid)) {
+            ensureWarmSub(mid);
+          } else if (liveMissionIds.has(scope)) {
+            // Unopened live mission: seed a tail-ready preview entry so live
+            // text_delta / assistant_message frames accumulate in RAM before
+            // the user clicks the mission, while scheduling background prefetch.
+            if (!peekTranscript(mid)) {
+              saveSnapshot(
+                scope,
+                {
+                  items: [],
+                  stream: [],
+                  fromLog: true,
+                  detailsPending: true,
+                  hasOlder: true,
+                  spineComplete: false,
+                },
+                false,
+              );
+            }
+            ensureWarmSub(mid);
+            prefetchTranscript(mid);
+          }
         }
       }
     }
@@ -1256,17 +1424,33 @@ function cacheInboxAnswer(missionId: string, ev: StreamEvent) {
     return;
   }
   const merged = mergeStreamBySequence(prior?.stream ?? [], [ev]);
+  const promptText =
+    typeof ev.data?.prompt === "string" && ev.data.prompt.trim()
+      ? ev.data.prompt
+      : typeof ev.data?.user_prompt === "string" && ev.data.user_prompt.trim()
+        ? ev.data.user_prompt
+        : undefined;
+  const hasPromptInStream = merged.some((e) => e.type === "user_message");
+  const renderEvents =
+    promptText && !hasPromptInStream
+      ? [{ type: "user_message", data: { content: promptText } } as StreamEvent, ...merged]
+      : merged;
   saveSnapshot(scope, {
     ...(prior ?? {}),
-    items: buildTranscript(merged, previewSessionFor(missionId)),
+    items: buildTranscript(renderEvents, previewSessionFor(missionId)),
     stream: merged,
     settledItems: undefined,
     settledSeq: undefined,
     openTailEvents: undefined,
     fromLog: true,
     detailsPending: true,
+    hasOlder: prior?.hasOlder ?? true,
+    spineComplete: prior?.spineComplete ?? false,
     ...(prior?.cursor !== undefined ? { cursor: prior.cursor } : {}),
   }, false);
+  if (!ev.data?.partial && isBackgroundSyncActive() && Boolean(streamModule.isMultiplexSyncActive?.())) {
+    prefetchTranscript(missionId);
+  }
 }
 
 if ("onInboxAnswerPush" in streamModule && typeof streamModule.onInboxAnswerPush === "function") {
@@ -1636,7 +1820,16 @@ async function fetchTranscript(
         answerIncomplete = !!recovery?.active;
       }
       const retainedLive = mergedLive.retainedLive;
-      lastNetworkFetchAt.set(key(id), Date.now());
+      const openScopeKey = key(id);
+      const stagedOpen = buildColdTranscriptStaged(
+        id,
+        openScopeKey,
+        [...stream, ...retainedLive, ...queueEvents],
+        sessionFor(id),
+        queueEvents,
+      );
+      stagedOpen.scheduleHydration?.();
+      lastNetworkFetchAt.set(openScopeKey, Date.now());
       return {
         ...(answerObservation ? { answerObservation } : {}),
         ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
@@ -1644,7 +1837,7 @@ async function fetchTranscript(
         ...(typeof bundle.mission?.updated_at === "string" && bundle.mission.updated_at
           ? { missionUpdatedAt: bundle.mission.updated_at }
           : {}),
-        items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
+        items: stagedOpen.items,
         stream,
         ...(retainedLive.length ? { liveTail: retainedLive } : {}),
         fromLog: true,
@@ -1758,10 +1951,19 @@ async function fetchTranscript(
   stream = mergedLive.stream;
   cursor = mergedLive.cursor;
   const retainedLive = mergedLive.retainedLive;
+  const fallbackScopeKey = key(id);
+  const stagedFallback = buildColdTranscriptStaged(
+    id,
+    fallbackScopeKey,
+    [...stream, ...retainedLive, ...queueEvents],
+    sessionFor(id),
+    queueEvents,
+  );
+  stagedFallback.scheduleHydration?.();
   // History first puts accepted user turns at their actual transcript positions.
-  lastNetworkFetchAt.set(key(id), Date.now());
+  lastNetworkFetchAt.set(fallbackScopeKey, Date.now());
   return {
-    items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
+    items: stagedFallback.items,
     stream,
     ...(retainedLive.length ? { liveTail: retainedLive } : {}),
     fromLog: true,
@@ -1898,10 +2100,11 @@ export function selectLivePrefetchIds(missions: ReadonlyArray<{ id: string; stat
 // Keep speculative reads in the `P2` priority lane so foreground `P1` loads never queue behind them.
 function pumpPrefetch(){
  if(!untrack(isBackgroundSyncActive))return;
- if(typeof document!=="undefined"&&(document.hidden||document.documentElement?.dataset?.windowFocused==="false"))return;
+ if(typeof document!=="undefined"&&document.hidden)return;
  const p2Cap=currentLinkBudget().p2Cap;
  if(p2Cap<=0)return;
- const maxConc=Math.min(4,p2Cap);
+ const windowUnfocused=typeof document!=="undefined"&&document.documentElement?.dataset?.windowFocused==="false";
+ const maxConc=windowUnfocused?1:Math.min(4,p2Cap);
  while(prefetchActive<maxConc&&prefetchQueue.size){
   const [scope,id]=prefetchQueue.entries().next().value!;
   prefetchQueue.delete(scope);
@@ -1965,6 +2168,8 @@ export function forgetPrefetchPauses(){
   for (const [, task] of prefetchTasks) task.ctl.abort();
   prefetchTasks.clear();
   prefetchActive = 0;
+  for (const [, pending] of pendingStageHydrations) pending.cancel();
+  pendingStageHydrations.clear();
   for (const [, timer] of persistTimers) clearTimeout(timer);
   persistTimers.clear();
   pendingPersistSnapshots.clear();

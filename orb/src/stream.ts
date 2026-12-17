@@ -694,6 +694,7 @@ function getOrCreateSyncHub(): MultiplexSyncHub | null {
           op: "subscribe",
           mission_id: mid,
           max_payload: SYNC_MAX_PAYLOAD_BYTES,
+          delta_mode: "incremental",
           ...(sinceSeq !== undefined ? { since_seq: sinceSeq } : {}),
         });
       }
