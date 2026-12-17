@@ -2860,7 +2860,8 @@ def codexGoalFinalText (store : CoreStore) (missionId jobId raw : String) : IO S
       ("SELECT event_type,payload FROM mission_events WHERE mission_id=?1 AND event_type IN " ++
        "('text_delta','user_message','tool_call','tool_result','thinking','assistant_message') " ++
        "AND CASE WHEN event_type='assistant_message' AND json_valid(payload) THEN " ++
-       "json_extract(payload,'$.metadata.answer_job') IS NOT ?2 ELSE 1 END ORDER BY id DESC LIMIT 2;")
+       "json_extract(payload,'$.metadata.answer_job') IS NOT ?2 ELSE 1 END " ++
+       "ORDER BY (CASE WHEN seq > 0 THEN seq ELSE COALESCE(sequence, 0) END) DESC, id DESC LIMIT 2;")
       #[missionId,jobId] | return raw
   unless rows.size == 3 && cell rows[1]! 0 == "text_delta" && cell rows[2]! 0 == "text_delta" do return raw
   let .ok current := OrbBin.Json.parse (cell rows[1]! 1) | return raw

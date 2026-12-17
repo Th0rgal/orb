@@ -5614,7 +5614,7 @@ def appendPreparedMissionEvent {α : Type}
         return .error e
       | .ok _ =>
         if eventType == "assistant_message" || eventType == "assistant_message_canonical" then
-          discard <| execParamQueryUnlocked st.missionsDb
+          let delRes ← execParamQueryUnlocked st.missionsDb
             ("DELETE FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
              "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
              "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) > COALESCE(" ++
@@ -5622,8 +5622,13 @@ def appendPreparedMissionEvent {α : Type}
              "WHERE mission_id=?1 AND event_type='user_message' " ++
              "AND (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) < CAST(?2 AS INTEGER) " ++
              "AND COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.metadata.queued'),json_type(payload,'$.queued')) END," ++
-             "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true'), 0);")
+             "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true'), 0) " ++
+             "AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_goal_job') END,'') = '' " ++
+             "AND (CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END) IS NULL;")
             #[missionId, s!"{nextSeq}"]
+          if let .error e := delRes then
+            discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+            return .error e
         match ← sqliteExecRaw st.missionsDb.handle "COMMIT;" with
         | .error e =>
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5710,20 +5715,24 @@ def upsertMissionTextDelta
         | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
         | .error _ => 0
       let openRes ← execParamQueryUnlocked st.missionsDb
-        ("SELECT id FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+        ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
+         "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
          "AND id>CAST(?2 AS INTEGER) " ++
-         "AND COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'')=?3 " ++
-         "ORDER BY id DESC LIMIT 1;")
-        #[missionId, s!"{lastNonDeltaId}", codexKey]
+         "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+        #[missionId, s!"{lastNonDeltaId}"]
       let existingId? : Option Nat :=
         match openRes with
-        | .ok rows => (rows[1]?.bind (·[0]?)).bind String.toNat?
+        | .ok rows =>
+          if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
+            (rows[1]![0]?).bind String.toNat?
+          else
+            none
         | .error _ => none
       let writeRes : Except String Unit ←
         match existingId? with
         | some rowId =>
           match ← execParamQueryUnlocked st.missionsDb
-              "UPDATE mission_events SET seq=CAST(?1 AS INTEGER), sequence=CAST(?1 AS INTEGER), payload=?2, timestamp=?3 WHERE id=CAST(?4 AS INTEGER);"
+              "UPDATE mission_events SET seq=CAST(?1 AS INTEGER), sequence=CAST(?1 AS INTEGER), payload=?2, created_at=?3, timestamp=?3 WHERE id=CAST(?4 AS INTEGER);"
               #[s!"{nextSeq}", fullPayloadJson, createdAt, s!"{rowId}"] with
           | .error e => pure (.error e)
           | .ok _ => pure (.ok ())
@@ -6135,14 +6144,14 @@ def queryMissionEventsPage
   let hasMoreFromLimit := rawItems.size > clampedLim
   let pageSlice := if hasMoreFromLimit then rawItems.extract 0 clampedLim else rawItems
   let ordered := if forwardOrder then pageSlice else pageSlice.reverse
-  let hasOlderBeforeMin ←
+  let hasOlderBeforeMin : Bool ←
     if !hasMoreFromLimit && sinceSeq?.isNone && beforeSeq?.isNone then
       match minSeq? with
       | some minS =>
         match ← execParamQuery st.missionsDb
             s!"SELECT 1 FROM mission_events WHERE mission_id=?1 AND {resolvedHungNodeFilter} AND {effSeqExpr}<CAST(?2 AS INTEGER) LIMIT 1;"
             #[missionId, s!"{minS}"] with
-        | .ok olderRows => pure (olderRows.size > 1)
+        | .ok olderRows => pure (decide (olderRows.size > 1))
         | .error _ => pure false
       | none => pure false
     else

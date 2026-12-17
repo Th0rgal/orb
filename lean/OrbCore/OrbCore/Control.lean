@@ -12164,6 +12164,7 @@ private structure SyncMissionSubState where
   replaying        : Bool := false
   queuedLive       : Array (UInt64 × String) := #[]
   incrementalDelta : Bool := false
+  lastDeliveredSeq : UInt64 := 0
 
 /-- Optional inline mission metadata attached to authorized `mission_presentation` frames
     (excluding `mission_deleted` and `mission_activity`) so clients can patch sidebar rows in 0ms. -/
@@ -12474,7 +12475,9 @@ def runSyncWebSocketSessionLoop
                 let frameJson := renderSyncWsEventJson mid seq evType payloadJson createdAt (some sub.maxPayload) false sub.incrementalDelta
                 if sub.replaying then
                   set (m.insert mid { sub with queuedLive := sub.queuedLive.push (seq, frameJson) })
-                else
+                else if seq == 0 || seq > sub.lastDeliveredSeq then
+                  if seq > sub.lastDeliveredSeq then
+                    set (m.insert mid { sub with lastDeliveredSeq := seq })
                   discard <| sendWsText frameJson
         else if (evType == "assistant_message" || evType == "assistant_message_canonical") && payloadJson.utf8ByteSize ≤ 8192 then
           if ← isAuthorizedForMission mid then
@@ -12543,7 +12546,7 @@ def runSyncWebSocketSessionLoop
             let m ← get
             if let some sub := m[mid]? then
               if lagged then
-                set (m.insert mid { sub with replaying := false, queuedLive := #[] })
+                set (m.insert mid { sub with replaying := false, queuedLive := #[], lastDeliveredSeq := max sub.lastDeliveredSeq curSeq })
                 discard <| sendWsText s!"\{\"type\":\"stream_lagged\",\"mission_id\":{jsonEscape mid}}"
               else
                 for f in frames do
@@ -12555,7 +12558,7 @@ def runSyncWebSocketSessionLoop
                     if qSeq > finalSeq then finalSeq := qSeq
                     sentCount := sentCount + 1
                     discard <| sendWsText qFrame
-                set (m.insert mid { sub with replaying := false, queuedLive := #[] })
+                set (m.insert mid { sub with replaying := false, queuedLive := #[], lastDeliveredSeq := finalSeq })
                 discard <| sendWsText s!"\{\"type\":\"sync_caught_up\",\"mission_id\":{jsonEscape mid},\"cursor\":{finalSeq},\"replayed\":{sentCount}}"
     let mut rxBuf := ByteArray.empty
     let mut steps : Nat := 0
@@ -12632,7 +12635,7 @@ def runSyncWebSocketSessionLoop
                           discard <| sendWsText s!"\{\"type\":\"unsubscribed\",\"mission_id\":{jsonEscape mid},\"error\":\"forbidden\"}"
                       else
                         subMu.atomically do
-                          modify (fun m => m.insert mid { maxPayload := maxP, replaying := true, queuedLive := #[], incrementalDelta := incDelta })
+                          modify (fun m => m.insert mid { maxPayload := maxP, replaying := true, queuedLive := #[], incrementalDelta := incDelta, lastDeliveredSeq := 0 })
                         replayForMission mid sinceSeq? maxP
                     else if op == "sync_resume" then
                       if let some (.obj pairs) := jv.field? "cursors" then
@@ -12643,7 +12646,7 @@ def runSyncWebSocketSessionLoop
                               let m ← get
                               let mp := (m[mid]?.map (·.maxPayload)).getD 4096
                               let incD := (m[mid]?.map (·.incrementalDelta)).getD false
-                              set (m.insert mid { maxPayload := mp, replaying := true, queuedLive := #[], incrementalDelta := incD })
+                              set (m.insert mid { maxPayload := mp, replaying := true, queuedLive := #[], incrementalDelta := incD, lastDeliveredSeq := 0 })
                               return mp
                             replayForMission mid sinceSeq? maxP
                           else if isSafeMissionId mid then
