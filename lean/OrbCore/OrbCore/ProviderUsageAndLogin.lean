@@ -171,6 +171,8 @@ structure ProviderRuntimeHub where
     Option (String → Array (String × String) → ByteArray → Option UInt16 → IO (Except String OrbNetLeaf.TlsHttp.HttpsResponse)) := none
   /-- Live proxy health tracker, used to reactivate subscription-parked accounts (e.g. Kimi) once usage reads active again. -/
   healthTracker? : Option ProviderHealthTracker := none
+  /-- Live proxy account cooldown store, used to auto-clear stale quota cooldowns when live usage proves reset. -/
+  proxyCooldownsRef? : Option (IO.Ref (Array AccountCooldown)) := none
 
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)
@@ -1438,6 +1440,10 @@ def projectCodexUsage (wham : JVal) : Array (String × JVal) × Array JVal × JV
     ("codex_source", .str "usage")]
   let mut windows : Array JVal := #[]
   if let some rl@(.obj _) := wham.field? "rate_limit" then
+    if let some allowed := rl.fieldBool? "allowed" then
+      fields := fields.push ("codex_allowed", .bool allowed)
+    if let some limitReached := rl.fieldBool? "limit_reached" then
+      fields := fields.push ("codex_limit_reached", .bool limitReached)
     let mut primaryBaseKey? : Option String := none
     let mut primaryBaseLabel? : Option String := none
     if let some pw@(.obj _) := rl.field? "primary_window" then
@@ -3421,6 +3427,195 @@ private def bumpProviderUsageGens (gens : Array (String × Nat)) (ids : Array St
     let cur := (acc.find? (fun (id, _) => id == pid)).map Prod.snd |>.getD 0
     (acc.filter (fun (id, _) => id != pid)).push (pid, cur + 1)) gens
 
+private def isQuotaReasonSlug (s : String) : Bool :=
+  s == "credential_quota" || s == "quota_exhausted" || s == "usage_limit" ||
+  s == "quota" || s == "model_quota"
+
+private def cooldownReasonSlug : CooldownReason → String
+  | .rateLimit   => "rate_limit"
+  | .usageLimit  => "usage_limit"
+  | .authFailure => "auth_failure"
+  | .overloaded  => "overloaded"
+  | .serverError => "server_error"
+
+/-- Format a cooldown duration in seconds as a concise human-readable string
+    (`45s`, `5m 12s`, `45m`, `2h 15m`, `1d 19h`) instead of raw seconds like `156417s`. -/
+def formatCooldownDuration (secs : UInt64) : String :=
+  if secs < 60 then s!"{secs}s"
+  else if secs < 3600 then
+    let mins := secs / 60
+    let rem := secs % 60
+    if secs < 600 && rem > 0 then s!"{mins}m {rem}s" else s!"{mins}m"
+  else if secs < 86400 then
+    let hrs := secs / 3600
+    let mins := (secs % 3600) / 60
+    if mins > 0 then s!"{hrs}h {mins}m" else s!"{hrs}h"
+  else
+    let days := secs / 86400
+    let hrs := (secs % 86400) / 3600
+    if hrs > 0 then s!"{days}d {hrs}h" else s!"{days}d"
+
+/-- True when a fresh live provider usage probe proves that an active quota cooldown
+    (from an earlier 429 in CLIProxyAPI or Core) is stale because the provider's quota
+    window has reset or now reports ample remaining capacity.
+    Conservative by design: never clears auth/disabled states, short rate-limit bursts,
+    or near-exhausted accounts (`pct_remaining < 10`) unless the live window's reset
+    timestamp moved strictly past the parked cooldown's `retry_at`. -/
+def shouldAutoClearStaleQuotaCooldown
+    (freshUsage : JVal)
+    (cooldownReason? : Option String)
+    (cooldownRemSecs : UInt64)
+    (cooldownRetryAtSec? : Option UInt64) : Bool := Id.run do
+  if cooldownRemSecs == 0 then return false
+  if !(cooldownReason?.any isQuotaReasonSlug) then return false
+  let status := ((freshUsage.fieldStr? "status").getD "").trimAscii.toString.toLower
+  if status != "connected" then return false
+  if (freshUsage.fieldStr? "error").any (fun s => !s.trimAscii.toString.isEmpty) then return false
+  if let some code := freshUsage.fieldNat? "status_code" then
+    if !(200 ≤ code && code < 300) then return false
+  if freshUsage.fieldBool? "codex_allowed" == some false then return false
+  if freshUsage.fieldBool? "codex_limit_reached" == some true then return false
+  if let some uSt := freshUsage.fieldStr? "unified_status" then
+    if uSt.trimAscii.toString.toLower == "rejected" then return false
+  let wins := (freshUsage.fieldArr? "optimize_windows").getD #[]
+  if wins.isEmpty then return false
+  let mut minRemPct : Nat := 100
+  let mut maxLiveResetSec : UInt64 := 0
+  for w in wins do
+    match w.fieldNat? "pct_remaining" with
+    | none => return false
+    | some rem =>
+      if rem == 0 then return false
+      if rem < minRemPct then minRemPct := rem
+    if let some rstIso := w.fieldStr? "reset_at" then
+      if let some rstSec := parseIso8601EpochU64? rstIso then
+        if rstSec > maxLiveResetSec then maxLiveResetSec := rstSec
+  let movedToNewWindow : Bool :=
+    match cooldownRetryAtSec? with
+    | some retryAt => retryAt > 0 && maxLiveResetSec > retryAt + 300
+    | none => false
+  if movedToNewWindow then return true
+  return cooldownRemSecs ≥ 1800 && minRemPct ≥ 10
+
+/-- Match an OAuth-only Core provider row to a single CLIProxyAPI auth file:
+    - (a) Row email set and 1 OAuth-only row + 1 file of that type carry it: match.
+    - (b) Otherwise, 1 OAuth-only row and 1 file of that type, and the file's email is empty or equal to the row's: match.
+    - (c) 1 row, 1 file, both emails set and different: no match.
+    - (d) Anything else: no match.
+    Disabled files are skipped unless `includeDisabled`: health and enable/disable need to see a
+    login the provider itself disabled, while cooldown clearing prefers a live file. -/
+private def matchSidecarFileForProvider?
+    (hps : Array HydratedProvider)
+    (files : Array SidecarAuthFileEntry)
+    (hp : HydratedProvider)
+    (includeDisabled : Bool := false) : Option SidecarAuthFileEntry :=
+  if !(hp.hasOAuth && !hp.hasApiKey) then none
+  else
+    let candidateFiles := if includeDisabled then files else files.filter (fun f => !f.disabled)
+    let typeFiles := candidateFiles.filter (fun (f : SidecarAuthFileEntry) =>
+      providerTypeMatchesAuthType hp.providerType f.provider)
+    let uniqueBound := !hp.oauthFile.isEmpty &&
+      (hps.filter (fun p => p.oauthFile == hp.oauthFile)).size == 1
+    let exactBound? := if uniqueBound then typeFiles.find? (fun f => f.name == hp.oauthFile) else none
+    if exactBound?.isSome then exactBound?
+    else
+      let oauthRows := hps.filter (fun (p : HydratedProvider) =>
+        p.hasOAuth && !p.hasApiKey && p.providerType == hp.providerType)
+      let rowEmail := hp.accountEmail.trimAscii.toString.toLower
+      let emailRows :=
+        if rowEmail.isEmpty then #[]
+        else oauthRows.filter (fun (p : HydratedProvider) => p.accountEmail.trimAscii.toString.toLower == rowEmail)
+      let emailFiles :=
+        if rowEmail.isEmpty then #[]
+        else typeFiles.filter (fun (f : SidecarAuthFileEntry) => f.email.trimAscii.toString.toLower == rowEmail)
+      if !rowEmail.isEmpty && emailRows.size == 1 && emailFiles.size == 1 then
+        emailFiles[0]?
+      else if oauthRows.size == 1 && typeFiles.size == 1 then
+        let f := typeFiles[0]!
+        let fileEmail := f.email.trimAscii.toString.toLower
+        if fileEmail.isEmpty || fileEmail == rowEmail then some f else none
+      else
+        none
+
+private def matchPreferredSidecarFileForProvider?
+    (hps : Array HydratedProvider)
+    (files : Array SidecarAuthFileEntry)
+    (hp : HydratedProvider) : Option SidecarAuthFileEntry :=
+  (matchSidecarFileForProvider? hps files hp).orElse
+    (fun _ => matchSidecarFileForProvider? hps files hp (includeDisabled := true))
+
+/-- Clear a matched sidecar auth file's parked state by toggling `disabled: true` then `disabled: false`
+    via `PATCH /v0/management/auth-files/status` (2-second timeout per call).
+    - If `file.remainingSecs == 0`, returns `none` without making any sidecar PATCH calls.
+    - If the first PATCH (`disabled: true`) fails or the management key is missing, returns `some (502, ...)`
+      naming `providerId` and stating that the sidecar cooldown was not cleared and the login was not disabled.
+    - If the second PATCH (`disabled: false`) fails, retries once; if still failing, returns `some (502, ...)`
+      naming `providerId`, stating that the login was left disabled, and advising to re-enable it in CLIProxyAPI
+      (never exposing the file name or email). -/
+private def clearSidecarAuthFileCooldown (providerId : String) (file : SidecarAuthFileEntry) : IO (Option (Nat × String × ByteArray)) := do
+  if file.disabled then
+    return some (jsonErr 409 "Sign in again: the login is disabled; clearing cooldown cannot re-enable it")
+  if file.remainingSecs == 0 then return none
+  let mgmtBase ← resolveCliProxyBaseUrl
+  let some mgmtKey ← resolveCliProxyMgmtKey?
+    | return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
+  let url := s!"{mgmtBase}/v0/management/auth-files/status"
+  let disableBody : JVal := .obj #[("name", .str file.name), ("disabled", .bool true)]
+  let enableBody : JVal := .obj #[("name", .str file.name), ("disabled", .bool false)]
+  match ← sendJsonRequest "PATCH" url (some mgmtKey) (some disableBody) #[] 2000 65536 with
+  | .ok (c, _, _) =>
+    if !(200 ≤ c && c < 300) then
+      return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
+  | .error _ =>
+    return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
+  let tryEnable : IO Bool := do
+    match ← sendJsonRequest "PATCH" url (some mgmtKey) (some enableBody) #[] 2000 65536 with
+    | .ok (c, _, _) => return (200 ≤ c && c < 300)
+    | .error _ => return false
+  if ← tryEnable then return none
+  if ← tryEnable then return none
+  return some (jsonErr 502 s!"CLIProxyAPI login for provider {providerId} was left disabled because re-enabling failed after retry; re-enable it in CLIProxyAPI")
+
+/-- Auto-clear stale Core and CLIProxyAPI quota cooldowns when a fresh live usage probe proves
+    the provider's quota window has reset or now reports ample remaining capacity. -/
+private def reconcileStaleQuotaCooldownAfterUsageRefresh
+    (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) (fresh : JVal) (nowSec : UInt64) : IO Unit := do
+  if ((fresh.fieldStr? "status").getD "").trimAscii.toString.toLower != "connected" then return
+  if ((fresh.fieldArr? "optimize_windows").getD #[]).isEmpty then return
+  let hps ← loadHydratedProviders store workingDir
+  let matchKey := matchesProviderHealthKey hps hp
+  -- 1. Check Core in-memory cooldowns (healthTracker + proxyCooldownsRef).
+  let tracked ← match hub.healthTracker? with
+    | some t => snapshotAccountCooldowns t nowSec
+    | none => pure #[]
+  let refCds ← match hub.proxyCooldownsRef? with
+    | some r => r.get
+    | none => pure #[]
+  let coreCds := (refCds ++ tracked).filter (fun c => matchKey c.accountId)
+  let hasStaleCore := coreCds.any fun c =>
+    let rem := c.remainingSecs nowSec
+    shouldAutoClearStaleQuotaCooldown fresh (some (cooldownReasonSlug c.reason)) rem (some c.untilEpochSec)
+  if hasStaleCore then
+    if let some r := hub.proxyCooldownsRef? then
+      clearAccountCooldowns hub.healthTracker? r matchKey
+        (explicitKeys := #[hp.id]) (maxOutcomeId := 0) (fallbackFence? := some hub.legacyClearFence)
+    else if let some t := hub.healthTracker? then
+      discard <| reactivateSubscriptionParkedAccounts t matchKey
+    IO.eprintln s!"[provider-usage] auto-cleared stale Core quota cooldown for provider {hp.id} ({hp.providerType}) after live usage probe showed quota available"
+  -- 2. Check CLIProxyAPI sidecar cooldown for OAuth-backed providers.
+  let pType := hp.providerType.toLower
+  if hp.hasOAuth && !hp.hasApiKey && (pType == "openai" || pType == "anthropic" || pType == "xai") then
+    let sidecarFiles ← fetchSidecarAuthFiles
+    if let some file := matchSidecarFileForProvider? hps sidecarFiles hp then
+      if file.remainingSecs > 0 && !file.needsReauth then
+        let retryAt? := file.retryAt?.bind parseIso8601EpochU64?
+        if shouldAutoClearStaleQuotaCooldown fresh file.reason? file.remainingSecs retryAt? then
+          match ← clearSidecarAuthFileCooldown hp.id file with
+          | none =>
+            IO.eprintln s!"[provider-usage] auto-cleared stale CLIProxyAPI quota cooldown ({formatCooldownDuration file.remainingSecs}) for provider {hp.id} ({hp.providerType}) after live usage probe showed quota available"
+          | some _ => pure ()
+
 /-- Probe a claimed provider and store the result, unless that provider's cache generation was reset
     meanwhile. Always releases the claim for its own `(providerId, generation)` and retains last-good
     data across transient failures (`PROV06`). -/
@@ -3452,6 +3647,7 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
     if let some tracker := hub.healthTracker? then
       let hps ← loadHydratedProviders store workingDir
       discard <| reactivateSubscriptionParkedAccounts tracker (matchesProviderHealthKey hps hp)
+  reconcileStaleQuotaCooldownAfterUsageRefresh hub store workingDir hp fresh ts
   if hp.providerType.toLower == "antigravity" then
     let authFile := if !hp.boundOauthFile.isEmpty then hp.boundOauthFile else hp.oauthFile
     if !authFile.isEmpty then
@@ -4546,60 +4742,6 @@ private def storeLoginSession (hub : ProviderRuntimeHub) (next : CliLoginSession
       return next
     | none => return next
 
-private def cooldownReasonSlug : CooldownReason → String
-  | .rateLimit   => "rate_limit"
-  | .usageLimit  => "usage_limit"
-  | .authFailure => "auth_failure"
-  | .overloaded  => "overloaded"
-  | .serverError => "server_error"
-
-/-- Match an OAuth-only Core provider row to a single CLIProxyAPI auth file:
-    - (a) Row email set and 1 OAuth-only row + 1 file of that type carry it: match.
-    - (b) Otherwise, 1 OAuth-only row and 1 file of that type, and the file's email is empty or equal to the row's: match.
-    - (c) 1 row, 1 file, both emails set and different: no match.
-    - (d) Anything else: no match.
-    Disabled files are skipped unless `includeDisabled`: health and enable/disable need to see a
-    login the provider itself disabled, while cooldown clearing prefers a live file. -/
-private def matchSidecarFileForProvider?
-    (hps : Array HydratedProvider)
-    (files : Array SidecarAuthFileEntry)
-    (hp : HydratedProvider)
-    (includeDisabled : Bool := false) : Option SidecarAuthFileEntry :=
-  if !(hp.hasOAuth && !hp.hasApiKey) then none
-  else
-    let candidateFiles := if includeDisabled then files else files.filter (fun f => !f.disabled)
-    let typeFiles := candidateFiles.filter (fun (f : SidecarAuthFileEntry) =>
-      providerTypeMatchesAuthType hp.providerType f.provider)
-    let uniqueBound := !hp.oauthFile.isEmpty &&
-      (hps.filter (fun p => p.oauthFile == hp.oauthFile)).size == 1
-    let exactBound? := if uniqueBound then typeFiles.find? (fun f => f.name == hp.oauthFile) else none
-    if exactBound?.isSome then exactBound?
-    else
-      let oauthRows := hps.filter (fun (p : HydratedProvider) =>
-        p.hasOAuth && !p.hasApiKey && p.providerType == hp.providerType)
-      let rowEmail := hp.accountEmail.trimAscii.toString.toLower
-      let emailRows :=
-        if rowEmail.isEmpty then #[]
-        else oauthRows.filter (fun (p : HydratedProvider) => p.accountEmail.trimAscii.toString.toLower == rowEmail)
-      let emailFiles :=
-        if rowEmail.isEmpty then #[]
-        else typeFiles.filter (fun (f : SidecarAuthFileEntry) => f.email.trimAscii.toString.toLower == rowEmail)
-      if !rowEmail.isEmpty && emailRows.size == 1 && emailFiles.size == 1 then
-        emailFiles[0]?
-      else if oauthRows.size == 1 && typeFiles.size == 1 then
-        let f := typeFiles[0]!
-        let fileEmail := f.email.trimAscii.toString.toLower
-        if fileEmail.isEmpty || fileEmail == rowEmail then some f else none
-      else
-        none
-
-private def matchPreferredSidecarFileForProvider?
-    (hps : Array HydratedProvider)
-    (files : Array SidecarAuthFileEntry)
-    (hp : HydratedProvider) : Option SidecarAuthFileEntry :=
-  (matchSidecarFileForProvider? hps files hp).orElse
-    (fun _ => matchSidecarFileForProvider? hps files hp (includeDisabled := true))
-
 /-- Reporting-only hint for a failed routing chain. Does not alter selection or recovery. -/
 def sidecarLoginFailureMessage (store : CoreStore) (workingDir : String)
     (accounts : Array String) : IO (Option String) := do
@@ -4615,38 +4757,6 @@ def sidecarLoginFailureMessage (store : CoreStore) (workingDir : String)
       if file.email.trimAscii.toString.isEmpty then none else some file.email.trimAscii.toString
   let identity := if emails.isEmpty then "the provider login" else String.intercalate ", " emails.toList
   return some s!"Sign in again for {identity}: the login expired or its refresh was rejected."
-
-/-- Clear a matched sidecar auth file's parked state by toggling `disabled: true` then `disabled: false`
-    via `PATCH /v0/management/auth-files/status` (2-second timeout per call).
-    - If `file.remainingSecs == 0`, returns `none` without making any sidecar PATCH calls.
-    - If the first PATCH (`disabled: true`) fails or the management key is missing, returns `some (502, ...)`
-      naming `providerId` and stating that the sidecar cooldown was not cleared and the login was not disabled.
-    - If the second PATCH (`disabled: false`) fails, retries once; if still failing, returns `some (502, ...)`
-      naming `providerId`, stating that the login was left disabled, and advising to re-enable it in CLIProxyAPI
-      (never exposing the file name or email). -/
-private def clearSidecarAuthFileCooldown (providerId : String) (file : SidecarAuthFileEntry) : IO (Option (Nat × String × ByteArray)) := do
-  if file.disabled then
-    return some (jsonErr 409 "Sign in again: the login is disabled; clearing cooldown cannot re-enable it")
-  if file.remainingSecs == 0 then return none
-  let mgmtBase ← resolveCliProxyBaseUrl
-  let some mgmtKey ← resolveCliProxyMgmtKey?
-    | return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
-  let url := s!"{mgmtBase}/v0/management/auth-files/status"
-  let disableBody : JVal := .obj #[("name", .str file.name), ("disabled", .bool true)]
-  let enableBody : JVal := .obj #[("name", .str file.name), ("disabled", .bool false)]
-  match ← sendJsonRequest "PATCH" url (some mgmtKey) (some disableBody) #[] 2000 65536 with
-  | .ok (c, _, _) =>
-    if !(200 ≤ c && c < 300) then
-      return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
-  | .error _ =>
-    return some (jsonErr 502 s!"Sidecar cooldown for provider {providerId} was not cleared and the login was not disabled")
-  let tryEnable : IO Bool := do
-    match ← sendJsonRequest "PATCH" url (some mgmtKey) (some enableBody) #[] 2000 65536 with
-    | .ok (c, _, _) => return (200 ≤ c && c < 300)
-    | .error _ => return false
-  if ← tryEnable then return none
-  if ← tryEnable then return none
-  return some (jsonErr 502 s!"CLIProxyAPI login for provider {providerId} was left disabled because re-enabling failed after retry; re-enable it in CLIProxyAPI")
 
 /-- Set one CLIProxyAPI login's `disabled` flag through `PATCH /v0/management/auth-files/status`.
     Errors name only the Core provider id; file names and emails never appear in replies. -/
@@ -5029,10 +5139,6 @@ private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × B
     let verifiedProbe := st == "connected" && !isError && !isReauth && !isRateLimited && (hasWindows || hasOkStatusCode || hasUsageMetrics)
     (isReauth, isError, isRateLimited, verifiedProbe)
 
-private def isQuotaReasonSlug (s : String) : Bool :=
-  s == "credential_quota" || s == "quota_exhausted" || s == "usage_limit" ||
-  s == "quota" || s == "model_quota"
-
 private def evaluateProviderHealthEvidence
     (hps : Array HydratedProvider)
     (hp : HydratedProvider)
@@ -5178,7 +5284,7 @@ private def providerStatusOverrideOf (ev : ProviderHealthEvidence) (rejected : B
     let isQuota := ev.accountState == "quota_exhausted"
     if isQuota then
       let msg :=
-        if ev.cdRem > 0 then s!"Provider quota exhausted (cooling down for {ev.cdRem}s)"
+        if ev.cdRem > 0 then s!"Provider quota exhausted (cooling down for {formatCooldownDuration ev.cdRem})"
         else "Provider quota exhausted"
       some ("quota_exhausted", msg)
     else
@@ -5187,7 +5293,7 @@ private def providerStatusOverrideOf (ev : ProviderHealthEvidence) (rejected : B
         |>.orElse (fun _ => ev.coreReason?)
         |>.orElse (fun _ => ev.sidecarReason?)
         |>.getD "cooldown"
-      some ("error", s!"Provider cooling down after recent request failures ({reasonStr}, {ev.cdRem}s remaining)")
+      some ("error", s!"Provider cooling down after recent request failures ({reasonStr}, {formatCooldownDuration ev.cdRem} remaining)")
   else if ev.trackerFails > 0 then
     some ("error", s!"Recent proxy requests failed ({ev.trackerFails} consecutive)")
   else
@@ -5241,6 +5347,7 @@ def dispatchProviderAndAiRoute
     (healthTracker? : Option ProviderHealthTracker := none)
     (probeBearer? : Option String := none) : IO (Option (Nat × String × ByteArray)) := do
   let hub := if hub.healthTracker?.isSome || healthTracker?.isNone then hub else { hub with healthTracker? := healthTracker? }
+  let hub := if hub.proxyCooldownsRef?.isSome then hub else { hub with proxyCooldownsRef? := some proxyCooldownsRef }
   let segs := (cleanPath.splitOn "/").filter (!·.isEmpty)
   let qMap := parseQueryMap rawTarget
   let effAdmin := isLegacyUnscoped || isAdmin
@@ -6444,7 +6551,7 @@ def dispatchProviderAndAiRoute
           return some (jsonResp 200 (.obj #[
             ("healthy", .bool false),
             ("status", .str stStr),
-            ("message", .str (if ev.cdRem > 0 then s!"Provider is in cooldown ({ev.cdRem}s remaining)" else "Provider quota exhausted")),
+            ("message", .str (if ev.cdRem > 0 then s!"Provider is in cooldown ({formatCooldownDuration ev.cdRem} remaining)" else "Provider quota exhausted")),
             ("cooldown_secs_remaining", JVal.uint64 ev.cdRem),
             ("parked_until", ev.parkedUntilJv),
             ("parked_reason", ev.parkedReasonJv),

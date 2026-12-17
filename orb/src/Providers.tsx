@@ -56,7 +56,7 @@ import {
 } from "./api";
 import { formatUsdFromCents } from "./missionSharesApi";
 import { nativeInvoke } from "./clientRuns";
-import { listHealth, type AccountHealthSnapshot } from "./routingApi";
+import { clearCooldown, listHealth, type AccountHealthSnapshot } from "./routingApi";
 import { applyOrder, moveAccount, orderAccounts } from "./accountOrder";
 import { groupProviderAccounts, isGroupOpen, loadGroupPrefs, saveGroupPrefs, summarizeProviderGroup, toggleGroupPref, type GroupPrefs } from "./providerGroups";
 import { MOZHENZHEN_PROVIDER_COPY, MOZHENZHEN_PROVIDER_URL, showProviderDirectoryHints } from "./providerDirectoryHint";
@@ -581,7 +581,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         </div>
         <Show when={loginOptions()?.reason}><p class="s-row-desc">{loginOptions()?.reason}</p></Show>
         <div class="s-card">
-          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} onCyberAccessChanged={p.onRefresh} />} />
+          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} onCyberAccessChanged={p.onRefresh} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />} />
           <Show when={oauth().length === 0}>
             <div class="s-row"><div class="s-row-desc">No subscription accounts connected.</div></div>
           </Show>
@@ -593,7 +593,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
           <h3>Model connections</h3>
           <p class="s-row-desc p-section-description">Model access through connected credentials, separate from subscription accounts.</p>
           <div class="s-card">
-            <For each={modelConnections()}>{a => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} usage={usage()[a.id]} health={p.health?.[a.id]} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} />}</For>
+            <For each={modelConnections()}>{a => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} usage={usage()[a.id]} health={p.health?.[a.id]} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}</For>
           </div>
         </section>
       </Show>
@@ -609,7 +609,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         </div>
         <div class="s-card">
           <For each={keys()}>
-            {(a) => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(keys, a)} usage={usage()[a.id]} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} />}
+            {(a) => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(keys, a)} usage={usage()[a.id]} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}
           </For>
           <Show when={keys().length === 0}>
             <div class="s-row"><div class="s-row-desc">No API keys configured.</div></div>
@@ -1174,8 +1174,26 @@ function ReserveOnlySetting(p: { account: string; value: boolean; onChanged: () 
   );
 }
 
+function formatCooldownSecs(secs: number): string {
+  const s = Math.max(0, Math.ceil(secs));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) {
+    const mins = Math.floor(s / 60);
+    const rem = s % 60;
+    return s < 600 && rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  }
+  if (s < 86400) {
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  }
+  const days = Math.floor(s / 86400);
+  const hrs = Math.floor((s % 86400) / 3600);
+  return hrs > 0 ? `${days}d ${hrs}h` : `${days}d`;
+}
+
 /** Email that truncates in the middle of the local part, keeping "@domain" readable. */
-function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void }) {
+function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void; onClearCooldown?: () => Promise<void> }) {
   const a = p.a;
   const cyberAccess = () => accountCyberAccessView(p.a.cyber_access);
   const globallyDisabled = () => a.globally_enabled === false || (a.globally_enabled === undefined && a.enabled === false);
@@ -1183,7 +1201,25 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   const manages = () => canManageProvider(a);
   const rowDisabled = () => globallyDisabled() || (!isAdminUser() && userSkipped());
   const status = () => effectiveProviderStatus(a, p.usage, p.health);
-  const quota = () => p.usage ? quotaStatus(usageWindows(p.usage)) : null;
+  const liveWindows = () => p.usage ? usageWindows(p.usage) : [];
+  const quota = () => p.usage ? quotaStatus(liveWindows()) : null;
+  const cooldownSecs = () => Math.max(0, p.health?.cooldown_remaining_secs ?? p.health?.cooldown_secs_remaining ?? 0);
+  const hasCooldown = () => cooldownSecs() > 0;
+  // A cached 429 cooldown can outlive an early quota reset (e.g. live usage reports 2% used
+  // while the sidecar still holds an older cooldown). Surface that as "Cooling down" instead of
+  // contradicting the usage bar with "Quota exhausted".
+  const quotaCooldownMismatch = () =>
+    status() === "quota_exhausted" && hasCooldown() && liveWindows().length > 0 && quota()?.level !== "exhausted";
+  const [clearingCooldown, setClearingCooldown] = createSignal(false);
+  const [clearCooldownError, setClearCooldownError] = createSignal<string | null>(null);
+  const doClearCooldown = async () => {
+    if (!p.onClearCooldown || clearingCooldown()) return;
+    setClearingCooldown(true);
+    setClearCooldownError(null);
+    try { await p.onClearCooldown(); }
+    catch (e) { setClearCooldownError(providerWriteError(e, "Could not clear cooldown.")); }
+    finally { setClearingCooldown(false); }
+  };
   const resetSupported = () => supportsSubscriptionReset(a) && !!p.onToggleAutoReset;
   const resetInfo = createMemo(() => subscriptionResetSummary(p.usage));
   const [autoResetOverride, setAutoResetOverride] = createSignal<boolean | null>(null);
@@ -1203,9 +1239,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
     }
   };
   // Quota severity uses the shared level colors (warning 80-99%, danger exhausted).
-  const stClass = () => status() === "connected" ? "connected" : ["quota_exhausted", "pool_exhausted", "out_of_credit"].includes(status()) ? "exhausted" : status() === "quota_warning" ? "warning" : ["needs_reauth", "needs_verification", "error", "auth_failed", "disabled_by_provider", "disabled", "no_plan"].includes(status()) ? "needs_reauth" : "not_configured";
+  const stClass = () => status() === "connected" ? "connected" : quotaCooldownMismatch() ? "warning" : ["quota_exhausted", "pool_exhausted", "out_of_credit"].includes(status()) ? "exhausted" : status() === "quota_warning" ? "warning" : ["needs_reauth", "needs_verification", "error", "auth_failed", "disabled_by_provider", "disabled", "no_plan"].includes(status()) ? "needs_reauth" : "not_configured";
   // Core's `ready` means credentials are saved, not that a live authentication probe succeeded.
-  const stLabel = () => (!isAdminUser() && globallyDisabled() ? "Disabled by admin" : !isAdminUser() && userSkipped() ? "Skipped for your missions" : ({ connected: "Connected", ready: "Configured", disabled: "Disabled", disabled_by_provider: "Disabled by provider", no_plan: "No active plan", needs_reauth: "Sign in again", needs_verification: "Verification required", quota_exhausted: quota()?.level === "exhausted" ? quota()!.label : "Quota exhausted", pool_exhausted: quota()?.label || "Quota exhausted", quota_warning: quota()?.label || "Connected", out_of_credit: "Out of credit", auth_failed: "Auth failed", needs_auth: "Needs auth", error: "Error" }[status()] ?? "Unknown"));
+  const stLabel = () => (!isAdminUser() && globallyDisabled() ? "Disabled by admin" : !isAdminUser() && userSkipped() ? "Skipped for your missions" : quotaCooldownMismatch() ? "Cooling down" : ({ connected: "Connected", ready: "Configured", disabled: "Disabled", disabled_by_provider: "Disabled by provider", no_plan: "No active plan", needs_reauth: "Sign in again", needs_verification: "Verification required", quota_exhausted: quota()?.level === "exhausted" ? quota()!.label : "Quota exhausted", pool_exhausted: quota()?.label || "Quota exhausted", quota_warning: quota()?.label || "Connected", out_of_credit: "Out of credit", auth_failed: "Auth failed", needs_auth: "Needs auth", error: "Error" }[status()] ?? "Unknown"));
   // Pool names and percentages already live in the quota summary.
   const statusText = () => a.provider_type === "antigravity" && quota()
     ? ["quota_exhausted", "pool_exhausted"].includes(status()) ? "Limit reached"
@@ -1214,6 +1250,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   const canReconnect = () => !!p.onReconnect && reconnectable(a);
   const mistralSubscription = () => isAdminUser() && a.provider_type === "mistral" && a.uses_oauth;
   const problem = () => {
+    if (quotaCooldownMismatch()) {
+      return `Cooling down from an earlier rate limit (${formatCooldownSecs(cooldownSecs())} remaining); live usage shows quota available.`;
+    }
     const source = a.status.type;
     if (source !== status() || ["connected", "ready", "disabled", "disabled_by_provider"].includes(source)) return undefined;
     return a.status.reason || a.status.message;
@@ -1255,6 +1294,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
         : []),
       ...(manages() && status() !== "needs_verification" && canReconnect()
         ? [{ kind: "item" as const, label: needsAuth() ? "Reconnect" : "Re-authenticate", icon: Ic.RefreshIcon, onClick: p.onReconnect! }]
+        : []),
+      ...(p.onClearCooldown && hasCooldown()
+        ? [{ kind: "item" as const, label: "Clear cooldown", icon: Ic.CheckIcon, onClick: () => void doClearCooldown() }]
         : []),
       ...(p.onEditKey
         ? [{ kind: "item" as const, label: editLabel(), icon: Ic.PencilIcon, onClick: p.onEditKey }]
@@ -1343,6 +1385,14 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
               : "The router got 401 / 403 from this account and skips it."}{p.health?.next_probe_at ? ` Next probe ${new Date(p.health.next_probe_at).toLocaleTimeString()}.` : ""}</p>
           </Show>
           <Show when={!p.usage?.error && problem()}><p class="s-row-desc inline-error">{problem()?.replace(/\s*—\s*/g, ". ")}</p></Show>
+          <Show when={p.onClearCooldown && hasCooldown()}>
+            <div class="p-acc-actions">
+              <button class="s-btn" disabled={clearingCooldown()} onClick={() => void doClearCooldown()}>
+                {clearingCooldown() ? "Clearing…" : "Clear cooldown"}
+              </button>
+            </div>
+            <Show when={clearCooldownError()}><p class="s-row-desc inline-error">{clearCooldownError()}</p></Show>
+          </Show>
           <Show when={p.onEditKey && isKeyRow()}><div class="p-acc-actions"><button class="s-btn" onClick={p.onEditKey}>{editLabel()}</button></div></Show>
           <Show when={canReconnect() && needsAuth()}>
             <div class="p-acc-actions">
