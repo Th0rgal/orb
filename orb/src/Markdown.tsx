@@ -338,6 +338,14 @@ const MAX_PARSED_MESSAGES = 500;
 const MAX_PARSED_MESSAGE_CHARS = 4_000_000;
 const WORKER_DEFER_THRESHOLD_CHARS = 4_096;
 
+export function parsedMarkdownCacheStatsForTest(): { size: number; chars: number; has: (text: string) => boolean } {
+  return {
+    size: parsedMessages.size,
+    chars: parsedMessageChars,
+    has: (text: string) => parsedMessages.has(text),
+  };
+}
+
 export function seedParsedMarkdown(text: string, blocks: Block[], renderedFormulas?: ReadonlyArray<WorkerMarkdownFormula>): void {
   if (renderedFormulas?.length) seedRenderedFormulas(renderedFormulas);
   rememberParsedMessage(text, blocks);
@@ -464,7 +472,7 @@ export function MdView(p: { text: string; compact?: boolean; searchable?: boolea
 
     const out = parse(text);
     const pendingInline = shouldDeferInlineToWorker(text);
-    if (!pendingInline && (!sawMultipleTexts || !parsedMessages.has(text))) {
+    if (!pendingInline && !sawMultipleTexts) {
       rememberParsedMessage(text, out);
     }
     return { blocks: out, pendingInline };
