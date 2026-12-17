@@ -3587,7 +3587,7 @@ private def reconcileStaleQuotaCooldownAfterUsageRefresh
   let matchKey := matchesProviderHealthKey hps hp
   -- 1. Check Core in-memory cooldowns (healthTracker + proxyCooldownsRef).
   let tracked ← match hub.healthTracker? with
-    | some t => snapshotAccountCooldowns t nowSec
+    | some t => snapshotActiveHealthCooldowns t nowSec
     | none => pure #[]
   let refCds ← match hub.proxyCooldownsRef? with
     | some r => r.get
@@ -3595,7 +3595,7 @@ private def reconcileStaleQuotaCooldownAfterUsageRefresh
   let coreCds := (refCds ++ tracked).filter (fun c => matchKey c.accountId)
   let hasStaleCore := coreCds.any fun c =>
     let rem := c.remainingSecs nowSec
-    shouldAutoClearStaleQuotaCooldown fresh (some (cooldownReasonSlug c.reason)) rem (some c.untilEpochSec)
+    shouldAutoClearStaleQuotaCooldown fresh (some (cooldownReasonSlug c.reason)) rem (some c.untilEpoch)
   if hasStaleCore then
     if let some r := hub.proxyCooldownsRef? then
       clearAccountCooldowns hub.healthTracker? r matchKey
