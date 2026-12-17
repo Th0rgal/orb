@@ -3956,7 +3956,12 @@ partial def spawnRemoteJobPoller
                   let matchesOffset := (ljv.fieldNat? "offset").getD offset == offset
                   let valid := matchesOffset && validRemoteLogWindow offset nextOff logLen chunk &&
                     canCheckpointRemotePage offset nextOff chunk
-                  if !valid || (ljv.fieldNat? "offset").isNone || (ljv.fieldNat? "next_offset").isNone ||
+                  -- Older nodes can read bytes appended between `fstatSize` and `pread`,
+                  -- briefly returning `next_offset > log_len`. Because this unconsumed page
+                  -- leaves `offset` untouched, retry on the next tick without poisoning `evidenceIntact`.
+                  let grewPastStat := matchesOffset && nextOff > logLen && offset ≤ nextOff &&
+                    ((offset == nextOff) == chunk.isEmpty) && canCheckpointRemotePage offset nextOff chunk
+                  if (!valid && !grewPastStat) || (ljv.fieldNat? "offset").isNone || (ljv.fieldNat? "next_offset").isNone ||
                       (ljv.fieldNat? "log_len").isNone || (ljv.fieldStr? "data").isNone then
                     evidenceIntact := false
                   if !valid then

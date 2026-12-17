@@ -810,6 +810,47 @@ private def verifyIncompleteGoalDrain (store : CoreStore) (sup : RemoteJobSuperv
     (← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1;" #[mid]) == "0")
     "a failed or stalled final read cannot complete or continue a Goal"
 
+private def verifyRemoteLogGrowPastStatRecovery (store : CoreStore) (sup : RemoteJobSupervisor)
+    (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
+  let jid := s!"job-{mid}"
+  let .ok _ ← execParamQuery store.missionsDb
+    "UPDATE missions SET backend='opencode',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;"
+    #[mid, jid] | throw (IO.userError "grow-past-stat fixture setup failed")
+  seedPollerRun store mid jid
+  let chunk := "{\"type\":\"text\",\"sessionID\":\"ses_toctou\",\"part\":{\"type\":\"text\",\"text\":\"Complete answer\"}}\n"
+  let chunkLen := chunk.utf8ByteSize
+  let slice := fun (offset next len : Nat) (data : String) =>
+    s!"\{\"offset\":{offset},\"next_offset\":{next},\"log_len\":{len},\"data\":{jsonEscape data}}"
+  let responder ← IO.asTask do
+    -- Tick 1: older node returns `next_offset > log_len` due to fstat/pread growth race;
+    -- Core must skip without advancing `offset` and without poisoning `evidenceIntact`.
+    withMockNodeRequest fd fun conn req => do
+      check (req.path.contains "/log?offset=0") "first read starts at offset 0"
+      mockNodeReply conn "200 OK" (slice 0 chunkLen (chunkLen - 5) chunk)
+    withMockNodeRequest fd fun conn req => do
+      check (req.path == s!"/jobs/{jid}") "tick 1 checks job status"
+      mockNodeReply conn "200 OK" "{\"state\":\"running\"}"
+    -- Tick 2: same offset 0 now returns a valid window, then job succeeds and drains cleanly at EOF.
+    withMockNodeRequest fd fun conn req => do
+      check (req.path.contains "/log?offset=0") "tick 2 retries unconsumed offset 0"
+      mockNodeReply conn "200 OK" (slice 0 chunkLen chunkLen chunk)
+    withMockNodeRequest fd fun conn req => do
+      check (req.path == s!"/jobs/{jid}") "tick 2 checks job status"
+      mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+    withMockNodeRequest fd fun conn req => do
+      check (req.path.contains s!"/log?offset={chunkLen}&") "terminal drain confirms EOF at chunkLen"
+      mockNodeReply conn "200 OK" (slice chunkLen chunkLen chunkLen "")
+  spawnRemoteJobPoller store none none none sup root mid "opencode" "mockgoalchecks" jid ""
+  IO.ofExcept responder.get
+  for _ in [:100] do
+    if (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[mid]) != "active" then break
+    IO.sleep 20
+  let status ← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[mid]
+  let bodies ← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]
+  let body ← cellOf store.missionsDb "SELECT COALESCE(json_extract(payload,'$.content'),'') FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' ORDER BY id DESC LIMIT 1;" #[mid]
+  check (status == "completed" && bodies == "1" && body == "Complete answer")
+    s!"live next_offset>log_len TOCTOU must not poison evidenceIntact (got status={status} bodies={bodies} body={body})"
+
 private def verifyRemoteGoalResume (store : CoreStore) (mid : String) : IO Unit := do
   let db := store.missionsDb
   discard <| execParamQuery db
@@ -2671,6 +2712,8 @@ def run : IO Unit := do
          for (mid, capped) in #[("m-goal-log-failed", false), ("m-goal-log-capped", true)] do
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyIncompleteGoalDrain store sup checksFd root mid capped
+         newMission "m-log-grow-past-stat" "[\"remote-node:mockgoalchecks\"]"
+         verifyRemoteLogGrowPastStatRecovery store sup checksFd root "m-log-grow-past-stat"
          let createBody := "{\"id\":\"m-initial-goal-stop\",\"backend\":\"opencode\",\"remote_node_id\":\"mockgoalchecks\",\"prompt\":\"/goal Ship it\"}"
          let creating ← IO.asTask (send "/api/control/missions" createBody)
          let postedJob ← IO.mkRef ""

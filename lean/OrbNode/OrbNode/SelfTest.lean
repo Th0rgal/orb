@@ -1133,6 +1133,15 @@ private def runRound3RegressionTests
   check "sliceJobLogBytes withholds incomplete trailing UTF-8 while running and drains to log_len once terminal"
     (liveSlice.data == "a" && liveSlice.nextOffset == 1 && termSlice.nextOffset == 3)
 
+  -- 13a2. File growth between `fstatSize` and `pread` (`window.size > fileLen - offset`) must keep `nextOffset ≤ logLen`
+  let grownWindow := "{\"type\":\"text\",\"text\":\"hello\"}\n".toUTF8
+  let staleFileLen : UInt64 := 10
+  let grownSlice := sliceJobLogWindow grownWindow 0 staleFileLen 262144 false
+  check "sliceJobLogWindow advances logLen when pread observes bytes appended past stale fstatSize"
+    (grownSlice.offset == 0 && grownSlice.nextOffset == grownWindow.size.toUInt64 &&
+     grownSlice.logLen == grownWindow.size.toUInt64 && grownSlice.nextOffset ≤ grownSlice.logLen &&
+     grownSlice.data == "{\"type\":\"text\",\"text\":\"hello\"}\n")
+
   -- 13b. Bounded `/execute` stdout capture (`syncExecOutputCapBytes = 2,796,032`) prevents >16 MiB OOM
   let execLease := signLeaseToken "sec-primary-123" {
     missionId := missionId, nodeId := "test-node", scope := .missionExecute, expiresAt := nowEp + 600
