@@ -142,6 +142,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.RemoteProxyLeaseTests,
     .one `OrbCore.SettingsDocumentTests,
     .one `OrbCore.SettingsTransferTests,
+    .one `OrbCore.Spec.SyncDelta,
     .one `OrbCore.StreamableMcpTests,
     .one `OrbCore.TenantIsolationTests,
     .one `OrbCore.TurnOutcomeTests,
