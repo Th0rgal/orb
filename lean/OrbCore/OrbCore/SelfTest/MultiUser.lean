@@ -1616,6 +1616,7 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
 
   -- (b) `/api/control/sync` WebSocket: `Sec-WebSocket-Protocol: orb-sync.v1, jwt.<adminTok>`
   let mut wsSyncOk := false
+  let mut allWs := ""
   if let .ok wfd ← tcpConnect "127.0.0.1" lport then
     let upgReq :=
       s!"GET /api/control/sync HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: orb-sync.v1, jwt.{adminTok}\r\n\r\n".toUTF8
@@ -1694,7 +1695,7 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
         else if frm.opcode == .close then
           sawAuthClose := true
       | _ => parseMore := false
-    let allWs := String.intercalate "\n" decodedTexts.toList
+    allWs := String.intercalate "\n" decodedTexts.toList
     wsSyncOk :=
       sawAuthClose &&
       (hsHead.splitOn "101 Switching Protocols").length == 2 &&
@@ -1706,9 +1707,11 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
       (allWs.splitOn "\"error\":\"forbidden\"").length == 3 &&
       (allWs.splitOn "\"type\":\"pong\",\"ts\":1234567").length == 2 &&
       (allWs.splitOn "\"mode\":\"delta\"").length == 2 &&
-      (allWs.splitOn "Live WS delta").length == 2 &&
+      (allWs.splitOn "\"content\":\"Live WS delta\"").length == 2 &&
+      (allWs.splitOn "\"preview\":\"Live WS delta\"").length == 2 &&
       (allWs.splitOn "\"type\":\"inbox_answer_push\"").length == 2 &&
-      (allWs.splitOn "Background inbox answer").length == 2 &&
+      (allWs.splitOn "\"content\":\"Background inbox answer\"").length == 2 &&
+      (allWs.splitOn "\"preview\":\"Background inbox answer\"").length == 2 &&
       (allWs.splitOn "\"type\":\"mission_presentation\",\"mission_id\":\"m-zw-other\",\"kind\":\"mission_activity\",\"label\":\"Running bash\"").length == 2 &&
       (allWs.splitOn "\"type\":\"mission_presentation\",\"mission_id\":\"m-zw-other\",\"kind\":\"mission_updated\"").length == 2 &&
       (allWs.splitOn "\"type\":\"mission_presentation\",\"mission_id\":\"m-zw-fast-ack\",\"kind\":\"mission_deleted\"").length == 2 &&
@@ -1720,7 +1723,7 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
 
   let _ := srvTask.get
   if !keepAliveOk || !wsSyncOk then
-    return (← fail s!"keepAliveOk={keepAliveOk} wsSyncOk={wsSyncOk}")
+    return (← fail s!"keepAliveOk={keepAliveOk} wsSyncOk={wsSyncOk} allWs={allWs}")
 
   -- 5. Concurrent `appendMissionEvent` writers deliver notifications in strictly monotonic committed `seq` order,
   --    AND a slow/blocked listener never blocks `appendMissionEvent` callers or healthy listeners.
