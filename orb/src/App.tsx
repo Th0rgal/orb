@@ -1562,6 +1562,7 @@ export default function App() {
       };
       setCreating(true); setCreateError(null); setCreateRefusal(null); setLaunchPreview(receipt);
       const settleOptimistic = trackOptimisticCreate(optimisticId);
+      let launched = false;
       try {
         if (!pick || !harnessChoices(machine).some(c => c.backend.id === pick.backend && c.models.some(m => m.value === pick.model))) throw new Error("Choose an available harness and model before starting. Your draft is kept.");
         const nowIso = new Date().toISOString();
@@ -1595,6 +1596,7 @@ export default function App() {
           await ensureProject();
           await launchLocal(text, prompt, title, projectSlug, pick, images, launchNavigation);
           dropOptimistic();
+          launched = true;
           return true;
         }
         const checkFleet = async () => {
@@ -1667,6 +1669,7 @@ export default function App() {
         });
         if (selected() === null && navigationVersion === launchNavigation) open(`m:${m.id}`);
         void refreshMissions();
+        launched = true;
         return true;
       } catch (e) {
         dropOptimistic();
@@ -1678,7 +1681,13 @@ export default function App() {
         setCreateRefusal(refusal.kind === "other" ? null : { refusal, project: projectSlug ?? null });
         // Returning false keeps the composer text exactly as typed.
         return false;
-      } finally { settleOptimistic(); setCreating(false); }
+      } finally {
+        batch(() => {
+          settleOptimistic();
+          if (launched) setLaunchPreview(null);
+          setCreating(false);
+        });
+      }
     }
     setCreateError("Connect to a backend before starting a mission. Your draft is kept.");
     return false;
@@ -2059,7 +2068,11 @@ export default function App() {
         }
         return next;
       });
-      if (removed.has(selected() ?? "")) setSelected(null);
+      if (removed.has(selected() ?? "")) {
+        setLaunchPreview(null);
+        setLaunchViewKey("");
+        setSelected(null);
+      }
       // Back/forward must not reopen conversations that no longer exist.
       setHistory(entries => entries.map(id => id && removed.has(id) ? null : id));
     });

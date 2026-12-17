@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { Composer } from "../src/composer/Composer";
-import { readComposerDraft, saveComposerDraft } from "../src/composerDrafts";
+import { readComposerDraft, saveComposerDraft, type ComposerDraft } from "../src/composerDrafts";
 
 vi.mock("../src/composerDrafts", async original => ({
   ...await original<typeof import("../src/composerDrafts")>(),
@@ -250,4 +250,162 @@ it("reports a rejected goal draft atomically so validation survives restoration"
   await vi.waitFor(() => expect(restored).toContain("/goal"));
   expect(restored).toEqual(["/goal"]);
   expect(document.activeElement).toBe(input);
+});
+
+it.each([true, false])(
+  "clears New Agent draft when onSend unmounts the composer on success (autosaved before Enter: %s)",
+  async (autosavedBeforeSend) => {
+    const store = new Map<string, ComposerDraft>();
+    vi.mocked(readComposerDraft).mockImplementation(async (scope) => store.get(scope));
+    vi.mocked(saveComposerDraft).mockImplementation(async (scope, draft) => {
+      if (!draft.text && !draft.images.length && !draft.mode && !draft.uploads?.length) store.delete(scope);
+      else store.set(scope, structuredClone(draft));
+    });
+    const [mounted, setMounted] = createSignal(true);
+    render(() => (
+      <Show when={mounted()}>
+        <Composer
+          scope="new-agent"
+          placeholder="Launch"
+          busy={false}
+          onPending={() => {}}
+          onSend={async () => {
+            // Mirrors App.tsx create(): open("m:new") + finally { setCreating(false) }
+            // unmounts <Composer scope="new-agent" /> synchronously before returning true.
+            setMounted(false);
+            return true;
+          }}
+        />
+      </Show>
+    ));
+    await vi.waitFor(() => expect(readComposerDraft).toHaveBeenCalledWith("new-agent"));
+    const input = screen.getByPlaceholderText("Launch") as HTMLTextAreaElement;
+    fireEvent.input(input, { target: { value: "Investigate theorem prover latency" } });
+    if (autosavedBeforeSend) {
+      await new Promise((r) => setTimeout(r, 220));
+      expect(store.get("new-agent")?.text).toBe("Investigate theorem prover latency");
+    }
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => expect(mounted()).toBe(false));
+    await vi.waitFor(() => expect(store.has("new-agent")).toBe(false));
+
+    // Reopening New Agent must NOT prefill the already-sent message.
+    setMounted(true);
+    const reopened = (await screen.findByPlaceholderText("Launch")) as HTMLTextAreaElement;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reopened.value).toBe("");
+  },
+);
+
+it("prefills New Agent draft on reopen when launch failed after navigating away, and preserves newer typing", async () => {
+  const store = new Map<string, ComposerDraft>();
+  vi.mocked(readComposerDraft).mockImplementation(async (scope) => store.get(scope));
+  vi.mocked(saveComposerDraft).mockImplementation(async (scope, draft) => {
+    if (!draft.text && !draft.images.length && !draft.mode && !draft.uploads?.length) store.delete(scope);
+    else store.set(scope, structuredClone(draft));
+  });
+
+  // 1) Launch fails after unmounting -> draft MUST remain stored and prefill on reopen.
+  const [mounted, setMounted] = createSignal(true);
+  render(() => (
+    <Show when={mounted()}>
+      <Composer
+        scope="new-agent"
+        placeholder="Launch"
+        busy={false}
+        onPending={() => {}}
+        onSend={async () => {
+          setMounted(false);
+          return false;
+        }}
+      />
+    </Show>
+  ));
+  await vi.waitFor(() => expect(readComposerDraft).toHaveBeenCalledWith("new-agent"));
+  const input = screen.getByPlaceholderText("Launch") as HTMLTextAreaElement;
+  fireEvent.input(input, { target: { value: "Keep this failed launch prompt" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await vi.waitFor(() => expect(mounted()).toBe(false));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(store.get("new-agent")?.text).toBe("Keep this failed launch prompt");
+
+  setMounted(true);
+  await vi.waitFor(() =>
+    expect((screen.getByPlaceholderText("Launch") as HTMLTextAreaElement).value).toBe("Keep this failed launch prompt"),
+  );
+  cleanup();
+
+  // 2) If a remounted New Agent composer has a newer draft typed before an earlier in-flight send resolves,
+  //    the earlier send completing must NOT wipe out the newer draft.
+  store.clear();
+  let resolveFirst!: (ok: boolean) => void;
+  let callCount = 0;
+  const [showFirst, setShowFirst] = createSignal(true);
+  render(() => (
+    <Show
+      when={showFirst()}
+      fallback={<Composer scope="new-agent" placeholder="Launch 2" busy={false} onPending={() => {}} onSend={async () => true} />}
+    >
+      <Composer
+        scope="new-agent"
+        placeholder="Launch 1"
+        busy={false}
+        onPending={() => {}}
+        onSend={() => {
+          callCount++;
+          return new Promise<boolean>((r) => {
+            resolveFirst = r;
+          });
+        }}
+      />
+    </Show>
+  ));
+  const firstInput = screen.getByPlaceholderText("Launch 1") as HTMLTextAreaElement;
+  fireEvent.input(firstInput, { target: { value: "First sent prompt" } });
+  fireEvent.keyDown(firstInput, { key: "Enter" });
+  await vi.waitFor(() => expect(callCount).toBe(1));
+  setShowFirst(false);
+  const secondInput = (await screen.findByPlaceholderText("Launch 2")) as HTMLTextAreaElement;
+  // Even before the 180ms autosave debounce fires, typing a newer draft must protect it from the earlier send settling.
+  fireEvent.input(secondInput, { target: { value: "Second unsent draft" } });
+  resolveFirst(true);
+  await new Promise((r) => setTimeout(r, 220));
+  expect(store.get("new-agent")?.text).toBe("Second unsent draft");
+  expect(secondInput.value).toBe("Second unsent draft");
+  cleanup();
+
+  // 3) Conversely, if a remounted New Agent composer hydrated the still-in-flight prompt untouched
+  //    and the earlier launch then succeeds, both storage and the untouched editor clear automatically.
+  store.clear();
+  let resolveInFlight!: (ok: boolean) => void;
+  const [showInitial, setShowInitial] = createSignal(true);
+  render(() => (
+    <Show
+      when={showInitial()}
+      fallback={<Composer scope="new-agent" placeholder="Launch Reopened" busy={false} onPending={() => {}} onSend={async () => true} />}
+    >
+      <Composer
+        scope="new-agent"
+        placeholder="Launch Initial"
+        busy={false}
+        onPending={() => {}}
+        onSend={() =>
+          new Promise<boolean>((r) => {
+            resolveInFlight = r;
+          })
+        }
+      />
+    </Show>
+  ));
+  const initialInput = screen.getByPlaceholderText("Launch Initial") as HTMLTextAreaElement;
+  fireEvent.input(initialInput, { target: { value: "In-flight launch prompt" } });
+  fireEvent.keyDown(initialInput, { key: "Enter" });
+  await vi.waitFor(() => expect(typeof resolveInFlight).toBe("function"));
+  setShowInitial(false);
+  const reopenedInput = (await screen.findByPlaceholderText("Launch Reopened")) as HTMLTextAreaElement;
+  await vi.waitFor(() => expect(reopenedInput.value).toBe("In-flight launch prompt"));
+
+  resolveInFlight(true);
+  await vi.waitFor(() => expect(reopenedInput.value).toBe(""));
+  expect(store.has("new-agent")).toBe(false);
 });

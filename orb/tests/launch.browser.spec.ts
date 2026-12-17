@@ -690,3 +690,51 @@ test("enrolled native node reports the isolated executor before send and after r
   expect(state.posts[0]).toMatchObject({backend:"antigravity",prompt});
   state.releasePost(); state.releaseHistory();
 });
+
+test("New Agent composer clears its draft after a successful launch and only prefills after a failed launch", async ({ page }) => {
+  let rejectNext = false;
+  const state = await setup(page, {});
+  state.releasePost();
+  state.releaseHistory();
+  await page.route("**/api/control/missions", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (rejectNext) return route.fulfill({ status: 503, body: "Runner admission unavailable" });
+    return route.fallback();
+  });
+
+  const input = composerInput(page);
+  const sentText = "Audit memory allocator fragmentation across workers";
+  await input.fill(sentText);
+  // Wait past the 180ms autosave debounce so the draft is written to persistent storage before Enter.
+  await page.waitForTimeout(240);
+  await input.press("Enter");
+
+  // Launch succeeds and navigates to the created mission.
+  await expect(page.getByPlaceholder("Send follow-up")).toBeVisible();
+
+  // Reopening New Agent must NOT prefill the already-sent prompt.
+  await page.getByRole("button", { name: /New Agent/ }).first().click();
+  await expect(composerInput(page)).toBeVisible();
+  await expect(composerInput(page)).toHaveValue("");
+
+  // Even after a full reload on New Agent, the sent prompt must not come back from IndexedDB.
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Grok", exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(composerInput(page)).toBeVisible();
+  await expect(composerInput(page)).toHaveValue("");
+
+  // Now simulate a failed launch: the draft MUST be preserved and prefilled on return.
+  rejectNext = true;
+  await page.getByRole("button", { name: "Choose project", exact: true }).click();
+  await page.getByRole("option", { name: "Test", exact: true }).click();
+  const failedText = "Preserve this prompt when launch fails";
+  await composerInput(page).fill(failedText);
+  await composerInput(page).press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Runner admission unavailable");
+  await expect(composerInput(page)).toHaveValue(failedText);
+
+  await page.getByRole("button", { name: "Inference", exact: true }).click();
+  await expect(composerInput(page)).toHaveCount(0);
+  await page.getByRole("button", { name: /New Agent/ }).first().click();
+  await expect(composerInput(page)).toHaveValue(failedText);
+});
