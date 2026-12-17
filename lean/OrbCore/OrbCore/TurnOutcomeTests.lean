@@ -5,6 +5,7 @@
 -/
 import OrbCore.Control
 import OrbCore.CloudHttpAndWorkerTests
+import OrbCore.Spec.SyncDelta
 
 namespace OrbCore.TurnOutcomeTests
 open OrbBin.Json OrbBin.Sqlite OrbBin.PosixExt
@@ -2362,6 +2363,316 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
     ("SELECT COUNT(*) FROM proxy_usage WHERE mission_id='host-receipt' AND owner_user_id='alice' " ++
      "AND input_tokens=7 AND output_tokens=3 AND cache_read_tokens=2;")) == "1") "incorrect host usage"
 
+private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
+  -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,
+  -- incremental vs legacy WS framing, ?tail_turns=N, POST /ack-read, and GET /bootstrap.
+  let midDelta := "m-delta-100"
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Delta 100','active','claudecode','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','');"
+    #[midDelta]
+  discard <| appendMissionEvent store midDelta "user_message" "{\"content\":\"stream 100\"}" "2026-12-17T00:00:01Z"
+  let mut accFull := ""
+  for i in [0:100] do
+    let piece := s!"tok-{i} "
+    accFull := accFull ++ piece
+    let tsIso := if i == 99 then "2026-12-17T00:00:09Z" else "2026-12-17T00:00:02Z"
+    upsertMissionTextDeltaAndBroadcast store none midDelta
+      (renderCompact (.obj #[("content", .str accFull)]))
+      (renderCompact (.obj #[("content", .str accFull), ("delta", .str piece)]))
+      tsIso none
+  let cntStreaming ← cellOf store.missionsDb
+    "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midDelta]
+  check (cntStreaming == "1") s!"100 streamed deltas leave <=1 text_delta row during streaming, got {cntStreaming}"
+  -- F4: in-place update must refresh BOTH created_at and timestamp to match live event timestamp
+  let createdAtRow ← cellOf store.missionsDb
+    "SELECT created_at FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' LIMIT 1;" #[midDelta]
+  let tsRow ← cellOf store.missionsDb
+    "SELECT timestamp FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' LIMIT 1;" #[midDelta]
+  check (createdAtRow == "2026-12-17T00:00:09Z" && tsRow == "2026-12-17T00:00:09Z")
+    s!"in-place text_delta update refreshes both created_at and timestamp: created_at={createdAtRow} timestamp={tsRow}"
+  let snapContent ← cellOf store.missionsDb
+    "SELECT json_extract(payload,'$.content') FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' LIMIT 1;" #[midDelta]
+  check (snapContent == accFull) "in-place text_delta row preserves full cumulative snapshot"
+  match ← queryMissionSyncReplayFrames store midDelta (some 50) (some 4096) 500 with
+  | .ok (replayFrames, replaySeq, lagged) =>
+    let repJv := (replayFrames[0]?.bind (fun s => (OrbBin.Json.parse s).toOption)).getD .null
+    let repTs := (repJv.fieldStr? "timestamp").orElse (fun _ => repJv.fieldStr? "created_at")
+    check (!lagged && replayFrames.size == 1 && replaySeq == 101 &&
+           replayFrames[0]!.contains "tok-99 " && repTs == some "2026-12-17T00:00:09Z")
+      s!"since_seq reconnect sees 1 snapshot row with refreshed timestamp: frames={replayFrames.size} seq={replaySeq} ts={repTs}"
+  | .error e => check false s!"since_seq replay failed: {e}"
+  discard <| appendMissionEvent store midDelta "assistant_message"
+    (renderCompact (.obj #[("content", .str accFull)])) "2026-12-17T00:00:03Z"
+  let cntAfterFinal ← cellOf store.missionsDb
+    "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midDelta]
+  check (cntAfterFinal == "0") s!"assistant_message deletes superseded text_delta rows, got {cntAfterFinal}"
+  -- F1 + F3: Codex Goal with two distinct codex_item_id values, reattach-after-commit recovery, and A, B, A ordering
+  let midCodexUp := "m-codex-upsert"
+  let cJob := "codex-upsert-job"
+  let cMarker := "<!-- GOAL_COMPLETE -->"
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Codex Upsert','active','codex','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','');"
+    #[midCodexUp]
+  discard <| appendMissionEvent store midCodexUp "user_message" "{\"content\":\"goal\"}" "2026-12-17T00:00:01Z"
+  let item1 := "Done summary"
+  let item2 := item1 ++ "\n" ++ cMarker
+  let rawCodex := item1 ++ "\n\n" ++ item2
+  let p1 := renderCompact (.obj #[("content", .str item1), ("codex_goal_job", .str cJob), ("codex_item_id", .str "item-1"), ("codex_item_chars", .nat item1.length)])
+  let p2 := renderCompact (.obj #[("content", .str rawCodex), ("codex_goal_job", .str cJob), ("codex_item_id", .str "item-2"), ("codex_item_chars", .nat item2.length)])
+  upsertMissionTextDeltaAndBroadcast store none midCodexUp p1 p1 "2026-12-17T00:00:02Z" (some "item-1")
+  upsertMissionTextDeltaAndBroadcast store none midCodexUp p1 p1 "2026-12-17T00:00:02Z" (some "item-1")
+  upsertMissionTextDeltaAndBroadcast store none midCodexUp p2 p2 "2026-12-17T00:00:03Z" (some "item-2")
+  let cntCodex ← cellOf store.missionsDb
+    "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midCodexUp]
+  check (cntCodex == "2") s!"distinct codex_item_id values keep 2 text_delta rows, got {cntCodex}"
+  let foldedCodex ← codexGoalFinalText store midCodexUp cJob rawCodex
+  check (foldedCodex == item1 ++ "\n" ++ cMarker) s!"codexGoalFinalText folds two distinct upserted items: {foldedCodex}"
+  -- F1 reattach-after-commit recovery: committing assistant_message must NOT delete Codex Goal provenance rows
+  discard <| appendMissionEvent store midCodexUp "assistant_message"
+    (renderCompact (.obj #[("content", .str foldedCodex), ("metadata", .obj #[("answer_job", .str cJob)])]))
+    "2026-12-17T00:00:04Z"
+  let cntCodexAfterCommit ← cellOf store.missionsDb
+    "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midCodexUp]
+  check (cntCodexAfterCommit == "2")
+    s!"F1: assistant_message preserves Codex Goal provenance text_delta rows, got {cntCodexAfterCommit}"
+  let foldedAfterCommit ← codexGoalFinalText store midCodexUp cJob rawCodex
+  check (foldedAfterCommit == foldedCodex)
+    s!"F1: codexGoalFinalText reattach-after-commit returns same folded text: {foldedAfterCommit}"
+  -- F3: A, B, A codex_item_id sequence must insert a new row for the second A (3 rows, not 2)
+  let midABA := "m-codex-aba"
+  let abaJob := "codex-aba-job"
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Codex ABA','active','codex','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','');"
+    #[midABA]
+  discard <| appendMissionEvent store midABA "user_message" "{\"content\":\"aba\"}" "2026-12-17T00:00:01Z"
+  let abaA1 := "First A"
+  let abaB := abaA1 ++ "\n\nMiddle B"
+  let abaA2Item := "Middle B\n" ++ cMarker
+  let abaRaw := abaB ++ "\n\n" ++ abaA2Item
+  let pA1 := renderCompact (.obj #[("content", .str abaA1), ("codex_goal_job", .str abaJob), ("codex_item_id", .str "item-A"), ("codex_item_chars", .nat abaA1.length)])
+  let pB := renderCompact (.obj #[("content", .str abaB), ("codex_goal_job", .str abaJob), ("codex_item_id", .str "item-B"), ("codex_item_chars", .nat ("Middle B".length))])
+  let pA2 := renderCompact (.obj #[("content", .str abaRaw), ("codex_goal_job", .str abaJob), ("codex_item_id", .str "item-A"), ("codex_item_chars", .nat abaA2Item.length)])
+  upsertMissionTextDeltaAndBroadcast store none midABA pA1 pA1 "2026-12-17T00:00:02Z" (some "item-A")
+  upsertMissionTextDeltaAndBroadcast store none midABA pB pB "2026-12-17T00:00:03Z" (some "item-B")
+  upsertMissionTextDeltaAndBroadcast store none midABA pA2 pA2 "2026-12-17T00:00:04Z" (some "item-A")
+  let cntABA ← cellOf store.missionsDb
+    "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='text_delta';" #[midABA]
+  check (cntABA == "3") s!"F3: A, B, A codex_item_id inserts 3 distinct rows, got {cntABA}"
+  let foldedABA ← codexGoalFinalText store midABA abaJob abaRaw
+  check (foldedABA == abaB ++ "\n" ++ cMarker) s!"F3: codexGoalFinalText folds B + second A in seq order: {foldedABA}"
+  -- F2: deterministic replay-to-live handoff watermark suppresses delayed seq <= finalSeq incremental delta
+  let midHandoff := "m-sync-handoff"
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Sync Handoff','active','claudecode','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','goal-test-admin');"
+    #[midHandoff]
+  discard <| appendMissionEvent store midHandoff "user_message" "{\"content\":\"hi\"}" "2026-12-17T00:00:01Z"
+  upsertMissionTextDeltaAndBroadcast store none midHandoff
+    "{\"content\":\"hel\"}" "{\"content\":\"hel\",\"delta\":\"hel\"}" "2026-12-17T00:00:02Z" none
+  upsertMissionTextDeltaAndBroadcast store none midHandoff
+    "{\"content\":\"hello\"}" "{\"content\":\"hello\",\"delta\":\"lo\"}" "2026-12-17T00:00:03Z" none
+  let .ok (hListenFd, hPort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 4
+    | throw (IO.userError "F2 handoff listen failed")
+  try
+    let adminCaller : CallerPrincipal := { userId := "goal-test-admin", username := "goal-test-admin", role := "admin", sessionEpoch := 1 }
+    let srvTask ← IO.asTask do
+      match ← LeanSys.Posix.tcpAcceptPoll hListenFd 2000 with
+      | .ok cfd =>
+        try
+          runSyncWebSocketSessionLoop app adminCaller cfd (some 32) #[]
+        finally
+          discard <| LeanSys.Posix.closeFd cfd
+      | .error _ => pure ()
+    let .ok wfd ← LeanSys.Posix.tcpConnect "127.0.0.1" hPort
+      | throw (IO.userError "F2 handoff connect failed")
+    try
+      let mask4 := ByteArray.mk #[0x37, 0xFA, 0x21, 0x3D]
+      let sendWsClient := fun (txt : String) => do
+        if let some frm := LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .text, payload := txt.toUTF8 } (some mask4) then
+          discard <| LeanSys.Posix.writeAll wfd frm false
+      sendWsClient s!"\{\"op\":\"subscribe\",\"mission_id\":\"{midHandoff}\",\"since_seq\":0,\"delta_mode\":\"incremental\"}"
+      let mut rxBuf := ByteArray.empty
+      let mut frames : Array String := #[]
+      let readUntil := fun (needle : String) (rxInit : ByteArray) (fInit : Array String) => do
+        let mut rb := rxInit
+        let mut fs := fInit
+        for _ in [0:40] do
+          if fs.any (·.contains needle) then break
+          if let .ok () ← LeanSys.Posix.pollReadable wfd 100 then
+            let ch ← LeanSys.Posix.readStreamChunk wfd 16384
+            if ch.isEmpty then break
+            rb := rb ++ ch
+            let mut more := true
+            while more do
+              match LeanSys.WebSocket.decodeFramePrefix rb false with
+              | .ok (some (frm, cons)) =>
+                rb := rb.extract cons rb.size
+                if frm.opcode == .text then
+                  fs := fs.push ((String.fromUTF8? frm.payload).getD "")
+              | _ => more := false
+        return (rb, fs)
+      (rxBuf, frames) ← readUntil "\"type\":\"sync_caught_up\"" rxBuf frames
+      check (frames.any (·.contains "\"type\":\"sync_caught_up\""))
+        s!"F2: subscriber received sync_caught_up, frames={frames}"
+      -- Simulate delayed async listener callback for already-replayed seq=3 ("lo"), then fresh seq=4 (" world")
+      if let some lRef := store.eventListenersRef? then
+        let listeners ← lRef.get
+        for (_, cb) in listeners do
+          try cb midHandoff 3 "text_delta" "{\"content\":\"hello\",\"delta\":\"lo\"}" "2026-12-17T00:00:03Z" catch _ => pure ()
+          try cb midHandoff 4 "text_delta" "{\"content\":\"hello world\",\"delta\":\" world\"}" "2026-12-17T00:00:04Z" catch _ => pure ()
+      sendWsClient "{\"op\":\"ping\",\"ts\":9901}"
+      (rxBuf, frames) ← readUntil "\"ts\":9901" rxBuf frames
+      let mut foldedWs := ""
+      let mut sawDupSeq3Delta := false
+      for f in frames do
+        let jv := (OrbBin.Json.parse f).toOption.getD .null
+        if jv.fieldStr? "type" == some "text_delta" &&
+            jv.fieldStr? "event_type" == some "text_delta" &&
+            jv.fieldStr? "mission_id" == some midHandoff then
+          if jv.fieldStr? "mode" == some "delta" then
+            if jv.fieldNat? "sequence" == some 3 then sawDupSeq3Delta := true
+            foldedWs := foldedWs ++ (jv.fieldStr? "delta").getD ""
+          else
+            foldedWs := (jv.fieldStr? "content").getD foldedWs
+      check (!sawDupSeq3Delta && foldedWs == "hello world")
+        s!"F2: delayed seq<=finalSeq incremental delta suppressed (no 'hellolo'): sawDup={sawDupSeq3Delta} folded='{foldedWs}' frames={frames}"
+    finally
+      discard <| LeanSys.Posix.closeFd wfd
+    let _ := srvTask.get
+  finally
+    discard <| LeanSys.Posix.closeFd hListenFd
+  -- Incremental vs legacy WS text_delta frame rendering
+  let dualPayload := renderCompact (.obj #[("content", .str "hello world"), ("delta", .str "world")])
+  let incFrame := renderSyncWsEventJson midDelta 7 "text_delta" dualPayload "2026-12-17T00:00:02Z" (some 4096) false true
+  let legFrame := renderSyncWsEventJson midDelta 7 "text_delta" dualPayload "2026-12-17T00:00:02Z" (some 4096) false false
+  let incJv := (OrbBin.Json.parse incFrame).toOption.getD .null
+  let legJv := (OrbBin.Json.parse legFrame).toOption.getD .null
+  check (incJv.fieldStr? "delta" == some "world" && incJv.fieldStr? "mode" == some "delta" && (incJv.field? "content").isNone)
+    s!"delta_mode:incremental strips content and emits delta+mode: {incFrame}"
+  check (legJv.fieldStr? "content" == some "hello world" && (legJv.field? "mode").isNone && (legJv.field? "delta").isNone)
+    s!"legacy WS subscriber receives full content without mode=delta: {legFrame}"
+  -- ?tail_turns=N on /open, POST /ack-read, and GET /bootstrap
+  let midTail := "m-tail-turns"
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) VALUES(?1,'Tail Turns','awaiting_user','codex','2026-12-17T00:00:00Z','2026-12-17T00:00:00Z','goal-test-admin');"
+    #[midTail]
+  for t in [1:5] do
+    discard <| appendMissionEvent store midTail "user_message"
+      (renderCompact (.obj #[("content", .str s!"turn-{t}")])) s!"2026-12-17T00:00:0{t}Z"
+    if t == 3 then
+      discard <| appendMissionEvent store midTail "user_message"
+        (renderCompact (.obj #[("content", .str "queued-mid-turn"), ("queued", .bool true)])) "2026-12-17T00:00:03Z"
+    discard <| appendMissionEvent store midTail "assistant_message"
+      (renderCompact (.obj #[("content", .str s!"reply-{t}")])) s!"2026-12-17T00:00:0{t}Z"
+  let syncJwt := mintSessionTokenV2 cfg.jwtSecret "goal-test-admin" "goal-test-admin" 1 3600
+  let sendCtrl := fun (method path body : String) => do
+    let rawReq := s!"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {syncJwt}\r\nContent-Type: application/json\r\nContent-Length: {body.utf8ByteSize}\r\n\r\n{body}"
+    let .ok req := LeanSys.Http.parseRequest rawReq.toUTF8 none | throw (IO.userError s!"parseRequest failed: {method} {path}")
+    let .ok resp ← dispatchCoreRequest app req 100 | throw (IO.userError s!"dispatch failed: {method} {path}")
+    return resp
+  let openResp ← sendCtrl "GET" s!"/api/control/missions/{midTail}/open?tail_turns=2" ""
+  check (openResp.status == 200) s!"/open?tail_turns=2 status={openResp.status}"
+  let openBodyStr := (String.fromUTF8? openResp.body).getD ""
+  let openJv := (OrbBin.Json.parse openBodyStr).toOption.getD .null
+  let evArr := (openJv.fieldArr? "events").getD #[]
+  check (openJv.fieldBool? "has_more" == some true && evArr.size == 5 &&
+         (evArr[0]?.bind (·.fieldStr? "content")) == some "turn-3")
+    s!"/open?tail_turns=2 slices at 2nd newest non-queued user_message with has_more=true: {openBodyStr}"
+  let ackResp ← sendCtrl "POST" s!"/api/control/missions/{midTail}/ack-read" "{}"
+  check (ackResp.status == 200) s!"/ack-read status={ackResp.status}"
+  let ackBodyStr := (String.fromUTF8? ackResp.body).getD ""
+  let ackJv := (OrbBin.Json.parse ackBodyStr).toOption.getD .null
+  check (ackJv.fieldBool? "ok" == some true && ackJv.fieldBool? "opened" == some true)
+    s!"/ack-read returns ok+opened: {ackBodyStr}"
+  let openedAt ← cellOf store.missionsDb "SELECT COALESCE(opened_at,'') FROM missions WHERE id=?1;" #[midTail]
+  check (!openedAt.isEmpty) "/ack-read updates missions.opened_at"
+  let bootResp ← sendCtrl "GET" "/api/control/bootstrap" ""
+  check (bootResp.status == 200) s!"/bootstrap status={bootResp.status}"
+  let bootBodyStr := (String.fromUTF8? bootResp.body).getD ""
+  let bootJv := (OrbBin.Json.parse bootBodyStr).toOption.getD .null
+  check ((bootJv.fieldArr? "missions").isSome && (bootJv.fieldArr? "projects").isSome &&
+         ((bootJv.field? "inbox_state").bind (·.field? s!"seen:{midTail}")).isSome)
+    s!"/bootstrap returns missions, projects, and updated inbox_state: {bootBodyStr}"
+  -- F5: Multi-tenant RBAC denial tests for /ack-read, /bootstrap, and inline mission_presentation
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR REPLACE INTO users(id,username,password_hash,role,session_epoch) VALUES('goal-test-other','goal-test-other','synthetic-hash','member',1);" #[]
+  let otherJwt := mintSessionTokenV2 cfg.jwtSecret "goal-test-other" "goal-test-other" 1 3600
+  let sendOtherCtrl := fun (method path body : String) => do
+    let rawReq := s!"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {otherJwt}\r\nContent-Type: application/json\r\nContent-Length: {body.utf8ByteSize}\r\n\r\n{body}"
+    let .ok req := LeanSys.Http.parseRequest rawReq.toUTF8 none | throw (IO.userError s!"parseRequest failed: {method} {path}")
+    let .ok resp ← dispatchCoreRequest app req 100 | throw (IO.userError s!"dispatch failed: {method} {path}")
+    return resp
+  let unauthAckResp ← sendOtherCtrl "POST" s!"/api/control/missions/{midTail}/ack-read" "{}"
+  check (unauthAckResp.status == 403 || unauthAckResp.status == 404)
+    s!"RBAC: unauthorized user denied /ack-read on admin mission, got status={unauthAckResp.status}"
+  let openedAtAfterUnauth ← cellOf store.missionsDb "SELECT COALESCE(opened_at,'') FROM missions WHERE id=?1;" #[midTail]
+  check (openedAtAfterUnauth == openedAt)
+    s!"RBAC: denied /ack-read left missions.opened_at untouched: before={openedAt} after={openedAtAfterUnauth}"
+  let otherSeenCnt ← cellOf store.askDb
+    "SELECT COUNT(*) FROM user_inbox_state WHERE user_id='goal-test-other' AND entry_key=?1;" #[s!"seen:{midTail}"]
+  check (otherSeenCnt == "0") s!"RBAC: denied /ack-read wrote no seen state for unauthorized user, got {otherSeenCnt}"
+  let unauthBootResp ← sendOtherCtrl "GET" "/api/control/bootstrap" ""
+  check (unauthBootResp.status == 200) s!"RBAC: unauthorized user /bootstrap status={unauthBootResp.status}"
+  let unauthBootStr := (String.fromUTF8? unauthBootResp.body).getD ""
+  let unauthBootJv := (OrbBin.Json.parse unauthBootStr).toOption.getD .null
+  let unauthMissions := (unauthBootJv.fieldArr? "missions").getD #[]
+  let leakedInBoot := unauthMissions.any (fun m => m.fieldStr? "id" == some midTail) ||
+    ((unauthBootJv.field? "inbox_state").bind (·.field? s!"seen:{midTail}")).isSome
+  check (!leakedInBoot) s!"RBAC: /bootstrap does not leak admin mission or seen state to unauthorized user: {unauthBootStr}"
+  let .ok (rbacListenFd, rbacPort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 4
+    | throw (IO.userError "RBAC presentation listen failed")
+  try
+    let otherCaller : CallerPrincipal := { userId := "goal-test-other", username := "goal-test-other", role := "member", sessionEpoch := 1 }
+    let rbacSrvTask ← IO.asTask do
+      match ← LeanSys.Posix.tcpAcceptPoll rbacListenFd 2000 with
+      | .ok cfd =>
+        try
+          runSyncWebSocketSessionLoop app otherCaller cfd (some 32) #[]
+        finally
+          discard <| LeanSys.Posix.closeFd cfd
+      | .error _ => pure ()
+    let .ok rfd ← LeanSys.Posix.tcpConnect "127.0.0.1" rbacPort
+      | throw (IO.userError "RBAC presentation connect failed")
+    try
+      let mask4 := ByteArray.mk #[0x37, 0xFA, 0x21, 0x3D]
+      let sendOtherWs := fun (txt : String) => do
+        if let some frm := LeanSys.WebSocket.encodeFrame? { fin := true, opcode := .text, payload := txt.toUTF8 } (some mask4) then
+          discard <| LeanSys.Posix.writeAll rfd frm false
+      sendOtherWs "{\"op\":\"set_presentation\",\"enabled\":true}"
+      let mut rBuf := ByteArray.empty
+      let mut rFrames : Array String := #[]
+      let readRbacUntil := fun (needle : String) (rxInit : ByteArray) (fInit : Array String) => do
+        let mut rb := rxInit
+        let mut fs := fInit
+        for _ in [0:40] do
+          if fs.any (·.contains needle) then break
+          if let .ok () ← LeanSys.Posix.pollReadable rfd 100 then
+            let ch ← LeanSys.Posix.readStreamChunk rfd 16384
+            if ch.isEmpty then break
+            rb := rb ++ ch
+            let mut more := true
+            while more do
+              match LeanSys.WebSocket.decodeFramePrefix rb false with
+              | .ok (some (frm, cons)) =>
+                rb := rb.extract cons rb.size
+                if frm.opcode == .text then
+                  fs := fs.push ((String.fromUTF8? frm.payload).getD "")
+              | _ => more := false
+        return (rb, fs)
+      (rBuf, rFrames) ← readRbacUntil "\"presentation\":true" rBuf rFrames
+      discard <| appendMissionEvent store midTail "assistant_message"
+        "{\"content\":\"top-secret-admin-reply\"}" "2026-12-17T00:00:10Z"
+      IO.sleep 30
+      sendOtherWs "{\"op\":\"ping\",\"ts\":9902}"
+      (rBuf, rFrames) ← readRbacUntil "\"ts\":9902" rBuf rFrames
+      let leakedPres := rFrames.any (fun f => f.contains midTail || f.contains "top-secret-admin-reply")
+      check (!leakedPres)
+        s!"RBAC: inline mission_presentation does not leak admin mission metadata/preview to unauthorized user: {rFrames}"
+    finally
+      discard <| LeanSys.Posix.closeFd rfd
+    let _ := rbacSrvTask.get
+  finally
+    discard <| LeanSys.Posix.closeFd rbacListenFd
+
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
   -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
@@ -3230,6 +3541,7 @@ def run : IO Unit := do
              evs[1]!.eventType == "assistant_message" &&
              evs[2]!.eventType == "mission_status_changed")
         s!"400 full-text text_delta bursts coalesce without stream_lagged or dropping terminal events: dropped={dropped} size={evs.size}"
+      verifySyncDeltaAndRbac store app cfg
     finally
       closeCoreStore store
     -- The resume fixture shuts down its mock node without a terminal job reply.
