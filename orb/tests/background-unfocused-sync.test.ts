@@ -8,7 +8,9 @@ import {
 import {
   applyLiveEventsToTranscriptCache,
   attachMissionStream,
+  flushPendingPersistedTranscripts,
   forgetPrefetchPauses,
+  hydrateTranscriptFromDisk,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
   loadTranscript,
@@ -22,7 +24,12 @@ import {
 } from "../src/missionCache";
 import { cacheReset } from "../src/pageCache";
 import { buildTranscript } from "../src/transcriptModel";
-import { clearPersistentCache, resetPersistentCacheMemoryForTest } from "../src/persistentCache";
+import {
+  clearPersistentCache,
+  loadPersistedTranscriptTail,
+  resetPersistentCacheMemoryForTest,
+} from "../src/persistentCache";
+import { historyScope } from "../src/resourceCache";
 import {
   resetMissionOpenCapabilityForTest,
   setMultiplexSyncEnabledForTest,
@@ -691,5 +698,475 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     expect(nativeCalls.some((c) => c.cmd === "ui_cache_put_transcript" && c.missionId === "m-mid")).toBe(false);
     await vi.advanceTimersByTimeAsync(150);
     expect(nativeCalls.some((c) => c.cmd === "ui_cache_put_transcript" && c.missionId === "m-mid")).toBe(true);
+  });
+
+  it("never persists truncated 4-turn settledItems on early pagehide flush, persists full 10 turns after idle hydration, and cancels staged hydration on putTranscript", async () => {
+    setConnection("http://cold-persist.test", "jwt-cold-persist");
+
+    const events: StoredEvent[] = [];
+    let seq = 1;
+    for (let turn = 1; turn <= 10; turn++) {
+      events.push({
+        id: seq,
+        mission_id: "m-cold-persist",
+        sequence: seq++,
+        event_type: "user_message",
+        event_id: `u-${turn}`,
+        timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:00Z`,
+        content: `Persist turn ${turn}`,
+        metadata: {},
+      });
+      for (let t = 1; t <= 4; t++) {
+        const callId = `tc-${turn}-${t}`;
+        events.push({
+          id: seq,
+          mission_id: "m-cold-persist",
+          sequence: seq++,
+          event_type: "tool_call",
+          tool_call_id: callId,
+          tool_name: "Bash",
+          timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:01Z`,
+          content: JSON.stringify({ command: `echo ${turn}-${t}` }),
+          metadata: {},
+        });
+        events.push({
+          id: seq,
+          mission_id: "m-cold-persist",
+          sequence: seq++,
+          event_type: "tool_result",
+          tool_call_id: callId,
+          tool_name: "Bash",
+          timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:02Z`,
+          content: JSON.stringify(`out ${turn}-${t}`),
+          metadata: {},
+        });
+      }
+      events.push({
+        id: seq,
+        mission_id: "m-cold-persist",
+        sequence: seq++,
+        event_type: "assistant_message",
+        event_id: `a-${turn}`,
+        timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:05Z`,
+        content: `Persist answer ${turn}`,
+        metadata: {},
+      });
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => makeOpenBundleResponse("m-cold-persist", events)),
+    );
+
+    const idleQueue: Array<{ id: number; cb: () => void; cancelled: boolean }> = [];
+    let nextIdleId = 1;
+    vi.stubGlobal("requestIdleCallback", (cb: () => void) => {
+      const entry = { id: nextIdleId++, cb, cancelled: false };
+      idleQueue.push(entry);
+      return entry.id;
+    });
+    vi.stubGlobal("cancelIdleCallback", (id: number) => {
+      const entry = idleQueue.find((e) => e.id === id);
+      if (entry) entry.cancelled = true;
+    });
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 7;
+      return fakeNow;
+    });
+
+    const frame0 = await loadTranscript("m-cold-persist");
+    expect(frame0.stagedPending).toBe(true);
+    expect(frame0.items.filter((i) => i.kind === "user")).toHaveLength(4);
+    expect(idleQueue).toHaveLength(1);
+
+    // 1. Early pagehide flush BEFORE idle hydration completes must NOT persist truncated 4-turn settledItems!
+    window.dispatchEvent(new Event("pagehide"));
+    await Promise.resolve();
+    const earlyPersisted = await loadPersistedTranscriptTail<ReturnType<typeof peekReadyTranscript>>(
+      historyScope(),
+      "m-cold-persist",
+      200,
+    );
+    expect(earlyPersisted?.snapshot?.settledItems).toEqual([]);
+    expect(earlyPersisted?.snapshot?.settledSeq).toBe(0);
+    expect(earlyPersisted?.snapshot?.stream).toHaveLength(100);
+
+    // Cold boot from early flush rebuilds ALL 10 turns from stream (restore normal performance.now)
+    perfSpy.mockRestore();
+    cacheReset();
+    forgetPrefetchPauses();
+    const rebootedEarly = await hydrateTranscriptFromDisk("m-cold-persist");
+    expect(rebootedEarly?.items.filter((i) => i.kind === "user")).toHaveLength(10);
+    expect(rebootedEarly?.items.some((i) => i.kind === "user" && i.text === "Persist turn 1")).toBe(true);
+    expect(rebootedEarly?.items.some((i) => i.kind === "user" && i.text === "Persist turn 10")).toBe(true);
+
+    // 2. Now test full idle hydration -> persistence -> restart round-trip
+    cacheReset();
+    forgetPrefetchPauses();
+    await clearPersistentCache();
+    resetPersistentCacheMemoryForTest();
+    idleQueue.length = 0;
+
+    fakeNow = 2000;
+    const perfSpy2 = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 7;
+      return fakeNow;
+    });
+
+    const staged2 = await loadTranscript("m-cold-persist");
+    expect(staged2.stagedPending).toBe(true);
+    expect(idleQueue).toHaveLength(1);
+
+    // Run idle hydration
+    perfSpy2.mockRestore();
+    const pendingIdle = idleQueue.shift()!;
+    expect(pendingIdle.cancelled).toBe(false);
+    pendingIdle.cb();
+
+    const hydrated = peekReadyTranscript("m-cold-persist")!;
+    expect(hydrated.stagedPending).toBeUndefined();
+    expect(hydrated.items.filter((i) => i.kind === "user")).toHaveLength(10);
+
+    // Flush persisted snapshot after hydration -> settledItems must hold all 10 turns!
+    flushPendingPersistedTranscripts();
+    await Promise.resolve();
+    const persistedFull = await loadPersistedTranscriptTail<ReturnType<typeof peekReadyTranscript>>(
+      historyScope(),
+      "m-cold-persist",
+      200,
+    );
+    expect(persistedFull?.snapshot?.settledSeq).toBe(100);
+    expect(
+      persistedFull?.snapshot?.settledItems?.filter((i) => i.kind === "user"),
+    ).toHaveLength(10);
+
+    // Simulate cold restart from SQLite/IDB: all 10 turns restore immediately
+    cacheReset();
+    forgetPrefetchPauses();
+    const rebootedFull = await hydrateTranscriptFromDisk("m-cold-persist");
+    expect(rebootedFull?.items.filter((i) => i.kind === "user")).toHaveLength(10);
+    expect(rebootedFull?.items.some((i) => i.kind === "user" && i.text === "Persist turn 1")).toBe(true);
+    expect(rebootedFull?.items.some((i) => i.kind === "text" && i.text.includes("Persist answer 10"))).toBe(true);
+
+    // 3. Overwriting via putTranscript cancels pending staged hydration
+    cacheReset();
+    forgetPrefetchPauses();
+    await clearPersistentCache();
+    resetPersistentCacheMemoryForTest();
+    idleQueue.length = 0;
+    fakeNow = 3000;
+    const perfSpy3 = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 7;
+      return fakeNow;
+    });
+    await loadTranscript("m-cold-persist");
+    perfSpy3.mockRestore();
+    expect(idleQueue).toHaveLength(1);
+    const replacementStream = [
+      { type: "user_message", sequence: 1, eventId: "u-rep", data: { id: "u-rep", content: "Replaced" } },
+    ];
+    putTranscript("m-cold-persist", {
+      fromLog: true,
+      cursor: 1,
+      items: buildTranscript(replacementStream),
+      stream: replacementStream,
+    });
+    expect(idleQueue[0].cancelled).toBe(true);
+    idleQueue[0].cb();
+    expect(peekReadyTranscript("m-cold-persist")?.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
+      "Replaced",
+    ]);
+  });
+});
+
+describe("pre-buffered detailsPending WS frames, OrbCore incremental delta wire contract, and visibilitychange", () => {
+  it("preserves pre-buffered WS frames arriving before fetchTranscript starts on a detailsPending mission", async () => {
+    setConnection("http://prebuf-ws.test", "jwt-prebuf");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
+
+    let resolveBlocker!: () => void;
+    const blockerGate = new Promise<void>((r) => {
+      resolveBlocker = r;
+    });
+    let prebufFetchStarted = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/missions/m-blocker/open")) {
+          await blockerGate;
+          return makeOpenBundleResponse("m-blocker", []);
+        }
+        if (url.includes("/missions/m-prebuf/open")) {
+          prebufFetchStarted = true;
+          // Server DB watermark is only seq 1 (earlier than pre-buffered WS frames 2..3!)
+          return makeOpenBundleResponse("m-prebuf", [
+            {
+              id: 1,
+              mission_id: "m-prebuf",
+              sequence: 1,
+              event_type: "user_message",
+              event_id: "u-1",
+              timestamp: "2026-12-17T10:00:00Z",
+              content: "Initial prompt",
+              metadata: {},
+            },
+          ]);
+        }
+        return makeOpenBundleResponse("m-other", []);
+      }),
+    );
+
+    // Cap prefetch concurrency to 1 and occupy the slot with m-blocker so m-prebuf waits in queue
+    document.documentElement.dataset.windowFocused = "false";
+    prefetchTranscript("m-blocker");
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Discover unopened live mission -> seeds detailsPending: true + starts WS sub, queues prefetch
+    noteLiveMissionIds(["m-prebuf"]);
+    expect(peekTranscript("m-prebuf")?.detailsPending).toBe(true);
+    expect(prebufFetchStarted).toBe(false);
+
+    await vi.waitFor(() => expect(FakeSyncSocket.instances).toHaveLength(1));
+    const sock = FakeSyncSocket.instances[0];
+    await vi.waitFor(() =>
+      expect(sock.sent).toContainEqual(
+        expect.objectContaining({ op: "subscribe", mission_id: "m-prebuf" }),
+      ),
+    );
+
+    // Pre-buffer live WS frames seq 2..3 BEFORE fetchTranscript("m-prebuf") even starts
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: "text_delta",
+        mission_id: "m-prebuf",
+        sequence: 2,
+        mode: "delta",
+        delta: "Pre-buffered ",
+      }),
+    });
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: "text_delta",
+        mission_id: "m-prebuf",
+        sequence: 3,
+        mode: "delta",
+        delta: "live text!",
+      }),
+    });
+    await vi.waitFor(() =>
+      expect(
+        peekTranscript("m-prebuf")?.items.some(
+          (i) => i.kind === "text" && i.text === "Pre-buffered live text!",
+        ),
+      ).toBe(true),
+    );
+    expect(prebufFetchStarted).toBe(false);
+
+    // Release blocker -> fetchTranscript("m-prebuf") runs with NO extra WS frames arriving during /open
+    resolveBlocker();
+    await vi.waitFor(() => expect(peekReadyTranscript("m-prebuf")).toBeDefined());
+
+    const ready = peekReadyTranscript("m-prebuf")!;
+    expect(ready.cursor).toBe(3);
+    expect(ready.items.some((i) => i.kind === "user" && i.text === "Initial prompt")).toBe(true);
+    expect(
+      ready.items.some((i) => i.kind === "text" && i.text === "Pre-buffered live text!"),
+    ).toBe(true);
+  });
+
+  it("handles OrbCore incremental {delta, mode: 'delta'} frames without content across 300 chunks (>256 liveTail cap) without prefix loss", async () => {
+    setConnection("http://delta-wire.test", "jwt-delta");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const match = /\/missions\/([^/]+)\/open/.exec(url);
+        const mid = match?.[1] ?? "m-delta-unseq";
+        return makeOpenBundleResponse(mid, [
+          {
+            id: 1,
+            mission_id: mid,
+            sequence: 1,
+            event_type: "user_message",
+            event_id: `u-${mid}`,
+            timestamp: "2026-12-17T10:00:00Z",
+            content: "Stream 300 chunks",
+            metadata: {},
+          },
+        ]);
+      }),
+    );
+
+    // 1. Unsequenced 300 chunks -> must coalesce in liveTail (never hitting 256 cap!)
+    const rel1 = retainTranscript("m-delta-unseq");
+    await loadTranscript("m-delta-unseq");
+    const detach1 = attachMissionStream("m-delta-unseq", {
+      onEvent: () => {},
+      onBatch: () => {},
+      onLagged: () => {},
+      onReady: () => {},
+      onDisconnected: () => {},
+    });
+    await vi.waitFor(() => expect(isMissionWarmLive("m-delta-unseq")).toBe(true));
+    detach1();
+    rel1();
+
+    const sock = FakeSyncSocket.instances[0];
+    const expectedParts: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const piece = `c${i};`;
+      expectedParts.push(piece);
+      sock.onmessage?.({
+        data: JSON.stringify({
+          type: "text_delta",
+          mission_id: "m-delta-unseq",
+          mode: "delta",
+          delta: piece,
+          // Intentionally NO "content" field — matches OrbCore #2895 incremental wire format
+        }),
+      });
+    }
+    const expectedFull = expectedParts.join("");
+
+    await vi.waitFor(() => {
+      const snap = peekReadyTranscript("m-delta-unseq");
+      expect(snap?.items.some((i) => i.kind === "text" && i.text === expectedFull)).toBe(true);
+    });
+    const unseqSnap = peekReadyTranscript("m-delta-unseq")!;
+    expect(unseqSnap.liveTail?.length).toBe(1);
+    expect(unseqSnap.liveTail?.[0].data.mode).toBeUndefined();
+    expect(unseqSnap.liveTail?.[0].data.content).toBe(expectedFull);
+    // Rebuilding from stored stream + liveTail preserves every chunk from c0 through c299
+    const rebuiltUnseq = buildTranscript([...unseqSnap.stream, ...(unseqSnap.liveTail ?? [])]);
+    expect(rebuiltUnseq.some((i) => i.kind === "text" && i.text === expectedFull)).toBe(true);
+
+    // 2. Sequenced 300 chunks -> must coalesce in stream (never overflowing 120-event SQLite tail!)
+    const rel2 = retainTranscript("m-delta-seq");
+    await loadTranscript("m-delta-seq");
+    const detach2 = attachMissionStream("m-delta-seq", {
+      onEvent: () => {},
+      onBatch: () => {},
+      onLagged: () => {},
+      onReady: () => {},
+      onDisconnected: () => {},
+    });
+    await vi.waitFor(() => expect(isMissionWarmLive("m-delta-seq")).toBe(true));
+    detach2();
+    rel2();
+
+    for (let i = 0; i < 300; i++) {
+      sock.onmessage?.({
+        data: JSON.stringify({
+          type: "text_delta",
+          mission_id: "m-delta-seq",
+          sequence: 2 + i,
+          mode: "delta",
+          delta: expectedParts[i],
+        }),
+      });
+    }
+
+    await vi.waitFor(() => {
+      const snap = peekReadyTranscript("m-delta-seq");
+      expect(snap?.cursor).toBe(301);
+      expect(snap?.items.some((i) => i.kind === "text" && i.text === expectedFull)).toBe(true);
+    });
+    const seqSnap = peekReadyTranscript("m-delta-seq")!;
+    expect(seqSnap.stream).toHaveLength(2);
+    expect(seqSnap.stream[1].data.mode).toBeUndefined();
+    expect(seqSnap.stream[1].data.content).toBe(expectedFull);
+  });
+
+  it("handles real document.visibilityState = 'hidden' + visibilitychange by tearing down unfocused warm subs, flushing persistence, and resuming prefetch on visible", async () => {
+    setConnection("http://vis-change.test", "jwt-vis");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
+
+    const fetchedIds: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const match = /\/missions\/([^/]+)\/open/.exec(url);
+        const mid = match?.[1] ?? "unknown";
+        fetchedIds.push(mid);
+        return makeOpenBundleResponse(mid, [
+          {
+            id: 1,
+            mission_id: mid,
+            sequence: 1,
+            event_type: "user_message",
+            event_id: `u-${mid}`,
+            timestamp: "2026-12-17T10:00:00Z",
+            content: `Prompt ${mid}`,
+            metadata: {},
+          },
+          {
+            id: 2,
+            mission_id: mid,
+            sequence: 2,
+            event_type: "assistant_message",
+            event_id: `a-${mid}`,
+            timestamp: "2026-12-17T10:00:01Z",
+            content: `Answer ${mid}`,
+            metadata: {},
+          },
+        ]);
+      }),
+    );
+
+    const rel = retainTranscript("m-vis");
+    await loadTranscript("m-vis");
+    const detach = attachMissionStream("m-vis", {
+      onEvent: () => {},
+      onBatch: () => {},
+      onLagged: () => {},
+      onReady: () => {},
+      onDisconnected: () => {},
+    });
+    await vi.waitFor(() => expect(isMissionWarmLive("m-vis")).toBe(true));
+    detach();
+    rel();
+
+    const sock = FakeSyncSocket.instances[0];
+    expect(sock.sent).toContainEqual(expect.objectContaining({ op: "subscribe", mission_id: "m-vis" }));
+
+    // Transition document to real hidden state + fire visibilitychange
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    // 1. Unfocused warm subscription is torn down while hidden
+    expect(sock.sent).toContainEqual(expect.objectContaining({ op: "unsubscribe", mission_id: "m-vis" }));
+    expect(isMissionWarmLive("m-vis")).toBe(false);
+
+    // 2. Pending persistence was flushed on visibilitychange -> hidden
+    const persisted = await loadPersistedTranscriptTail<ReturnType<typeof peekReadyTranscript>>(
+      historyScope(),
+      "m-vis",
+      200,
+    );
+    expect(persisted?.snapshot?.cursor).toBe(2);
+
+    // 3. Prefetch queued while hidden pauses until visibilityState returns to visible
+    prefetchTranscript("m-vis-pf");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchedIds).not.toContain("m-vis-pf");
+
+    // Return to visible + fire visibilitychange -> re-subscribes m-vis AND resumes m-vis-pf prefetch
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+
+    await vi.waitFor(() => expect(fetchedIds).toContain("m-vis-pf"));
+    await vi.waitFor(() => expect(isMissionWarmLive("m-vis")).toBe(true));
   });
 });

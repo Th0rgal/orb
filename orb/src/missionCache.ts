@@ -82,6 +82,8 @@ export type TranscriptSnap = {
   diskTailMinSeq?: number;
   /** Authoritative `mission.updated_at` observed when this snapshot was last reconciled over the network. */
   missionUpdatedAt?: string;
+  /** True while two-stage cold reduction has only hydrated the newest turns and older turns are queued for idle hydration. */
+  stagedPending?: boolean;
 };
 
 const key = (id: string) => {
@@ -258,6 +260,7 @@ const COLD_STAGE_TAIL_TURNS = 4;
 const COLD_STAGE_BUDGET_MS = 6;
 const COLD_STAGE_CHUNK_EVENTS = 40;
 const pendingStageHydrations = new Map<string, { cancel: () => void; gen: number }>();
+const stagedHydrationSchedulers = new WeakMap<TranscriptSnap, () => void>();
 let stageHydrationGen = 0;
 
 function cancelStageHydration(scope: string): void {
@@ -265,6 +268,15 @@ function cancelStageHydration(scope: string): void {
   if (pending) {
     pending.cancel();
     pendingStageHydrations.delete(scope);
+  }
+}
+
+function triggerStagedHydration(snapshot: TranscriptSnap | undefined): void {
+  if (!snapshot) return;
+  const schedule = stagedHydrationSchedulers.get(snapshot);
+  if (schedule) {
+    stagedHydrationSchedulers.delete(snapshot);
+    schedule();
   }
 }
 
@@ -307,7 +319,6 @@ function buildColdTranscriptStaged(
   session: string,
   queueEvents: readonly StreamEvent[] = [],
 ): { items: StreamItem[]; scheduleHydration?: () => void } {
-  cancelStageHydration(scope);
   const splitIdx = findTailTurnSplitIndex(allEvents);
   if (splitIdx <= 0) {
     return { items: buildTranscript(allEvents, session) };
@@ -355,14 +366,14 @@ function buildColdTranscriptStaged(
       pendingStageHydrations.delete(scope);
       if (ver !== connectionVersionSafe()) return;
       const latest = peekTranscript(id);
-      if (!latest || !latest.fromLog || latest.detailsPending) return;
+      if (!latest || !latest.fromLog || latest.detailsPending || !latest.stagedPending) return;
       const fullSource = [...latest.stream, ...(latest.liveTail ?? []), ...queueEvents];
       const hydratedItems = withOptimisticUsers(
         buildTranscript(fullSource, session),
         latest.items,
         session,
       );
-      saveSnapshot(scope, { ...latest, items: hydratedItems }, false);
+      saveSnapshot(scope, { ...latest, items: hydratedItems, stagedPending: undefined }, true);
     });
     pendingStageHydrations.set(scope, { cancel, gen });
   };
@@ -411,6 +422,14 @@ function isNonTranscriptMetaEvent(ev: StreamEvent): boolean {
 }
 
 function buildSettledDigestSnapshot(snapshot: TranscriptSnap): TranscriptSnap {
+  if (snapshot.stagedPending) {
+    return {
+      ...snapshot,
+      settledItems: [],
+      settledSeq: 0,
+      openTailEvents: undefined,
+    };
+  }
   const cleared: TranscriptSnap = {
     ...snapshot,
     settledItems: undefined,
@@ -469,6 +488,7 @@ function flushPersistScope(scope: string) {
     diskStartIdx,
     serverHasOlder,
     diskTailMinSeq,
+    stagedPending,
     answerObservation: _shadowOnly,
     answerIncomplete: _volatile,
     ...restSnap
@@ -491,12 +511,22 @@ function flushPersistScope(scope: string) {
     restSnap.liveTail?.length && restSnap.stream?.length
       ? heldAfterHistory(restSnap.stream, restSnap.liveTail)
       : restSnap.liveTail;
-  const digested = buildSettledDigestSnapshot({
-    ...restSnap,
-    stream: streamToSave,
-    liveTail: prunedLiveTail?.length ? prunedLiveTail : undefined,
-    hasOlder: persistedHasOlder,
-  });
+  const digested = stagedPending
+    ? {
+        ...restSnap,
+        stream: streamToSave,
+        liveTail: prunedLiveTail?.length ? prunedLiveTail : undefined,
+        hasOlder: persistedHasOlder,
+        settledItems: [],
+        settledSeq: 0,
+        openTailEvents: undefined,
+      }
+    : buildSettledDigestSnapshot({
+        ...restSnap,
+        stream: streamToSave,
+        liveTail: prunedLiveTail?.length ? prunedLiveTail : undefined,
+        hasOlder: persistedHasOlder,
+      });
   const hasSettled = Array.isArray(digested.settledItems) && digested.settledItems.length > 0;
   void savePersistedTranscript(
     pending.persistScope,
@@ -506,8 +536,9 @@ function flushPersistScope(scope: string) {
       // When tail-sliced (`startIdx > 0`), `settledItems` is cleared below on tail-slice
       // load so rebuilding from the SQLite tail window never duplicates full-history items.
       settledItems: startIdx > 0 ? undefined : digested.settledItems,
+      settledSeq: startIdx > 0 ? undefined : digested.settledSeq,
       openTailEvents: startIdx > 0 ? undefined : digested.openTailEvents,
-      items: hasSettled ? [] : digested.items,
+      items: stagedPending || hasSettled ? [] : digested.items,
     },
     startIdx > 0 ? { startIdx } : undefined,
   );
@@ -554,7 +585,16 @@ export function registerTranscriptWarmer(fn: ((items: StreamItem[]) => void) | n
   transcriptWarmer = fn;
 }
 
-function saveSnapshot(scope: string, snapshot: TranscriptSnap, persist = true, syncBump = false) {
+function saveSnapshot(
+  scope: string,
+  snapshot: TranscriptSnap,
+  persist = true,
+  syncBump = false,
+  preserveStageHydration = false,
+) {
+  if (!preserveStageHydration) {
+    cancelStageHydration(scope);
+  }
   cachedScopes.add(scope);
   const estBytes =
     typeof snapshot.estimatedBytes === "number" && snapshot.estimatedBytes > 0
@@ -736,6 +776,7 @@ export function hydrateTranscriptFromDisk(
           stream: hydratedStream,
           liveTail: hydratedLiveTail,
           items: rebuiltItems,
+          stagedPending: scheduleColdHydration ? true : undefined,
           ...(startIdx > 0
             ? {
                 settledItems: undefined,
@@ -832,8 +873,124 @@ export function putTranscriptItems(id: string, items: StreamItem[]) {
 
 // A live notification can overtake history. Only a page can certify a
 // filtered range. Keep later observations visible while replay fills the gap.
-function extendLiveCoverage(covered: number | undefined, sequence: number): number | undefined {
-  return covered !== undefined && sequence === covered + 1 ? sequence : covered;
+function extendLiveCoverage(
+  covered: number | undefined,
+  sequence: number,
+  coalescedStartSeq?: number,
+): number | undefined {
+  if (covered === undefined) return covered;
+  if (sequence === covered + 1) return sequence;
+  if (coalescedStartSeq !== undefined && coalescedStartSeq <= covered + 1 && sequence > covered) {
+    return sequence;
+  }
+  return covered;
+}
+
+const coalescedTextStartSeq = new WeakMap<StreamEvent, number>();
+
+function normalizeLiveEvent(ev: StreamEvent): StreamEvent {
+  if (
+    ev.type === "text_delta" &&
+    ev.data?.mode === "delta" &&
+    typeof ev.data.delta === "string" &&
+    ev.data.content === undefined
+  ) {
+    return { ...ev, data: { ...ev.data, content: ev.data.delta } };
+  }
+  return ev;
+}
+
+function textDeltaBubbleKey(ev: StreamEvent): string {
+  const codexId = typeof ev.data?.codex_item_id === "string" ? ev.data.codex_item_id : "";
+  const bubbleId = typeof ev.data?.bubble_id === "string" ? ev.data.bubble_id : "";
+  return `${codexId}\0${bubbleId}`;
+}
+
+function stripDeltaMode(data: Record<string, unknown>, content: string): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...data, content };
+  delete next.mode;
+  delete next.delta;
+  return next;
+}
+
+function openTextBubblesOf(events: readonly StreamEvent[]): Set<string> {
+  const open = new Set<string>();
+  for (const ev of events) {
+    if (
+      (ev.type === "user_message" && ev.data?.queued !== true) ||
+      (ev.type === "assistant_message" && ev.data?.partial !== true) ||
+      ev.type === "error"
+    ) {
+      open.clear();
+    } else if (ev.type === "text_delta") {
+      open.add(textDeltaBubbleKey(ev));
+    }
+  }
+  return open;
+}
+
+function coalesceConsecutiveTextDeltas(
+  events: readonly StreamEvent[],
+  priorOpenBubbles?: ReadonlySet<string>,
+): StreamEvent[] {
+  if (!events.length) return [];
+  const openBubbles = new Set<string>(priorOpenBubbles);
+  const out: StreamEvent[] = [];
+  for (const rawEv of events) {
+    const ev = normalizeLiveEvent(rawEv);
+    if (ev.type !== "text_delta") {
+      if (
+        (ev.type === "user_message" && ev.data?.queued !== true) ||
+        (ev.type === "assistant_message" && ev.data?.partial !== true) ||
+        ev.type === "error"
+      ) {
+        openBubbles.clear();
+      }
+      out.push(ev);
+      continue;
+    }
+    const bkey = textDeltaBubbleKey(ev);
+    const piece = typeof ev.data?.content === "string" ? ev.data.content : "";
+    const isDelta = ev.data?.mode === "delta";
+    const prev = out.length > 0 ? out[out.length - 1] : undefined;
+    if (prev && prev.type === "text_delta" && textDeltaBubbleKey(prev) === bkey) {
+      const prevContent = typeof prev.data?.content === "string" ? prev.data.content : "";
+      const nextContent = isDelta ? prevContent + piece : piece;
+      const keepDeltaMode = isDelta && prev.data?.mode === "delta";
+      const mergedData = stripDeltaMode({ ...prev.data, ...ev.data }, nextContent);
+      if (keepDeltaMode) mergedData.mode = "delta";
+      const mergedEv: StreamEvent = {
+        ...prev,
+        ...ev,
+        sequence: ev.sequence ?? prev.sequence,
+        eventId: ev.eventId ?? prev.eventId,
+        data: mergedData,
+      };
+      const prevStart = coalescedTextStartSeq.get(prev) ?? prev.sequence;
+      if (
+        prevStart !== undefined &&
+        prev.sequence !== undefined &&
+        ev.sequence !== undefined &&
+        (ev.sequence === prev.sequence + 1 || ev.sequence === prev.sequence)
+      ) {
+        coalescedTextStartSeq.set(mergedEv, prevStart);
+      }
+      out[out.length - 1] = mergedEv;
+    } else if (isDelta) {
+      const keepDeltaMode = openBubbles.has(bkey);
+      const nextData = stripDeltaMode(ev.data, piece);
+      if (keepDeltaMode) nextData.mode = "delta";
+      const normalizedEv: StreamEvent = { ...ev, data: nextData };
+      if (ev.sequence !== undefined) {
+        coalescedTextStartSeq.set(normalizedEv, ev.sequence);
+      }
+      out.push(normalizedEv);
+    } else {
+      out.push(ev);
+    }
+    openBubbles.add(bkey);
+  }
+  return out;
 }
 
 export function applyLiveEventsToTranscriptCache(
@@ -845,12 +1002,13 @@ export function applyLiveEventsToTranscriptCache(
   const scope = key(id);
   const prev = peekTranscript(id);
   const session = sessionFor(id);
-  const items = precomputedItems ?? applyStreamEvents(prev?.items ?? [], evs, session);
+  const normalizedEvs = evs.map(normalizeLiveEvent);
+  const items = precomputedItems ?? applyStreamEvents(prev?.items ?? [], normalizedEvs, session);
   let cursor = prev?.cursor;
   const sequenced: StreamEvent[] = [];
   const unsequenced: StreamEvent[] = [];
   const keepCursorUnset = prev?.activityCompacted === true && prev.cursor === undefined;
-  for (const ev of evs) {
+  for (const ev of normalizedEvs) {
     if (!keepCursorUnset && typeof ev.sequence === "number" && Number.isSafeInteger(ev.sequence)) {
       cursor = extendLiveCoverage(cursor, ev.sequence);
       sequenced.push(ev);
@@ -859,33 +1017,41 @@ export function applyLiveEventsToTranscriptCache(
     }
   }
   const stream = sequenced.length
-    ? mergeStreamBySequence(prev?.stream ?? [], sequenced)
+    ? coalesceConsecutiveTextDeltas(mergeStreamBySequence(prev?.stream ?? [], sequenced))
     : (prev?.stream ?? []);
   const priorTail = prev?.liveTail ?? [];
-  const rawTail = unsequenced.length ? [...priorTail, ...unsequenced] : priorTail;
+  const rawTail = unsequenced.length
+    ? coalesceConsecutiveTextDeltas([...priorTail, ...unsequenced], openTextBubblesOf(stream))
+    : priorTail;
   const combinedTail =
     (sequenced.length > 0 || unsequenced.length > 0) && rawTail.length > 0 && stream.length > 0
       ? heldAfterHistory(stream, rawTail)
       : rawTail;
   const liveTail = combinedTail.length > 256 ? combinedTail.slice(-256) : combinedTail;
   const prevEst = prev?.estimatedBytes ?? 0;
-  const deltaBytes = estimateStreamEventsBytes(evs) * 2;
+  const deltaBytes = estimateStreamEventsBytes(normalizedEvs) * 2;
   const hadUnsequencedStatusClose = unsequenced.some(
     (ev) => ev.type === "mission_status_changed" || ev.type === "status",
   );
-  saveSnapshot(scope, {
-    ...(prev ?? {}),
-    items,
-    stream,
-    liveTail: liveTail.length ? liveTail : undefined,
-    settledItems: undefined,
-    settledSeq: undefined,
-    openTailEvents: undefined,
-    ...(hadUnsequencedStatusClose ? { missionUpdatedAt: undefined } : {}),
-    ...(cursor !== undefined ? { cursor } : {}),
-    ...(prevEst > 0 ? { estimatedBytes: prevEst + deltaBytes } : {}),
-    fromLog: prev?.fromLog === true,
-  });
+  saveSnapshot(
+    scope,
+    {
+      ...(prev ?? {}),
+      items,
+      stream,
+      liveTail: liveTail.length ? liveTail : undefined,
+      settledItems: undefined,
+      settledSeq: undefined,
+      openTailEvents: undefined,
+      ...(hadUnsequencedStatusClose ? { missionUpdatedAt: undefined } : {}),
+      ...(cursor !== undefined ? { cursor } : {}),
+      ...(prevEst > 0 ? { estimatedBytes: prevEst + deltaBytes } : {}),
+      fromLog: prev?.fromLog === true,
+    },
+    true,
+    false,
+    Boolean(prev?.stagedPending),
+  );
 }
 
 export function latestTranscriptWatermarkMs(snap: TranscriptSnap | undefined): number {
@@ -1077,7 +1243,8 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
   };
 
   const isDocumentHidden = () =>
-    typeof document !== "undefined" && document.hidden === true;
+    typeof document !== "undefined" &&
+    (document.hidden === true || document.visibilityState === "hidden");
 
   const handleBatch = (evs: StreamEvent[]) => {
     if (!evs.length) return;
@@ -1205,7 +1372,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
           sub.cursor = sub.cursor === undefined ? cursor : Math.max(sub.cursor, cursor);
           const snap = peekReadyTranscript(id);
           if (snap && (snap.cursor === undefined || cursor > snap.cursor)) {
-            saveSnapshot(scope, { ...snap, cursor });
+            saveSnapshot(scope, { ...snap, cursor }, true, false, Boolean(snap.stagedPending));
           }
         }
       }
@@ -1419,6 +1586,8 @@ function cacheInboxAnswer(missionId: string, ev: StreamEvent) {
         openTailEvents: undefined,
       },
       false,
+      false,
+      Boolean(prior.stagedPending),
     );
     dirtyMissions.add(scope);
     return;
@@ -1578,10 +1747,19 @@ async function fetchTranscript(
   ): { stream: StreamEvent[]; cursor: number | undefined; retainedLive: StreamEvent[] } => {
     const current = peekTranscript(id);
     const hasConcurrent = Boolean(current && current !== baselineSnap && current !== previewSnap);
-    // Inbox can seed a view before any history is available. Preserve the
-    // latest observations beyond the returned page, including corrections.
-    const source = hasConcurrent ? current : (previous ?? (preserveAhead ? baselineSnap : undefined));
-    const retainBaseline = !hadReset && (preserveAhead || (!opts?.forceFull &&
+    const hasPendingBaseline = Boolean(
+      !rawPrevious &&
+        !hadReset &&
+        !opts?.forceFull &&
+        baselineSnap?.detailsPending === true &&
+        baselineSnap.stream.length > 0,
+    );
+    // Inbox or unopened live warm-subs can seed a view before any history is available.
+    // Preserve the latest observations beyond the returned page, including corrections.
+    const source = hasConcurrent
+      ? current
+      : (previous ?? (preserveAhead || hasPendingBaseline ? baselineSnap : undefined));
+    const retainBaseline = !hadReset && (preserveAhead || hasPendingBaseline || (!opts?.forceFull &&
       (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0))));
     let nextStream = baseStream;
     let nextCursor = baseCursor;
@@ -1597,9 +1775,10 @@ async function fetchTranscript(
       });
       if (live.length) {
         nextStream = mergeStreamBySequence(baseStream, live);
-        for (const ev of live) {
-          if (ev.sequence !== undefined && !baselineSeqs.has(ev.sequence)) {
-            nextCursor = extendLiveCoverage(nextCursor, ev.sequence);
+        const orderedLive = [...live].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+        for (const ev of orderedLive) {
+          if (ev.sequence !== undefined && (hasPendingBaseline || !baselineSeqs.has(ev.sequence))) {
+            nextCursor = extendLiveCoverage(nextCursor, ev.sequence, coalescedTextStartSeq.get(ev));
           }
         }
       }
@@ -1828,15 +2007,15 @@ async function fetchTranscript(
         sessionFor(id),
         queueEvents,
       );
-      stagedOpen.scheduleHydration?.();
       lastNetworkFetchAt.set(openScopeKey, Date.now());
-      return {
+      const openSnap: TranscriptSnap = {
         ...(answerObservation ? { answerObservation } : {}),
         ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
         ...(answerIncomplete ? { answerIncomplete } : {}),
         ...(typeof bundle.mission?.updated_at === "string" && bundle.mission.updated_at
           ? { missionUpdatedAt: bundle.mission.updated_at }
           : {}),
+        ...(stagedOpen.scheduleHydration ? { stagedPending: true } : {}),
         items: stagedOpen.items,
         stream,
         ...(retainedLive.length ? { liveTail: retainedLive } : {}),
@@ -1855,6 +2034,10 @@ async function fetchTranscript(
             }
           : {}),
       };
+      if (stagedOpen.scheduleHydration) {
+        stagedHydrationSchedulers.set(openSnap, stagedOpen.scheduleHydration);
+      }
+      return openSnap;
     }
   }
   // Start pending queue read in parallel with the event page read rather than
@@ -1959,10 +2142,10 @@ async function fetchTranscript(
     sessionFor(id),
     queueEvents,
   );
-  stagedFallback.scheduleHydration?.();
   // History first puts accepted user turns at their actual transcript positions.
   lastNetworkFetchAt.set(fallbackScopeKey, Date.now());
-  return {
+  const fallbackSnap: TranscriptSnap = {
+    ...(stagedFallback.scheduleHydration ? { stagedPending: true } : {}),
     items: stagedFallback.items,
     stream,
     ...(retainedLive.length ? { liveTail: retainedLive } : {}),
@@ -1982,6 +2165,10 @@ async function fetchTranscript(
         }
       : {}),
   };
+  if (stagedFallback.scheduleHydration) {
+    stagedHydrationSchedulers.set(fallbackSnap, stagedFallback.scheduleHydration);
+  }
+  return fallbackSnap;
 }
 
 type JobKind='initial'|'refresh'|'older';
@@ -1999,9 +2186,11 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
   const fromDisk=wrapped&&Boolean((loaded as TranscriptJobResult).fromDisk);
   if(fromDisk){
    saveSnapshot(scope,snapshot,false);
+   triggerStagedHydration(snapshot);
    dirtyMissions.add(scope);
   }else{
    saveSnapshot(scope,snapshot);
+   triggerStagedHydration(snapshot);
    dirtyMissions.delete(scope);
    const sub=warmSubs.get(scope);
    if(sub){
@@ -2100,7 +2289,7 @@ export function selectLivePrefetchIds(missions: ReadonlyArray<{ id: string; stat
 // Keep speculative reads in the `P2` priority lane so foreground `P1` loads never queue behind them.
 function pumpPrefetch(){
  if(!untrack(isBackgroundSyncActive))return;
- if(typeof document!=="undefined"&&document.hidden)return;
+ if(typeof document!=="undefined"&&(document.hidden||document.visibilityState==="hidden"))return;
  const p2Cap=currentLinkBudget().p2Cap;
  if(p2Cap<=0)return;
  const windowUnfocused=typeof document!=="undefined"&&document.documentElement?.dataset?.windowFocused==="false";
@@ -2129,6 +2318,7 @@ function pumpPrefetch(){
      dirtyMissions.add(scope);
     }else{
      saveSnapshot(scope,snap);
+     triggerStagedHydration(snap);
      dirtyMissions.delete(scope);
     }
     reconcileWarmSubscriptions();
@@ -2153,6 +2343,9 @@ onLinkBudgetChange(()=>pumpPrefetch());
 if(typeof window!=="undefined"){
  window.addEventListener("focus",()=>pumpPrefetch());
  window.addEventListener("orb:window-focus",(ev)=>{if((ev as CustomEvent).detail)pumpPrefetch();});
+}
+if(typeof document!=="undefined"){
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&document.visibilityState!=="hidden")pumpPrefetch();});
 }
 export function prefetchTranscript(id:string){
  if(isOptimisticMissionId(id))return;
@@ -2208,6 +2401,7 @@ export function loadOlderTranscript(id:string):Promise<TranscriptSnap>{
      ...previous,
      stream,
      items,
+     stagedPending:undefined,
      diskStartIdx:nextStart,
      serverHasOlder:nextStart?previous.serverHasOlder:undefined,
      hasOlder:nextHasOlder,
@@ -2252,7 +2446,7 @@ export function loadOlderTranscript(id:string):Promise<TranscriptSnap>{
   }
   const session = sessionFor(id);
   const items = withOptimisticUsers(buildTranscript(stream, session), previous.items, session);
-  return {...previous,stream,items,before:page.nextCursor??previous.before,hasOlder:page.hasMore,spineComplete,spineBefore};
+  return {...previous,stream,items,stagedPending:undefined,before:page.nextCursor??previous.before,hasOlder:page.hasMore,spineComplete,spineBefore};
  });
 }
 
@@ -2382,6 +2576,7 @@ export function prepareTranscriptSearch(id: string, signal?: AbortSignal): Promi
       ...current,
       stream,
       items,
+      stagedPending: undefined,
       spineComplete: true,
     };
   });
@@ -2410,7 +2605,7 @@ export function recordPresentationActivity(id: string, label: unknown) {
  if(typeof label!=="string" || !label) return;
  const scope=key(id), prior=peekTranscript(id);
  if((!recentlyOpened.has(scope) && !cachedScopes.has(scope)) || !prior || active.has(scope)) return;
- saveSnapshot(scope,{...prior,activity:label.slice(0,160)});
+ saveSnapshot(scope,{...prior,activity:label.slice(0,160)},true,false,Boolean(prior.stagedPending));
 }
 
 /** Merge bounded passage-context events (and optional conversational spine)
@@ -2440,6 +2635,6 @@ export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Prom
     const stream = mergeStreamBySequence(mergedOlder, current.stream);
     const session = sessionFor(id);
     const items = withOptimisticUsers(buildTranscript(stream, session), current.items, session);
-    return { ...current, stream, items, before, hasOlder };
+    return { ...current, stream, items, stagedPending: undefined, before, hasOlder };
   });
 }
