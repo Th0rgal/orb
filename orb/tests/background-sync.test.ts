@@ -290,7 +290,8 @@ describe("warm background sync & off-mode quickness", () => {
     );
     expect(eventHttpFetches).toBe(fetchesAfterInitialOpen);
 
-    // A window blur can skip activity before the final answer arrives.
+    // A window blur keeps folding incoming WS frames losslessly in-memory so
+    // refocusing requires 0 network round-trips and 0 replayed frames.
     document.documentElement.dataset.windowFocused = "false";
     try {
       for (const [type, sequence, content] of [
@@ -300,7 +301,9 @@ describe("warm background sync & off-mode quickness", () => {
         sock.onmessage?.({ data: JSON.stringify({ type, mission_id: "m-warm", sequence, content }) });
       }
       const preview = peekReadyTranscript("m-warm");
-      expect(preview?.cursor).toBe(11);
+      expect(preview?.cursor).toBe(13);
+      expect(isMissionWarmLive("m-warm")).toBe(true);
+      expect(isMissionDirtyWhileUnfocused("m-warm")).toBe(false);
       expect(preview?.items.some(i => i.kind === "text" && i.text === "Final answer while blurred")).toBe(true);
     } finally {
       delete document.documentElement.dataset.windowFocused;
@@ -1433,7 +1436,7 @@ describe("warm background sync & off-mode quickness", () => {
 
     await vi.waitFor(() => expect(isMissionWarmLive("m-unfocused-live")).toBe(true));
     expect(sock.sent).toContainEqual(
-      expect.objectContaining({ op: "subscribe", mission_id: "m-unfocused-live", since_seq: 20 }),
+      expect.objectContaining({ op: "subscribe", mission_id: "m-unfocused-live", delta_mode: "incremental" }),
     );
     const initialFetches = eventFetchesForLive;
     expect(initialFetches).toBeGreaterThan(0);
