@@ -2184,13 +2184,14 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
   const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
   const snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
   const fromDisk=wrapped&&Boolean((loaded as TranscriptJobResult).fromDisk);
+  const preserveStage=Boolean(snapshot.stagedPending)&&pendingStageHydrations.has(scope)&&!stagedHydrationSchedulers.has(snapshot);
   if(fromDisk){
-   saveSnapshot(scope,snapshot,false);
-   triggerStagedHydration(snapshot);
+   saveSnapshot(scope,snapshot,false,false,preserveStage);
+   if(!preserveStage)triggerStagedHydration(snapshot);
    dirtyMissions.add(scope);
   }else{
-   saveSnapshot(scope,snapshot);
-   triggerStagedHydration(snapshot);
+   saveSnapshot(scope,snapshot,true,false,preserveStage);
+   if(!preserveStage)triggerStagedHydration(snapshot);
    dirtyMissions.delete(scope);
    const sub=warmSubs.get(scope);
    if(sub){

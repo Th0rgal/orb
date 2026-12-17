@@ -13,6 +13,7 @@ import {
   hydrateTranscriptFromDisk,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
+  loadOlderTranscript,
   loadTranscript,
   noteLiveMissionIds,
   peekReadyTranscript,
@@ -878,6 +879,128 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     expect(peekReadyTranscript("m-cold-persist")?.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
       "Replaced",
     ]);
+  });
+
+  it("preserves scheduled idle hydration across loadTranscript(id) disk reload (>6 ms) and early-return loadOlderTranscript", async () => {
+    setConnection("http://disk-staged.test", "jwt-disk-staged");
+
+    const events: StoredEvent[] = [];
+    let seq = 1;
+    for (let turn = 1; turn <= 10; turn++) {
+      events.push({
+        id: seq,
+        mission_id: "m-disk-staged",
+        sequence: seq++,
+        event_type: "user_message",
+        event_id: `u-${turn}`,
+        timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:00Z`,
+        content: `Disk turn ${turn}`,
+        metadata: {},
+      });
+      for (let t = 1; t <= 4; t++) {
+        const callId = `tc-d-${turn}-${t}`;
+        events.push({
+          id: seq,
+          mission_id: "m-disk-staged",
+          sequence: seq++,
+          event_type: "tool_call",
+          tool_call_id: callId,
+          tool_name: "Bash",
+          timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:01Z`,
+          content: JSON.stringify({ command: `echo d-${turn}-${t}` }),
+          metadata: {},
+        });
+        events.push({
+          id: seq,
+          mission_id: "m-disk-staged",
+          sequence: seq++,
+          event_type: "tool_result",
+          tool_call_id: callId,
+          tool_name: "Bash",
+          timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:02Z`,
+          content: JSON.stringify(`out d-${turn}-${t}`),
+          metadata: {},
+        });
+      }
+      events.push({
+        id: seq,
+        mission_id: "m-disk-staged",
+        sequence: seq++,
+        event_type: "assistant_message",
+        event_id: `a-${turn}`,
+        timestamp: `2026-12-17T10:${String(turn).padStart(2, "0")}:05Z`,
+        content: `Disk answer ${turn}`,
+        metadata: {},
+      });
+    }
+
+    const fetchMock = vi.fn(async () => makeOpenBundleResponse("m-disk-staged", events));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const idleQueue: Array<{ id: number; cb: () => void; cancelled: boolean }> = [];
+    let nextIdleId = 1;
+    vi.stubGlobal("requestIdleCallback", (cb: () => void) => {
+      const entry = { id: nextIdleId++, cb, cancelled: false };
+      idleQueue.push(entry);
+      return entry.id;
+    });
+    vi.stubGlobal("cancelIdleCallback", (id: number) => {
+      const entry = idleQueue.find((e) => e.id === id);
+      if (entry) entry.cancelled = true;
+    });
+
+    // Seed disk cache with raw 100-event stream (no prebuilt settledItems) via early pagehide flush
+    let fakeNow = 1000;
+    const perfSpy1 = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 7;
+      return fakeNow;
+    });
+    await loadTranscript("m-disk-staged");
+    window.dispatchEvent(new Event("pagehide"));
+    await Promise.resolve();
+    perfSpy1.mockRestore();
+
+    // Simulate cold restart: clear memory cache, keep disk cache, and ensure loadTranscript hits disk
+    cacheReset();
+    forgetPrefetchPauses();
+    idleQueue.length = 0;
+    fetchMock.mockClear();
+
+    fakeNow = 2000;
+    const perfSpy2 = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 7;
+      return fakeNow;
+    });
+
+    const stagedDisk = await loadTranscript("m-disk-staged");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(stagedDisk.stagedPending).toBe(true);
+    expect(stagedDisk.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
+      "Disk turn 7",
+      "Disk turn 8",
+      "Disk turn 9",
+      "Disk turn 10",
+    ]);
+    // Scheduled idle callback must remain active (not cancelled by transcriptJob's fromDisk saveSnapshot)
+    // and not double-scheduled.
+    expect(idleQueue).toHaveLength(1);
+    expect(idleQueue[0].cancelled).toBe(false);
+
+    // An early-return loadOlderTranscript (hasOlder === false) during pending stage hydration must NOT cancel it
+    const olderNoop = await loadOlderTranscript("m-disk-staged");
+    expect(olderNoop.stagedPending).toBe(true);
+    expect(idleQueue).toHaveLength(1);
+    expect(idleQueue[0].cancelled).toBe(false);
+
+    // Fire the idle hydration callback -> hydrates all 10 turns and clears stagedPending
+    perfSpy2.mockRestore();
+    idleQueue[0].cb();
+
+    const hydrated = peekReadyTranscript("m-disk-staged")!;
+    expect(hydrated.stagedPending).toBeUndefined();
+    expect(hydrated.items.filter((i) => i.kind === "user")).toHaveLength(10);
+    expect(hydrated.items.some((i) => i.kind === "user" && i.text === "Disk turn 1")).toBe(true);
+    expect(hydrated.items.some((i) => i.kind === "user" && i.text === "Disk turn 10")).toBe(true);
   });
 });
 
