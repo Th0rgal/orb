@@ -726,6 +726,8 @@ structure DesktopState where
   diffRefreshCount : Nat := 0
   diffSelectedFile : Nat := 0
   selectedMachineId : String := ""
+  paintedFleetMachineIds : Array String := #[]
+  pressedFleetMachine : Option (Nat × String) := none
   copiedPalomaKey : Bool := false
   settingsTab : String := "Account"
   settingsSection : String := ""
@@ -798,27 +800,16 @@ def DesktopState.voiceDraft (st : DesktopState) : Bool :=
   st.hasLiveConnection && st.openMission.isNone && st.writeRequest.isNone &&
     (st.screen == .controlEmpty || st.screen == .controlPopulated)
 
-structure ImeCaret where
-  scalar : Option Nat := none
-  hidden : Bool := false
-  deriving Repr, Inhabited, BEq
+abbrev ImeCaret := LeanUI.ImeCaret
 
-def ImeCaret.shouldHide (text : String) (cb ce : Int) : Bool :=
-  !text.isEmpty && cb < 0 && ce < 0
+@[inline] def ImeCaret.shouldHide (text : String) (cb ce : Int) : Bool :=
+  LeanUI.ImeCaret.shouldHide text cb ce
 
-def ImeCaret.fromBytes (text : String) (cursorBegin cursorEnd : Int) : ImeCaret := Id.run do
-  if text.isEmpty then return {}
-  if shouldHide text cursorBegin cursorEnd then return { hidden := true }
-  let mut remaining := (if cursorBegin < 0 then cursorEnd else cursorBegin).toNat
-  let mut offset := 0
-  for ch in text.toList do
-    if remaining < ch.utf8Size then break
-    remaining := remaining - ch.utf8Size
-    offset := offset + 1
-  return { scalar := some offset }
+@[inline] def ImeCaret.fromBytes (text : String) (cursorBegin cursorEnd : Int) : ImeCaret :=
+  LeanUI.ImeCaret.fromBytes text cursorBegin cursorEnd
 
-def ImeCaret.offset (caret : ImeCaret) (text : String) : Nat :=
-  min text.length (caret.scalar.getD text.length)
+@[inline] def ImeCaret.offset (caret : ImeCaret) (text : String) : Nat :=
+  LeanUI.ImeCaret.offset caret text
 
 def deleteImeSurrounding (text : String) (cursor before after : Nat) : ComposerBuffer :=
   let buf : ComposerBuffer := { text, cursorOffset := cursor }
@@ -833,7 +824,12 @@ def editComposition (buf : ComposerBuffer) (ev : Event) : ComposerBuffer :=
   | .preedit text cb ce =>
     { buf.setPreedit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .imeBatch db da commit text cb ce =>
-    { buf.applyImeBatch db da commit text with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
+    let edited :=
+      if db == 0 && da == 0 && !commit.isEmpty then
+        buf.applyImeBatchReplacingSelection db da commit text
+      else
+        buf.applyImeBatch db da commit text
+    { edited with imeCursorScalar := (ImeCaret.fromBytes text cb ce).scalar }
   | .text text =>
     if text.isEmpty then buf else { buf.insertTextReplacingSelection text with imeCursorScalar := none }
   | _ => buf
@@ -1167,11 +1163,12 @@ def DesktopState.forScreen (scr : ScreenId) (isDark : Bool := true) (scale120 : 
     composer := comp1
     sidePanelOpen := scr == .missionSplitDiff }
 
-/-- All focusable widget IDs trapped inside the Search Dialog modal overlay. -/
+/-- Widget IDs admitted by the Search Dialog trap, including its pointer-only backdrop. -/
 def searchModalTrapIds (spec : SearchDialogSpec) : List EntityId :=
   [ spec.inputWidgetId
   , searchClearId
   , searchEscId
+  , searchBackdropId
   , searchTabAllId
   , searchTabUserId
   , searchTabAssistantId
@@ -2262,14 +2259,24 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
       if state == .pressed && (key == 0xff1b || key == 0x1b) && st.missionMenu.isNone && st.sidePanelOpen && st.screen == .missionTranscript then
         return ({ st with sidePanelOpen := false }, some viewport)
     if let .windowFocus false := ev then
-      return ({ st with missionMenu := none, heldSelectionKeys := [], imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone }, if st.missionMenu.isSome then some viewport else none)
+      return ({ st with missionMenu := none, heldSelectionKeys := [], pressedFleetMachine := none, imeCursorHidden := st.imeCursorHidden && st.missionMenu.isNone }, if st.missionMenu.isSome then some viewport else none)
     if let some menu := st.missionMenu then return stepMissionMenu st menu ev viewport
     if let .activate id := ev then
       if let some next := stepSharedControls st id then
         return (next, some viewport)
       if st.screen == .machinesFleet && id >= liveMachineWidgetId 0 && id < 600000 then
-        if let some m := st.fleetMachines[id - liveMachineWidgetId 0]? then
-          return ({ st with selectedMachineId := m.machineId }, some viewport)
+        let idx := id - liveMachineWidgetId 0
+        let pressed := st.pressedFleetMachine
+        let st := { st with pressedFleetMachine := none }
+        if let some m := st.fleetMachines[idx]? then
+          let ok := match pressed with
+            | some (pIdx, pMid) => pIdx == idx && pMid == m.machineId
+            | none =>
+              st.paintedFleetMachineIds.isEmpty || st.paintedFleetMachineIds[idx]? == some m.machineId
+          if ok then
+            return ({ st with selectedMachineId := m.machineId }, some viewport)
+          else
+            return (st, none)
     if st.cloudCanCreate || st.cloudAllows "send" then
       let draft := match ev with
         | .composerReturn true => editComposition st.cloudDraft (.text "\n")

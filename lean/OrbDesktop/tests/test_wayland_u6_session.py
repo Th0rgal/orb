@@ -258,6 +258,7 @@ class WaylandTestCompositor:
         self.text_input_enabled = False
         self._pending_ti_enable: bool | None = None
         self.text_input_commit_count = 0
+        self.text_input_enable_serial = 0
         self._entered = False
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -417,10 +418,12 @@ class WaylandTestCompositor:
             elif opcode == 2:  # disable
                 self._pending_ti_enable = False
             elif opcode == 7:  # commit
+                self.text_input_commit_count += 1
                 if self._pending_ti_enable is not None:
                     self.text_input_enabled = self._pending_ti_enable
+                    if self.text_input_enabled:
+                        self.text_input_enable_serial = self.text_input_commit_count
                     self._pending_ti_enable = None
-                self.text_input_commit_count += 1
                 self._cond.notify_all()
         elif iface == "wl_surface":
             if opcode == 1:  # attach(buffer, x, y)
@@ -2104,10 +2107,11 @@ class WaylandU6SessionTest(unittest.TestCase):
                     h_cat = comp.wait_frame_change(h_preedit, timeout=5.0)
                     comp.ime_edit(commit="語 🚀", preedit="", del_before=len("猫".encode("utf-8")))
                     comp.wait_frame_change(h_cat, timeout=5.0)
-                    # Inject a stale-serial done event (serial - 1); Wayland.lean must drop it cleanly
-                    # before the subsequent Return on the same Wayland socket submits the draft.
+                    # Inject a done event from before the active enable commit. Caret updates
+                    # advance the commit count while the IME is still in the same session.
                     with comp._lock:
-                        stale_serial = max(0, comp.text_input_commit_count - 1)
+                        self.assertGreater(comp.text_input_enable_serial, 0)
+                        stale_serial = comp.text_input_enable_serial - 1
                     comp.ime_edit(commit="STALE_LEAK", preedit="", serial=stale_serial)
                     comp.key_tap("return")
 

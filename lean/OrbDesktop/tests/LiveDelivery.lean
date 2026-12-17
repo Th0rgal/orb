@@ -352,6 +352,7 @@ private def newAgentRuntimeCheck : Bool := Id.run do
     app := blankDraft
     focus := { owner := some 101 }
     hitRegions := [(101, navRect)]
+    focusableOrder := [101, 1]
   }
   -- Pointer press + release on 101 while already on `.controlEmpty` focuses composer 1.
   let down := rt0.stepEventWithFocus reduce desktopFocusChange (.pointerButton 200 150 0x110 true)
@@ -427,7 +428,8 @@ private def clickMission (st : DesktopState) (card : MissionSummaryCard) : IO De
   let y := rect.y + rect.h / 2
   unless x >= 0 && x < (chromeSidebarWidthSub : Int) && y >= 0 && y < (h : Int) do
     throw (IO.userError "mission row is not visible in the sidebar")
-  let rt : Runtime.RuntimeState DesktopState := { app := st, focus, hitRegions := scene.hitRegionsSub }
+  let rt : Runtime.RuntimeState DesktopState := {
+    app := st, focus, hitRegions := scene.hitRegionsSub, focusableOrder := scene.focusableOrder }
   let reduce := stepDesktopEvent 120 vp
   let secondary := (rt.stepEvent reduce (.pointerButton x y 0x111 true)).stepEvent reduce (.pointerButton x y 0x111 false)
   unless secondary.app.openMission == st.openMission && secondary.pressedEntity.isNone do
@@ -860,7 +862,8 @@ private def runU6aLiveWrites (st0 : DesktopState) : IO Unit := do
   let slot ← IO.mkRef (none : Option LiveSubscription)
   try
     -- 1. Type ASCII + IME preedit/commit + UTF-8 surrounding deletion in New Agent composer.
-    let mut rt : Runtime.RuntimeState DesktopState := { app := st0, focus := { owner := some 1 } }
+    let mut rt : Runtime.RuntimeState DesktopState := {
+      app := st0, focus := { owner := some 1 }, focusableOrder := [1] }
     rt := rt.stepEvent reduce (.text "Launch U6a ")
     rt := rt.stepEvent reduce (.preedit "にほん" 0 3)
     let blockedCreate := rt.stepEvent reduce (.key 0xff0d 0 .pressed)
@@ -890,7 +893,8 @@ private def runU6aLiveWrites (st0 : DesktopState) : IO Unit := do
       !s.composer.isRunning &&
       s.selectedCard.any (·.status == "awaiting_user")
     -- 4. Type + IME commit follow-up in Mission Transcript composer and send via Return.
-    let mut rt2 : Runtime.RuntimeState DesktopState := { app := st, focus := { owner := some 1 } }
+    let mut rt2 : Runtime.RuntimeState DesktopState := {
+      app := st, focus := { owner := some 1 }, focusableOrder := [1] }
     rt2 := rt2.stepEvent reduce (.text "Follow-up café ")
     rt2 := rt2.stepEvent reduce (.preedit "かんじ" 0 3)
     let blockedSend := rt2.stepEvent reduce (.key 0xff0d 0 .pressed)

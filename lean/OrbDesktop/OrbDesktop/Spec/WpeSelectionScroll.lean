@@ -22,7 +22,9 @@ namespace OrbDesktop.Spec.WpeSelectionScroll
 
 open LeanUI OrbDesktop.WpeShell
 
-/-- Unobscured vertical selection bounds `(top, bottom)` matching `computeVisibleSelectionBounds`. -/
+/-- Unobscured vertical selection bounds `(top, bottom)` matching `computeVisibleSelectionBounds`.
+    Kept local: `LeanUI.WebView.visibleSelectionRange` clips a dock at `top + 16`, while Orb's
+    `orb/src/selectionAutoscroll.ts` (and the theorems below) clips at `top + 48`. -/
 def visibleSelectionRange (scrollerTop scrollerBottom : Int) (dockTop? : Option Int) : Int × Int :=
   let bottom :=
     match dockTop? with
@@ -30,51 +32,35 @@ def visibleSelectionRange (scrollerTop scrollerBottom : Int) (dockTop? : Option 
     | none => scrollerBottom
   (scrollerTop, bottom)
 
-/-- Signed per-frame autoscroll delta matching `computeAutoscrollDelta`. -/
+/-- Signed per-frame autoscroll delta matching `computeAutoscrollDelta`.
+    Kept local: `LeanUI.WebView.autoscrollDelta` clamps the zone to half the viewport and treats
+    `maxStep ≤ 0` as dead, which changes the `decide` proofs below. -/
 def autoscrollDelta (pointerY top bottom zone maxStep : Int) : Int :=
+  let up := min (zone * 3) ((top + zone) - pointerY)
+  let down := min (zone * 3) (pointerY - (bottom - zone))
   if bottom ≤ top + 16 || zone ≤ 0 then 0
   else if pointerY < top + zone then
-    let depth := min (zone * 3) ((top + zone) - pointerY)
-    -max 2 (min maxStep ((depth * 10 + zone / 2) / zone))
+    -(max 2 (min maxStep ((up * 10 + zone / 2) / zone)))
   else if pointerY > bottom - zone then
-    let depth := min (zone * 3) (pointerY - (bottom - zone))
-    max 2 (min maxStep ((depth * 10 + zone / 2) / zone))
+    (max 2 (min maxStep ((down * 10 + zone / 2) / zone)))
   else 0
 
-/-- Clamped hit-test Y coordinate inside the unobscured prose viewport `[top + 4, bottom - 6]`. -/
+/-- Clamped hit-test Y coordinate inside the unobscured prose viewport `[top + 4, bottom - 6]`.
+    Body matches `LeanUI.WebView.clampSelectionY`; kept reducible so the `rw` below still sees it. -/
 def clampSelectionY (y top bottom : Int) : Int :=
   let minY := min bottom (top + 4)
   let maxY := max minY (bottom - 6)
   max minY (min maxY y)
 
-/-- Scroll-owner transition under optional active text selection (`pinnedScroll.ts`). -/
-structure SelectionScrollState where
-  pinned : Bool
-  top : Nat
-  deriving DecidableEq, Repr
+abbrev SelectionScrollState := LeanUI.WebView.SelectionScrollState
 
-/-- Layout/stream resize (`settle` / `restore` / `scrollIfPinned`): frozen while `selectingText`. -/
-def onLayoutWhileSelecting (s : SelectionScrollState) (selectingText : Bool)
+@[inline] def onLayoutWhileSelecting (s : SelectionScrollState) (selectingText : Bool)
     (newHeight client : Nat) : SelectionScrollState :=
-  if selectingText then s
-  else if s.pinned then { pinned := true, top := newHeight - client }
-  else s
+  LeanUI.WebView.onLayoutWhileSelecting s selectingText newHeight client
 
-/-- Scroll event (`onScroll`) with `selectingText` treated as reader intent and bottom-snap suppressed. -/
-def onScrollWhileSelecting (s : SelectionScrollState) (intent selectingText : Bool)
+@[inline] def onScrollWhileSelecting (s : SelectionScrollState) (intent selectingText : Bool)
     (height client newTop nearPx : Nat) : SelectionScrollState :=
-  let maxT := height - client
-  let t := min newTop maxT
-  let readerIntent := intent || selectingText
-  let nextPinned :=
-    if readerIntent then
-      if t < s.top then false
-      else if maxT - t < nearPx then true
-      else s.pinned
-    else s.pinned
-  let snappedTop :=
-    if nextPinned && !selectingText && maxT - t > 0 then maxT else t
-  { pinned := nextPinned, top := snappedTop }
+  LeanUI.WebView.onScrollWhileSelecting s intent selectingText height client newTop nearPx
 
 /-- Dragging into a floating composer dock (`pointerY >= dockTop`) clamps selection hit-testing
     strictly above `dockTop` (never escaping into `.btw-composer-dock`) and produces positive
@@ -88,12 +74,12 @@ theorem dock_overlay_clamps_selection_and_autoscrolls_down
     clampSelectionY pointerY vTop vBot < dockTop ∧
       autoscrollDelta pointerY vTop vBot 36 18 > 0 := by
   dsimp [visibleSelectionRange, clampSelectionY, autoscrollDelta]
-  have hgt48 : (dockTop > scrollerTop + 48) = true := by
+  have hgt48 : dockTop > scrollerTop + 48 := by
     simp [gt_iff_lt]
     omega
   have hmin : min scrollerBottom dockTop = dockTop := by
     omega
-  rw [hgt48]
+  rw [ite_eq_left hgt48]
   simp [hmin]
   constructor
   · omega
@@ -101,10 +87,10 @@ theorem dock_overlay_clamps_selection_and_autoscrolls_down
     · omega
     · split
       · omega
-      · have h2 : (pointerY > dockTop - 36) = true := by
+      · have h2 : pointerY > dockTop - 36 := by
           simp [gt_iff_lt]
           omega
-        rw [h2]
+        rw [ite_eq_left h2]
         simp
         omega
 
