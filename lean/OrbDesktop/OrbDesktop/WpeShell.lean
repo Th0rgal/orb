@@ -870,6 +870,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
               b.toUInt32 false (wpeMods a.mods))
         a := next
       WebView.resize a.wv sz.1.toUInt32 sz.2.1.toUInt32 sz.2.2.toUInt32
+      if sz.2.1 != a.sentSize.2.1 || sz.2.2 != a.sentSize.2.2 then
+        a.sidebar.modify ({ · with hitsStale := true })
       return { a with sentSize := sz, hoverStale := true }
     return a
   app ← syncWebSize app sbW
@@ -1222,7 +1224,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         if step != 0 then
           app.sidebar.modify fun m =>
             let next : Int := (m.scroll : Int) + step
-            { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
+            let clamped := (max 0 (min next (m.limit : Int))).toNat
+            { m with scroll := clamped, hitsStale := m.hitsStale || clamped != m.scroll }
           damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
       else
         pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
@@ -1323,7 +1326,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         let moved ← app.sidebar.modifyGet fun m =>
           let next : Int := (m.scroll : Int) + step
           let clamped := (max 0 (min next (m.limit : Int))).toNat
-          (clamped != m.scroll, { m with scroll := clamped })
+          (clamped != m.scroll, { m with scroll := clamped, hitsStale := m.hitsStale || clamped != m.scroll })
         if moved then
           damage := damage.orElse fun _ => some ⟨0, 0, (sbW : Int), (rt.vulkan.height : Int)⟩
         else
@@ -1393,14 +1396,17 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       damage := full rt
     else
       damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
-  -- Drive sidebar spinner animation (~12 fps) when focused even when the web pane is idle.
+  -- Drive sidebar spinner animation (~12 fps) only when focused and a running row intersects the viewport.
+  let logicalH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
+  let runningVisible := WpeSidebar.hasVisibleRunningRow sbNow logicalH
   let mut nextPhase := app.lastSpinnerPhase
-  if rt.windowFocused && app.running && visible then
+  if rt.windowFocused && runningVisible && visible then
     let now ← IO.monoMsNow
     let phase := (now / 83 % 12) * 5
     if phase != app.lastSpinnerPhase then
       nextPhase := phase
-      damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
+      let spinDmg := WpeSidebar.visibleSpinnerDamage sbNow logicalH sc sbWiNow (rt.vulkan.height : Int)
+      damage := damage.orElse fun _ => spinDmg
   let chromeCursor :=
     if app.inlineRename.isSome then
       let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
@@ -1410,7 +1416,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     else
       chromeCursorAt palNow sbNow sc app.canBack app.canForward app.grab app.pointer.1 app.pointer.2
         app.sidebarWidth app.resizingSidebar
-  app := { app with sidebarVisible := visible, chromeCursor, sidebarHover := nextHover, lastSpinnerPhase := nextPhase }
+  app := { app with running := runningVisible, sidebarVisible := visible, chromeCursor, sidebarHover := nextHover, lastSpinnerPhase := nextPhase }
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
   let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 2
   for (id, _) in done do WebView.releaseFrame app.wv id
@@ -1666,6 +1672,10 @@ def cursorAt (rt : RuntimeState App) : Option UInt32 :=
       let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible rt.app.sidebarWidth
       if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
 
+/-- Whether the 12 Hz sidebar spinner timer should be armed for the current frame. -/
+def spinnerAnimationActive (windowFocused runningVisible sidebarVisible : Bool) : Bool :=
+  windowFocused && runningVisible && sidebarVisible
+
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
 abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
   Text.FontHandle → Text.FontHandle → Nat → WidgetNode → IO (Text.GlyphAtlasCache × WidgetNode)
@@ -1701,11 +1711,13 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) ||
+          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome ||
+            spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible ||
             PageWatchdog.needsTimer rt.app.watchdog)
           (animationPeriodMs := fun rt =>
             if rt.app.sbCoasting then 8
-            else if rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) then 83
+            else if rt.app.pendingSelect.isSome ||
+              spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible then 83
             else PageWatchdog.checkEveryMs)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app =>
@@ -1921,5 +1933,11 @@ def selfTest : IO Unit := do
   let (_, evHold) := (← Wayland.stepWireEvent wc0 { proxy := 2, tag := Wayland.tagPointerHold, opcode := 0, args := #[] })
   unless (match evHold.toList with | [.scrollStop false] => true | _ => false) do
     throw (IO.userError "WpeShell: zwp_pointer_gesture_hold_v1.begin did not emit non-finger scrollStop brake")
+  -- Viewport-gated spinner animation wakes only when focused, sidebar visible, and running row onscreen.
+  unless spinnerAnimationActive true true true &&
+         !spinnerAnimationActive false true true &&
+         !spinnerAnimationActive true false true &&
+         !spinnerAnimationActive true true false do
+    throw (IO.userError "WpeShell: spinnerAnimationActive gate mismatch")
 
 end OrbDesktop.WpeShell

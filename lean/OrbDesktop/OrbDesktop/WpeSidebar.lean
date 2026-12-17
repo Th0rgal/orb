@@ -27,6 +27,7 @@ structure RowMeta where
   folder : String := ""
   folders : Array String := #[]
   status : String := ""
+  depth : Nat := 0
   expandable : Bool
   deriving Inhabited, Repr
 
@@ -40,6 +41,8 @@ structure Model where
   limit : Nat := 0
   /-- Hit regions from the last frame, in logical px relative to the sidebar. -/
   hits : Array (Nat × Rect) := #[]
+  /-- True after `applyRows` or a scroll/viewport change until `applyHits` refreshes `hits`. -/
+  hitsStale : Bool := false
   /-- The renderer asks for one more frame after this many ms (scrollbar fade). -/
   fadeMs : Nat := 0
   light : Bool := false
@@ -118,18 +121,20 @@ def addRow (m : Model) (row : Json) : Model :=
     else if !rawSc.isEmpty then rawSc
     else if badge == 0 && attn then "•"
     else ""
-  let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean title}\t{fieldInt row "depth"}\t" ++
+  let rawDepth := fieldInt row "depth"
+  let depth : Nat := if rawDepth > 0 then rawDepth.toNat else 0
+  let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean title}\t{rawDepth}\t" ++
     s!"{clean status}\t{scCol}\t{badge}\t{sel}\t" ++
     s!"{fieldInt row "expanded"}\t{clean (fieldStr row "color")}\n"
   let prim := if kind == "mission" && sel != 0 && !target.isEmpty then some target else m.primaryTarget
   { m with lines := m.lines ++ line, primaryTarget := prim,
-           rowMeta := m.rowMeta.push { rid, kind, target, title, project, folder, folders, status, expandable } }
+           rowMeta := m.rowMeta.push { rid, kind, target, title, project, folder, folders, status, depth, expandable } }
 
 /-- Applies a `native_chrome_get_rows` result (`{rows, footer, scope, revision}`). A new scope
     resets the scroll, as `orb_leanui_rows` does. -/
 def applyRows (m : Model) (res : Json) : Model := Id.run do
   let scope := fieldStr res "scope"
-  let mut out := { m with lines := "", rowMeta := #[], primaryTarget := none }
+  let mut out := { m with lines := "", rowMeta := #[], primaryTarget := none, hitsStale := true }
   if scope != m.scope then
     out := { out with scope, scroll := 0, multiSelected := #[], anchorTarget := none, cutTargets := #[] }
   if let .ok (.arr rows) := res.getObjVal? "rows" then
@@ -270,7 +275,87 @@ def applyHits (m : Model) (payload : String) : Model := Id.run do
     match (ln.splitOn " ").filterMap String.toInt? with
     | [id, x, y, w, h] => hits := hits.push (id.toNat, ⟨x, y, w, h⟩)
     | _ => pure ()
-  return { m with limit, fadeMs := fade, hits, scroll := min m.scroll limit }
+  return { m with limit, fadeMs := fade, hits, hitsStale := false, scroll := min m.scroll limit }
+
+/-- Whether a mission status string renders a live animated spinner (`liveBadgeKind == "loader"`). -/
+def isLoaderStatus (status : String) : Bool :=
+  match status with
+  | "active" | "running" | "starting" | "resuming" | "working"
+  | "in_progress" | "processing" | "streaming" => true
+  | "" | "pending" | "queued" | "awaiting_wakeup" | "waiting_background"
+  | "paused" | "interrupted" | "cancelled" | "canceled"
+  | "completed" | "succeeded" | "blocked" | "failed" | "error" | "errored"
+  | "not_feasible" | "timed_out" | "waiting_for_approval" | "archived" | "acknowledged" | "cut" => false
+  | _ =>
+    let cleanStatus :=
+      if status.endsWith ":cut" then String.ofList (status.toList.take (status.length - 4))
+      else status
+    match cleanStatus.toLower with
+    | "active" | "running" | "starting" | "resuming" | "working"
+    | "in_progress" | "processing" | "streaming" => true
+    | _ => false
+
+/-- Whether `row` is a mission row that displays a live animated spinner. -/
+def isRunningRow (row : RowMeta) : Bool :=
+  row.kind == "mission" && isLoaderStatus row.status
+
+/-- Whether a viewport-relative logical hit rect `r` intersects `[0, viewportH)`.
+    In content coordinates this is equivalent to intersecting `[scrollY, scrollY + viewportH)`. -/
+def rectIntersectsViewport (r : Rect) (viewportH : Int) : Bool :=
+  viewportH > 0 && r.w > 0 && r.h > 0 && r.y < viewportH && r.y + r.h > 0
+
+/-- True iff the sidebar is visible, `viewportH > 0`, and at least one live/running mission row in
+    `m` intersects the visible sidebar scroll band `[0, viewportH)` (`[scrollY, scrollY + viewportH)`
+    in content coordinates). While `m.hitsStale` is true (between `applyRows` / scroll and the next
+    frame's `applyHits`), falls back to checking `m.rowMeta.any isRunningRow` so newly revealed rows
+    start animating immediately; the very next rendered frame clears `hitsStale` and gates strictly
+    on viewport intersection. -/
+def hasVisibleRunningRow (m : Model) (viewportH : Int) : Bool :=
+  if !m.visible || viewportH ≤ 0 then false
+  else if m.hitsStale then
+    m.rowMeta.any isRunningRow
+  else
+    m.hits.any fun (id, r) =>
+      if id ≥ 1000 && id < 4000000 then
+        match m.rowMeta[id - 1000]? with
+        | some row => isRunningRow row && rectIntersectsViewport r viewportH
+        | none => false
+      else false
+
+/-- Tight device-pixel `Damage` rect covering only the visible spinner icon column(s) of running
+    mission rows intersecting `[0, viewportH)`. Returns `none` when no running row is visible. -/
+def visibleSpinnerDamage (m : Model) (viewportH : Int) (scale120 : Nat) (sbDevW devH : Int) : Option Rect :=
+  if !hasVisibleRunningRow m viewportH || sbDevW ≤ 0 || devH ≤ 0 then none
+  else if m.hitsStale then
+    some ⟨0, 0, sbDevW, devH⟩
+  else
+    let bounds := m.hits.foldl (init := (none : Option (Int × Int × Int × Int))) fun acc (id, r) =>
+      if id ≥ 1000 && id < 4000000 then
+        match m.rowMeta[id - 1000]? with
+        | some row =>
+          if isRunningRow row && rectIntersectsViewport r viewportH then
+            let leadX := r.x + 10 + (row.depth : Int) * 16
+            let rawX0 := max 0 (leadX - 4)
+            let rawX1 := min (r.x + r.w) (leadX + 22)
+            let x0 := if rawX1 > rawX0 then rawX0 else max 0 r.x
+            let x1 := if rawX1 > rawX0 then rawX1 else r.x + r.w
+            let y0 := max 0 r.y
+            let y1 := min viewportH (r.y + r.h)
+            match acc with
+            | none => some (x0, y0, x1, y1)
+            | some (ax0, ay0, ax1, ay1) => some (min ax0 x0, min ay0 y0, max ax1 x1, max ay1 y1)
+          else acc
+        | none => acc
+      else acc
+    match bounds with
+    | none => none
+    | some (minX, minY, maxX, maxY) =>
+      let sc : Int := max 1 scale120
+      let dx0 := max 0 (minX * sc / 120 - 1)
+      let dy0 := max 0 (minY * sc / 120 - 1)
+      let dx1 := min sbDevW ((maxX * sc + 119) / 120 + 1)
+      let dy1 := min devH ((maxY * sc + 119) / 120 + 1)
+      if dx1 > dx0 && dy1 > dy0 then some ⟨dx0, dy0, dx1 - dx0, dy1 - dy0⟩ else none
 
 def hitAt (m : Model) (x y : Int) : Option Nat :=
   (m.hits.findRev? fun (_, r) => r.contains x y).map Prod.fst
@@ -676,5 +761,22 @@ def selfTest : IO Unit := do
          ((optLines[0]?.getD "").splitOn "\t")[8]? == some "0" &&
          ((optLines[1]?.getD "").splitOn "\t")[8]? == some "1")
     "applyOptimisticSelect moves single-row selection immediately on frame 0 and clears multiSelected"
+  -- Viewport-gated spinner predicate & tight spinner-column damage.
+  let mVis := applyHits ms "200 0\n1000 10 80 200 28\n1001 10 112 200 28"
+  check (hasVisibleRunningRow mVis 600) "running row inside viewport activates spinner"
+  let dmgVis := visibleSpinnerDamage mVis 600 120 220 600
+  check (match dmgVis with | some r => r.w > 0 && r.w < 60 && r.h > 0 && r.h ≤ 34 && r.y ≥ 78 && r.y ≤ 80 | none => false)
+    "visibleSpinnerDamage bounds only the spinner column of the visible running row"
+  let mAbove := applyHits ms "200 0\n1000 10 -40 200 28\n1001 10 20 200 28"
+  check (!hasVisibleRunningRow mAbove 600 && (visibleSpinnerDamage mAbove 600 120 220 600).isNone)
+    "running row scrolled above viewport disables spinner and emits no damage"
+  let mBelow := applyHits ms "200 0\n1000 10 620 200 28\n1001 10 20 200 28"
+  check (!hasVisibleRunningRow mBelow 600 && (visibleSpinnerDamage mBelow 600 120 220 600).isNone)
+    "running row scrolled below viewport disables spinner and emits no damage"
+  let mCulled := applyHits ms "200 0\n1001 10 20 200 28"
+  check (!hasVisibleRunningRow mCulled 600)
+    "culled/offscreen running row absent from hits disables spinner"
+  check (!hasVisibleRunningRow { mVis with visible := false } 600)
+    "hidden sidebar disables spinner"
 
 end OrbDesktop.WpeSidebar
