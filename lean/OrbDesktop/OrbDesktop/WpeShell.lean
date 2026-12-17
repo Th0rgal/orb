@@ -605,9 +605,10 @@ private partial def paletteEffect (app : App) : WpePalette.Effect → IO App
     runJs app.wv (WpePalette.jsBlur false)
     runJs app.wv (WpeSidebar.jsAction (.select kind target))
     if kind == "mission" && !target.isEmpty then
+      let curPrimary := (← app.sidebar.get).primaryTarget
       let prevPrimary := match app.pendingSelect with
         | some (_, _, p, _, _) => p
-        | none => (← app.sidebar.get).primaryTarget
+        | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
       return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
     return { app with pendingSelect := none }
@@ -832,9 +833,10 @@ private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
   | .select kind target =>
     runJs app.wv (WpeSidebar.jsAction a)
     if kind == "mission" && !target.isEmpty then
+      let curPrimary := (← app.sidebar.get).primaryTarget
       let prevPrimary := match app.pendingSelect with
         | some (_, _, p, _, _) => p
-        | none => (← app.sidebar.get).primaryTarget
+        | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
       return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
     return { app with pendingSelect := none }
