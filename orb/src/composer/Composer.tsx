@@ -34,8 +34,8 @@ import { batch, For, Show, Suspense, createMemo, createSignal, createEffect, laz
 import type { JSX } from "solid-js";
 import * as Ic from "../icons";
 import { defaultEffortLabel, effortLabel, harnessSupportsEffort, normalizeEffort, supportedEfforts } from "../effort";
-import { VoiceButton, ensureVoiceProbe, voiceAvailable } from "../VoiceButton";
-import { insertAtCaret } from "../voice";
+const VoiceButton = lazy(() => import("../VoiceButton").then(m => ({ default: m.VoiceButton })));
+import { ensureVoiceProbe, insertAtCaret, voiceAvailable } from "../voice";
 import { scrollKeeper } from "../mission/scrollPolicy";
 import {
   localInstalled,
@@ -508,7 +508,7 @@ export function Composer(p: {
           uploaded = (draft.uploads ?? []).map(file => ({...file, connection: file.endpoint === getApiUrl() ? connectionVersion() : -1})); bumpUploads(n => n + 1);
           setText(draft.text);setImages(draft.images);
           if(draft.mode) setMode(draft.mode);
-          queueMicrotask(() => { if (ta?.isConnected) { ta.value=draft.text; resize(); } });
+          queueMicrotask(() => { if (current && ta?.isConnected && text() === draft.text) { ta.value=draft.text; resize(); } });
         }
         latestDraftSigByScope.set(scope, lastSavedSig);
       }
@@ -991,21 +991,8 @@ export function Composer(p: {
   createEffect(() => { const revision = p.revision; if (revision) { setMode(null); setText(current => { const next = revision.append && current ? `${current}\n\n${revision.text}` : revision.text; ta.value = next; return next; }); queueMicrotask(() => { resize(true); ta?.focus(); }); } });
   const draftOf = (visible: string, m = mode()) => modePrompt(m, visible);
   // Report every change, including restored drafts and revisions, not only typing.
-  createEffect(on([text, mode, images, fileChips], ([visible, m, attachedImages, files]) => {
-    if (p.scope && (draftReady() || visible || m || attachedImages.length || files.length)) {
-      const b = backup();
-      latestDraftSigByScope.set(
-        p.scope,
-        draftSignature({
-          text: b?.text ?? visible,
-          images: b?.images ?? attachedImages,
-          mode: b?.mode ?? m,
-          uploads: b?.uploads ?? files,
-        }),
-      );
-    }
-    p.onDraft?.(draftOf(visible, m), attachedImages.length > 0 || files.length > 0);
-  }));
+  createEffect(on([text, mode, images, fileChips], ([visible, m, attachedImages, files]) =>
+    p.onDraft?.(draftOf(visible, m), attachedImages.length > 0 || files.length > 0)));
   const write = (visible: string) => {
     if (ta && ta.value !== visible) ta.value = visible;
     setText(visible);
@@ -1531,9 +1518,11 @@ export function Composer(p: {
   );
   const voice = (
     <Show when={voiceAvailable()}>
-      <div class="voice-slot" onPointerDown={(e) => e.stopPropagation()}>
-        <VoiceButton scope={p.scope} active={p.active} onText={insertDictation} onActive={setVoiceActive} />
-      </div>
+      <Suspense>
+        <div class="voice-slot" onPointerDown={(e) => e.stopPropagation()}>
+          <VoiceButton scope={p.scope} active={p.active} onText={insertDictation} onActive={setVoiceActive} />
+        </div>
+      </Suspense>
     </Show>
   );
   const atMenu=<Show when={at()}>{s=><MentionPicker anchor={ta} onClose={() => setAtOff(true)} items={s().items} index={atHi()} highlight={setAtHi} pick={pickAttach} folder={s().folder || undefined} onBack={()=>{const cur=s().folder;const idx=cur.lastIndexOf("/");setAtFolder(idx>=0?cur.slice(0,idx):"");}} onOpenFolder={setAtFolder}/>}</Show>;
