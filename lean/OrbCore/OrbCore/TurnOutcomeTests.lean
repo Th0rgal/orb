@@ -3230,6 +3230,29 @@ def run : IO Unit := do
              evs[1]!.eventType == "assistant_message" &&
              evs[2]!.eventType == "mission_status_changed")
         s!"400 full-text text_delta bursts coalesce without stream_lagged or dropping terminal events: dropped={dropped} size={evs.size}"
+      -- `queryMissionEventsPage` omits settled `text_delta` events superseded by a later
+      -- `assistant_message`, while preserving live in-flight `text_delta` events and explicit
+      -- `types=text_delta` queries.
+      let deltaMid := "settled-delta-filter-m"
+      discard <| appendMissionEvent store deltaMid "user_message" (renderCompact (.obj #[("content", .str "q1")])) "2026-12-17T00:00:01Z"
+      discard <| appendMissionEvent store deltaMid "text_delta" (renderCompact (.obj #[("content", .str "settled-1")])) "2026-12-17T00:00:02Z"
+      discard <| appendMissionEvent store deltaMid "text_delta" (renderCompact (.obj #[("content", .str "settled-2")])) "2026-12-17T00:00:03Z"
+      discard <| appendMissionEvent store deltaMid "assistant_message" (renderCompact (.obj #[("content", .str "final-1")])) "2026-12-17T00:00:04Z"
+      discard <| appendMissionEvent store deltaMid "user_message" (renderCompact (.obj #[("content", .str "q2")])) "2026-12-17T00:00:05Z"
+      discard <| appendMissionEvent store deltaMid "text_delta" (renderCompact (.obj #[("content", .str "live-tail")])) "2026-12-17T00:00:06Z"
+      let defaultPage ← queryMissionEventsPage store deltaMid none none 50
+      let explicitPage ← queryMissionEventsPage store deltaMid none none 50 #["text_delta"]
+      check (match defaultPage, explicitPage with
+        | .ok dp, .ok ep =>
+          !dp.eventsJson.contains "settled-1" &&
+          !dp.eventsJson.contains "settled-2" &&
+          dp.eventsJson.contains "final-1" &&
+          dp.eventsJson.contains "live-tail" &&
+          ep.eventsJson.contains "settled-1" &&
+          ep.eventsJson.contains "settled-2" &&
+          ep.eventsJson.contains "live-tail"
+        | _, _ => false)
+        "queryMissionEventsPage omits settled text_delta events while preserving live tail and explicit types=text_delta"
     finally
       closeCoreStore store
     -- The resume fixture shuts down its mock node without a terminal job reply.
