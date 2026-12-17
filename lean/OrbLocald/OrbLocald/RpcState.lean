@@ -35,6 +35,8 @@ initialize reattachedSettleHookRef : IO.Ref (IO.Ref LocaldState → String → O
 
 initialize voiceWorkerMutex : Std.Mutex (Option VoiceWorkerProc) ← Std.Mutex.new none
 
+initialize voiceRecorderMutex : Std.Mutex (Option VoiceRecorderProc) ← Std.Mutex.new none
+
 initialize agentVersionCache : Std.Mutex (Array AgentVersionCacheEntry) ← Std.Mutex.new #[]
 
 /-- Set by `installReattachedSettleHook`; the self-test checks that startup installed it. -/

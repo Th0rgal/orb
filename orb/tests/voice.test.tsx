@@ -402,6 +402,51 @@ describe("VoiceButton flow", () => {
     expect(rec.factory).not.toHaveBeenCalled();
     expect(bridge.prewarm).not.toHaveBeenCalled();
   });
+
+  it("prefers Core ElevenLabs transcription when connected even if local model is missing", async () => {
+    const bridge = fakeBridge({
+      prewarm: vi.fn(async () => { throw { code: "model_missing", message: "no local model" }; }),
+      transcribe: vi.fn(async () => { throw { code: "model_missing", message: "no local model" }; }),
+    });
+    const coreTx = vi.fn(async () => ({
+      text: "bonjour elevenlabs",
+      language: "fr",
+      duration_secs: 1.2,
+      infer_secs: 0,
+      load_secs: 0,
+    }));
+    const rec = fakeRecorder();
+    const onText = vi.fn();
+    setVoiceLanguage("fr");
+    render(() => <VoiceButton bridge={bridge} recorder={rec.factory} transcribeCore={coreTx} onText={onText} />);
+    fireEvent.click(button());
+    await waitFor(() => expect(button().getAttribute("aria-pressed")).toBe("true"));
+    await flush();
+    // Recording is NOT aborted by missing local model when Core transcription is available.
+    expect(rec.state.cancelled).toBe(0);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(button());
+    await waitFor(() => expect(onText).toHaveBeenCalledWith("bonjour elevenlabs"));
+    expect(coreTx).toHaveBeenCalledTimes(1);
+    expect(coreTx.mock.calls[0][1]).toBe("fr");
+    expect(bridge.transcribe).not.toHaveBeenCalled();
+  });
+
+  it("falls back to local transcription when Core transcription fails", async () => {
+    const bridge = fakeBridge();
+    const coreTx = vi.fn(async () => {
+      throw new VoiceError("core_transcribe_failed", "502");
+    });
+    const rec = fakeRecorder();
+    const onText = vi.fn();
+    render(() => <VoiceButton bridge={bridge} recorder={rec.factory} transcribeCore={coreTx} onText={onText} />);
+    fireEvent.click(button());
+    await waitFor(() => expect(button().getAttribute("aria-pressed")).toBe("true"));
+    fireEvent.click(button());
+    await waitFor(() => expect(onText).toHaveBeenCalledWith("hello world"));
+    expect(coreTx).toHaveBeenCalledTimes(1);
+    expect(bridge.transcribe).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("error copy", () => {

@@ -7,6 +7,7 @@
  * transcribes on-device. Nothing is uploaded. See ../voice/README.md.
  */
 import voiceLanguages from "./voiceLanguages.json";
+import { getApiUrl, getJwt, isConnected } from "./api";
 import { nativeInvoke } from "./native";
 import { createSignal } from "solid-js";
 
@@ -69,6 +70,7 @@ export interface VoiceCapability {
   arch: string;
   python: string;
   python_ready: boolean;
+  native_recorder?: boolean;
   model_repo: string;
   model_revision: string;
   model_dir: string;
@@ -104,6 +106,32 @@ export interface VoiceBridge {
 
 type Invoke = (cmd: string, args?: unknown, options?: { headers?: Record<string, string> }) => Promise<unknown>;
 
+const KNOWN_VOICE_ERROR_CODES = new Set([
+  "permission",
+  "no_device",
+  "busy",
+  "unsupported",
+  "python_missing",
+  "model_missing",
+  "deps_missing",
+  "audio_too_long",
+  "timeout",
+  "worker_exited",
+  "unsupported_language",
+  "empty",
+  "empty_audio",
+  "invalid_wav",
+]);
+
+function parsePrefixedVoiceError(raw: string): VoiceError | null {
+  const idx = raw.indexOf(":");
+  if (idx <= 0) return null;
+  const code = raw.slice(0, idx).trim();
+  if (!KNOWN_VOICE_ERROR_CODES.has(code)) return null;
+  const msg = raw.slice(idx + 1).trim();
+  return new VoiceError(code, msg || raw);
+}
+
 /** Normalize whatever `invoke` rejected with into a VoiceError. */
 export function toVoiceError(e: unknown): VoiceError {
   if (e instanceof VoiceError) return e;
@@ -111,8 +139,9 @@ export function toVoiceError(e: unknown): VoiceError {
     const o = e as { code: unknown; message: unknown };
     return new VoiceError(String(o.code), String(o.message));
   }
-  if (typeof e === "string") return new VoiceError("error", e);
-  return new VoiceError("error", e instanceof Error ? e.message : String(e));
+  if (typeof e === "string") return parsePrefixedVoiceError(e) ?? new VoiceError("error", e);
+  const msg = e instanceof Error ? e.message : String(e);
+  return parsePrefixedVoiceError(msg) ?? new VoiceError("error", msg);
 }
 
 /** The native desktop voice bridge, or null when not running inside Orb's webview. */
@@ -135,6 +164,48 @@ export function nativeVoiceBridge(): VoiceBridge | null {
 }
 
 export const tauriVoiceBridge = nativeVoiceBridge;
+
+/**
+ * Transcribe 16 kHz mono WAV via Orb Core's `/api/voice/transcribe` endpoint
+ * (matching Relay Desktop: `provider=auto&archive=0`, which prefers ElevenLabs
+ * Scribe v2 when `ELEVENLABS_API_KEY` is configured on Core).
+ */
+export async function transcribeViaCore(
+  wav: Uint8Array,
+  language: string,
+  signal?: AbortSignal,
+): Promise<VoiceTranscript> {
+  const apiUrl = getApiUrl();
+  if (!isConnected() || !apiUrl) {
+    throw new VoiceError("offline", "Not connected to Orb Core.");
+  }
+  const token = getJwt();
+  const headers: Record<string, string> = { "Content-Type": "audio/wav" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const url = `${apiUrl.replace(/\/+$/, "")}/api/voice/transcribe?language=${encodeURIComponent(language)}&provider=auto&archive=0`;
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body: wav.slice(),
+    signal,
+  });
+  if (!resp.ok) {
+    const detail = (await resp.text().catch(() => "")).trim();
+    throw new VoiceError("core_transcribe_failed", detail || `Core transcription failed (${resp.status}).`);
+  }
+  const data = (await resp.json()) as {
+    text?: string;
+    language?: string;
+    duration_secs?: number;
+  };
+  return {
+    text: typeof data.text === "string" ? data.text : "",
+    language: typeof data.language === "string" && data.language ? data.language : language,
+    duration_secs: typeof data.duration_secs === "number" ? data.duration_secs : 0,
+    infer_secs: 0,
+    load_secs: 0,
+  };
+}
 
 let capabilityPromise: Promise<VoiceCapability | null> | null = null;
 /** Probe once per session; null means "no native voice here" (browser, non-Mac). */
@@ -282,12 +353,106 @@ export function describeMediaError(e: unknown): VoiceError {
 
 type AudioContextCtor = new (opts?: { sampleRate?: number }) => AudioContext;
 
+function decodeBase64Bytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function isUnknownNativeCommandError(e: unknown): boolean {
+  const msg = (e instanceof Error ? e.message : String(e ?? "")).toLowerCase();
+  return (
+    msg.includes("unknown") ||
+    msg.includes("not allowed") ||
+    msg.includes("unrecognized") ||
+    msg.includes("unsupported command")
+  );
+}
+
 /**
- * Capture from the default microphone via ScriptProcessorNode (deprecated but
- * the one path that works unchanged in WKWebView, Chromium and jsdom-mocked
- * tests) and produce a 16 kHz mono WAV on stop.
+ * Capture from the host's default microphone via `orb-locald` (`pw-record` /
+ * `parec` / `arecord`). Needed on Linux where WPE WebKit runs inside a
+ * Bubblewrap sandbox without PipeWire capture devices, and as a fallback when
+ * webview `getUserMedia` reports no device.
  */
-export const startRecording: RecorderFactory = async (opts) => {
+export const startNativeRecording: RecorderFactory = async (opts) => {
+  const invoke = (nativeInvoke() ?? null) as Invoke | null;
+  if (!invoke) {
+    throw new VoiceError("unsupported", "Native microphone capture is not available in this window.");
+  }
+  const maxSeconds = opts.maxSeconds ?? VOICE_MAX_SECONDS;
+  let startedAt = Date.now();
+  try {
+    const res = (await invoke("voice_record_start", { max_seconds: maxSeconds })) as {
+      started_at?: number;
+    } | null;
+    if (res && typeof res.started_at === "number" && res.started_at > 0) {
+      startedAt = res.started_at;
+    }
+  } catch (e) {
+    throw toVoiceError(e);
+  }
+
+  let finished = false;
+  let autoStopped = false;
+  let pollTimer: number | undefined;
+  let polling = false;
+
+  const stopPolling = () => {
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+
+  if (opts.onLevel || opts.onAutoStop) {
+    pollTimer = window.setInterval(() => {
+      if (finished || polling) return;
+      polling = true;
+      void invoke("voice_record_level")
+        .then((res) => {
+          if (finished || !res || typeof res !== "object") return;
+          const r = res as { level?: number; max_reached?: boolean };
+          if (typeof r.level === "number") {
+            opts.onLevel?.(Math.max(0, Math.min(1, r.level)));
+          }
+          if (r.max_reached && !autoStopped) {
+            autoStopped = true;
+            finished = true;
+            stopPolling();
+            opts.onAutoStop?.();
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          polling = false;
+        });
+    }, 50);
+  }
+
+  return {
+    startedAt,
+    async stop() {
+      finished = true;
+      stopPolling();
+      try {
+        const res = (await invoke("voice_record_stop")) as { wav_base64?: string } | null;
+        return decodeBase64Bytes(res?.wav_base64 ?? "");
+      } catch (e) {
+        throw toVoiceError(e);
+      }
+    },
+    cancel() {
+      finished = true;
+      stopPolling();
+      void invoke("voice_record_cancel").catch(() => {});
+    },
+  };
+};
+
+const startWebRecording: RecorderFactory = async (opts) => {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
     throw new VoiceError("unsupported", "Microphone capture is not available in this window.");
   }
@@ -408,6 +573,40 @@ export const startRecording: RecorderFactory = async (opts) => {
       chunks.length = 0;
     },
   };
+};
+
+/**
+ * Capture from the default microphone and produce a 16 kHz mono WAV on stop.
+ * On Linux desktop (WPE sandbox without PipeWire capture), prefers the host
+ * `orb-locald` recorder (`pw-record` / `parec` / `arecord`). On other desktop
+ * platforms, uses Web Audio `getUserMedia` first and falls back to the native
+ * recorder if `getUserMedia` reports no device or is unavailable.
+ */
+export const startRecording: RecorderFactory = async (opts) => {
+  const hasNative = !!nativeInvoke();
+  if (hasNative && isLinuxPlatform()) {
+    try {
+      return await startNativeRecording(opts);
+    } catch (e) {
+      if (!isUnknownNativeCommandError(e)) throw e;
+    }
+  }
+  try {
+    return await startWebRecording(opts);
+  } catch (e) {
+    if (
+      hasNative &&
+      e instanceof VoiceError &&
+      (e.code === "no_device" || e.code === "unsupported")
+    ) {
+      try {
+        return await startNativeRecording(opts);
+      } catch (nativeErr) {
+        if (!isUnknownNativeCommandError(nativeErr)) throw nativeErr;
+      }
+    }
+    throw e;
+  }
 };
 
 const [available, setAvailable] = createSignal(false);

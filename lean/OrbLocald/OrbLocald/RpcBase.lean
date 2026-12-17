@@ -877,6 +877,17 @@ structure VoiceWorkerProc where
   stdinH    : IO.FS.Handle
   child     : IO.Process.Child { stdin := .null, stdout := .piped, stderr := .null }
 
+structure VoiceRecorderProc where
+  recorder      : String
+  startedAtMs   : Nat
+  maxBytes      : Nat
+  child?        : Option (IO.Process.Child { stdin := .null, stdout := .piped, stderr := .null })
+  readerTask?   : Option (Task (Except IO.Error Unit))
+  pcmRef        : IO.Ref ByteArray
+  levelMilliRef : IO.Ref Nat
+  runningRef    : IO.Ref Bool
+  maxReachedRef : IO.Ref Bool
+
 structure AgentVersionCacheEntry where
   canonPath : String
   byteSize  : UInt64
