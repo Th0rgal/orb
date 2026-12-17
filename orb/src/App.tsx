@@ -220,6 +220,68 @@ const SETTINGS_ICONS: Record<string, () => JSX.Element> = {
   account: () => <Ic.GearIcon />, models: () => <Ic.CubeIcon />, agents: () => <Ic.SkillsIcon />, security: () => <Ic.KeyIcon />, notifications: () => <Ic.BellIcon />,
 };
 const PAGES = new Set(["inbox", "cloud-agent", "machines", "providers", "resources", ...SETTINGS_PAGE_IDS]);
+export const PRESENTATION_FALLBACK_COALESCE_MS = 120;
+
+/**
+ * Patch a sidebar mission row immediately from inline `mission_presentation`
+ * metadata, preserving monotonic `updated_at` / `metadata_updated_at` /
+ * `state_revision` so stale hints never clobber newer state.
+ * Returns `null` when the frame does not carry inline `status`.
+ */
+export function applyInlinePresentationPatch(
+  row: Mission,
+  data: Record<string, unknown>,
+): Mission | null {
+  const status = typeof data.status === "string" && data.status.trim() ? data.status.trim() : undefined;
+  if (!status) return null;
+
+  const incUpdatedAt = typeof data.updated_at === "string" && data.updated_at.trim() ? data.updated_at.trim() : undefined;
+  const incUpdatedMs = parseMetadataUpdatedAt(incUpdatedAt);
+  const curUpdatedMs = parseMetadataUpdatedAt(row.updated_at);
+  if (incUpdatedMs !== null && curUpdatedMs !== null && incUpdatedMs < curUpdatedMs) {
+    return row;
+  }
+
+  const incStateRevision =
+    typeof data.state_revision === "number" && Number.isFinite(data.state_revision)
+      ? data.state_revision
+      : undefined;
+  if (
+    incStateRevision !== undefined &&
+    typeof row.state_revision === "number" &&
+    incStateRevision < row.state_revision
+  ) {
+    return row;
+  }
+
+  const incMetaUpdatedAt =
+    typeof data.metadata_updated_at === "string" && data.metadata_updated_at.trim()
+      ? data.metadata_updated_at.trim()
+      : undefined;
+  const incMetaMs = parseMetadataUpdatedAt(incMetaUpdatedAt);
+  const curMetaMs = parseMetadataUpdatedAt(row.metadata_updated_at);
+  const allowMetaWrite = curMetaMs === null || (incMetaMs !== null && incMetaMs >= curMetaMs);
+
+  const incTitle = typeof data.title === "string" ? data.title : undefined;
+  const incLastOutputAt =
+    typeof data.last_output_at === "string" && data.last_output_at.trim()
+      ? data.last_output_at.trim()
+      : undefined;
+  const incStatusMessage =
+    typeof data.status_message === "string" ? data.status_message : undefined;
+
+  const patch: Partial<Mission> & { id: string } = {
+    id: row.id,
+    status,
+    ...(incUpdatedAt ? { updated_at: incUpdatedAt } : {}),
+    ...(allowMetaWrite && incTitle !== undefined ? { title: incTitle } : {}),
+    ...(allowMetaWrite && incMetaUpdatedAt ? { metadata_updated_at: incMetaUpdatedAt } : {}),
+    ...(incLastOutputAt ? { last_output_at: incLastOutputAt } : {}),
+    ...(incStatusMessage !== undefined ? { status_message: incStatusMessage } : {}),
+    ...(incStateRevision !== undefined ? { state_revision: incStateRevision } : {}),
+  };
+  return mergeMission(row, patch, "partial");
+}
 
 export default function App() {
   const [secretRequests, setSecretRequests] = createSignal(0);
@@ -1922,9 +1984,53 @@ export default function App() {
             if (typeof id === "string") recordPresentationActivity(id, event.data.label);
             return;
           }
+          if (typeof id === "string" && typeof event.data.status === "string" && event.data.status.trim()) {
+            if (typeof event.data.preview === "string" && event.data.preview.trim()) {
+              recordPresentationActivity(id, event.data.preview);
+            }
+            let matched = false;
+            batch(() => {
+              setMissions(prev => {
+                let updated = false;
+                const next = prev.map(row => {
+                  if (row.id !== id) return row;
+                  matched = true;
+                  const patched = applyInlinePresentationPatch(row, event.data);
+                  if (!patched || patched === row) return row;
+                  updated = true;
+                  return patched;
+                });
+                return updated ? next : prev;
+              });
+              setProjectMissions(cur => {
+                let anyChanged = false;
+                const next: Record<string, Mission[]> = { ...cur };
+                for (const [slug, rows] of Object.entries(cur)) {
+                  let slugChanged = false;
+                  const nextRows = rows.map(row => {
+                    if (row.id !== id) return row;
+                    matched = true;
+                    const patched = applyInlinePresentationPatch(row, event.data);
+                    if (!patched || patched === row) return row;
+                    slugChanged = true;
+                    return patched;
+                  });
+                  if (slugChanged) {
+                    next[slug] = nextRows;
+                    anyChanged = true;
+                  }
+                }
+                return anyChanged ? next : cur;
+              });
+            });
+            if (matched) return;
+            needsList = true;
+            presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
+            return;
+          }
           if (typeof id === "string" && changed.size < 12) changed.add(id);
           if (event.data.kind !== "mission_activity") needsList = true;
-          presentationTimer ??= setTimeout(flushPresentation, 1500);
+          presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
         },
         () => { markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); void refreshMissions(); },
         () => { presentationConnected = true; setProjectMissionHint({ id: null }); },
