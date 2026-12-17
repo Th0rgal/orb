@@ -511,6 +511,39 @@ internal fun subscriptionResetSummary(
     )
 }
 
+internal fun formatCooldownSecs(secs: Long): String {
+    val s = secs.coerceAtLeast(0L)
+    if (s < 60L) return "${s}s"
+    if (s < 3600L) {
+        val mins = s / 60L
+        val rem = s % 60L
+        return if (s < 600L && rem > 0L) "${mins}m ${rem}s" else "${mins}m"
+    }
+    if (s < 86400L) {
+        val hrs = s / 3600L
+        val mins = (s % 3600L) / 60L
+        return if (mins > 0L) "${hrs}h ${mins}m" else "${hrs}h"
+    }
+    val days = s / 86400L
+    val hrs = (s % 86400L) / 3600L
+    return if (hrs > 0L) "${days}d ${hrs}h" else "${days}d"
+}
+
+internal fun providerCooldownRemainingSecs(health: OrbRow?): Long =
+    (health?.double("cooldown_remaining_secs") ?: health?.double("cooldown_secs_remaining") ?: 0.0)
+        .toLong()
+        .coerceAtLeast(0L)
+
+internal fun isQuotaCooldownMismatch(statusType: String, health: OrbRow?, detail: OrbDict?): Boolean {
+    val healthState = health?.str("account_state").orEmpty()
+    val cooldownSecs = providerCooldownRemainingSecs(health)
+    if (cooldownSecs <= 0L) return false
+    if (statusType != "quota_exhausted" && healthState != "quota_exhausted") return false
+    val windows = providerQuotaWindows(detail)
+    if (windows.isEmpty()) return false
+    return quotaStatus(windows)?.level != OrbQuotaLevel.Exhausted
+}
+
 internal fun providerStatusSubtitle(provider: OrbRow, detail: OrbDict?, health: OrbRow? = null): String {
     val providerType = provider.str("provider_type", "type") ?: ""
     val statusObj = provider.dict("status")
@@ -535,7 +568,9 @@ internal fun providerStatusSubtitle(provider: OrbRow, detail: OrbDict?, health: 
         detailError.isNotEmpty() -> "Usage unavailable"
         else -> {
             val q = quotaStatus(providerQuotaWindows(detail))
-            if (q != null) {
+            if (isQuotaCooldownMismatch(statusType, health, detail)) {
+                "Cooling down"
+            } else if (q != null) {
                 showResetBadge = true
                 q.label
             } else {
@@ -1463,6 +1498,25 @@ fun OrbProvidersSettingsPage(
                                                 }
                                             }
 
+                                            val cooldownSecs = providerCooldownRemainingSecs(providerHealth)
+                                            val statusType = OrbJSON.str(provider.dict("status"), "type") ?: provider.str("status", "state") ?: "ready"
+                                            if (isQuotaCooldownMismatch(statusType, providerHealth, detail)) {
+                                                Text(
+                                                    text = "Cooling down from an earlier rate limit (${formatCooldownSecs(cooldownSecs)} remaining); live usage shows quota available.",
+                                                    color = OrbStyle.warning,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            if (isAdmin && cooldownSecs > 0L) {
+                                                OrbProviderPill("Clear cooldown") {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            core.request("/api/model-routing/health/${core.encodeComponent(pid)}/clear", method = "POST")
+                                                        }
+                                                        loadProvidersAndUsage(forceUsage = true)
+                                                    }
+                                                }
+                                            }
                                             if (healthState == "disabled_by_provider") {
                                                 Text(
                                                     text = providerHealth?.str("disabled_by_provider_message")?.takeIf { it.isNotEmpty() }
