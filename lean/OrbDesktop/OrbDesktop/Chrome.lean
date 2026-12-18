@@ -300,17 +300,23 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     }
     let hasExpandOnly := isMission && livePhase.isSome && row.badge == 0 && row.shortcut == ">"
     let hasLiveRatio := isMission && livePhase.isSome && !row.shortcut.isEmpty && row.shortcut != ">" && row.shortcut != "•"
+    let missionCountText :=
+      if hasExpandOnly then "" else if hasLiveRatio then row.shortcut else toString row.badge
+    let missionPillW : SubPx :=
+      if hasExpandOnly then pxToSub 22
+      else
+        let minW := if hasLiveRatio then 48 else 38
+        -- 12px chevron + 4px gap + ~8px/char + 6px slack so ratios like "11/148" never wrap.
+        pxToSub (max minW (22 + missionCountText.length * 8))
     let badge : List WidgetNode :=
       if row.badge == 0 && !hasExpandOnly then []
       else if isMission && livePhase.isSome then
         let id := missionDisclosureId row.widgetId
-        let countText := if hasExpandOnly then "" else if hasLiveRatio then row.shortcut else toString row.badge
         let countStyle := if hasLiveRatio then { small with color := pal.textSecondary } else small
-        let pillW := if hasExpandOnly then pxToSub 22 else if hasLiveRatio then pxToSub 48 else pxToSub 38
         [WidgetNode.focusable id <| WidgetNode.box
-          (BoxStyle.row (pxToSub 4) |>.withAlign .center |>.withJustify .center
-            |>.withFixedSize pillW (pxToSub 26))
-          ((if countText.isEmpty then [] else [chromeLabel small.lineHeightSub [overlaySynthRun countStyle countText]]) ++
+          (BoxStyle.row (pxToSub 4) |>.withAlign .center |>.withJustify .end_
+            |>.withFixedSize missionPillW (pxToSub 26))
+          ((if missionCountText.isEmpty then [] else [chromeLabel small.lineHeightSub [overlaySynthRun countStyle missionCountText]]) ++
            [chromeIcon (if expanded then "chevron-down" else "chevron-right") pal.textFaint 12]) (some id)]
       else
         [WidgetNode.rrect
@@ -344,7 +350,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
         [chromeLabel small.lineHeightSub
           [overlaySynthRun { small with color := pal.textFaint } row.shortcut]]
     let missionTrailReserve : SubPx :=
-      if !badge.isEmpty then (if hasLiveRatio then pxToSub 56 else pxToSub 46)
+      if !badge.isEmpty then missionPillW + pxToSub 8
       else if row.shortcut == "•" then pxToSub 14
       else 0
     let pillH : SubPx := if isFooter then pxToSub 32 else pxToSub 30
