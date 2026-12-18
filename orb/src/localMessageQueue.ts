@@ -522,12 +522,11 @@ export function startLocalQueueWorker(){
    const failed=(row.result.exit_code!=null&&row.result.exit_code!==0)||!!row.result.error;
    // A turn cut by the connection is continued once the connection is back.
    const resume=!row.resultStatus&&cutByConnection(row.result)&&(row.resumes??0)<RESUME_LIMIT;
-   const failureText=failed&&!resume?(row.result.error||`Local process exited with code ${row.result.exit_code}`):null;
-   recordLocalFailure(row.mission,failureText);
+   recordLocalFailure(row.mission,failed&&!resume?(row.result.error||`Local process exited with code ${row.result.exit_code}`):null);
    const status=row.resultStatus??(resume?'interrupted':failed?'failed':'awaiting_user');
    try{
-    if(row.scheduled&&!resume)await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt,row.id,failureText??undefined));
-    else await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt,undefined,failureText??undefined));
+    if(row.scheduled&&!resume)await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt,row.id));
+    else await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt));
    }catch(statusErr){
     const tag=classifyConflictError(statusErr)?.tag;
     if(!trimmed&&!resume&&(tag==='already_ended'||tag==='stale_receipt')){
