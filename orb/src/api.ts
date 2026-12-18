@@ -2978,15 +2978,20 @@ export async function appendClientTranscript(id: string, role: "user" | "assista
   }, `tx:${id}:${eventId}`));
 }
 
-export async function setClientMissionStatus(id: string, status: "completed" | "failed" | "interrupted" | "awaiting_user", receipt?: ClientRunReceipt, scheduledExecutionId?: string): Promise<void> {
+export async function setClientMissionStatus(id: string, status: "completed" | "failed" | "interrupted" | "awaiting_user", receipt?: ClientRunReceipt, scheduledExecutionId?: string, errorMessage?: string): Promise<void> {
   const resolvedReceipt = clientReceiptFields(receipt);
   // Reattached and stop-only callers leave settlement to the native owner.
   if (!resolvedReceipt) return;
+  const trimmedErr = status === "failed" && errorMessage ? errorMessage.trim().slice(0, 500) : "";
   noteMissionMutated(id);
   await api(`/api/control/missions/${id}/client-status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: clientBody({ status, ...(scheduledExecutionId ? {scheduled_execution_id: scheduledExecutionId} : {}) }, resolvedReceipt),
+    body: clientBody({
+      status,
+      ...(scheduledExecutionId ? { scheduled_execution_id: scheduledExecutionId } : {}),
+      ...(trimmedErr ? { error: trimmedErr } : {}),
+    }, resolvedReceipt),
   }, `cstatus:${id}:${resolvedReceipt.run_id}:${status}`));
 }
 
