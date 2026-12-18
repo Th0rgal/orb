@@ -2020,7 +2020,7 @@ def upsertMission (st : CoreStore) (m : MissionRecord) : IO (Except String Unit)
 
 /-- Insert a brand-new mission row (`POST /api/control/missions`), failing with `mission_already_exists`
     if `m.id` is already present so caller error-cleanup never mutates or deletes pre-existing missions. -/
-def insertNewMission (st : CoreStore) (m : MissionRecord) : IO (Except String Unit) := do
+private def insertNewMissionUnlocked (st : CoreStore) (m : MissionRecord) (historyJson : String) : IO (Except String Unit) := do
   if m.authorityMode != "readonly" && m.authorityMode != "writer" then
     return .error s!"invalid_authority_mode:{m.authorityMode}"
   if m.reservedDiskGib > maxReservedDiskGib then
@@ -2036,22 +2036,24 @@ def insertNewMission (st : CoreStore) (m : MissionRecord) : IO (Except String Un
   let ownEp := if m.ownerEpoch == 0 then 1 else m.ownerEpoch
   let runGen := if m.runGeneration == 0 then 1 else m.runGeneration
   let bootEp := if m.nodeBootEpoch == 0 then 1 else m.nodeBootEpoch
-  withImmediateTx st.missionsDb do
-    let existing ← execParamQueryUnlocked st.missionsDb "SELECT id FROM missions WHERE id=?1;" #[m.id]
-    let .ok ers := existing | return .error "mission_exists_check_failed"
-    if ers.size > 1 then
-      return .error "mission_already_exists"
-    let sql :=
-      "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,project,folder,placement_revision,parent_mission_id,created_at,metadata_updated_at,workspace_id,short_description,updated_at,total_cost_cents,authority_mode,placement_kind,superseded_by_mission_id,orphaned_at,reserved_disk_gib,state_revision,owner_epoch,run_generation,node_boot_epoch,tags,track,repo,owner_user_id,goal_mode,goal_objective) " ++
-      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULLIF(?11,''),?12,NULLIF(?13,''),?14,NULLIF(?15,''),?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32);"
-    let res ← execParamQueryUnlocked st.missionsDb sql #[
-      m.id, m.title, m.status, m.backend, m.modelOverride, m.modelEffort, m.workingDirectory, m.project,
-      normFolder, s!"{m.placementRevision}", m.parentMissionId, effCreated, m.metadataUpdatedAt, effWsId, m.shortDescription,
-      m.updatedAt, s!"{m.totalCostCents}", m.authorityMode, m.placementKind, m.supersededById, m.orphanedAt,
-      s!"{m.reservedDiskGib}", s!"{rev}", s!"{ownEp}", s!"{runGen}", s!"{bootEp}", compatTags, m.track, m.repo, m.ownerUserId,
-      if m.goalMode then "1" else "0", m.goalObjective
-    ]
-    return res.map (fun _ => ())
+  let existing ← execParamQueryUnlocked st.missionsDb "SELECT id FROM missions WHERE id=?1;" #[m.id]
+  let .ok ers := existing | return .error "mission_exists_check_failed"
+  if ers.size > 1 then
+    return .error "mission_already_exists"
+  let sql :=
+    "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,project,folder,placement_revision,parent_mission_id,created_at,metadata_updated_at,workspace_id,short_description,updated_at,total_cost_cents,authority_mode,placement_kind,superseded_by_mission_id,orphaned_at,reserved_disk_gib,state_revision,owner_epoch,run_generation,node_boot_epoch,tags,track,repo,owner_user_id,goal_mode,goal_objective,history_json) " ++
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULLIF(?11,''),?12,NULLIF(?13,''),?14,NULLIF(?15,''),?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33);"
+  let res ← execParamQueryUnlocked st.missionsDb sql #[
+    m.id, m.title, m.status, m.backend, m.modelOverride, m.modelEffort, m.workingDirectory, m.project,
+    normFolder, s!"{m.placementRevision}", m.parentMissionId, effCreated, m.metadataUpdatedAt, effWsId, m.shortDescription,
+    m.updatedAt, s!"{m.totalCostCents}", m.authorityMode, m.placementKind, m.supersededById, m.orphanedAt,
+    s!"{m.reservedDiskGib}", s!"{rev}", s!"{ownEp}", s!"{runGen}", s!"{bootEp}", compatTags, m.track, m.repo, m.ownerUserId,
+    if m.goalMode then "1" else "0", m.goalObjective, historyJson
+  ]
+  return res.map (fun _ => ())
+
+def insertNewMission (st : CoreStore) (m : MissionRecord) : IO (Except String Unit) :=
+  withImmediateTx st.missionsDb (insertNewMissionUnlocked st m "[]")
 
 /-- Remove a mission that was refused before its creation committed, and tell live clients.
     The row exists and its first events are streamed while the dispatch is being admitted, so a
@@ -5655,6 +5657,18 @@ def appendPreparedMissionEvent {α : Type}
         try cb missionId committedSeq eventType payloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
     return .ok (committedSeq, payloadJson, result)
+
+/-- The final message anchors the batch so all notices follow the child commit. -/
+def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : String)
+    (events : Array (String × String)) : IO (Except String Unit) := do
+  let some (kind, body) := events.back?
+    | return ← withImmediateTx st.missionsDb (insertNewMissionUnlocked st m historyJson)
+  let prepare : IO (Except String (Option String × Unit)) := do
+    match ← insertNewMissionUnlocked st m historyJson with
+    | .error e => return .error e
+    | .ok () => return .ok (some body, ())
+  let result ← appendPreparedMissionEvent st m.id kind m.createdAt prepare (preceding := events.pop)
+  return result.map (fun _ => ())
 
 def appendMissionEvent
     (st : CoreStore) (missionId eventType payloadJson createdAt : String)

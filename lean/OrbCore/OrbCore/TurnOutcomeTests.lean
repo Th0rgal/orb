@@ -2087,18 +2087,40 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       execute "INSERT INTO missions(id,status,title,backend,working_directory,placement_kind,tags,created_at,updated_at) VALUES('m-hop1','awaiting_user','Hop','pi','','remote','[\"remote-node:uruk\",\"fork-of:m-hop0\",\"fork-workspace:m-hop0\"]','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');"
       discard <| appendMissionEvent store "m-hop1" "user_message" "{\"content\":\"Write the codeword.\"}" "2026-12-01T00:01:00Z"
       discard <| appendMissionEvent store "m-hop1" "assistant_message" "{\"content\":\"stored.\"}" "2026-12-01T00:02:00Z"
+      discard <| appendMissionEvent store "m-hop1" "tool_result" "{\"content\":\"skip\"}" "2026-12-01T00:02:01Z"
+      discard <| appendMissionEvent store "m-hop1" "agent_message" "{\"content\":\"legacy\"}" "2026-12-01T00:02:02Z"
+      let edited ← loadCanonicalMissionTurns store "m-hop1" false (some "seq:3") (some "changed")
+      check (edited == #[("user", "Write the codeword."), ("assistant", "stored."), ("user", "changed")])
+        "editing at a tool event still cuts off subsequent messages"
       let hopReq : ForkMissionRequest := {
         sourceMissionId := "m-hop1"
         newMissionId := "m-hop2"
         targetBackend? := some "claudecode"
         remoteNodeId? := some "uruk"
         nowAt := "2026-12-01T00:03:00Z" }
+      execute "CREATE TEMP TRIGGER skip_copy BEFORE INSERT ON mission_events WHEN NEW.mission_id='m-hop2' AND NEW.seq=2 BEGIN SELECT RAISE(IGNORE); END;"
+      match ← forkOrHandoffMission store "/tmp" hopReq with
+      | .error (500, "mission_event_insert_missing") => pure ()
+      | _ => check false "a missing copied event must fail the transfer"
+      execute "DROP TRIGGER skip_copy;"
+      check ((← cellOf store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-hop2';") == "0" &&
+             (← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-hop2';") == "0")
+        "an interrupted fork rolls back both the destination and the first event"
       match ← forkOrHandoffMission store "/tmp" hopReq with
       | .ok out =>
         check ((out.tagsJson.splitOn "\"fork-workspace:m-hop0\"").length == 2 &&
                (out.tagsJson.splitOn "fork-workspace:m-hop1").length == 1)
           s!"a fork of a fork on a node uses the root workspace, got {out.tagsJson}"
       | .error (code, msg) => check false s!"fork of a node fork failed: {code} {msg}"
+
+      match ← forkOrHandoffMission store "/tmp" hopReq with
+      | .error (409, "mission_already_exists") => pure ()
+      | _ => check false "retry after commit preserves the existing child"
+      let copied ← loadCanonicalMissionTurns store "m-hop2" false
+      check (copied == #[("user", "Write the codeword."), ("assistant", "stored."), ("assistant", "legacy")] &&
+             (← cellOf store.missionsDb "SELECT json_array_length(history_json) FROM missions WHERE id='m-hop2';") == "3" &&
+             (← cellOf store.missionsDb "SELECT count(*) FROM mission_events WHERE mission_id='m-hop2';") == "3")
+        "retry copies only canonical messages once in order"
 
       -- 5d. Flapping `observeNodeApi` incidents without intervening mission events do not append
       --     duplicate consecutive `hung_node` error rows; after new turn progress, a later hang does.
