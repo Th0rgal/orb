@@ -694,6 +694,7 @@ fun OrbProvidersSettingsPage(
     var oauthStatusMessage by remember { mutableStateOf<String?>(null) }
     var oauthLoading by remember { mutableStateOf(false) }
     var oauthChecking by remember { mutableStateOf(false) }
+    var oauthAttempt by remember { mutableStateOf(0) }
     var oauthSessionId by remember { mutableStateOf<String?>(null) }
     var oauthUsesProxy by remember { mutableStateOf(false) }
 
@@ -832,11 +833,8 @@ fun OrbProvidersSettingsPage(
             }
     }
 
-    // Mirrors iOS OrbProviderLoginView / Orb Providers.tsx: subscriptions other than
-    // Google sign in through the CLIProxyAPI session flow; Google (and providers owned
-    // by Core) use the native flow, where the server accepts the provider type
-    // in place of a provider UUID.
-    fun usesCliProxyLogin(providerType: String, existingProvider: OrbRow?): Boolean {
+    // Mistral and CLIProxy use polled sessions. The remaining OAuth providers use a callback.
+    fun usesPolledLogin(providerType: String, existingProvider: OrbRow?): Boolean {
         if (providerType == "mistral") return true // Core-managed polling, including reconnects
         if (providerType == "google") return false
         if (existingProvider == null) return true
@@ -874,15 +872,18 @@ fun OrbProvidersSettingsPage(
         }
     }
 
-    fun cancelOauthFlow() {
-        oauthSessionId?.let { sid ->
-            val path = providerLoginPath(oauthProviderType)
-            scope.launch {
-                orbTry(OrbLog.Category.Network, path) {
-                    core.request("$path/${core.encodeComponent(sid)}", method = "DELETE")
-                }
+    fun cancelLoginSession(type: String?, sid: String) {
+        val path = providerLoginPath(type)
+        scope.launch {
+            orbTry(OrbLog.Category.Network, path) {
+                core.request("$path/${core.encodeComponent(sid)}", method = "DELETE")
             }
         }
+    }
+
+    fun cancelOauthFlow() {
+        oauthAttempt++
+        oauthSessionId?.let { cancelLoginSession(oauthProviderType, it) }
         oauthSessionId = null
         oauthProviderType = null
         oauthReauthProvider = null
@@ -890,7 +891,8 @@ fun OrbProvidersSettingsPage(
     }
 
     fun startOauthFlow(providerType: String, existingProvider: OrbRow? = null) {
-        oauthSessionId?.let { cancelOauthFlow() }
+        if (oauthProviderType != null) cancelOauthFlow()
+        val attempt = ++oauthAttempt
         oauthChecking = false
         oauthProviderType = providerType
         oauthReauthProvider = existingProvider
@@ -900,7 +902,7 @@ fun OrbProvidersSettingsPage(
         oauthCallbackInput = ""
         oauthStatusMessage = "Starting authentication…"
         oauthLoading = true
-        val proxy = usesCliProxyLogin(providerType, existingProvider)
+        val proxy = usesPolledLogin(providerType, existingProvider)
         oauthUsesProxy = proxy
         scope.launch {
             try {
@@ -918,13 +920,19 @@ fun OrbProvidersSettingsPage(
                     )
                 }
                 val dict = OrbJSON.dict(resp)
-                if (proxy) oauthSessionId = OrbJSON.str(dict, "session_id")
+                val session = if (proxy) OrbJSON.str(dict, "session_id") else null
+                if (attempt != oauthAttempt) {
+                    session?.let { cancelLoginSession(providerType, it) }
+                    return@launch
+                }
+                oauthSessionId = session
                 val url = OrbJSON.str(dict, "auth_url", "url", "authorize_url")
                 oauthAuthUrl = url
                 oauthUserCode = OrbJSON.str(dict, "user_code")
                 oauthVerificationUri = OrbJSON.str(dict, "verification_uri", "verification_uri_complete")
                 oauthStatusMessage = OrbJSON.str(dict, "instructions", "message")
-                    ?: "Open the sign-in page in your browser, then paste the callback URL or code if prompted."
+                    ?: if (providerType == "mistral") "Complete sign-in in your browser, then return to Orb."
+                    else "Open the sign-in page in your browser, then paste the callback URL or code if prompted."
                 val targetOpenUrl = url ?: oauthVerificationUri
                 if (!targetOpenUrl.isNullOrEmpty()) {
                     runCatching {
@@ -932,14 +940,15 @@ fun OrbProvidersSettingsPage(
                     }
                 }
             } catch (e: Throwable) {
-                oauthStatusMessage = providerWriteError(e, "Failed to start OAuth flow")
+                if (e is CancellationException) throw e
+                if (attempt == oauthAttempt) oauthStatusMessage = providerWriteError(e, "Failed to start OAuth flow")
             } finally {
-                oauthLoading = false
+                if (attempt == oauthAttempt) oauthLoading = false
             }
         }
     }
 
-    // Poll the CLIProxyAPI login session every 2 s, like iOS and Orb.
+    // Both session types are polled on the route that issued the session.
     LaunchedEffect(oauthSessionId) {
         val sid = oauthSessionId ?: return@LaunchedEffect
         val pType = oauthProviderType ?: return@LaunchedEffect
