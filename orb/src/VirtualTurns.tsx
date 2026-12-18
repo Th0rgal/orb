@@ -153,10 +153,9 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    noteScrollShift(scroller,delta);
   }
   if(changed){setRevision(n=>n+1);settle();}
-  // When pinned at the bottom, keep the bottom anchor settled after segments update.
-  // When scrolled up, VirtualTurns already applied the exact above-viewport delta and
-  // notified pinnedScroll via noteScrollShift so we never yank back to a stale anchor.
-  if(atBottom&&changed)scrollKeeper(scroller)?.();
+  // Settle after segments update: when `delta` already shifted `scrollTop` above,
+  // `noteScrollShift` handles active-scroll vs parked anchoring; otherwise settle normally.
+  if(changed&&(atBottom||!delta))scrollKeeper(scroller)?.();
  });
  const queueMeasure=(key:string,node:HTMLElement)=>{measureQueue.set(key,node);if(!measureQueued){measureQueued=true;queueMicrotask(flushMeasure);}};
  const resizes=new ResizeObserver(entries=>{for(const entry of entries){const node=entry.target as HTMLElement,key=node.dataset.turnKey;if(key)measureQueue.set(key,node);}flushMeasure();});

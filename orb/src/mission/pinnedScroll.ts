@@ -41,10 +41,10 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastClientWidth = 0, lastColHeight = 0, jumping = false;
   let anchor: { el: Element; top: number; row: Element | null; rowTop: number } | undefined;
   let content: HTMLElement | undefined, held = 0;
-  let anchorRaf = 0, refineTimer: ReturnType<typeof setTimeout> | undefined, anchorDirty = false;
+  let anchorRaf = 0, refineRaf = 0, anchorDirty = false, scrolledThisFrame = false;
   const cancelAnchorTimers = () => {
     if (anchorRaf) { cancelAnimationFrame(anchorRaf); anchorRaf = 0; }
-    if (refineTimer !== undefined) { clearTimeout(refineTimer); refineTimer = undefined; }
+    if (refineRaf) { cancelAnimationFrame(refineRaf); refineRaf = 0; }
   };
   const reserve = (px: number) => { held = px; scroller?.style.setProperty("--scroll-reserve", px ? `${px}px` : ""); };
   const intent = () => dragging || performance.now() - intentAt < INTENT_MS;
@@ -109,20 +109,27 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     anchor = target && target !== el && el.contains(target) ? { el: target, top: target.getBoundingClientRect().top, row, rowTop: row?.getBoundingClientRect().top ?? 0 } : undefined;
   };
   /** Coalesce anchor capture to once per frame during active scrolling (using fast turn lookup),
-   * then refine to exact sub-element anchor once scrolling pauses so ResizeObserver folds stay exact. */
+   * then refine to exact sub-element anchor on the first idle frame after scrolling stops
+   * (zero `elementFromPoint` calls during continuous scroll, exact sub-element anchor within 1 frame). */
   const scheduleRemember = () => {
     anchorDirty = true;
+    scrolledThisFrame = true;
+    if (refineRaf) { cancelAnimationFrame(refineRaf); refineRaf = 0; }
     if (!anchorRaf) {
       anchorRaf = requestAnimationFrame(() => {
         anchorRaf = 0;
+        scrolledThisFrame = false;
         if (anchorDirty && !jumping && !isHiddenEl(scroller)) remember(true);
+        if (!jumping && !pinned() && scroller?.isConnected && !isHiddenEl(scroller)) {
+          refineRaf = requestAnimationFrame(() => {
+            refineRaf = 0;
+            if (!scrolledThisFrame && !jumping && !pinned() && scroller?.isConnected && !isHiddenEl(scroller)) {
+              remember(false);
+            }
+          });
+        }
       });
     }
-    if (refineTimer !== undefined) clearTimeout(refineTimer);
-    refineTimer = setTimeout(() => {
-      refineTimer = undefined;
-      if (!jumping && !pinned() && scroller?.isConnected && !isHiddenEl(scroller)) remember(false);
-    }, 80);
   };
   /** Put the anchor back where the reader saw it. A folded-away anchor falls back to its turn. */
   const restore = (fromKeeper = false) => {
@@ -171,15 +178,18 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     remember();
   };
   /** Record a layout-driven scrollTop shift applied by VirtualTurns without yanking
-   * back to a stale pre-wheel anchor during active upward scrolling. */
+   * back to a stale pre-wheel anchor during active upward scrolling. When the reader
+   * is parked (no active scroll intent), still settle the exact anchor. */
   const noteShift = (_delta: number) => {
     const el = scroller;
-    if (!el || jumping || isHiddenEl(el)) return;
+    if (!el || jumping || selectingText || isHiddenEl(el)) return;
     if (pinned()) {
       if (held) reserve(0);
       if (!el.querySelector(".user.editing")) syncBottom(el);
-    } else {
+    } else if (intent()) {
       recordGeometry(el);
+    } else {
+      restore(true);
     }
   };
   /** Bring the position back in line with the contract after any layout change. */
