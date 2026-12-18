@@ -29,7 +29,8 @@ Endpoints beneath `/api/ai/providers`:
 - `GET /mistral-login/:id`: polls and exchanges a completed sign-in once.
 - `DELETE /mistral-login/:id`: cancels the backend attempt.
 
-Validation: `cargo test --locked -j 1 --lib mistral_login` and, in `orb`,
+The Lean provider contract tests exercise these endpoints with a mock vendor.
+In `orb`, run
 `pnpm exec vitest run tests/provider-reconnect.test.tsx` and `pnpm build`.
 Live acceptance additionally requires approving the browser login and testing
 an OpenCode prompt with the resulting account. Unit tests alone do not prove
@@ -50,13 +51,21 @@ Checked 2026-10-09 with the connected Vibe credential:
   session. With only the Vibe key it redirects to sign-in, rather than returning
   quota data. Treating that response as zero usage would be incorrect.
 
-Orb therefore links Mistral subscription rows to the monthly usage console
-and explains the missing automatic counter in the expanded row. Ordinary
-Mistral API-key rows do not get subscription indicators. Automatic percentages
-remain unimplemented: they need a supported quota endpoint or a separate,
-explicitly designed console connection. Do not import browser cookies or reuse
-another account's quota to fill this gap. Never infer exhaustion from missing
-quota data or mark a working Vibe key as expired because the console needs login.
+Core checks the Vibe account separately from the optional monthly counter.
+A stored key alone establishes configuration. A successful account lookup
+establishes plan identity. A transient lookup failure leaves verification
+unknown. A rejected subscription requires sign-in again.
+
+Where the native client supports console sign-in, the user can explicitly
+connect a monthly usage session. Core encrypts the session at rest. Elsewhere,
+open the subscription console. Missing or expired usage access cannot imply
+zero consumption, exhausted quota or a rejected Vibe credential.
+
+On startup, Core restores a legacy browser subscription only when the old
+provider ID, type and credential match and the new record has no explicit
+classification. A manual key change clears both subscription identity and
+monthly usage access. Reconnection preserves account settings and clears the
+previous usage session.
 
 ## Native Vibe harness
 
@@ -97,5 +106,5 @@ Remote launches use a per-mission proxy key with the existing retirement path.
 MCP credentials are supplied by the unified scoped launcher, not project files.
 
 Validation: `python3 -m unittest discover -s tests -p test_vibe_bridge.py`,
-`cargo test -j 1 --lib vibe`, and Orb's routing-picker tests. Live acceptance
+the Core provider contract tests, and Orb's routing-picker tests. Live acceptance
 requires a native tool call plus a second turn on the same Vibe session.

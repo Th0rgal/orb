@@ -275,7 +275,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS legacy_state_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS remote_message_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, message_id TEXT NOT NULL, mission_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', UNIQUE(user_id,message_id));" ++
   "CREATE INDEX IF NOT EXISTS remote_message_pending ON remote_message_queue(state,sequence);" ++
-  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', reserve_only INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', reserve_only INTEGER NOT NULL DEFAULT 0, mistral_subscription INTEGER, mistral_usage_session TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_vpn_routes (account_id TEXT PRIMARY KEY, country TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1 CHECK(generation > 0), preferred_server TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '', reserved INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS provider_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, provider_id TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);" ++
@@ -430,6 +430,8 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE proxy_outcomes ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE ai_providers ADD COLUMN mistral_subscription INTEGER;",
+  "ALTER TABLE ai_providers ADD COLUMN mistral_usage_session TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN reserve_only INTEGER NOT NULL DEFAULT 0;",
   "UPDATE ai_providers SET provider_type='infistar', " ++
     "base_url=CASE WHEN RTRIM(LOWER(TRIM(base_url)),'/') IN ('https://infistar.ai','https://infistar.ai/v1') THEN '' ELSE TRIM(base_url) END " ++
@@ -3582,6 +3584,8 @@ structure AIProviderRecord where
   enabled         : Bool := true
   baseUrl         : String := ""
   apiKey          : String := ""
+  mistralSubscription : Bool := false
+  mistralUsageSession : String := ""
   rpmLimit?       : Option UInt32 := none
   maxConcurrency? : Option UInt32 := none
   customModels    : Array CustomModelConfig := #[]
@@ -3713,7 +3717,7 @@ def renderAIProviderJson (p : AIProviderRecord) (observedKeyRpm? : Option UInt32
     s!"\"name\":{jsonEscape p.name}",
     s!"\"enabled\":{enStr}",
     s!"\"has_api_key\":{hasKeyStr}",
-    "\"uses_oauth\":false",
+    s!"\"uses_oauth\":{p.mistralSubscription}",
     "\"auto_reset_on_limit\":false",
     s!"\"status\":{statusStr}"
   ]
@@ -3751,13 +3755,15 @@ private def rowToAIProviderRecord (r : Array String) : AIProviderRecord :=
     createdByUserId  := (r[10]?).getD ""
     cliProxyAuthFile := (r[11]?).getD ""
     accountEmail     := (r[12]?).getD ""
+    mistralSubscription := r[1]? == some "mistral" && r[14]? == some "1"
+    mistralUsageSession := (r[15]?).getD ""
     reserveOnly      := ((r[13]?).getD "0") != "0"
   }
 
 /-- List all persisted `AIProviderRecord` rows ordered by `updated_at ASC, id ASC`. -/
 def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0') FROM ai_providers ORDER BY id ASC;" #[] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0'),mistral_subscription,mistral_usage_session FROM ai_providers ORDER BY id ASC;" #[] with
   | .error _ => return #[]
   | .ok rows =>
     if rows.size ≤ 1 then return #[]
@@ -3770,7 +3776,7 @@ def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
 def getAIProvider? (st : CoreStore) (pid : String) : IO (Option AIProviderRecord) := do
   if pid.isEmpty then return none
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0') FROM ai_providers WHERE id=?1;" #[pid] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,''),COALESCE(CAST(reserve_only AS TEXT),'0'),mistral_subscription,mistral_usage_session FROM ai_providers WHERE id=?1;" #[pid] with
   | .error _ => return none
   | .ok rows =>
     if rows.size ≤ 1 then return none
@@ -3792,6 +3798,8 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
       -- A stale settings edit must never restore an account disabled or deleted since authorization.
       let res ← execParamQuery st.missionsDb
         ("UPDATE ai_providers SET name=?3,base_url=?5,api_key=?6,rpm_limit=NULLIF(?7,'')," ++
+         "mistral_subscription=CASE WHEN api_key=?6 THEN mistral_subscription ELSE 0 END," ++
+         "mistral_usage_session=CASE WHEN api_key=?6 THEN mistral_usage_session ELSE '' END," ++
          "max_concurrency=NULLIF(?8,''),custom_models_json=?9,updated_at=?10 " ++
          "WHERE id=?1 AND provider_type=?2 AND enabled=?4 AND created_by_user_id=?11 " ++
          "AND (?12='1' OR (base_url=?5 AND api_key=?6)) RETURNING id;")
@@ -3805,6 +3813,8 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
        "ON CONFLICT(id) DO UPDATE SET provider_type=excluded.provider_type,name=excluded.name,enabled=excluded.enabled,base_url=excluded.base_url,api_key=excluded.api_key,rpm_limit=excluded.rpm_limit,max_concurrency=excluded.max_concurrency,custom_models_json=excluded.custom_models_json,updated_at=excluded.updated_at," ++
        "cli_proxy_auth_file=CASE WHEN excluded.cli_proxy_auth_file<>'' THEN excluded.cli_proxy_auth_file ELSE ai_providers.cli_proxy_auth_file END," ++
        "account_email=CASE WHEN excluded.account_email<>'' THEN excluded.account_email ELSE ai_providers.account_email END," ++
+       "mistral_subscription=CASE WHEN api_key=excluded.api_key AND provider_type=excluded.provider_type THEN mistral_subscription ELSE 0 END," ++
+       "mistral_usage_session=CASE WHEN api_key=excluded.api_key AND provider_type=excluded.provider_type THEN mistral_usage_session ELSE '' END," ++
        "reserve_only=excluded.reserve_only;") params
     return res.map (fun _ => ())
 

@@ -6111,6 +6111,86 @@ def checkHermeticSidecarDefault : IO Unit := do
     | some v => setenvVar "CLI_PROXY_API_BASE_URL" v
     | none => unsetenvVar "CLI_PROXY_API_BASE_URL"
 
+/-- Exercise the public route with the normal SQLite store and an inert vendor adapter.
+    The fake exchange cancels a poll in flight to exercise the persistence fence. -/
+private def vibeContract (store : CoreStore) (root : String) : IO Unit := do
+  let baseHub ← newProviderRuntimeHub
+  let cooldowns ← IO.mkRef (#[] : Array AccountCooldown)
+  let cancel ← IO.mkRef (pure () : IO Unit)
+  let starts ← IO.mkRef (0 : Nat)
+  let exchanges ← IO.mkRef (0 : Nat)
+  let http : UsageHttp := fun method url bearer body _ _ _ => do
+    if method == "POST" && url.endsWith "/sign-in" then
+      unless (body.bind (·.fieldStr? "code_challenge_method")) == some "S256" &&
+          (body.bind (·.fieldStr? "code_challenge")).any (·.length == 43) do
+        return .error "missing challenge"
+      starts.modify (· + 1)
+      return .ok (200, "", some (.obj #[("process_id", .str "abc"),
+        ("sign_in_url", .str "https://console.mistral.ai/approve"),
+        ("poll_url", .str "https://console.mistral.ai/api/vibe/sign-in/abc"),
+        ("expires_at", .str "2099-01-01T00:00:00Z")]))
+    if method == "GET" && url.endsWith "/abc" then
+      return .ok (200, "", some (.obj #[("status", .str "completed"), ("exchange_token", .str "fixture-ticket")]))
+    if method == "POST" && url.endsWith "/abc/exchange" then
+      exchanges.modify (· + 1)
+      let during ← cancel.get
+      during
+      return .ok (200, "", some (.obj #[("api_key", .str "fixture-vibe-key")]))
+    if url.endsWith "/whoami" && bearer == some "fixture-vibe-key" then
+      return .ok (200, "", some (.obj #[("plan_name", .str "INDIVIDUAL")]))
+    if url.contains "billing.vibeUsage" then
+      let .ok j := OrbBin.Json.parse "[{\"result\":{\"data\":{\"json\":{\"usage_percentage\":37.2}}}}]"
+        | return .error "fixture"
+      return .ok (200, "", some j)
+    return .error "unexpected URL"
+  let hub := { baseHub with usageHttp := http }
+  let call (method path : String) (payload : JVal) (admin : Bool) : IO (Nat × JVal) := do
+    let route := "/api/ai/providers/" ++ path
+    let some (status, _, bytes) ← dispatchProviderAndAiRoute hub store root 3000 none cooldowns
+        method route route (renderCompact payload).toUTF8 "fixture-admin" admin false
+      | throw (IO.userError "missing Vibe route")
+    let .ok j := parseBytes bytes | throw (IO.userError "invalid Vibe response")
+    if (renderCompact j).contains "fixture-" then throw (IO.userError "Vibe response leaked credential")
+    return (status, j)
+  let req := JVal.obj #[("provider", .str "mistral")]
+  let (denied, _) ← call "POST" "mistral-login" req false
+  unless denied == 403 && (← starts.get) == 0 do throw (IO.userError "Vibe member access")
+  let start (payload : JVal) : IO String := do
+    let (200, reply) ← call "POST" "mistral-login" payload true | throw (IO.userError "Vibe start")
+    let some id := reply.fieldStr? "session_id" | throw (IO.userError "Vibe session missing")
+    return "mistral-login/" ++ id
+  let first ← start req
+  cancel.set (do discard <| call "DELETE" first .null true)
+  let (_, failed) ← call "GET" first .null true
+  unless failed.fieldStr? "status" == some "failed" && !(← listAIProviders store).any (·.mistralSubscription) do
+    throw (IO.userError "cancelled Vibe login committed")
+  cancel.set (pure ())
+  let second ← start req
+  for _ in [:2] do
+    let (_, reply) ← call "GET" second .null true
+    unless reply.fieldStr? "status" == some "completed" do throw (IO.userError "Vibe login failed")
+  unless (← exchanges.get) == 2 do throw (IO.userError "Vibe exchange replayed")
+  let some saved := (← listAIProviders store).find? (·.mistralSubscription)
+    | throw (IO.userError "missing saved subscription")
+  let some hp := (← loadHydratedProviders store root).find? (·.id == saved.id)
+    | throw (IO.userError "missing hydrated subscription")
+  let row := renderHydratedProviderJv hp
+  unless row.fieldBool? "uses_oauth" == some true && !(renderCompact row).contains "fixture-vibe-key" do
+    throw (IO.userError "Vibe credential projection")
+  let some (cookie, _) := vibeCookie? "other=ignore; ory_session_s=a; csrftoken=b"
+    | throw (IO.userError "valid console session rejected")
+  let usage ← fetchLiveProviderUsage { hp with mistralCookie := cookie } http
+  unless cookie == "ory_session_s=a; csrftoken=b" && usage.fieldBool? "mistral_verified" == some true &&
+      usage.field? "mistral_monthly_used_percent" == some (.num "37.2") do
+    throw (IO.userError "Vibe plan and usage")
+  let reconnect ← start (req.setField "provider_id" (.str saved.id))
+  IO.ofExcept (← upsertAIProvider store { saved with apiKey := "fixture-manual-key" })
+  let (_, changed) ← call "GET" reconnect .null true
+  unless changed.fieldStr? "status" == some "failed" &&
+      (← getAIProvider? store saved.id).any (fun p => !p.mistralSubscription && p.apiKey == "fixture-manual-key") do
+    throw (IO.userError "Vibe reconnect replaced a manual key")
+  IO.ofExcept (← deleteAIProvider store saved.id)
+
 def run : IO Unit := do
   checkHermeticSidecarDefault
   checkNativeCanary
@@ -6128,6 +6208,7 @@ def run : IO Unit := do
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh"
       | throw (IO.userError "provider contract store open failed")
     try
+      vibeContract store root
       savedChainAccountDeletion store root
       nativeGrantContract store
       memberNativeCatalog store root

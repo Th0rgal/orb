@@ -760,6 +760,21 @@ def hydrateLegacyDataDir
                 cliProxyAuthFile := authFile, accountEmail := accEmail
               }
 
+            -- Recover browser sign-ins on already hydrated installs only while the original
+            -- key still matches. An explicit key replacement (marker 0) stays a manual key.
+            if p.fieldStr? "provider_type" == some "mistral" && p.fieldBool? "mistral_subscription" == some true then
+              let oldKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
+              let cookie := (p.fieldStr? "mistral_usage_session").getD ""
+              let stored ← match key32? with
+                | some k => if cookie.isEmpty then pure "" else do
+                  return (← encryptEnvValue k cookie).toOption.getD ""
+                | none => pure ""
+              if !oldKey.isEmpty then
+                discard <| execParamQuery st.missionsDb
+                  ("UPDATE ai_providers SET mistral_subscription=1,mistral_usage_session=?3 " ++
+                   "WHERE id=?1 AND provider_type='mistral' AND api_key=?2 AND mistral_subscription IS NULL;")
+                  #[pid, oldKey, stored]
+
   -- 3. Hydrate `model_chains.json` / `routing_chains.json` -> `model_routing_chains`
   for chainFile in #["model_chains.json", "routing_chains.json", "model_routing.json"] do
     let cp := System.FilePath.mk s!"{dataRoot}/{chainFile}"
