@@ -244,6 +244,41 @@ describe("2. Mount & post-turn HTTP storm elimination (MissionView.tsx)", () => 
     { kind: "text" as const, key: "a1", text: "Here is the complete answer.", live: false },
   ];
 
+  it("paints older turns when staged hydration completes on the same stream and cursor", async () => {
+    const { putTranscript, peekReadyTranscript, transcriptVersion } = await import("../src/missionCache");
+    const id = "m-staged-history";
+    const initial: Mission = {
+      id, title: "Staged history", status: "active", history: [],
+      created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z",
+    };
+    const stream = [
+      { type: "user_message", sequence: 1, eventId: "u0", data: { id: "u0", content: "Earlier question" } },
+      { type: "assistant_message", sequence: 2, eventId: "a0", data: { content: "Earlier answer", success: true } },
+      { type: "user_message", sequence: 3, eventId: "u1", data: { id: "u1", content: "Explain the fix" } },
+      { type: "assistant_message", sequence: 4, eventId: "a1", data: { content: "Here is the complete answer.", success: true } },
+    ];
+    const preview = { stream, cursor: 4, items: settledItems, fromLog: true, detailsPending: false, stagedPending: true };
+    cacheMock.warmLive = true;
+    apiMock.getMission.mockResolvedValue(initial);
+    cacheMock.refreshTranscript.mockResolvedValue(preview);
+    putTranscript(id, preview);
+    const view = render(() => <NativeMissionView id={id} initial={initial} />);
+    await view.findByText("Here is the complete answer.");
+    expect(view.queryByText("Earlier question")).toBeNull();
+    expect(peekReadyTranscript(id)?.stagedPending).toBe(true);
+
+    const version = transcriptVersion();
+    putTranscript(id, { ...preview, stagedPending: undefined, items: [
+      { kind: "user", key: "u0", messageId: "u0", text: "Earlier question" },
+      { kind: "text", key: "a0", text: "Earlier answer", live: false },
+      ...settledItems,
+    ] });
+    await waitFor(() => expect(transcriptVersion()).toBeGreaterThan(version));
+    expect(view.getByText("Earlier question")).toBeTruthy();
+    expect(view.getByText("Earlier answer")).toBeTruthy();
+    expect(view.getByText("Here is the complete answer.")).toBeTruthy();
+  });
+
   it("skips resync(true) on live mission_status_changed when stream is healthy, warm-live, caught up, and settled; coalesces refresh(true)", async () => {
     const { putTranscript } = await import("../src/missionCache");
     const id = "m-settled-turn";
