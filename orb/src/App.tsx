@@ -132,7 +132,7 @@ import { effortLabel, normalizeEffort } from "./effort";
 import { loadTranscript, noteLiveMissionIds, peekReadyTranscript, prefetchTranscript, selectLivePrefetchIds, transcriptVersion } from "./missionCache";
 import { loadPersistedSidebar, savePersistedSidebar } from "./persistentCache";
 import { historyScope } from "./resourceCache";
-import { mergeById, pollWhileVisible } from "./poll";
+import { mergeById, pollApprovals, pollWhileVisible } from "./poll";
 import { LiveProjectsSection, ProjectFileView, isMissionDeleting, missionCopyId } from "./ProjectFiles";
 const ProjectSettings=lazy(()=>import("./ProjectSettings").then(module=>({default:module.ProjectSettings})));
 const MissionSettings=lazy(()=>import("./MissionSettings").then(module=>({default:module.MissionSettings})));
@@ -2120,10 +2120,8 @@ export default function App() {
         return;
       }
       void import("./deviceApproval")
-        .then((da) =>
-          Promise.all([da.listApprovalDevices().then((d) => da.thisDeviceEnrollment(d.devices)), da.localApprovalKey()]),
-        )
-        .then(([mine, key]) => setDeviceUnenrolled(key.available && !mine))
+        .then((da) => da.loadDeviceEnrollment())
+        .then(({ mine, available }) => setDeviceUnenrolled(available && !mine))
         .catch(swallow("app.approvalDevices"));
     };
     loadEnrollment();
@@ -2148,7 +2146,7 @@ export default function App() {
         )
         .catch(swallow("app.approvalQueue"));
     };
-    const stopApprovals = pollWhileVisible(loadApprovals, 10000, "app.approvalQueue");
+    const stopApprovals = pollApprovals(loadApprovals);
     const loadBunkerState = () => {
       if (!isConnected() || !isAdminUser()) {
         setBunkerActive(false);
@@ -2167,7 +2165,7 @@ export default function App() {
     void loadBunkerState();
     onCleanup(stopBunkerState);
     // Answering anywhere (card, notification, Secrets page) refreshes the queue at once.
-    const answeredEvents = ["orb:secret-request-answered", "orb:mission-access-answered", "orb:privilege-access-answered", "focus"];
+    const answeredEvents = ["orb:secret-request-answered", "orb:mission-access-answered", "orb:privilege-access-answered"];
     let reloadQueued = false;
     const onApprovalsChanged = () => {
       // A batch answers several requests at once: reload once.

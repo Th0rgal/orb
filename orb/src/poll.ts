@@ -3,13 +3,14 @@ import { swallow } from "./log";
  * hidden, never overlaps an in-flight run, and fires once as soon as the
  * window becomes visible again. With a null interval, refresh only on window
  * focus or visibility. Returns a stop function. */
-export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number | null, name = "poll"): () => void {
+export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number | null, name = "poll",
+  { immediate = false, unfocusedEvery = 8 } = {}): () => void {
   let busy = false, stopped = false, unfocusedSkips = 0;
   const isUnfocused = () => document.documentElement?.dataset?.windowFocused === "false";
   const tick = (force = false) => {
     if (stopped || busy || document.visibilityState === "hidden") return;
     if (!force && ms !== null && isUnfocused()) {
-      if (++unfocusedSkips % 8 !== 0) return;
+      if (++unfocusedSkips % unfocusedEvery !== 0) return;
     } else {
       unfocusedSkips = 0;
     }
@@ -19,6 +20,7 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
   };
   const onFocus = () => { unfocusedSkips = 0; tick(true); };
   const onNativeFocus = (ev: Event) => { if ((ev as CustomEvent).detail) onFocus(); };
+  if (immediate) tick(true);
   const timer = ms === null ? undefined : window.setInterval(() => tick(false), ms);
   window.addEventListener("focus", onFocus);
   window.addEventListener("orb:window-focus", onNativeFocus);
@@ -31,6 +33,11 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
     window.removeEventListener("orb:window-focus", onNativeFocus);
     document.removeEventListener("visibilitychange", onVisible);
   };
+}
+
+/** Approvals block a running mission even when another window has focus. */
+export function pollApprovals(run: () => void | Promise<unknown>) {
+  return pollWhileVisible(run, 2000, "app.approvalQueue", { immediate: true, unfocusedEvery: 2 });
 }
 
 /** Merge a fresh list into the previous one keeping object identity for

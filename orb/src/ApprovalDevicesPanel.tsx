@@ -1,10 +1,8 @@
 import { For, Show, createSignal, onMount } from "solid-js";
-import { getApiUrl } from "./api";
 import {
   ApprovalCancelled,
   enrollThisDevice,
-  listApprovalDevices,
-  localApprovalKey,
+  loadDeviceEnrollment,
   replaceLocalKey,
   signedApi,
   type ApprovalDevice,
@@ -31,18 +29,10 @@ export function ApprovalDevicesPanel(p: { onError: (message: string) => void }) 
 
   const load = async () => {
     try {
-      const [s, key] = await Promise.all([listApprovalDevices(), localApprovalKey()]);
-      setState(s);
-      const match = key.public_key ? s.devices.find((d) => d.public_key === key.public_key) ?? null : null;
-      try {
-        const storageKey = `orb.approvalDevice.${getApiUrl()}`;
-        if (match) localStorage.setItem(storageKey, match.id);
-        else localStorage.removeItem(storageKey);
-      } catch {
-        // Storage can be unavailable; signing then falls back to unsigned.
-      }
-      setMine(match);
-      setAvailable(key.available);
+      const { state, mine, available } = await loadDeviceEnrollment();
+      setState(state);
+      setMine(mine);
+      setAvailable(available);
     } catch (e) {
       p.onError(e instanceof Error ? e.message : String(e));
     }

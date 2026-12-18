@@ -63,6 +63,7 @@ export function classifyClientRequestPriority(
   }
   if (
     cleanPath === "/api/health" ||
+    cleanPath === "/api/approvals/devices" ||
     cleanPath.startsWith("/api/auth/") ||
     cleanPath.startsWith("/api/bitwarden/") ||
     cleanPath.startsWith("/api/privilege-access/")
