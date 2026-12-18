@@ -48,7 +48,11 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
   // Bring the account's VPN exit up while the row is open, so a Connect finds it warm.
   onMount(() => { if (account()?.manage) void prepareGooglePlanSignIn(p.account).catch(() => undefined); });
   return (
-    <Show when={account()?.manage && !googlePlanOverview().ended}>
+    <Show when={account()?.manage && !googlePlanOverview().ended} fallback={
+      <Show when={!googlePlanOverview().ended && account()?.logins.some(l => l.status === "reconnect")}>
+        <p class="s-row-desc">Ask the account owner, an admin, or a plan manager to reconnect this sign-in.</p>
+      </Show>
+    }>
       <section class="p-gplan" aria-label="Google AI Ultra plan" data-testid="google-plan-section">
         <span class="p-gplan-label" title="A monthly allowance for OpenCode and Pi, separate from Gemini and Claude & GPT, until 9 January 2027. Sign in with this account's Google account.">AI Ultra plan</span>
         <For each={GOOGLE_PLAN_HARNESSES}>{h => (

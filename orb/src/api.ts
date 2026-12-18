@@ -1152,7 +1152,9 @@ async function sendRequestOnce<T>(
       { ...wire, headers, ...(init?.signal ? { signal: init.signal } : {}) },
       explicitBase,
       explicitPriority,
-      REQUEST_TIMEOUT_MS,
+      // A cold account VPN is allocated before the harness gets 40 seconds to emit
+      // its URL. An init.signal alone would still race the normal 30s wire deadline.
+      path === "/api/google-ai-plan/sign-in" && init?.method === "POST" ? 120_000 : REQUEST_TIMEOUT_MS,
     );
   } catch (error) {
     if (!isAbortError(error)) throw error;

@@ -12,7 +12,7 @@ const pools = (claude: number, gemini: number) => ({ provider_type: 'antigravity
   { label: 'Claude & GPT · 5h', used_percent: claude }, { label: 'Gemini · 5h', used_percent: gemini },
 ] });
 
-type Fixture = { plan?: object; providers: object[]; usage: Record<string, object> };
+type Fixture = { member?: boolean; plan?: object; providers: object[]; usage: Record<string, object> };
 const four = (): Fixture => ({
   providers: [{ ...agy('one', 0), added_by_me: true, created_by_username: 'me' }, agy('two', 1), codex, agy('three', 2), agy('four', 3)],
   usage: {
@@ -28,6 +28,9 @@ async function open(page: Page, fixture: Fixture, theme = 'dark') {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     const one = path.match(/^\/api\/ai\/providers\/([^/]+)\/usage$/)?.[1];
+    if (fixture.member && (path === '/api/auth/me' || path === '/api/auth/status')) {
+      return route.fulfill({ json: { authenticated:true, auth_mode:'multi_user', user:{id:'member',username:'member',role:'member'} } });
+    }
     const body = path === '/api/google-ai-plan' ? fixture.plan ?? { accounts: [] }
       : path === '/api/ai/providers' ? fixture.providers
       : path === '/api/ai/providers/usage' ? { entries: fixture.usage }
@@ -199,6 +202,8 @@ test('an account that needs sign-in opens its group by default', async ({ page }
 
 for (const theme of ['dark','light']) test(`AI Ultra exposes a per-harness reconnect separately from native quota in ${theme}`, async ({page},info) => {
   const fixture = four();
+  fixture.member = true;
+  fixture.providers[1] = { ...agy('two', 1), name:'Antigravity 2', added_by_me:false };
   fixture.plan = {accounts: ['one','two','three','four'].map(account_id => ({
     account_id, manage: account_id !== 'four', logins: [
       {harness:'opencode', status:'reconnect', available:false},
@@ -229,4 +234,20 @@ for (const theme of ['dark','light']) test(`AI Ultra exposes a per-harness recon
   await reconnect.focus();
   await reconnect.press('Enter');
   await expect(page.getByRole('dialog')).toContainText('Sign in as two@example.com');
+});
+
+test('shared AI Ultra rows keep the member labels and explain restricted reconnects', async ({page}) => {
+  const providers = ['Antigravity 6', 'Google Antigravity', 'Google Antigravity'].map((name,index) => ({
+    ...agy(`private-${index}@example.test`, index), name, account_email: null, added_by_me: false,
+  }));
+  const accounts = providers.map(a => ({
+    account_id: a.id, manage: false, logins: [{harness:'opencode', status:'reconnect', available:false}],
+  }));
+  await open(page, {providers, usage:{}, plan:{accounts}, member:true});
+  await expect(rows(page).locator('.p-account-name')).toHaveText(['Antigravity 6', 'Google Antigravity 2', 'Google Antigravity 3']);
+  await expect(page.getByText(/private-/)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'OpenCode · Reconnect'})).toHaveCount(0);
+  await rows(page).first().locator('.p-acc').click();
+  await expect(page.getByText('Ask the account owner, an admin, or a plan manager to reconnect this sign-in.')).toBeVisible();
+  await expect(page.getByTestId('google-plan-section')).toHaveCount(0);
 });

@@ -17,6 +17,15 @@ export function providerGroupName(a: Groupable): string {
   return a.provider_type === "antigravity" ? "Google Antigravity" : a.provider_type_name || a.provider_type;
 }
 
+/** Core returns a redacted display name (e.g. "Antigravity 3") for another
+ * member's account. Older servers may only send the family name. Never use
+ * provider IDs, which can contain an email or credential file name. */
+export function antigravityRowName(displayName: string, index?: number): string {
+  const name = displayName.trim();
+  if (name && !name.includes("@") && !/^(?:Google )?Antigravity(?: subscription)?$/i.test(name)) return name;
+  return index == null || index < 0 ? "Google Antigravity" : `Google Antigravity ${index + 1}`;
+}
+
 /**
  * One group per provider type, in order of first appearance; accounts inside
  * a group keep the backend's priority order (`orderAccounts`), so position i

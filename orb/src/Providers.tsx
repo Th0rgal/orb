@@ -59,7 +59,7 @@ import { formatUsdFromCents } from "./missionSharesApi";
 import { nativeInvoke } from "./clientRuns";
 import { clearCooldown, listHealth, type AccountHealthSnapshot } from "./routingApi";
 import { applyOrder, moveAccount, orderAccounts } from "./accountOrder";
-import { groupProviderAccounts, isGroupOpen, loadGroupPrefs, saveGroupPrefs, summarizeProviderGroup, toggleGroupPref, type GroupPrefs } from "./providerGroups";
+import { antigravityRowName, groupProviderAccounts, isGroupOpen, loadGroupPrefs, saveGroupPrefs, summarizeProviderGroup, toggleGroupPref, type GroupPrefs } from "./providerGroups";
 import { MOZHENZHEN_PROVIDER_COPY, MOZHENZHEN_PROVIDER_URL, showProviderDirectoryHints } from "./providerDirectoryHint";
 
 function MozhenzhenDirectoryLink() {
@@ -1314,7 +1314,10 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
     catch (e) { setCheckError(e instanceof Error ? e.message : String(e)); }
     finally { setChecking(false); }
   };
-  const email = () => a.account_email || p.usage?.account_email || a.name.match(/\(([^()]+@[^()]+)\)/)?.[1];
+  // A plan manager can receive Core's account_email without general provider ownership.
+  // Never recover a redacted identity from an old usage snapshot or a provider name.
+  const email = () => a.account_email || (a.provider_type === "antigravity" && !manages()
+    ? undefined : p.usage?.account_email || a.name.match(/\(([^()]+@[^()]+)\)/)?.[1]);
   const hasUsageDetails = () => hasProviderUsageDetails(p.usage, email());
   const fullPlan = () => accountPlan(a, p.usage);
   // Inside a group the provider name is the header's and a shared plan is said once.
@@ -1325,7 +1328,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   const showStatus = () => a.provider_type === "mistral" || status() !== "connected" || (!plan() && !grouped());
   const hasLimits = () => a.rpm_limit != null || a.max_concurrency != null;
   const bodyMeta = () => [plan() ? undefined : fullPlan(), addedBy()].filter(Boolean).join(" · ");
-  const title = () => a.provider_type === "antigravity" ? "Google Antigravity" : a.provider_type === "google" ? (a.has_api_key && !a.has_oauth ? "Gemini API" : "Gemini model access") : email() ? a.name.replace(`(${email()})`, "").trim() : a.name;
+  const planRowName = () => a.provider_type === "antigravity" && !email()
+    ? antigravityRowName(a.name, p.rank?.index) : undefined;
+  const title = () => a.provider_type === "antigravity" ? planRowName() ?? "Google Antigravity" : a.provider_type === "google" ? (a.has_api_key && !a.has_oauth ? "Gemini API" : "Gemini model access") : email() ? a.name.replace(`(${email()})`, "").trim() : a.name;
   const menuItems = (): MenuEntry[] => {
     const authItems: MenuEntry[] = [
       ...(manages() && status() === "needs_verification"
@@ -1365,7 +1370,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   };
   return (
     <AccountRowFrame id={a.id} dataAttr={{ "data-provider-id": a.id }} rank={p.rank} disabled={rowDisabled()}
-      open={open()} onOpenChange={setOpen} menuLabel={`Actions for ${a.name}`} menuItems={menuItems}
+      open={open()} onOpenChange={setOpen} menuLabel={`Actions for ${grouped() ? planRowName() ?? a.name : a.name}`} menuItems={menuItems}
       headerExtras={<>
         <Show when={a.provider_type === "antigravity" && !open() && !rowDisabled()}>
           <GooglePlanReconnect account={a.id} email={email()} />
@@ -1467,7 +1472,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
               }</Show>
             </div>
           </Suspense>
-          <Show when={p.rank}>{r => <RankControls rank={r()} id={a.id} name={email() ?? a.name} title={title()} />}</Show>
+          <Show when={p.rank}>{r => <RankControls rank={r()} id={a.id} name={email() ?? planRowName() ?? a.name} title={title()} />}</Show>
           <Show when={resetSupported() || resetInfo()}>
             <section class="p-native" aria-label="Subscription reset">
               <Show when={resetInfo()}>

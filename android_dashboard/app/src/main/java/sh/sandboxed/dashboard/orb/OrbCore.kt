@@ -2332,6 +2332,13 @@ object OrbKeychain {
     }
 }
 
+/** Core can spend 40 s waiting for Google after preparing the account's VPN route.
+ * Starting a second session on transport failure could strand the first sign-in. */
+internal fun OkHttpClient.forGooglePlanStart(method: String, path: String): OkHttpClient? =
+    if (method == "POST" && path == "/api/google-ai-plan/sign-in") {
+        newBuilder().readTimeout(120, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+    } else null
+
 class OrbCore private constructor(context: Context) {
     data class CurrentUser(
         val id: String,
@@ -3429,7 +3436,8 @@ class OrbCore private constructor(context: Context) {
         val hasIdemKey = effectiveHeaders.entries.any {
             it.key.equals("Idempotency-Key", ignoreCase = true) && it.value.isNotBlank()
         }
-        val idempotent = upperMethod == "GET" || upperMethod == "HEAD" || hasIdemKey
+        val signInClient = httpClient.forGooglePlanStart(upperMethod, path)
+        val idempotent = upperMethod == "GET" || upperMethod == "HEAD" || (hasIdemKey && signInClient == null)
         val primaryBase = (explicitBaseURL ?: _baseURL.value).trim().trimEnd('/')
         if (primaryBase.isEmpty()) throw OrbError("No server URL configured")
         val candidates = if (idempotent) orderedCandidateEndpoints(primaryBase) else listOf(primaryBase)
@@ -3455,7 +3463,8 @@ class OrbCore private constructor(context: Context) {
 
         // A 503 with Retry-After: 0 can be retried inside one OkHttp Call.
         // Check the owner at the network boundary, not just once per Call.
-        val client = if (stillCurrent == null) httpClient else httpClient.newBuilder()
+        val baseClient = signInClient ?: httpClient
+        val client = if (stillCurrent == null) baseClient else baseClient.newBuilder()
             .addNetworkInterceptor { chain ->
                 checkOwner()
                 chain.proceed(chain.request())

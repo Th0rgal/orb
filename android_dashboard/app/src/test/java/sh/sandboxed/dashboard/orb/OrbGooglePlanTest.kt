@@ -95,4 +95,42 @@ class OrbGooglePlanTest {
         assertEquals("mistral · Configured · unverified", providerStatusSubtitle(sub, null))
         assertEquals("mistral · connected", providerStatusSubtitle(sub, mapOf("mistral_verified" to true)))
     }
+
+    @Test fun onlyPlanStartHasExtendedReadTimeoutWithoutTransportReplay() {
+        val client = okhttp3.OkHttpClient.Builder().readTimeout(45, java.util.concurrent.TimeUnit.SECONDS).build()
+        val path = "/api/google-ai-plan/sign-in"
+        val start = requireNotNull(client.forGooglePlanStart("POST", path))
+        assertEquals(120_000, start.readTimeoutMillis)
+        assertEquals(false, start.retryOnConnectionFailure)
+        assertEquals(45_000, client.readTimeoutMillis)
+        assertNull(client.forGooglePlanStart("GET", path))
+        assertNull(client.forGooglePlanStart("POST", "$path/session"))
+        assertNull(client.forGooglePlanStart("POST", "/api/google-ai-plan/prepare"))
+    }
+
+    @Test fun usesMemberDisplayNamesAndNumberedFallbacksWithoutLeakingIdentifiers() {
+        fun account(id: String, name: String?) = OrbRow(id, mapOf("provider_type" to "antigravity", "name" to name))
+        val named = account("opaque-1", "Antigravity 1")
+        val missing = account("private@example.test", null)
+        val generic = account("opaque-3", "Google Antigravity")
+        val hidden = account("opaque-4", "Antigravity (hidden@example.test)")
+        val other = OrbRow("other", mapOf("provider_type" to "openai"))
+        val providers = listOf(other, named, missing, generic, hidden)
+        assertEquals(ProviderTitleSplit("Antigravity 1", ""), splitProviderDisplayName(named, providers))
+        assertEquals(ProviderTitleSplit("Google Antigravity 2", ""), splitProviderDisplayName(missing, providers))
+        assertEquals(ProviderTitleSplit("Google Antigravity 3", ""), splitProviderDisplayName(generic, providers))
+        assertEquals(ProviderTitleSplit("Google Antigravity 4", ""), splitProviderDisplayName(hidden, providers))
+        val owned = generic.copy(raw = generic.raw + ("account_email" to "mine@example.test"))
+        assertEquals("mine@example.test", splitProviderDisplayName(owned, providers).account)
+    }
+
+    @Test fun delegatedSignInManagementDoesNotGrantProviderEditAccess() {
+        val row = OrbRow("other", mapOf("provider_type" to "antigravity", "name" to "Antigravity 2",
+            "added_by_me" to false, "account_email" to "shared@example.test"))
+        val overview = OrbGooglePlan.parseOverview(OrbJSON.parse(
+            """{"accounts":[{"account_id":"other","manage":true,"logins":[{"harness":"opencode","status":"reconnect"}]}]}"""))
+        assertEquals(false, canManageProvider(row, isAdmin = false))
+        assertEquals("shared@example.test", splitProviderDisplayName(row).account)
+        assertEquals(true, overview.pool("opencode", listOf(row)).reconnect.single().manage)
+    }
 }

@@ -297,7 +297,11 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
             (relPath == "/api/control/missions" || relPath.startsWith "/api/control/missions?" ||
              relPath == "/api/managed-machines" || relPath.startsWith "/api/managed-machines?" ||
              relPath.startsWith "/api/managed-machines/")
-          let upTimeoutMs : UInt32 := if isLongProvision then 540000 else 65000
+          -- Cold VPN allocation precedes the harness's 40 s sign-in URL wait.
+          let upTimeoutMs : UInt32 :=
+            if isLongProvision then 540000
+            else if req.method.toUpper == "POST" && relPath == "/api/google-ai-plan/sign-in" then 120000
+            else 65000
           let connTimeoutMs : UInt32 := if origins.size > 1 && idx + 1 < origins.size then 6000 else 12000
           let hasAcceptEnc := (findHeaderVal? baseFwdHdrs "accept-encoding").isSome
           let fwdHdrs :=
