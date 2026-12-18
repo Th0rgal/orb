@@ -9,6 +9,7 @@ This guide explains how to configure and use alternative AI providers with Core.
 - **OpenAI** (GPT / Codex models) — CLIProxyAPI OAuth (`codex-login`), or API key
 - **Google / Antigravity** (`agy` models) — CLIProxyAPI OAuth (`antigravity-login`) or API key
 - **xAI** (Grok models) — API key (`XAI_API_KEY`) or Grok CLI login
+- **Infistar** (Claude, GPT, Gemini, Grok, DeepSeek & 200+ models) — Unified API key (`INFISTAR_API_KEY`, [sign up](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link))
 - **Cerebras** (Llama models) — API key
 - **Z.AI** (GLM models) — API key
 - **MiniMax** (MiniMax-M3 / M2.7) — API key
@@ -41,6 +42,26 @@ curl -X POST https://YOUR-BACKEND/api/ai/providers \
 ```
 
 ## Provider-Specific Setup
+
+### Infistar
+
+**Get API Key:** https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link · **Docs:** https://doc.infistar.ai/en
+
+**Default Endpoint:** `https://infistar.ai/v1` (built-in preset `provider_type: "infistar"`, supports OpenAI, Anthropic, and Gemini protocols with `/v1/models` discovery)
+
+**Example Configuration:**
+```bash
+curl -X POST https://YOUR-BACKEND/api/ai/providers \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "provider_type": "infistar",
+    "name": "Infistar",
+    "api_key": "sk-...",
+    "enabled": true,
+    "use_for_backends": ["claudecode", "codex", "opencode"]
+  }'
+```
 
 ### Cerebras
 
