@@ -148,6 +148,9 @@ def leased (st : State) (account harness : String) (now : Nat) : Bool :=
 def blocking (status : String) : Bool :=
   status == "reconnect" || status == "not_eligible" || status == "ended"
 
+private def hasMonthlyReset (l : Login) : Bool :=
+  (l.parkedUntil > 0 && l.resetAt == l.parkedUntil) || OrbBin.GoogleAiPlan.resetSecs l.detail 0 > 0
+
 /-- Google charges all connected apps against one account allowance. Read legacy
     per-login refusals too, including a refusal recorded before this upgrade. -/
 def monthlyPark? (st : State) (account : String) (now : Nat) : Option Login :=
@@ -256,7 +259,7 @@ def overview (st : State) (accounts : Array (String × Bool)) (now : Nat) : JVal
         ("monthly_used_percent", if park.isSome then JVal.nat 100 else percent),
         ("monthly_until", JVal.nat ((park.map (·.parkedUntil)).getD reset)),
         ("monthly_reset_known", .bool (match park with
-          | some l => l.resetAt == l.parkedUntil || OrbBin.GoogleAiPlan.resetSecs l.detail 0 > 0
+          | some l => hasMonthlyReset l
           | none => reset > now)),
         ("logins", .arr (rows st id now))]))]
 
@@ -278,7 +281,9 @@ def unavailableReason (st : State) (candidates : Array String) (harness : String
   else if !parked.isEmpty && parked.size == ls.size then
     let soonest := (parked.map (·.parkedUntil)).foldl min (parked[0]!.parkedUntil)
     let hours := (soonest - now + 3599) / 3600
-    s!"The monthly Google AI Ultra allowance is used on every account signed in for {name}; retry in about {hours} h."
+    let advice := if parked.any (fun l => l.parkedUntil == soonest && hasMonthlyReset l) then
+      "The next one resets in about" else "Retry in about"
+    s!"The monthly Google AI Ultra allowance is used on every account signed in for {name}. {advice} {hours} h."
   else if ls.any (·.status == "reconnect") then
     let count := (ls.filter (·.status == "reconnect")).size
     let reason :=
