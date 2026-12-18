@@ -614,7 +614,7 @@ export function MissionDock(p: {
               when={canChangeEffort()}
               fallback={
                 <span class="under-model" title={`Effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}>
-                  {effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}
+                  <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span>
                 </span>
               }
             >
@@ -625,7 +625,7 @@ export function MissionDock(p: {
                 aria-label={`Reasoning effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}
                 onClick={() => setEffortOpen(!effortOpen())}
               >
-                {effortLabel(effort(),p.mission?.backend,p.mission?.model_override)} <Ic.ChevronDown size={10} />
+                <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span> <Ic.ChevronDown size={10} />
               </button>
               <Show when={effortOpen()}>
                 <Picker label="Reasoning effort" searchable={false} placement="top-start" selected={effort() ?? ""}
@@ -2560,7 +2560,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       <div class="dock" ref={floatingDock}>
         <JumpToLatest pinned={pin.pinned} onJump={pin.pin} />
         <div class="col">
-          <Show when={shouldMountSideQuestions()}><Suspense><SideQuestions mission={p.id} active={p.active !== false} items={viewItems()} ref={attachSideQuestionsHandle} onTransfer={text=>setSideRevision({text,append:true})}/></Suspense></Show>
+          <Show when={shouldMountSideQuestions()}><Suspense><SideQuestions mission={p.id} onPanelMount={scrollIfPinned} active={p.active !== false} items={viewItems()} ref={attachSideQuestionsHandle} onTransfer={text=>setSideRevision({text,append:true})}/></Suspense></Show>
           <Show keyed when={unresolvedTransfer()}>{row =>
             <div class="resend-status" role="status">Queue removal unconfirmed · {row.text.slice(0, 100)}
               <button type="button" onClick={() => void copyText(row.text).catch(e => setSendError(errorText(e)))}>Copy message</button>

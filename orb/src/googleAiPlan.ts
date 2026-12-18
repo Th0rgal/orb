@@ -28,6 +28,10 @@ export interface GooglePlanLogin {
 export interface GooglePlanAccount {
   account_id: string;
   manage: boolean;
+  monthly_exhausted?: boolean;
+  monthly_until?: number;
+  monthly_reset_known?: boolean;
+  monthly_used_percent?: number;
   logins: GooglePlanLogin[];
 }
 
@@ -70,7 +74,13 @@ export function parseGooglePlanOverview(raw: unknown): GooglePlanOverview {
           status_at: num(row.status_at), connected_at: num(row.connected_at), parked_until: num(row.parked_until),
           available: typeof row.available === "boolean" ? row.available : undefined, in_use: row.in_use === true }];
       });
-      return [{ account_id: acc.account_id, manage: acc.manage === true, logins }];
+      const pct = acc.monthly_used_percent;
+      return [{ account_id: acc.account_id, manage: acc.manage === true, logins,
+        monthly_exhausted: acc.monthly_exhausted === true,
+        monthly_until: num(acc.monthly_until),
+        monthly_reset_known: acc.monthly_reset_known === true,
+        monthly_used_percent: typeof pct === "number" && pct >= 0 && pct <= 100 ? pct : undefined,
+      }];
     }),
   };
 }
@@ -117,26 +127,16 @@ export function googlePlanPool(providers: AIProvider[], harness: GooglePlanHarne
     const login = account?.logins.find(l => l.harness === harness);
     return login && account ? [{ provider, account, login }] : [];
   });
-  const available = configured.filter(({ login }) => login.available ?? (login.status === "ok" && !login.in_use));
+  const available = configured.filter(({ account, login }) => !account.monthly_exhausted && (login.available ?? (login.status === "ok" && !login.in_use)));
   const reconnect = configured.filter(({ login }) => login.status === "reconnect");
   return { total: configured.length, available: available.length, reconnect };
 }
 
-/** Readable "resets in …" for a parked sign-in. */
-function resetsIn(login: GooglePlanLogin, nowSec: number): string {
-  if (login.detail) return login.detail;
-  const secs = login.parked_until - nowSec;
-  if (secs <= 0) return "";
-  const days = Math.floor(secs / 86400);
-  return days >= 1 ? `${days} day${days === 1 ? "" : "s"}` : `${Math.max(1, Math.ceil(secs / 3600))} h`;
-}
-
-export function googlePlanStatusLabel(login: GooglePlanLogin, nowSec = Date.now() / 1000): string {
+export function googlePlanStatusLabel(login: GooglePlanLogin): string {
   switch (login.status) {
-    case "monthly_used": {
-      const when = resetsIn(login, nowSec);
-      return when ? `Monthly allowance used · resets in ${when}` : "Monthly allowance used";
-    }
+    // The shared allowance row owns the reset or retry time. A login's
+    // parked_until may be a fallback delay rather than a reported reset.
+    case "monthly_used": return "Monthly allowance used";
     case "reconnect": return "Sign in again";
     case "not_eligible": return "Account not eligible";
     case "ended": return "Pilot ended";
@@ -153,10 +153,13 @@ export function googlePlanChip(account: GooglePlanAccount | undefined): { text: 
   const logins = account?.logins ?? [];
   if (!logins.length) return undefined;
   const names = logins.map(l => GOOGLE_PLAN_NAMES[l.harness]).join(" + ");
-  const off = logins.filter(l => l.status !== "ok");
+  const off = logins.filter(l => l.status !== "ok" || l.available === false);
+  const reason = (l: GooglePlanLogin) => l.status === "ok" ? (l.in_use ? "in use" : "unavailable") : SHORT[l.status];
   if (!off.length) return { text: names, level: "ok" };
-  if (off.length < logins.length) return { text: `${names} · ${GOOGLE_PLAN_NAMES[off[0].harness]} ${SHORT[off[0].status]}`, level: "warn" };
-  return { text: `${names} · ${SHORT[off[0].status]}`, level: off[0].status === "monthly_used" ? "warn" : "crit" };
+  if (off.length < logins.length || off.some(l => reason(l) !== reason(off[0]))) {
+    return { text: logins.map(l => GOOGLE_PLAN_NAMES[l.harness] + (off.includes(l) ? ` ${reason(l)}` : "")).join(" · "), level: "warn" };
+  }
+  return { text: `${names} · ${reason(off[0])}`, level: off[0].status === "monthly_used" || off[0].status === "ok" ? "warn" : "crit" };
 }
 
 /** A login needs the user: sign in again (or a first sign-in). */

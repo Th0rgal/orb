@@ -251,3 +251,28 @@ test('shared AI Ultra rows keep the member labels and explain restricted reconne
   await expect(page.getByText('Ask the account owner, an admin, or a plan manager to reconnect this sign-in.')).toBeVisible();
   await expect(page.getByTestId('google-plan-section')).toHaveCount(0);
 });
+
+test('OpenCode and Pi share a monthly allowance but keep separate sign-in states', async ({page}) => {
+  const fixture = four();
+  const monthly_until = Math.floor(Date.now()/1000) + 3600;
+  fixture.plan = {accounts: [
+    {account_id:'one', manage:true, monthly_exhausted:true, monthly_until, monthly_reset_known:false,
+      logins:[{harness:'opencode', status:'monthly_used', available:false}, {harness:'pi', status:'ok', available:false}]},
+    {account_id:'two', manage:false, monthly_exhausted:false, monthly_until, monthly_reset_known:true,
+      monthly_used_percent:37, logins:[{harness:'pi', status:'ok', available:true}]},
+  ]};
+  await open(page,fixture);
+  await head(page).click();
+  const first = rows(page).first();
+  await first.locator('.p-acc').click();
+  const monthly = first.getByTestId('google-plan-monthly');
+  await expect(first.locator('.provider-usage-group-title')).toHaveText(['Claude & GPT','Gemini','OpenCode + Pi']);
+  await expect(monthly).toContainText('Limit reached');
+  await expect(monthly).toContainText('Retry');
+  await expect(monthly).not.toContainText(/%|Resets/);
+  await expect(first.locator('.p-gplan-status')).toHaveText(['Monthly allowance used','Unavailable']);
+  const second = rows(page).nth(1);
+  await second.locator('.p-acc').click();
+  await expect(second.getByTestId('google-plan-monthly')).toContainText('37% used');
+  await expect(second.getByTestId('google-plan-monthly')).toContainText('Resets');
+});

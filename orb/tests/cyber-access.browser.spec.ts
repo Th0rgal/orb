@@ -35,6 +35,22 @@ test('cyber menu saves per mission, preserves failures, and separates requested 
  const effort=page.getByRole('button',{name:'Reasoning effort: Default'});
  await expect(effort).toBeVisible();
  expect(await effort.evaluate((el)=>!!(el.compareDocumentPosition(document.querySelector('.cyber-pill')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+ // The sidebar and reconnect badge leave about 560 CSS px for the dock.
+ const row=page.locator('.under').filter({has:effort});
+ await row.evaluate(el=>{
+  const badge=document.createElement('span');
+  badge.className='under-link-pill reconnecting';
+  badge.innerHTML='<i></i><span class="under-link-label">Reconnecting</span>';
+  el.insertBefore(badge,el.querySelector('.ctx-wrap'));
+  el.closest<HTMLElement>('.dock')!.style.width='628px';
+ });
+ const speed=page.getByRole('button',{name:'Speed: Standard'});
+ for(const control of [effort,speed]){
+  await expect(control.locator('.model-label')).toHaveCSS('text-overflow','ellipsis');
+  expect(await control.locator('.model-label').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await control.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+ }
+ await row.evaluate(el=>{el.querySelector('.under-link-pill.reconnecting')?.remove();el.closest<HTMLElement>('.dock')!.style.width='';});
  await picker.click();
  await expect(page.getByRole('menu',{name:'Cyber program'}).locator('small, p')).toHaveCount(0);
  await expect(page.getByRole('menu',{name:'Cyber program'})).toHaveCSS('min-width','180px');

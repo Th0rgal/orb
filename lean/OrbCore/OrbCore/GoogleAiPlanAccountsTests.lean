@@ -24,12 +24,15 @@ theorem local_grant_identity (g : JVal) (m h model m' h' model' : String)
          Option.some.inj (first.1.1.2.symm.trans second.1.1.2),
          Option.some.inj (first.1.2.symm.trans second.1.2)⟩
 
-/-- A new grant recovers immediately even after a blocked or leased
+/-- With available monthly quota, a grant recovers even after a blocked or leased
     predecessor. Account order and other accounts' states are arbitrary. -/
 theorem replacement_usable (st : State) (a h : String) (now : Nat)
-    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch) :
+    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch)
+    (available : monthlyPark? st a now = none)
+    (remaining : monthlyPark? (replacement st a h now) a now = none) :
     usable (replacement st a h now) a h now = true := by
-  simp [usable, replacement, retireLogin, findLogin?, blocking, live, leased,
+  simp only [usable, remaining]
+  simp [replacement, available, retireLogin, findLogin?, blocking, live, leased,
     Array.find?_append]
   intro i hi
   split
@@ -123,6 +126,16 @@ private def choiceTests : IO Unit := do
 /-- Lending, write-back and outcomes on a real state file and the sealed store. -/
 private def lendTests (root : String) : IO Unit := do
   let now := 1797000000
+  let fake := renderCompact (.obj #[("type", .str "oauth"), ("access", .str "fixture"),
+    ("expires", JVal.nat ((now + 3600) * 1000))])
+  check (← connect root "meter" "pi" fake now).isOk "meter fixture"
+  refreshMeter root "meter" now fun _ => pure (some (625, now + 3600))
+  let view := renderCompact (overview (← load root) #[("meter", true)] now)
+  check (hasSub view "62.5" && !hasSub view "fixture") "monthly meter without login material"
+  refreshMeter root "meter" (now + 1) fun _ => pure (some (1000, now + 3600))
+  let metered ← load root
+  check (!usable metered "meter" "pi" now && usable metered "meter" "pi" (now + 3600)) "meter reset"
+  disconnect root "meter" "pi"
   check (← connect root "acct-1" "pi" (piKept "r1") now).isOk "connect seals"
   check (← connect root "acct-1" "opencode" "[{\"id\":\"c1\"}]" now).isOk "connect opencode"
   let stateText ← IO.FS.readFile (statePath root)
@@ -146,7 +159,7 @@ private def lendTests (root : String) : IO Unit := do
   -- A garbage write-back is ignored.
   let (_, out2) ← handleTurnLogin root token (.obj #[("login_b64", .str (OrbBin.PosixExt.base64Encode "{}".toUTF8))]) (now + 21)
   check (out2.fieldBool? "stored" == some false) "a write-back without a sign-in is not stored"
-  -- Finishing with Google's monthly message parks Pi's sign-in only.
+  -- The monthly refusal is shared, but sign-in health stays per harness.
   let monthlyErr := "Monthly Google AI Ultra allowance reached (resets in 3d 4h). Use a Gemini API key until then."
   let (_, _) ← handleTurnLogin root token (.obj #[("finished", .bool true), ("error", .str monthlyErr)]) (now + 30)
   let st ← load root
@@ -160,6 +173,15 @@ private def lendTests (root : String) : IO Unit := do
     "final eligibility check refuses a parked grant without ending another turn"
   -- A reconnect during a turn wins over that turn's write-back.
   discard <| finish root "m2" none (now + 35)
+  let shared ← load root
+  check (!usable shared "acct-1" "opencode" (now + 36) &&
+    !usable (replacement shared "acct-1" "pi" (now + 36)) "acct-1" "opencode" (now + 37))
+    "Pi exhaustion also blocks OpenCode after reconnect and concurrent completion"
+  let account := ((overview shared #[("acct-1", true)] (now + 36)).fieldArr? "accounts").getD #[]
+  check (account[0]!.fieldBool? "monthly_exhausted" == some true &&
+    account[0]!.fieldNat? "monthly_used_percent" == some 100 &&
+    account[0]!.fieldBool? "monthly_reset_known" == some true) "shared quota projection"
+  clearStatus root "acct-1" "pi" (now + 38)
   let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (pure (now + 40)) | check false "lend m3"; return
   check ((← lend root "m3" "acct-1" "opencode" (pure (now + 40))).isOk) "a newer turn of the same mission replaces its lease"
   let st ← load root

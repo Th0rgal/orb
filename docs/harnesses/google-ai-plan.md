@@ -63,7 +63,7 @@ in `argv`) and is removed from the machine. An OpenCode plan turn starts a fresh
 one database.
 
 The turn's end decides the sign-in's state (`OrbBin.GoogleAiPlan.classify?`): monthly allowance
-used parks that sign-in until the reset Google names; sign in again and not eligible stop it until
+used parks both harnesses on the account until the reset Google names; sign in again and not eligible stop it until
 a reconnect or Clear; success clears it. The next turn then picks another account. The plan is a
 separate pool: nothing here touches Antigravity's Gemini or Claude & GPT quotas.
 
@@ -153,8 +153,7 @@ An explicit model must be in the plan catalog under the correct harness
 namespace. The local daemon checks the returned mission, harness, model
 and account before staging a grant. A transient failure such as a
 disconnected socket, proxy challenge, burst limit or failed quota query
-leaves the sign-in eligible. Only the known Pi and OpenCode messages confirming the monthly allowance
-was reached park it. A refused quota query or partial usage report does not. A provider sign-in refusal marks it for reconnection.
+leaves the sign-in eligible. A confirmed monthly refusal or an explicit zero remaining percentage parks it. A refused quota query or partial usage report does not. A provider sign-in refusal marks it for reconnection.
 
 `GoogleAiPlanAccountsTests.replacement_usable` proves recovery for any
 previous state before the pilot deadline. `local_grant_identity` proves
@@ -170,9 +169,20 @@ A login in use, parked, expired or awaiting reconnection does not count.
 The operator's account settings and route availability still apply. Gemini
 and Claude quota counters cannot establish that an OpenCode or Pi login works.
 
-For a refusal before any assistant output or tool activity, settle the lease
-before asking for another account. Never replay a stopped turn or one that
-has already produced text or tool activity. A successful switch hides the
+Settle the lease before asking for another account. Never replay a stopped
+turn or one with assistant output or possible side effects. On a remote OpenCode
+monthly refusal, completed foreground built-in skill lookups and reads alone
+allow a switch. A call without a result, unknown tool, write or partial text
+blocks replay. The live accumulator and durable log must both agree.
+
+The monthly allowance is shared across eligible third-party apps on the same
+Google account. OpenCode and Pi have independent authentication. A monthly
+refusal from either blocks selection and lending for both. Inference shows
+this as the third quota row. Without a provider reset hint, 24 hours is the
+next probe time only. Never infer a usage percentage from native Gemini usage.
+A transfer after two skill results and a read should choose the next eligible
+account while leaving an already exhausted account parked.
+A successful switch hides the
 intermediate failure. If Core refuses the next grant, preserve its reason in
 the terminal event and receipt. Account names belong in the authorized
 provider view, never in the mission error.
@@ -183,3 +193,10 @@ second account and then the reserve. The next grant reports that all four
 configured accounts need to sign in again. Pi stays usable. Reconnecting
 one OpenCode login makes exactly that login eligible again. The failed
 mission remains stopped until the user retries it.
+
+
+Core checks Google's read-only usage endpoint during provider upkeep with an
+unexpired plan sign-in on the account’s route. It tries the sibling app if
+the first has no usable reading. Missing data, including an omitted balance,
+is unknown. Hide readings after ten minutes or at reset. Discard in-flight
+readings if either login changes. The meter never refreshes credentials.

@@ -20,6 +20,7 @@
   - 300s `AntigravityModelsCache` so `/api/providers/antigravity-models` and `/api/providers/backend-models` never block
 -/
 import OrbCore.ProcessState
+import OrbCore.GoogleAiPlanAccounts
 import Std.Sync.Mutex
 import Orb.ProviderLogin
 import Orb.HarnessCloudSpec
@@ -1386,6 +1387,17 @@ private def parseNumTenths? (raw : String) : Option Nat := do
     let fn ← (if f1.isEmpty then some 0 else f1.toNat?)
     return wn * 10 + fn
   | _ => none
+
+/-- Omitted remainingPercentage is unknown. A sub-tenth positive balance
+    must never be rounded down into an account refusal. -/
+def planQuotaReading? (body : JVal) : Option (Nat × Nat) := do
+  let some (.num raw) := body.field? "remainingPercentage" | none
+  guard (!raw.startsWith "-" && raw.toList.all (fun c => c.isDigit || c == '.'))
+  let n ← parseNumTenths? raw
+  guard (n ≤ 1000)
+  let positive := raw.toList.any fun c => c.isDigit && c != '0'
+  let reset := ((body.fieldStr? "resetTime").bind parseIso8601EpochU64?).getD 0
+  return (1000 - (if positive then max 1 n else n), reset.toNat)
 
 /-- Convert a `0..100` percentage string (`"12.0"`, `"7.5"`, `"100"`) into a `0..1` fraction string (`"0.12"`, `"0.075"`, `"1"`). -/
 private def percentToFractionStr? (pctRaw : String) : Option String := do
@@ -3817,6 +3829,19 @@ def refreshProviderUsageOnEnable (hub : ProviderRuntimeHub) (store : CoreStore) 
 def runProviderUsageUpkeepPass (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (spreadMs : UInt32 := 2000) (refreshAfterSecs : UInt64 := usageRefreshAfterSecs) : IO (Array String) := do
   let hps ← loadHydratedProviders store workingDir
+  if let some resolve := hub.resolveTransport? then
+    for hp in hps do
+      if hp.enabled && hp.providerType == "antigravity" then
+        let now ← nowEpoch
+        if now.toNat < OrbBin.GoogleAiPlan.pilotEndEpoch then
+          try
+            OrbCore.GoogleAiPlanAccounts.refreshMeter store.rootDir hp.id now.toNat fun token => do
+              let .ok (200, _, some body) ← sendJsonRequest "GET"
+                "https://generativelanguage.googleapis.com/v1alpha:getUsagePerUserQuota"
+                (some token) none #[("Accept", "application/json")] 5000 65536
+                (some (resolve "antigravity" hp.id)) | return none
+              return planQuotaReading? body
+          catch _ => pure ()
   let mut refreshed : Array String := #[]
   for hp in hps do
     -- Only observation-only adapters belong on a timer. Other adapters can mint a

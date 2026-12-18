@@ -55,3 +55,9 @@ hit-testing, floating composer overlays, `pinnedScroll` scroll ownership, and `L
 - **Outside scope / TCB:** WebKit's internal glyph shaping and `caretRangeFromPoint` character
   boundary inside individual ligatures remain in the WPE WebKit 2.54 TCB, verified empirically via
   `orb-webview-host.tests.e2e` pixel + DOM probes rather than modeled in Lean.
+
+When the inline side-question panel mounts in the composer dock, settle
+the parent transcript before yielding to the next task. A pinned transcript
+must have at most two pixels of bottom gap even on the first frame with the
+panel visible. Keep a reader's existing anchor when unpinned. The /btw
+case in send-fluidity.browser.spec.ts samples the parent across lazy mount.

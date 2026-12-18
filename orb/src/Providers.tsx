@@ -10,7 +10,7 @@ import { AntigravityProvider } from "./AntigravityProvider";
 import { ErrorToast } from "./toast";
 import {CloudProviders} from './CloudProviders';
 import { GOOGLE_PLAN_HARNESSES, GOOGLE_PLAN_NAMES, googlePlanPool, refreshGooglePlan } from './googleAiPlan';
-import { GooglePlanChip, GooglePlanSection, GooglePlanReconnect } from './GooglePlanAccount';
+import { GooglePlanChip, GooglePlanMonthlyUsage, GooglePlanSection, GooglePlanReconnect } from './GooglePlanAccount';
 import { cloudAccounts } from "./cloudAgentApi";
 import { ProvidersLoadingCard } from "./ProvidersSkeleton";
 import {ProviderUsageChip, ProviderUsageMeter} from './ProviderUsageMeter';
@@ -1415,6 +1415,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
           <Show when={bodyMeta()}>{m => <p class="s-row-desc p-acc-meta" data-testid="provider-added-by">{m()}</p>}</Show>
           <Show when={hasUsageDetails()}>
             <UsageDetail disabled={status() === "disabled"} usage={p.usage!} sharedOrg={!!p.usage?.organization_id && !!p.sharedOrgs?.has(p.usage.organization_id)} headerEmail={email()} planInHeader={!!plan()} />
+          </Show>
+          <Show when={a.provider_type === "antigravity"}>
+            <GooglePlanMonthlyUsage account={a.id} />
           </Show>
           <Show when={status() === "needs_verification"}>
             <p class="s-row-desc inline-error">Google requires you to verify this account.</p>
