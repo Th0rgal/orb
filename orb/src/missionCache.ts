@@ -1866,7 +1866,7 @@ async function fetchTranscript(
       }
       tailSettled = true;
       if ("seedCachedMission" in apiModule && typeof apiModule.seedCachedMission === "function") {
-        apiModule.seedCachedMission(bundle.mission, openStartedAt);
+        apiModule.seedCachedMission(bundle.mission, openStartedAt, previous?.cursor !== undefined && !Array.isArray(bundle.mission.history));
       }
       const queuedRows = Array.isArray(bundle.queue) ? bundle.queue : [];
       seedMissionOpenQueue(id, queuedRows, openStartedAt);

@@ -181,3 +181,18 @@ proxy store. Cancellation and retry are available in the login dialog.
 
 Muse Code uses a separate `muse-code/` namespace and requires an active subscription
 receipt. See [Muse Code setup and billing boundaries](MUSE_CODE.md).
+
+### Google AI Ultra sign-in managers
+
+An operator may configure Core with `ORB_GOOGLE_PLAN_MANAGER_IDS`, a comma-separated
+list of exact Orb user IDs. Empty and missing values delegate nothing. Restart
+Core after changing this list. A listed member can see the account email and
+manage OpenCode and Pi plan sign-ins on all Antigravity accounts, including
+future accounts. The plan overview and mutations use the same permission.
+The member does not become an owner or admin. Other provider details, native
+OAuth management, other users' pending login sessions and mission routing
+retain their existing access checks.
+
+A cold sign-in can require VPN allocation before the harness waits up to 40
+seconds for Google. Allow 120 seconds for startup only. Callback and status
+requests retain their ordinary deadlines.

@@ -1538,6 +1538,18 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
   let opStr := String.fromUTF8? opPlainBytes |>.getD ""
   let (opTruncSt, opTruncBytes, _) ← sendReqHdr "GET" "/api/control/missions/m-zw-fast-new/open?limit=5&max_payload=512&spine_limit=1" adminTok ""
   let opTruncStr := String.fromUTF8? opTruncBytes |>.getD ""
+  discard <| execParamQuery store.missionsDb
+    "UPDATE missions SET history_json='[{\"content\":\"history-sentinel\"}]' WHERE id='m-zw-fast-new';" #[]
+  for suffix in #["", "/open?since_seq=2"] do
+    let path := "/api/control/missions/m-zw-fast-new" ++ suffix
+    let (fullStatus, fullBytes, _) ← sendReqHdr "GET" path adminTok ""
+    let lightPath := path ++ (if suffix.isEmpty then "?" else "&") ++ "include_history=false"
+    let (lightStatus, lightBytes, _) ← sendReqHdr "GET" lightPath adminTok ""
+    let full := (String.fromUTF8? fullBytes).getD ""
+    let light := (String.fromUTF8? lightBytes).getD ""
+    if fullStatus != 200 || lightStatus != 200 || (full.splitOn "history-sentinel").length != 2 ||
+        (light.splitOn "\"history\":").length != 1 || lightBytes.size >= fullBytes.size then
+      return (← fail "mission metadata read must omit history without changing the full response")
   let (bobOpSt, _, _) ← sendReqHdr "GET" "/api/control/missions/m-zw-fast-new/open" bobTok ""
   if tySt != 200 || (tyStr.splitOn "Explain zero-wait caching").length != 2 ||
      vwSt != 200 || (vwStr.splitOn "Explain zero-wait caching").length != 2 || (vwStr.splitOn "Settled answer from spine").length != 2 ||

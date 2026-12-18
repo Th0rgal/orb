@@ -431,9 +431,23 @@ internal fun providerQuotaStatus(provider: OrbRow, detail: OrbDict?): OrbQuotaSt
 
 internal data class ProviderTitleSplit(val title: String, val account: String)
 
-internal fun splitProviderDisplayName(provider: OrbRow): ProviderTitleSplit {
-    val rawName = (provider.str("name", "label", "id") ?: provider.id).trim()
-    val explicitEmail = provider.str("account_email", "email")?.trim().orEmpty()
+internal fun splitProviderDisplayName(provider: OrbRow, providers: List<OrbRow> = emptyList()): ProviderTitleSplit {
+    val explicitEmail = provider.str("account_email", "email").orEmpty()
+    val name = provider.str("name", "label")
+    if (provider.str("provider_type") == "antigravity" && explicitEmail.isEmpty()) {
+        // Core projects safe names like “Antigravity 2” for shared accounts. Never
+        // substitute a provider id, auth filename or a usage response's email.
+        val projected = name?.takeUnless {
+            val generic = it.lowercase().removeSuffix(" subscription")
+            it == provider.id || it.contains("@") || generic == "antigravity" || generic == "google antigravity"
+        }
+        if (projected != null) return ProviderTitleSplit(projected, "")
+        val group = providers.filter { it.str("provider_type") == "antigravity" }
+        val index = group.indexOfFirst { it.id == provider.id }
+        val suffix = if (group.size > 1 && index >= 0) " ${index + 1}" else ""
+        return ProviderTitleSplit("Google Antigravity$suffix", "")
+    }
+    val rawName = name ?: if (provider.str("provider_type") == "antigravity") "Google Antigravity" else provider.id
     val openIdx = rawName.lastIndexOf(" (")
     if (openIdx > 0 && rawName.endsWith(")")) {
         val prefix = rawName.substring(0, openIdx).trim()
@@ -1407,7 +1421,7 @@ fun OrbProvidersSettingsPage(
                             providers.forEachIndexed { idx, provider ->
                                 val pid = provider.id
                                 val name = provider.str("name", "label", "id") ?: pid
-                                val splitName = splitProviderDisplayName(provider)
+                                val splitName = splitProviderDisplayName(provider, providers)
                                 val providerType = provider.str("provider_type", "type") ?: ""
                                 val detail = usageEntries[pid]
                                 val providerHealth = healthByProvider[pid]
@@ -1514,7 +1528,7 @@ fun OrbProvidersSettingsPage(
                                             }
                                             AccountVpnSettings(core, pid, providerType == "antigravity")
                                             if (providerType == "antigravity") {
-                                                OrbGooglePlanSection(core, pid, planOverview, splitName.account.ifEmpty { null }) { loadGooglePlan() }
+                                                OrbGooglePlanSection(core, pid, planOverview, splitName.account.ifEmpty { splitName.title }) { loadGooglePlan() }
                                             }
                                             usageLimitStatus(detail)?.let { limit ->
                                                 Text(
@@ -2281,7 +2295,7 @@ fun OrbProvidersSettingsPage(
     }
 
     removePrompt?.let { targetProvider ->
-        val split = splitProviderDisplayName(targetProvider)
+        val split = splitProviderDisplayName(targetProvider, providers)
         val label = split.account.ifEmpty { split.title }
         AlertDialog(
             onDismissRequest = {
@@ -2314,7 +2328,7 @@ fun OrbProvidersSettingsPage(
     }
 
     resetPrompt?.let { (targetProvider, summary, idemKey) ->
-        val split = splitProviderDisplayName(targetProvider)
+        val split = splitProviderDisplayName(targetProvider, providers)
         val label = split.account.ifEmpty { split.title }
         val detailSentence = if (summary.detail.isNotEmpty()) "${summary.detail}. " else ""
         AlertDialog(

@@ -3734,7 +3734,7 @@ def googlePlanNotice : String :=
     Core through the account's VPN exit and answers Google's link; `POST sign-in/:id` (`url`) finishes
     it with the address the browser ended on; `DELETE sign-in/:id` cancels it; `POST logins/disconnect`
     and `POST logins/clear` (`provider_id`, `harness`) forget a sign-in or its status. Only an admin
-    or the member who added the account manages its sign-ins. No answer holds a credential. -/
+    or the member who added the account or a delegated plan manager manages its sign-ins. No answer holds a credential. -/
 private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (req : HttpRequest)
     (cleanPath : String) (now : UInt64) : IO (Option (Nat × String)) := do
   let segs := (cleanPath.splitOn "/").filter (!·.isEmpty)
@@ -3744,7 +3744,8 @@ private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (r
   if caller.disabled then return fail 403 "user_disabled"
   let admin := caller.role == "admin" || caller.isLegacyUnscoped
   let root := st.store.rootDir
-  let manages := fun (hp : HydratedProvider) => admin || providerAddedBy hp caller.userId
+  let manageAll := admin || (← isGooglePlanManager caller.userId)
+  let manages := fun (hp : HydratedProvider) => manageAll || providerAddedBy hp caller.userId
   let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
   let pid := (body.fieldStr? "provider_id").getD ""
   let harness := (body.fieldStr? "harness").getD ""
@@ -3753,7 +3754,7 @@ private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (r
   let target? : Option String ← if pid.isEmpty then pure none else do
     match ← getAIProvider? st.store pid with
     | some row =>
-      pure (if row.providerType == "antigravity" && (admin || (!row.createdByUserId.isEmpty && row.createdByUserId == caller.userId))
+      pure (if row.providerType == "antigravity" && (manageAll || (!row.createdByUserId.isEmpty && row.createdByUserId == caller.userId))
         then some pid else none)
     | none =>
       let accounts ← loadHydratedProviders st.store st.cfg.workingDir
@@ -3762,7 +3763,7 @@ private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (r
   | "GET", [] =>
     let plans ← OrbCore.GoogleAiPlanAccounts.load root
     let accounts := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
-    let listed := accounts.filter fun hp => providerListedFor hp admin caller.userId
+    let listed := accounts.filter fun hp => providerListedFor hp admin caller.userId manageAll
     return some (200, renderCompact (OrbCore.GoogleAiPlanAccounts.overview plans
       (listed.map fun hp => (hp.id, manages hp)) now.toNat))
   | "POST", ["prepare"] =>
@@ -4662,6 +4663,9 @@ private def maybeSpawnWarmHarnessTurn
       discard <| appendMissionEvent st.store missionId "error" errPl ts
     return none
 
+private def missionHistoryRequested (rawTarget : String) : Bool :=
+  !(parseQueryParams rawTarget).any (fun p => p.1 == "include_history" && p.2 == "false")
+
 /-- The caller has authorized the mission. Read only the terminal reference
     for this exact revision. An empty page cannot advance prior coverage.
     On a first tail query, start at the actual tail boundary, never at zero
@@ -4764,7 +4768,8 @@ private def dispatchMissionControlAndGitRoutes?
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return some (.ok (mkJson cCode cBody))
       let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-      match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId with
+      let includeHistory := missionHistoryRequested rawTarget
+      match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
       | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
       | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
       | .ok (some mJson) =>
@@ -9324,7 +9329,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
           return .ok (mkJson cCode cBody)
         let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-        match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId with
+        let includeHistory := missionHistoryRequested rawTarget
+        match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
         | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
         | .ok none => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
         | .ok (some body) => return .ok (mkJson 200 body)

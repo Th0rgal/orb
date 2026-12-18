@@ -31,7 +31,7 @@ export function GooglePlanRecovery(p: {
         label={a.account_email || a.name} />
     }</For>
     <Show when={pool().reconnect.length > manageable().length}>
-      <span class="error-notice-meta">Ask the account owner to reconnect any sign-ins you can’t manage.</span>
+      <span class="error-notice-meta">Ask the account owner, an admin, or a plan manager to reconnect any sign-ins you can’t manage.</span>
     </Show>
     <Show when={!accounts.loading && !pool().total}>
       <button type="button" class="error-notice-link" onClick={() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: "providers" }))}>Open Inference</button>

@@ -139,6 +139,13 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     putTranscript(id, { cursor: 84, stream, items: buildTranscript(stream), fromLog: true });
     expect((await refreshTranscript(id)).cursor).toBe(84);
     expect(requests.at(-1)).toContain("since_seq=84");
+    expect(requests.at(-1)).toContain("include_history=false");
+    const count = requests.length;
+    expect((await getMission(id, { coreOnly: true, includeHistory: false })).id).toBe(id);
+    expect(requests).toHaveLength(count);
+    seedCachedMission({ id } as never, Date.now(), true);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ id, history: [{ content: "full" }] })));
+    expect((await getMission(id, { coreOnly: true })).history).toHaveLength(1);
   });
 
   it("retains 250 transcripts with hot-32 full detail and warm-250 spine compaction", async () => {

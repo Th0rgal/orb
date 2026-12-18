@@ -58,6 +58,21 @@ def run : IO Unit := do
   let memberPool := view pool false "u-ben"
   if manages memberPool || (email memberPool).isSome then
     failures := failures.push s!"a member resolves the admin pool account: {renderCompact memberPool}"
+  unless googlePlanManagerId "u-one, u-two " "u-two" &&
+      !googlePlanManagerId "u-one, u-two" "u" && !googlePlanManagerId "," "" &&
+      !googlePlanManagerId "" "u-two" do
+    failures := failures.push "plan delegation requires an exact nonempty user ID"
+  let delegated (hp : HydratedProvider) :=
+    renderHydratedProviderForCaller hps hp false "u-two" #[] (planManager := true)
+  let offline := { pool with hasOAuth := false }
+  unless providerListedFor offline false "u-two" true && !providerListedFor offline false "u-other" &&
+      !providerListedFor { offline with providerType := "codex" } false "u-two" true do
+    failures := failures.push "delegated visibility of disconnected accounts is Google-only"
+  let delegatedPool := delegated pool
+  unless email delegatedPool == some "pool@example.test" && !manages delegatedPool &&
+      (delegatedPool.field? "created_by_user_id").isNone &&
+      (email (delegated { pool with providerType := "codex" })).isNone do
+    failures := failures.push "plan managers see only the extra Google email, without ownership"
   let adminPool := view pool true "u-admin"
   unless email adminPool == some "pool@example.test" do
     failures := failures.push s!"admin does not get the pool account in full: {renderCompact adminPool}"

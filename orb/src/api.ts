@@ -1152,7 +1152,9 @@ async function sendRequestOnce<T>(
       { ...wire, headers, ...(init?.signal ? { signal: init.signal } : {}) },
       explicitBase,
       explicitPriority,
-      REQUEST_TIMEOUT_MS,
+      // A cold account VPN is allocated before the harness gets 40 seconds to emit
+      // its URL. An init.signal alone would still race the normal 30s wire deadline.
+      path === "/api/google-ai-plan/sign-in" && init?.method === "POST" ? 120_000 : REQUEST_TIMEOUT_MS,
     );
   } catch (error) {
     if (!isAbortError(error)) throw error;
@@ -2538,7 +2540,7 @@ export async function listCompletedMissions(limit = 100): Promise<Mission[] | nu
   }
 }
 
-const seededOpenMissions = new Map<string, { connVer: number; savedAt: number; mission: Mission }>();
+const seededOpenMissions = new Map<string, { connVer: number; savedAt: number; mission: Mission; metadataOnly: boolean }>();
 const lastMissionMutationAt = new Map<string, { connVer: number; at: number }>();
 
 /** Fence `seededOpenMissions` so any `/open` response started before a mission
@@ -2555,7 +2557,7 @@ export function noteMissionMutated(id: string): void {
 
 /** Seed a fresh `Mission` returned inside a single-RTT `/open` bundle so a
  * concurrent `getMission(id)` resolves in `0 ms` with zero extra HTTP calls. */
-export function seedCachedMission(mission: Mission | null | undefined, fetchedAt = Date.now()): void {
+export function seedCachedMission(mission: Mission | null | undefined, fetchedAt = Date.now(), metadataOnly = false): void {
   if (!mission || typeof mission !== "object" || typeof mission.id !== "string" || !mission.id) return;
   const ver = connectionVersion();
   const mutated = lastMissionMutationAt.get(mission.id);
@@ -2563,6 +2565,7 @@ export function seedCachedMission(mission: Mission | null | undefined, fetchedAt
   seededOpenMissions.set(mission.id, {
     connVer: ver,
     savedAt: Date.now(),
+    metadataOnly,
     mission,
   });
   while (seededOpenMissions.size > 64) {
@@ -2578,7 +2581,7 @@ export async function getMission(id: string, options: { coreOnly?: boolean; fres
     seededOpenMissions.delete(id);
   } else {
     const seeded = seededOpenMissions.get(id);
-    if (seeded && seeded.connVer === connectionVersion() && Date.now() - seeded.savedAt <= 3000) {
+    if (seeded && (!seeded.metadataOnly || options.includeHistory === false) && seeded.connVer === connectionVersion() && Date.now() - seeded.savedAt <= 3000) {
       seededOpenMissions.delete(id);
       if (options.coreOnly) return seeded.mission;
       const origins = await import("./localOrigins");

@@ -43,6 +43,7 @@ import androidx.lifecycle.repeatOnLifecycle
 internal object OrbGooglePlan {
     const val NOTICE =
         "Google's Unpaid Services terms apply: Google may log, review and use these prompts and code to improve its products."
+    const val OWNER_NOTICE = "Ask the account owner, a plan manager or an admin to reconnect this sign-in."
     val HARNESSES = listOf("opencode", "pi")
     val NAMES = mapOf("opencode" to "OpenCode", "pi" to "Pi")
     private val STATUSES = setOf("ok", "monthly_used", "reconnect", "not_eligible", "ended")
@@ -180,7 +181,13 @@ internal fun OrbGooglePlanSection(
     onChanged: suspend () -> Unit
 ) {
     val account = overview.account(accountId) ?: return
-    if (!account.manage || overview.ended) return
+    if (overview.ended) return
+    if (!account.manage) {
+        if (account.logins.any { it.status == "reconnect" }) {
+            Text(OrbGooglePlan.OWNER_NOTICE, color = OrbStyle.textSecondary, fontSize = 12.sp)
+        }
+        return
+    }
     val scope = rememberCoroutineScope()
     // Bring the account's VPN exit up while the row is open, so a Connect finds it warm.
     LaunchedEffect(accountId) {
@@ -430,13 +437,14 @@ internal fun OrbPlanRecovery(
                 else -> "No sign-ins are available. Check AI Ultra under Inference."
             }, color = OrbStyle.textSecondary)
             if (!overview.ended) {
-                if (pool.available == 0 && pool.reconnect.none { it.manage } && pool.reconnect.isNotEmpty()) {
-                    Text("Ask an account manager to reconnect $name.", color = OrbStyle.textSecondary)
-                }
-                pool.reconnect.filter { it.manage }.forEach { account ->
+                pool.reconnect.forEach { account ->
                     val row = providers.firstOrNull { it.id == account.id } ?: return@forEach
-                    val display = splitProviderDisplayName(row)
-                    OrbPlanReconnect(core, account, harness, display.account.ifEmpty { display.title }) { revision++ }
+                    val display = splitProviderDisplayName(row, providers)
+                    if (account.manage) {
+                        OrbPlanReconnect(core, account, harness, display.account.ifEmpty { display.title }) { revision++ }
+                    } else {
+                        Text("${display.title} · ${OrbGooglePlan.OWNER_NOTICE}", color = OrbStyle.textSecondary)
+                    }
                 }
                 if (pool.available > 0) TextButton(enabled = canSend, onClick = onRetry) { Text("Resume mission") }
                 if (harness == "opencode" && overview.pool("pi", providers).available > 0) {

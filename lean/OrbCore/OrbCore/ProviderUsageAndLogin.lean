@@ -1271,15 +1271,25 @@ def providerVisibleTo (hp : HydratedProvider) (effAdmin : Bool) (callerUserId : 
   effAdmin || providerAddedBy hp callerUserId || (hp.enabled && (hp.hasApiKey || hp.hasOAuth))
 
 /-- Inventory and shared VPN settings include configured accounts even while routing is disabled. -/
-def providerListedFor (hp : HydratedProvider) (effAdmin : Bool) (callerUserId : String) : Bool :=
-  effAdmin || providerAddedBy hp callerUserId || hp.hasApiKey || hp.hasOAuth
+def providerListedFor (hp : HydratedProvider) (effAdmin : Bool) (callerUserId : String)
+    (planManager : Bool := false) : Bool :=
+  effAdmin || providerAddedBy hp callerUserId || hp.hasApiKey || hp.hasOAuth ||
+    (planManager && hp.providerType == "antigravity")
+
+/-- Operator delegation is by immutable Orb user ID, never by display name. -/
+def googlePlanManagerId (configured userId : String) : Bool :=
+  !userId.trimAscii.isEmpty && (configured.splitOn ",").any (fun id => id.trimAscii.toString == userId)
+
+def isGooglePlanManager (userId : String) : IO Bool := do
+  return googlePlanManagerId ((← IO.getEnv "ORB_GOOGLE_PLAN_MANAGER_IDS").getD "") userId
 
 /-- Render one provider for the caller: admins and the member who added the account get the
     full (credential-free) view plus who added it; other members get the reduced view. -/
 def renderHydratedProviderForCaller (hps : Array HydratedProvider) (hp : HydratedProvider)
     (effAdmin : Bool) (callerUserId : String) (usernames : Array (String × String))
     (userEnabled? : Option Bool := none) (observedRpm? : Option UInt32 := none)
-    (rejected : Bool := false) (statusOverride? : Option (String × String) := none) : JVal :=
+    (rejected : Bool := false) (statusOverride? : Option (String × String) := none)
+    (planManager : Bool := false) : JVal :=
   if effAdmin || providerAddedBy hp callerUserId then
     let base := renderHydratedProviderJv hp userEnabled? (if effAdmin then observedRpm? else none) rejected statusOverride?
     let uname := (usernames.find? (·.1 == hp.createdByUserId)).map Prod.snd
@@ -1288,8 +1298,11 @@ def renderHydratedProviderForCaller (hps : Array HydratedProvider) (hp : Hydrate
     else (base.setField "created_by_user_id" (.str hp.createdByUserId)).setField "created_by_username"
       (match uname with | some u => .str u | none => .null)
   else
-    (renderMemberHydratedProviderJv hp (memberProviderDisplayName hps hp) userEnabled? rejected statusOverride?).setField
+    let member := (renderMemberHydratedProviderJv hp (memberProviderDisplayName hps hp) userEnabled? rejected statusOverride?).setField
       "added_by_me" (.bool false)
+    if planManager && hp.providerType == "antigravity" && !hp.accountEmail.isEmpty then
+      member.setField "account_email" (.str hp.accountEmail)
+    else member
 
 /-! ## Provider Subscription & Rate-Limit Usage (`GET /api/ai/providers/usage` & `/:id/usage`) -/
 
@@ -6340,9 +6353,10 @@ def dispatchProviderAndAiRoute
       let authHealthRows ← loadProviderAuthHealthRows store
       let usageCached ← hub.mu.atomically (do return (← get).usageEntries)
       let cyberRows := (← OrbCore.Cyber.listAccountAccess store).toOption.getD #[]
+      let planManager ← isGooglePlanManager callerUserId
       let mut arr : Array JVal := #[]
       for hp in hps do
-        if providerListedFor hp effAdmin callerUserId then
+        if providerListedFor hp effAdmin callerUserId planManager then
           let uEn? := if isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs hp.id)
           let usageHit? := usageCached.find? (fun u => u.providerId == hp.id)
           let ev ← evaluateProviderHealthEvidence hps hp nowSec cooldowns
@@ -6354,7 +6368,7 @@ def dispatchProviderAndAiRoute
             | some tr => if effAdmin then lookupObservedKeyRpm? tr hp.id else pure none
             | none => pure none
           let row := withCyberAccessField cyberRows hp (withMemberGovernanceFields hp uEn?
-            (renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?))
+            (renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride? planManager))
           arr := arr.push row
       return some (jsonResp 200 (.arr arr))
 
@@ -6661,7 +6675,8 @@ def dispatchProviderAndAiRoute
       if method == "GET" && segs.length == 4 then
         let some hp := matchedProv?
           | return some (jsonErr 404 "Provider not found")
-        if !providerListedFor hp effAdmin callerUserId then
+        let planManager ← isGooglePlanManager callerUserId
+        if !providerListedFor hp effAdmin callerUserId planManager then
           return some (jsonErr 404 "Provider not found")
         let nowSec ← nowEpoch
         let sidecarFiles ← fetchSidecarAuthFiles
@@ -6688,7 +6703,7 @@ def dispatchProviderAndAiRoute
           let uPrefs ← if isLegacyUnscoped then pure #[] else getUserProviderPrefs store callerUserId
           let uEn? := if isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs hp.id)
           let row := withCyberAccessField cyberRows hp (withMemberGovernanceFields hp uEn?
-            (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride?))
+            (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride? planManager))
           return some (jsonResp 200 row)
 
       -- `GET /api/ai/providers/:id/usage`

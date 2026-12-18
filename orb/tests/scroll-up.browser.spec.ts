@@ -68,3 +68,34 @@ test("idle resource footprint at the bottom", async ({ page }) => {
   await page.evaluate(() => (window as any).gc?.());
   results.idle = await page.evaluate(() => (window as any).scrollUp.resources());
 });
+test("scrolling a settled transcript reuses viewport dimensions", async ({ page }) => {
+  await settleAtBottom(page);
+  const reads = await page.evaluate(async () => {
+    const scroller = document.getElementById("scroller")!;
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!.get!;
+    const counts = { document: 0, scroller: 0 };
+    for (const [name, node] of [["document", document.documentElement], ["scroller", scroller]] as const) {
+      Object.defineProperty(node, "clientHeight", {
+        configurable: true,
+        get() { counts[name]++; return height.call(node); },
+      });
+    }
+    const start = scroller.scrollTop;
+    for (let i = 0; i < 24; i++) {
+      scroller.scrollTop -= 2;
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    }
+    return { ...counts, moved: start - scroller.scrollTop };
+  });
+  results.viewportReads = reads;
+  expect(reads.moved).toBeGreaterThan(20);
+  expect(reads.document).toBe(0);
+  // A row that crosses the overscan boundary may need its own measurement.
+  expect(reads.scroller).toBeLessThan(4);
+
+  // Shrinking just the container must still recompute the visible range.
+  const rows = page.locator("#scroller [data-turn-key]");
+  const before = await rows.count();
+  await page.locator("#scroller").evaluate(s => { s.style.height = "120px"; });
+  await expect.poll(() => rows.count()).toBeLessThan(before);
+});
