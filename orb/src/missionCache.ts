@@ -862,7 +862,11 @@ export function peekTranscriptHeight(id: string): number | undefined {
 }
 
 export function putTranscript(id: string, snap: TranscriptSnap) {
-  saveSnapshot(key(id), { ...snap, fromLog: snap.fromLog !== false });
+  const scope = key(id);
+  // A view writes back the staged tail after merging live and queued rows.
+  // Keep the idle job for that stream, and never replace its completed result.
+  if (snap.stagedPending && !pendingStageHydrations.has(scope) && peekTranscript(id)?.stream === snap.stream) return;
+  saveSnapshot(scope, { ...snap, fromLog: snap.fromLog !== false }, true, false, !!snap.stagedPending);
   reconcileWarmSubscriptions();
 }
 

@@ -366,3 +366,13 @@ and skips both stored history and cloud fallback reads. Omission does not
 clear cached turns. Desktop and Android request this on cursor refreshes.
 Event pages and recovery markers still apply. A metadata-only response
 cannot satisfy a later full history read.
+
+### Long transcript staged rendering
+
+On a slow first paint, the newest turns may appear before the full stored
+stream has been rendered. Writing the same staged snapshot back with merged
+queue items must keep its scheduled hydration. A completed hydration wins
+over a late write of its preview. The mounted mission consumes the completed
+snapshot even after its network request has finished, then stops following
+ordinary cache updates. Switching mission or connection must not apply an
+old callback. A replay of 459 messages previously stopped at seven items.

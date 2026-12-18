@@ -818,6 +818,8 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
 
     const staged2 = await loadTranscript("m-cold-persist");
     expect(staged2.stagedPending).toBe(true);
+    // MissionView writes the merged tail back before idle rendering.
+    putTranscript("m-cold-persist", { ...staged2, items: [...staged2.items] });
     expect(idleQueue).toHaveLength(1);
 
     // Run idle hydration
@@ -826,6 +828,8 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     expect(pendingIdle.cancelled).toBe(false);
     pendingIdle.cb();
 
+    // A late preview must not undo the completed render.
+    putTranscript("m-cold-persist", { ...staged2 });
     const hydrated = peekReadyTranscript("m-cold-persist")!;
     expect(hydrated.stagedPending).toBeUndefined();
     expect(hydrated.items.filter((i) => i.kind === "user")).toHaveLength(10);

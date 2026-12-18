@@ -815,10 +815,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const [items, setItems] = createSignal<StreamItem[]>(cached?.items ?? []);
   const [liveGoal, setLiveGoal] = createSignal<RemoteGoalProjection>();
   const [awaiting, setAwaiting] = createSignal(!cached || !!cached.detailsPending);
+  // The network can finish before the idle renderer expands the four-turn preview.
+  let waitingForHistory = !!cached?.stagedPending;
   createEffect(on(transcriptVersion, () => {
-    if (!awaiting() || staleMission()) return;
+    if ((!awaiting() && !waitingForHistory) || staleMission()) return;
     const ready = peekReadyTranscript(p.id);
     if (ready) {
+      if (!awaiting() && ready.stagedPending) return;
+      waitingForHistory = !!ready.stagedPending;
       setItems(reuseUnchanged(items(), ready.items));
       setAwaiting(false);
       return;
@@ -1306,6 +1310,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           baseItems = applyStreamEvents([], mergedLocal);
         }
       }
+      // Reading a local origin can yield long enough for hydration to finish.
+      const current = snap.stagedPending ? peekReadyTranscript(p.id) : undefined;
+      waitingForHistory = !!current?.stagedPending && history === snap.stream;
+      if (current && !current.stagedPending && history === snap.stream && current.stream === snap.stream) {
+        baseItems = current.items;
+      }
       liveEvents=heldAfterHistory(history,liveEvents);
       // Absence from a queue snapshot is not proof of delivery: the event
       // logger can lag dequeue. Keep known pending entries until their ID is
@@ -1324,6 +1334,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           : snap.missionUpdatedAt;
       putTranscript(p.id, {
         ...snap,
+        // A reconciled local history or completed render already covers every turn.
+        stagedPending: waitingForHistory || undefined,
         items: next,
         ...(stampUpdatedAt ? { missionUpdatedAt: stampUpdatedAt } : {}),
       });
@@ -1433,6 +1445,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const warmLiveOnMount = isMissionWarmLive(id);
     const readyOnMount = peekReadyTranscript(id);
     if (readyOnMount) {
+      waitingForHistory = !!readyOnMount.stagedPending;
       setItems(cur => reuseUnchanged(cur, readyOnMount.items));
       setAwaiting(false);
     }
