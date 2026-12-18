@@ -614,7 +614,7 @@ export function MissionDock(p: {
               when={canChangeEffort()}
               fallback={
                 <span class="under-model" title={`Effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}>
-                  {effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}
+                  <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span>
                 </span>
               }
             >
@@ -625,7 +625,7 @@ export function MissionDock(p: {
                 aria-label={`Reasoning effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}
                 onClick={() => setEffortOpen(!effortOpen())}
               >
-                {effortLabel(effort(),p.mission?.backend,p.mission?.model_override)} <Ic.ChevronDown size={10} />
+                <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span> <Ic.ChevronDown size={10} />
               </button>
               <Show when={effortOpen()}>
                 <Picker label="Reasoning effort" searchable={false} placement="top-start" selected={effort() ?? ""}

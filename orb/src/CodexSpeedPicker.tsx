@@ -33,9 +33,9 @@ export function CodexSpeedPicker(p: {model: string; value: CodexServiceTier; mis
     // An old model/connection response cannot unlock a new selection.
     onCleanup(() => { current = false; });
   });
-  return <div class="under-model-wrap model-wrap">
+  return <div class="under-model-wrap model-wrap speed-wrap">
     <button type="button" class="model under-model" disabled={p.disabled} aria-label={`Speed: ${speedLabel(p.value)}`} aria-haspopup="listbox" aria-expanded={open()} title={p.missionId ? "Codex speed · applies from the next turn" : "Codex speed for this agent"} onClick={() => setOpen(!open())}>
-      {speedLabel(p.value)} <Ic.ChevronDown size={12}/>
+      <span class="model-label">{speedLabel(p.value)}</span> <Ic.ChevronDown size={12}/>
     </button>
     <Show when={open()}><Picker label="Codex speed" searchable={false} placement="top-start" selected={p.value} loading={loading()} error={error()} onRetry={() => setRetry(n => n + 1)}
       items={(['standard','fast','ultrafast'] as const).map(id => {

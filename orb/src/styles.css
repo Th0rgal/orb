@@ -921,7 +921,13 @@ textarea:not(:placeholder-shown)::placeholder { color: transparent; opacity: 0; 
 .under-harness-anchor { flex: 0 2 auto; min-width: 0; }
 .under-harness { cursor: default; }
 .under-model-wrap { position: relative; min-width: 0; flex: 0 1 auto; display: inline-flex; }
-.under-effort-wrap { flex: 0 3 auto; }
+@container (min-width: 540px) {
+  .under-effort-wrap, .under .speed-wrap { flex-shrink: 0; }
+}
+@container (max-width: 660px) {
+  .under:has(.speed-wrap) { gap: 3px; padding-inline: 5px; }
+  .under:has(.speed-wrap) .under-link-pill { padding: 0 6px; }
+}
 .under-model { min-width: 0; }
 button.under-model { color: inherit; }
 .under-model svg, .under-loc svg:last-child, .under-harness svg:last-child { width: 10px; height: 10px; flex: none; }
