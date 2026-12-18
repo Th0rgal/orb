@@ -1,7 +1,7 @@
 import {For,createEffect,createMemo,createSelector,createSignal,onCleanup,onMount,type JSX} from 'solid-js';
 import {matchOffsets} from './searchIndex';
 import { timed } from "./diagnostics";
-import { isScrollPinned, markScrollIntent, scrollKeeper } from "./mission/scrollPolicy";
+import { isScrollPinned, markScrollIntent, noteScrollShift, scrollKeeper } from "./mission/scrollPolicy";
 export type SearchHit={key:string;occurrence:number};
 export interface TranscriptSearch {
  search(query:string,sensitive:boolean,whole:boolean):SearchHit[];
@@ -66,22 +66,50 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  }));
  const rowByKey=createMemo(()=>{const m=new Map<string,{item:T;top:number;height:number}>();for(const r of layout())m.set(r.item.key,r);return m;});
  const total=()=>{const rows=layout(),last=rows.at(-1);return last?last.top+last.height:0;};
- const update=()=>{
+ let rootOffset=0,rootOffsetDirty=true;
+ const updatePinned=()=>{
   if(!root?.isConnected||root.closest('[hidden]'))return;
-  const rect=root.getBoundingClientRect(),box=scroller?.getBoundingClientRect();
-  // Keep the larger pre-render buffer on the side the reader is heading to:
-  // a fast flick up otherwise outruns the two viewports mounted above and
-  // shows the gap spacer for a frame. The total mounted span is unchanged.
-  const top=scroller&&box&&box.height===0&&rect.height===0?scroller.scrollTop:(box?.top??0)-rect.top;
-  setViewport(old=>({top,height:scroller?.clientHeight||innerHeight||800,up:top<old.top-1||(top<=old.top+1&&old.up)}));
-  const selection=getSelection(),next=new Set<string>(revealed.keys());
-  for(const [key,node]of nodes){
-   if(node.contains(document.activeElement)||node.querySelector('.editing,.fork-context[open]'))next.add(key);
-   if(selection&&!selection.isCollapsed&&selection.rangeCount){try{if(selection.getRangeAt(0).intersectsNode(node))next.add(key);}catch{}}
+  const next=new Set<string>(revealed.keys());
+  const activeKey=(document.activeElement as Element|null)?.closest?.('[data-turn-key]')?.getAttribute('data-turn-key');
+  if(activeKey&&nodes.has(activeKey))next.add(activeKey);
+  if(root.querySelector('.editing,.fork-context[open]')){
+   const special=root.querySelectorAll('.editing,.fork-context[open]');
+   for(let i=0;i<special.length;i++){
+    const k=special[i]!.closest('[data-turn-key]')?.getAttribute('data-turn-key');
+    if(k&&nodes.has(k))next.add(k);
+   }
+  }
+  const selection=getSelection();
+  if(selection&&!selection.isCollapsed&&selection.rangeCount){
+   const range=selection.getRangeAt(0);
+   for(const [key,node]of nodes){try{if(range.intersectsNode(node))next.add(key);}catch{}}
   }
   setPinned(old=>old.size===next.size&&[...old].every(k=>next.has(k))?old:next);
  };
+ const update=(force=false)=>{
+  if(!root?.isConnected||root.closest('[hidden]'))return;
+  let top:number;
+  if(scroller){
+   if(rootOffsetDirty||force){
+    const rect=root.getBoundingClientRect(),box=scroller.getBoundingClientRect();
+    rootOffset=box.height===0&&rect.height===0?0:rect.top-box.top+scroller.scrollTop;
+    rootOffsetDirty=false;
+   }
+   top=scroller.scrollTop-rootOffset;
+  }else{
+   top=-root.getBoundingClientRect().top;
+  }
+  const vh=scroller?.clientHeight||innerHeight||800;
+  setViewport(old=>{
+   const up=top<old.top-1||(top<=old.top+1&&old.up);
+   if(!force&&old.height===vh&&old.up===up&&Math.abs(top-old.top)<0.5)return old;
+   return {top,height:vh,up};
+  });
+ };
  const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});};
+ let pinnedFrame=0;
+ const schedulePinned=()=>{if(!pinnedFrame)pinnedFrame=requestAnimationFrame(()=>{pinnedFrame=0;updatePinned();});};
+ const scheduleResize=()=>{rootOffsetDirty=true;if(!frame)frame=requestAnimationFrame(()=>{frame=0;update(true);});};
  // A measurement moves the rows after it. Re-windowing in the same frame
  // (ResizeObserver callbacks and their microtasks run before paint) mounts
  // whatever the correction brought into view, instead of painting the gap
@@ -120,11 +148,14 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
   // At the bottom the pinned scroll owns the position. A row above that shrank
  // has already been absorbed by the browser clamping scrollTop; subtracting
  // the delta again moved a pinned reader up by that amount (and unpinned it).
- if(delta&&scroller&&!atBottom)scroller.scrollTop+=delta;
+  if(delta&&scroller&&!atBottom){
+   scroller.scrollTop+=delta;
+   noteScrollShift(scroller,delta);
+  }
   if(changed){setRevision(n=>n+1);settle();}
-  // Settle after segments update so the keeper reads updated gap heights and
-  // keeps a pinned reader at the bottom even when a large resize exceeded 80px.
-  if((delta&&!atBottom)||changed)scrollKeeper(scroller)?.();
+  // Settle after segments update: when `delta` already shifted `scrollTop` above,
+  // `noteScrollShift` handles active-scroll vs parked anchoring; otherwise settle normally.
+  if(changed&&(atBottom||!delta))scrollKeeper(scroller)?.();
  });
  const queueMeasure=(key:string,node:HTMLElement)=>{measureQueue.set(key,node);if(!measureQueued){measureQueued=true;queueMicrotask(flushMeasure);}};
  const resizes=new ResizeObserver(entries=>{for(const entry of entries){const node=entry.target as HTMLElement,key=node.dataset.turnKey;if(key)measureQueue.set(key,node);}flushMeasure();});
@@ -133,6 +164,8 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  const stable=new Map<string,Segment>();
  const [segments,setSegments]=createSignal<Segment[]>([]);
  const spacerHeights=createMemo(()=>{const m=new Map<string,number>();for(const s of segments())if(!s.item)m.set(s.key,s.height);return m;});
+ let prevSegs:Segment[]=[];
+ let prevSpacerHeights:number[]=[];
  createEffect(()=>timed("turns segments",()=>{
   const rows=layout(),isMounted=mounted(),keep=pinned(),out:Segment[]=[];let gap=0,gapStart='';
   const hasBrowserLayout=typeof document!=="undefined"&&document.documentElement.clientHeight>0;
@@ -148,7 +181,13 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    const visible=renderAll||keep.has(row.item.key)||index===rows.length-1||(row.top+row.height>=v.top-(v.up?3:2)*v.height&&row.top<=v.top+(v.up?2:3)*v.height);
    if(visible){spacer();let value=stable.get(row.item.key);if(!value){value={key:row.item.key,item:row.item,height:0};stable.set(value.key,value);}else{value.item=row.item;}out.push(value);}
    else{if(!gap)gapStart=row.item.key;gap+=row.height;}
-  });spacer();setSegments(out);
+  });spacer();
+  const same=out.length===prevSegs.length&&out.every((s,i)=>s===prevSegs[i]&&(s.item||s.height===prevSpacerHeights[i]));
+  if(!same){
+   prevSegs=out;
+   prevSpacerHeights=out.map(s=>s.item?0:s.height);
+   setSegments(out);
+  }
  }));
  const lastKey=createMemo(()=>{const list=p.items;return list.length?list[list.length-1]?.key:undefined;});
  const isLast=createSelector(lastKey);
@@ -177,8 +216,8 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    if(keeper)keeper();else scroller.scrollTop=scroller.scrollHeight;
   }
   setMounted(true);
-  const onSlotShown=()=>{flushMeasure();schedule();};
-  const target=scroller??window;target.addEventListener('scroll',schedule,{passive:true});scroller?.addEventListener('orb:slot-shown',onSlotShown);window.addEventListener('resize',schedule);document.addEventListener('selectionchange',schedule);root.addEventListener('focusin',schedule);root.addEventListener('focusout',schedule);root.addEventListener('click',schedule);
+  const onSlotShown=()=>{rootOffsetDirty=true;flushMeasure();scheduleResize();};
+  const target=scroller??window;target.addEventListener('scroll',schedule,{passive:true});scroller?.addEventListener('orb:slot-shown',onSlotShown);window.addEventListener('resize',scheduleResize);document.addEventListener('selectionchange',schedulePinned);root.addEventListener('focusin',schedulePinned);root.addEventListener('focusout',schedulePinned);root.addEventListener('click',schedulePinned);
   searches.set(root,{
    search:(query,sensitive,whole)=>p.items.flatMap(item=>matchOffsets(p.text(item),query,sensitive,whole).map((_,occurrence)=>({key:item.key,occurrence}))),
    prepare:signal=>p.prepare?.(signal)??Promise.resolve(),
@@ -223,9 +262,9 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
      });
     }
    },
-  });update();
+  });update(true);updatePinned();
   requestAnimationFrame(()=>{rendered=true;});
-  onCleanup(()=>{searches.delete(root);cancelAnimationFrame(frame);target.removeEventListener('scroll',schedule);scroller?.removeEventListener('orb:slot-shown',onSlotShown);window.removeEventListener('resize',schedule);document.removeEventListener('selectionchange',schedule);root.removeEventListener('focusin',schedule);root.removeEventListener('focusout',schedule);root.removeEventListener('click',schedule);});
+  onCleanup(()=>{searches.delete(root);cancelAnimationFrame(frame);cancelAnimationFrame(pinnedFrame);target.removeEventListener('scroll',schedule);scroller?.removeEventListener('orb:slot-shown',onSlotShown);window.removeEventListener('resize',scheduleResize);document.removeEventListener('selectionchange',schedulePinned);root.removeEventListener('focusin',schedulePinned);root.removeEventListener('focusout',schedulePinned);root.removeEventListener('click',schedulePinned);});
  });
  return <div ref={root} data-virtual-transcript style={{'overflow-anchor':'none','min-height':`${Math.min(total(),1)}px`}}><For each={segments()}>{segment=><Row segment={segment}/>}</For></div>;
 }

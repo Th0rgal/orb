@@ -1087,16 +1087,29 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   };
   const [followAttach, setFollowAttach] = createSignal<AttachChip[]>([]);
   // Near the top, or too short to scroll at all (a page of folded tool rows or
-  // an incomplete spine), keep fetching older pages: a scroll event alone never
-  // fires otherwise. Also respond to upward wheel/key input at scrollTop <= 1.
+  // an incomplete spine), keep fetching older pages well ahead of the top edge
+  // so upward trackpad flicks never hit a scroll-top stall. Also respond to
+  // upward wheel/key input at scrollTop <= 1.
+  let olderErrorUntil = 0;
   const older=(force=false)=>{
     const el=scroller;
-    if(!el||hasPendingSearchTarget(p.id))return;
+    if(!el||olderPending||hasPendingSearchTarget(p.id))return;
     const ready=peekReadyTranscript(p.id);
-    const hasDeliveredUser=items().some(i=>i.kind==="user"&&!i.queued&&userMessageText(i.text,i.source)!==null);
-    const missingSpine=!hasDeliveredUser||(el.scrollHeight<=el.clientHeight&&ready?.spineComplete===false);
-    const short=missingSpine&&el.scrollHeight<=el.clientHeight+800;
-    if((force||short||(el.scrollTop<800&&el.scrollHeight>el.clientHeight))&&ready?.hasOlder)void loadOlder().then(()=>requestAnimationFrame(()=>older())).catch(e=>setTranscriptError(String(e)));
+    if(!ready?.hasOlder)return;
+    if(!force&&performance.now()<olderErrorUntil)return;
+    const ch=el.clientHeight,sh=el.scrollHeight,top=el.scrollTop;
+    const prefetchPx=Math.max(1800,ch*2.5);
+    const nearTop=top<prefetchPx&&sh>ch;
+    let short=false;
+    if(!force&&!nearTop&&sh<=ch+800){
+      const hasDeliveredUser=items().some(i=>i.kind==="user"&&!i.queued&&userMessageText(i.text,i.source)!==null);
+      short=!hasDeliveredUser||(sh<=ch&&ready.spineComplete===false);
+    }
+    if(force||nearTop||short){
+      void loadOlder()
+        .then(()=>{olderErrorUntil=0;requestAnimationFrame(()=>older());})
+        .catch(e=>{olderErrorUntil=performance.now()+1500;setTranscriptError(String(e));});
+    }
   };
   const onScrollOlder=()=>older(false);
   const pin = createPinnedScroll({ key: () => p.id, onResize: () => older(false), onUpwardAtTop: () => older(true) });
