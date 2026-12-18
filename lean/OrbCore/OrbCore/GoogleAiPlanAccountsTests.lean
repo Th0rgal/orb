@@ -24,12 +24,15 @@ theorem local_grant_identity (g : JVal) (m h model m' h' model' : String)
          Option.some.inj (first.1.1.2.symm.trans second.1.1.2),
          Option.some.inj (first.1.2.symm.trans second.1.2)⟩
 
-/-- A new grant recovers immediately even after a blocked or leased
+/-- With available monthly quota, a grant recovers even after a blocked or leased
     predecessor. Account order and other accounts' states are arbitrary. -/
 theorem replacement_usable (st : State) (a h : String) (now : Nat)
-    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch) :
+    (live : now < OrbBin.GoogleAiPlan.pilotEndEpoch)
+    (available : monthlyPark? st a now = none)
+    (remaining : monthlyPark? (replacement st a h now) a now = none) :
     usable (replacement st a h now) a h now = true := by
-  simp [usable, replacement, retireLogin, findLogin?, blocking, live, leased,
+  simp only [usable, remaining]
+  simp [replacement, available, retireLogin, findLogin?, blocking, live, leased,
     Array.find?_append]
   intro i hi
   split
