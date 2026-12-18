@@ -6233,10 +6233,19 @@ def run : IO Unit := do
   let previousAuthDir ← IO.getEnv "CLI_PROXY_AUTH_DIR"
   setenvVar "CLI_PROXY_AUTH_DIR" s!"{root}/auth-empty"
   try
+    -- Vibe creates a private encryption key. Keep it out of the legacy
+    -- provider fixtures, which deliberately exercise a store without one.
+    let vibeRoot := s!"{root}/vibe"
+    IO.FS.createDirAll s!"{vibeRoot}/.sandboxed-sh"
+    let .ok vibeStore ← openCoreStore s!"{vibeRoot}/.sandboxed-sh"
+      | throw (IO.userError "Vibe contract store open failed")
+    try
+      vibeContract vibeStore vibeRoot
+    finally
+      closeCoreStore vibeStore
     let .ok store ← openCoreStore s!"{root}/.sandboxed-sh"
       | throw (IO.userError "provider contract store open failed")
     try
-      vibeContract store root
       savedChainAccountDeletion store root
       nativeGrantContract store
       memberNativeCatalog store root
