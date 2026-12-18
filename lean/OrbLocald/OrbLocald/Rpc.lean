@@ -4568,7 +4568,7 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
     | .ok r => pure r
   let jv? := (parseBytes body).toOption
   if !(200 ≤ status && status < 300) then
-    let msg := (jv?.bind (·.fieldStr? "message")).getD (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
+    let msg := (jv?.bind (·.fieldStr? "message")).getD "Core could not provide a Google AI Ultra plan sign-in."
     return .error s!"Core accounts: {msg}"
   let some grant := jv? | return .error "Core accounts: Core sent an unreadable plan sign-in."
   unless OrbBin.GoogleAiPlan.matchesLocalGrant missionId harness model grant do
@@ -5978,7 +5978,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
       onTurnFinished := fun finalRs => do
         let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
         let termStatus := terminalStatusForLocalRun finalRs
-        let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+        let mut cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
         -- A Google AI Ultra plan turn on Core accounts: the refreshed sign-in and the outcome go
         -- back to Core, and the sign-in leaves this computer.
         if let some plan ← planTurnRef.get then
@@ -5989,10 +5989,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             harness plan cleanTurnErr
           -- Google refused the lent sign-in (monthly allowance used, sign in again, not eligible)
           -- before the turn produced anything: Core parked or marked it, so the same turn runs again
-          -- at once on the next account Core lends. When none is left, the turn ends as it did.
+          -- at once on the next account Core lends. Preserve the final refusal for the UI and receipt.
           let switches ← planSwitchCountRef.get
-          if !finalRs.stopping && switches < 8 && OrbBin.GoogleAiPlan.switchesAccount cleanTurnErr &&
-              finalRs.text.trimAscii.isEmpty then
+          if !finalRs.blocksPlanReplay && switches < 8 && OrbBin.GoogleAiPlan.switchesAccount cleanTurnErr then
             planSwitchCountRef.set (switches + 1)
             match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
             | .ok nextSetup =>
@@ -6013,7 +6012,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                 let stNext ← stRef.get
                 finishCorePlanTurn (fun path body => postCoreJson stNext epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
                   harness nextSetup (some e)
-            | .error _ => pure ()
+                cleanTurnErr := some e
+            | .error e => cleanTurnErr := some e
         if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
           latestSidTrackRef.set (some sid)
         -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:
@@ -6130,7 +6130,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             | .error _ => codexCoreFallbackRef.set false
         let usedCoreFallback ← codexCoreFallbackRef.get
         if let some termEv ← heldTerminalEvRef.modifyGet fun prev => (prev, none) then
-          stRef.modify fun s => s.publishChannelEvent "local_agents" termEv (some targetMissionId)
+          let terminal := if cleanTurnErr == finalRs.error? then termEv else
+            termEv.setField "state" { finalRs with error? := cleanTurnErr }.toPollJVal
+          stRef.modify fun s => s.publishChannelEvent "local_agents" terminal (some targetMissionId)
           notifySseWakeups
         let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
           let nextOrigins := s.localOrigins.map fun row =>

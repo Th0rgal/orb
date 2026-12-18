@@ -161,3 +161,25 @@ previous state before the pilot deadline. `local_grant_identity` proves
 one accepted response cannot identify two distinct normalized requests.
 The Core and local daemon tests cover placement, receipt handling,
 reconnection and delayed outcomes using synthetic data.
+
+## Recovery after a rejected sign-in
+
+Core owns the eligibility of each account and harness pair. The overview's
+`available` field uses the same sign-in predicate as account selection.
+A login in use, parked, expired or awaiting reconnection does not count.
+The operator's account settings and route availability still apply. Gemini
+and Claude quota counters cannot establish that an OpenCode or Pi login works.
+
+For a refusal before any assistant output or tool activity, settle the lease
+before asking for another account. Never replay a stopped turn or one that
+has already produced text or tool activity. A successful switch hides the
+intermediate failure. If Core refuses the next grant, preserve its reason in
+the terminal event and receipt. Account names belong in the authorized
+provider view, never in the mission error.
+
+Regression trace from 18 December 2026: of seven accounts, three have no
+OpenCode login and two already require reconnection. OpenCode rejects the
+second account and then the reserve. The next grant reports that all four
+configured accounts need to sign in again. Pi stays usable. Reconnecting
+one OpenCode login makes exactly that login eligible again. The failed
+mission remains stopped until the user retries it.

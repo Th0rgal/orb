@@ -4263,7 +4263,7 @@ partial def spawnRemoteJobPoller
                 OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat (jobId := jobId)
               -- Refused on its sign-in before any output: rerun at once on the next account (or
               -- fall through to the next routed model for a promoted chain like `builtin/smart`).
-              let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
+              let planProduced := acc.sawTool || !acc.text.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
                 else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn
