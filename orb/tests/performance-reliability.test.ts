@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {cacheLoad, cachePut, cachePeek, cacheReset, cacheStats, estimateCacheBytes, cachePrefetch} from '../src/pageCache';
 import {sharedRead, invalidateReads} from '../src/sharedReads';
-import {pollWhileVisible} from '../src/poll';
+import {pollApprovals, pollWhileVisible} from '../src/poll';
 const deferred = <T>() => { let resolve!: (value:T)=>void; const promise = new Promise<T>(r=>resolve=r); return {promise,resolve}; };
 beforeEach(()=>{cacheReset();invalidateReads();});
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
@@ -35,6 +35,23 @@ it('serializes prefetch, survives rejection and ignores queued jobs after reset'
  cacheReset();gate.resolve();await vi.advanceTimersByTimeAsync(200);expect(next).not.toHaveBeenCalled();
  cachePrefetch('c',async()=>{throw new Error('offline')});cachePrefetch('d',next);
  await vi.advanceTimersByTimeAsync(200);expect(next).toHaveBeenCalledTimes(1);
+});
+it('checks approvals immediately and within four seconds while visible but unfocused',async()=>{
+ vi.useFakeTimers();
+ const work=vi.fn();
+ const data=document.documentElement.dataset;
+ const old=data.windowFocused;
+ data.windowFocused="false";
+ const stop=pollApprovals(work);
+ try {
+  await vi.advanceTimersByTimeAsync(0);expect(work).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(4000);expect(work).toHaveBeenCalledTimes(2);
+  data.windowFocused="true";
+  await vi.advanceTimersByTimeAsync(2000);expect(work).toHaveBeenCalledTimes(3);
+ } finally {
+  stop();
+  if(old===undefined)delete data.windowFocused;else data.windowFocused=old;
+ }
 });
 it('visible polling skips overlap, recovers from errors and stops cleanly',async()=>{
  vi.useFakeTimers();const gate=deferred<void>();const work=vi.fn().mockImplementationOnce(()=>gate.promise).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);

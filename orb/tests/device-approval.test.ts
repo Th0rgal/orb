@@ -101,6 +101,7 @@ describe("deviceApproval signedApi", () => {
     expect(enrolledDeviceId()).toBeNull();
     const res = await signedApi("POST", "/api/approvals/approve-all", { items: [], confirm_critical: false }, "Allow secret");
     expect(res).toEqual({ approved: 1 });
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "approval_key_status")).toHaveLength(1);
     expect(enrolledDeviceId()).toBe("dev-mac-uuid");
   });
 

@@ -56,9 +56,10 @@ export async function localApprovalKey(): Promise<{ available: boolean; public_k
   }
 }
 
-/** Is this Mac's key enrolled on this backend? Repairs the stored device id. */
-export async function thisDeviceEnrollment(devices: ApprovalDevice[], targetBase = getApiUrl()): Promise<ApprovalDevice | null> {
-  const key = await localApprovalKey();
+/** Read the local signer once, in parallel with the server device list. */
+export async function loadDeviceEnrollment(targetBase = getApiUrl()) {
+  const [state, key] = await Promise.all([listApprovalDevices(targetBase), localApprovalKey()]);
+  const devices = state.devices;
   const match = key.public_key ? devices.find((d) => d.public_key === key.public_key) ?? null : null;
   try {
     if (match) quotaSafeStorage.setItem(deviceKey(targetBase), match.id);
@@ -66,7 +67,7 @@ export async function thisDeviceEnrollment(devices: ApprovalDevice[], targetBase
   } catch {
     // Storage can be unavailable; signing then falls back to unsigned.
   }
-  return match;
+  return { state, mine: match, available: key.available };
 }
 
 let signMutex: Promise<void> = Promise.resolve();
@@ -81,12 +82,9 @@ async function resolveOrRepairDeviceId(targetBase: string, forceRefresh = false)
     const cached = enrolledDeviceId(targetBase);
     if (cached) return cached;
   }
-  const key = await localApprovalKey();
-  if (!key.public_key) return null;
   try {
-    const { devices } = await listApprovalDevices(targetBase);
-    const match = await thisDeviceEnrollment(devices, targetBase);
-    return match?.id ?? null;
+    const { mine } = await loadDeviceEnrollment(targetBase);
+    return mine?.id ?? null;
   } catch {
     return forceRefresh ? null : enrolledDeviceId(targetBase);
   }

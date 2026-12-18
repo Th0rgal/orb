@@ -137,3 +137,15 @@ test('a Core without the queue still shows a pending privilege request, approved
  expect(await sent(page)).not.toContain('POST /api/approvals/approve-all');
  expect(await body(page,'/p9/approve')).toEqual({ttl_minutes:240,session_scoped:true});
 });
+
+test('a visible unfocused approval settles once and keeps focus across unchanged polls',async({page})=>{
+ await page.goto('/tests/approval-queue.html');
+ await page.evaluate(()=>{document.documentElement.dataset.windowFocused='false';(window as any).show('many');});
+ const approve=page.getByTestId('approval-approve-all');
+ await expect(approve).toBeDisabled();
+ await expect(approve).toBeEnabled({timeout:3500});
+ await approve.focus();
+ await page.evaluate(()=>(window as any).show('many'));
+ await expect(approve).toBeFocused();
+ expect(await sent(page)).not.toContain('POST /api/approvals/approve-all');
+});

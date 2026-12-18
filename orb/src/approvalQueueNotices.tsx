@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   approveItems,
   allBatch,
@@ -15,8 +15,7 @@ import { ApprovalCancelled } from "./deviceApproval";
 import { CloseIcon } from "./icons";
 import { FingerprintIcon } from "./approvalIcons";
 import { bunkerStateLabel, unbunkerFleet } from "./privilegeAccessApi";
-import { useNow } from "./time";
-import { dismissToast, notify } from "./toast";
+import { dismissToast, hasToast, notify } from "./toast";
 
 /**
  * Every pending approval (secret, privileged and mission access) shares one
@@ -56,6 +55,8 @@ const hide = (items: ApprovalItem[], on: boolean) =>
 
 export function syncApprovalQueue(items: ApprovalItem[], review: () => void) {
   openReview = review;
+  // An unchanged poll must not replace the card under the pointer.
+  if (hasToast(KEY) && visible().length && JSON.stringify(items) === JSON.stringify(pending())) return;
   setPending(items);
   if (!projectsLoading && items.some((i) => i.kind === "secret" && i.request.project_id)) {
     projectsLoading = true;
@@ -170,7 +171,13 @@ function act(items: ApprovalItem[], approve: boolean) {
 }
 
 function ApprovalQueueCard() {
-  const now = useNow(250);
+  // The shared display clock pauses on blur. This is a one-shot deadline.
+  const [settledAt, setSettledAt] = createSignal<number>();
+  createEffect(() => {
+    const changed = changedAt();
+    const timer = setTimeout(() => setSettledAt(changed), Math.max(0, changed + SETTLE_MS - Date.now()));
+    onCleanup(() => clearTimeout(timer));
+  });
   const list = visible;
   const one = () => (list().length === 1 ? list()[0] : undefined);
   // One list: normal rows first, then the critical ones (red).
@@ -178,7 +185,7 @@ function ApprovalQueueCard() {
   const critical = () => list().filter((i) => i.risk === "critical");
   const normals = () => normalBatch(list());
   const everything = () => allBatch(list());
-  const settled = () => now() - changedAt() >= SETTLE_MS;
+  const settled = () => settledAt() === changedAt();
   // Approve exactly what was on screen when the button became active.
   const approve = (items: () => ApprovalItem[]) => () => { if (Date.now() - changedAt() >= SETTLE_MS) act(items(), true); };
   const close = () => { hide(list(), true); dismissToast(KEY); };

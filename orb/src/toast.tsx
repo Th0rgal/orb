@@ -81,6 +81,8 @@ export function notifyCopied(what: string): number {
   return notify({ kind: "info", key: "copied", icon: <CheckIcon />, title: `${what} copied`, timeout: 1600 });
 }
 
+export const hasToast = (key: string) => toasts().some(t => t.key === key);
+
 /** Remove a toast without calling its onDismiss (the owner already knows). */
 export function dismissToast(idOrKey: number | string) {
   setToasts(list => list.filter(t => {
