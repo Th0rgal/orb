@@ -2560,7 +2560,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       <div class="dock" ref={floatingDock}>
         <JumpToLatest pinned={pin.pinned} onJump={pin.pin} />
         <div class="col">
-          <Show when={shouldMountSideQuestions()}><Suspense><SideQuestions mission={p.id} active={p.active !== false} items={viewItems()} ref={attachSideQuestionsHandle} onTransfer={text=>setSideRevision({text,append:true})}/></Suspense></Show>
+          <Show when={shouldMountSideQuestions()}><Suspense><SideQuestions mission={p.id} onPanelMount={pin.settle} active={p.active !== false} items={viewItems()} ref={attachSideQuestionsHandle} onTransfer={text=>setSideRevision({text,append:true})}/></Suspense></Show>
           <Show keyed when={unresolvedTransfer()}>{row =>
             <div class="resend-status" role="status">Queue removal unconfirmed · {row.text.slice(0, 100)}
               <button type="button" onClick={() => void copyText(row.text).catch(e => setSendError(errorText(e)))}>Copy message</button>
