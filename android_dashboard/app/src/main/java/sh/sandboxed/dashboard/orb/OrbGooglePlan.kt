@@ -30,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 
 /**
  * Google AI Ultra plan sign-ins per Antigravity account (Google's third-party pilot until
@@ -48,11 +51,49 @@ internal object OrbGooglePlan {
         "not_eligible" to "not eligible", "ended" to "ended",
     )
 
-    data class Login(val harness: String, val status: String, val detail: String = "", val parkedUntil: Double = 0.0, val inUse: Boolean = false)
+    data class Login(
+        val harness: String,
+        val status: String,
+        val detail: String = "",
+        val parkedUntil: Double = 0.0,
+        val inUse: Boolean = false,
+        val available: Boolean? = null
+    ) {
+        fun ready(now: Double) = available ?: (status == "ok" && !inUse && parkedUntil <= now)
+    }
     data class Account(val id: String, val manage: Boolean, val logins: List<Login>)
     data class Overview(val ended: Boolean = false, val accounts: List<Account> = emptyList()) {
         fun account(id: String): Account? = accounts.firstOrNull { it.id == id }
+
+        fun pool(harness: String, providers: List<OrbRow>, now: Double = System.currentTimeMillis() / 1000.0): Pool {
+            val enabled = providers.filter {
+                it.str("provider_type") == "antigravity" && effectiveProviderEnabled(it)
+            }.map { it.id }.toSet()
+            val entries = accounts.filter { it.id in enabled }.mapNotNull { account ->
+                account.logins.firstOrNull { it.harness == harness }?.let { account to it }
+            }
+            return Pool(entries.size, if (ended) 0 else entries.count { it.second.ready(now) },
+                entries.filter { it.second.status == "reconnect" }.map { it.first })
+        }
     }
+    data class Pool(val configured: Int, val available: Int, val reconnect: List<Account>)
+
+    /** Sync status errors can arrive without a transcript error event. */
+    fun failure(raw: OrbDict?): String? {
+        if (OrbJSON.str(raw, "status", "state") != "failed") return null
+        return OrbJSON.str(OrbJSON.dict(raw?.get("metadata")), "error")
+            ?: OrbJSON.str(raw, "status_message", "summary", "error")
+    }
+
+    fun recoveryHarness(message: String?, backend: String?): String? {
+        if (backend !in HARNESSES || message == null) return null
+        val error = message.lowercase()
+        return backend.takeIf {
+            "google_ai_plan_unavailable" in error || "reconnect the ai ultra plan" in error ||
+                ("google ai ultra" in error && ("sign in" in error || "sign-in" in error || "reconnect" in error))
+        }
+    }
+
     data class Chip(val text: String, val level: OrbQuotaLevel)
 
     enum class SignInPhase { Waiting, Completing, Completed, Failed }
@@ -75,7 +116,7 @@ internal object OrbGooglePlan {
                 val h = l["harness"] as? String
                 if (h == null || h !in HARNESSES) return@mapNotNull null
                 val status = (l["status"] as? String)?.takeIf { it in STATUSES } ?: "ok"
-                Login(h, status, l["detail"] as? String ?: "", (l["parked_until"] as? Number)?.toDouble() ?: 0.0, l["in_use"] == true)
+                Login(h, status, l["detail"] as? String ?: "", (l["parked_until"] as? Number)?.toDouble() ?: 0.0, l["in_use"] == true, l["available"] as? Boolean)
             }
             Account(id, a["manage"] == true, logins)
         }
@@ -98,7 +139,11 @@ internal object OrbGooglePlan {
         "reconnect" -> "Sign in again"
         "not_eligible" -> "Account not eligible"
         "ended" -> "Pilot ended"
-        else -> if (login.inUse) "Available · in use" else "Available"
+        else -> when {
+            login.inUse -> "In use"
+            !login.ready(nowSec) -> "Unavailable"
+            else -> "Available"
+        }
     }
 
     /** The account row's chip: which harnesses are connected and what needs attention. */
@@ -121,8 +166,7 @@ internal fun OrbGooglePlanChip(account: OrbGooglePlan.Account?) {
     Text(
         text = "AI Ultra plan · ${chip.text}",
         color = chip.level.color(OrbStyle.textSecondary),
-        fontSize = 12.sp,
-        maxLines = 1
+        fontSize = 12.sp
     )
 }
 
@@ -200,7 +244,7 @@ internal fun OrbGooglePlanSection(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OrbGooglePlanSignInSheet(
+internal fun OrbGooglePlanSignInSheet(
     core: OrbCore,
     accountId: String,
     harness: String,
@@ -322,6 +366,109 @@ private fun OrbGooglePlanSignInSheet(
                 }) { Text("Retry") }
                 TextButton(onClick = { dismiss() }) { Text("Cancel") }
             }
+        }
+    }
+}
+
+/** One action per sign-in, scoped to accounts the viewer can manage. */
+@Composable
+internal fun OrbPlanReconnect(
+    core: OrbCore,
+    account: OrbGooglePlan.Account?,
+    harness: String,
+    label: String?,
+    onChanged: () -> Unit,
+) {
+    if (account == null || !account.manage || account.logins.none { it.harness == harness && it.status == "reconnect" }) return
+    var signingIn by remember(account.id, harness) { mutableStateOf(false) }
+    TextButton(onClick = { signingIn = true }) {
+        Text("Reconnect ${OrbGooglePlan.NAMES[harness]}" + label?.let { " · $it" }.orEmpty(), color = OrbStyle.error)
+    }
+    if (signingIn) OrbGooglePlanSignInSheet(core, account.id, harness, label,
+        onDismiss = { signingIn = false }, onConnected = { signingIn = false; onChanged() })
+}
+
+@Composable
+internal fun OrbPlanRecovery(
+    core: OrbCore,
+    harness: String,
+    canSend: Boolean,
+    onRetry: () -> Unit,
+    onPicker: (String?) -> Unit,
+) {
+    var revision by remember { mutableIntStateOf(0) }
+    var view by remember { mutableStateOf<Pair<OrbGooglePlan.Overview, List<OrbRow>>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, core, revision) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            failed = false
+            try {
+                val overview = OrbGooglePlan.parseOverview(core.request("/api/google-ai-plan"))
+                view = overview to core.fetchRows("/api/ai/providers", "providers")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+            }
+        }
+    }
+    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val name = OrbGooglePlan.NAMES[harness]
+        Text("Google AI Ultra · $name", color = OrbStyle.textPrimary, fontWeight = FontWeight.SemiBold)
+        if (failed) {
+            Text("Could not check sign-ins.", color = OrbStyle.error)
+            TextButton(onClick = { revision++ }) { Text("Retry check") }
+        } else if (view == null) {
+            OrbSkeletonRow()
+        } else view?.let { (overview, providers) ->
+            val pool = overview.pool(harness, providers)
+            Text(when {
+                overview.ended -> "The Google AI Ultra pilot has ended."
+                pool.available > 0 -> "$name has ${pool.available} available sign-ins."
+                pool.reconnect.isNotEmpty() -> "No available sign-ins. ${pool.reconnect.size} need reconnection."
+                else -> "No sign-ins are available. Check AI Ultra under Inference."
+            }, color = OrbStyle.textSecondary)
+            if (!overview.ended) {
+                if (pool.available == 0 && pool.reconnect.none { it.manage } && pool.reconnect.isNotEmpty()) {
+                    Text("Ask an account manager to reconnect $name.", color = OrbStyle.textSecondary)
+                }
+                pool.reconnect.filter { it.manage }.forEach { account ->
+                    val row = providers.firstOrNull { it.id == account.id } ?: return@forEach
+                    val display = splitProviderDisplayName(row)
+                    OrbPlanReconnect(core, account, harness, display.account.ifEmpty { display.title }) { revision++ }
+                }
+                if (pool.available > 0) TextButton(enabled = canSend, onClick = onRetry) { Text("Resume mission") }
+                if (harness == "opencode" && overview.pool("pi", providers).available > 0) {
+                    TextButton(enabled = canSend, onClick = { onPicker("pi") }) { Text("Switch to Pi…") }
+                }
+            }
+        }
+        TextButton(enabled = canSend, onClick = { onPicker(null) }) { Text("Change model") }
+    }
+}
+
+@Composable
+internal fun OrbPlanCounts(
+    overview: OrbGooglePlan.Overview,
+    providers: List<OrbRow>,
+    usage: Map<String, OrbDict>,
+) {
+    val google = providers.filter { it.str("provider_type") == "antigravity" && effectiveProviderEnabled(it) }
+    if (google.isEmpty()) return
+    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val gemini = google.mapNotNull { provider ->
+            providerQuotaWindows(usage[provider.id]).filter { it.label.startsWith("Gemini", ignoreCase = true) }
+                .takeIf { it.isNotEmpty() }
+        }
+        if (gemini.isNotEmpty()) {
+            val left = gemini.count { windows -> windows.none { OrbQuotaLevel.of(it.used) == OrbQuotaLevel.Exhausted } }
+            Text("Antigravity · Gemini quota remaining on $left of ${gemini.size}", color = OrbStyle.textSecondary)
+        }
+        OrbGooglePlan.HARNESSES.forEach { h ->
+            val pool = overview.pool(h, google)
+            Text("AI Ultra · ${OrbGooglePlan.NAMES[h]} · ${pool.available} of ${pool.configured} sign-ins available",
+                color = if (pool.available == 0 && pool.reconnect.isNotEmpty()) OrbStyle.error else OrbStyle.textSecondary)
         }
     }
 }

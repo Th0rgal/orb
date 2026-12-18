@@ -27,7 +27,7 @@ class OrbGooglePlanTest {
         assertEquals("Monthly allowance used · resets in 2 days", OrbGooglePlan.statusLabel(l.copy(status = "monthly_used", parkedUntil = 1000.0 + 2 * 86400), 1000.0))
         assertEquals("Sign in again", OrbGooglePlan.statusLabel(l.copy(status = "reconnect")))
         assertEquals("Account not eligible", OrbGooglePlan.statusLabel(l.copy(status = "not_eligible")))
-        assertEquals("Available · in use", OrbGooglePlan.statusLabel(l.copy(inUse = true)))
+        assertEquals("In use", OrbGooglePlan.statusLabel(l.copy(inUse = true)))
     }
 
     @Test fun readsTheSignInPhase() {
@@ -47,5 +47,52 @@ class OrbGooglePlanTest {
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · Pi sign in again", OrbQuotaLevel.Warning), both("reconnect", "ok"))
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · monthly used", OrbQuotaLevel.Warning), both("monthly_used", "monthly_used"))
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · sign in again", OrbQuotaLevel.Exhausted), both("reconnect", "reconnect"))
+    }
+
+    @Test fun failedStatusRetainsGoogleSignInAndUsesTheCurrentHarness() {
+        val error = "Your Google AI Ultra plan sign-in expired. Run /connect to sign in with Google again."
+        val event = mapOf("type" to "mission_status_changed", "status" to "failed",
+            "metadata" to mapOf("answer_generation" to "3", "answer_source" to "client", "error" to error))
+        assertEquals(error, OrbGooglePlan.failure(event))
+        assertEquals("opencode", OrbGooglePlan.recoveryHarness(OrbGooglePlan.failure(event), "opencode"))
+        assertNull(OrbGooglePlan.failure(event + ("status" to "active")))
+        assertNull(OrbGooglePlan.recoveryHarness(error, "codex"))
+        assertNull(OrbGooglePlan.recoveryHarness("Build failed", "pi"))
+        val summary = mapOf("status" to "failed", "summary" to
+            "Core accounts: Google AI Ultra plan unavailable for Pi. All 4 configured accounts need to sign in again.")
+        assertEquals("pi", OrbGooglePlan.recoveryHarness(OrbGooglePlan.failure(summary), "pi"))
+    }
+
+    @Test fun countsByHarnessAfterRotationAndReconnect() {
+        val providers = (1..7).map { OrbRow("$it", mapOf("provider_type" to "antigravity", "effective_enabled" to true)) }
+        val accounts = listOf(1, 2, 5, 7).map { OrbGooglePlan.Account("$it", true,
+            listOf(OrbGooglePlan.Login("opencode", "reconnect"), OrbGooglePlan.Login("pi", "ok"))) }
+        val overview = OrbGooglePlan.Overview(accounts = accounts)
+        assertEquals(OrbGooglePlan.Pool(4, 0, accounts), overview.pool("opencode", providers))
+        assertEquals(4, overview.pool("pi", providers).available)
+        val reconnected = accounts.first().copy(logins = listOf(OrbGooglePlan.Login("opencode", "ok")))
+        val updated = overview.copy(accounts = listOf(reconnected) + accounts.drop(1))
+        assertEquals(1, updated.pool("opencode", providers).available)
+        assertEquals(0, updated.pool("opencode", providers.drop(1)).available)
+        assertEquals(0, updated.copy(ended = true).pool("opencode", providers).available)
+        assertEquals(false, OrbGooglePlan.Login("pi", "ok", inUse = true).ready(0.0))
+        assertEquals(false, OrbGooglePlan.Login("pi", "ok", parkedUntil = 100.0).ready(99.0))
+        val blocked = OrbGooglePlan.parseOverview(OrbJSON.parse(
+            """{"accounts":[{"account_id":"1","logins":[{"harness":"pi","status":"ok","available":false}]}]}"""))
+        assertEquals(0, blocked.pool("pi", providers).available)
+    }
+
+    @Test fun mistralLoginAndUsageDistinguishSubscriptionsFromKeys() {
+        val key = mapOf("provider_type" to "mistral", "has_api_key" to true, "status" to "connected")
+        val sub = OrbRow("m", key + mapOf("uses_oauth" to true, "has_oauth" to true))
+        assertEquals(false, canEditProviderCredentials(sub, true))
+        assertEquals(true, canReconnectProviderOAuth(sub, true))
+        assertEquals(false, canReconnectProviderOAuth(sub, false))
+        assertEquals(true, canEditProviderCredentials(OrbRow("m", key), true))
+        assertEquals(false, canReconnectProviderOAuth(OrbRow("m", key), true))
+        assertEquals("/api/ai/providers/mistral-login", providerLoginPath("mistral"))
+        assertEquals("/api/ai/providers/cli-proxy-login", providerLoginPath("openai"))
+        assertEquals("mistral · Configured · unverified", providerStatusSubtitle(sub, null))
+        assertEquals("mistral · connected", providerStatusSubtitle(sub, mapOf("mistral_verified" to true)))
     }
 }

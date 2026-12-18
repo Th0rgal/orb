@@ -57,10 +57,16 @@ export function isNonResumableError(raw: string, backend?: string | null): boole
   return describeError(raw, "Mission failed", backend).nonResumable === true;
 }
 
+export const isGooglePlanSignInFailure = (message: string) =>
+  /google_ai_plan_unavailable|google ai ultra plan.*(?:sign.in|sign in|reconnect)|reconnect the (?:google )?ai ultra plan/i.test(message);
+
 export function describeError(raw: string, fallback = "Something went wrong", backend?: string | null): ErrorInfo {
   const launch = classifyProcessLaunchFailure(raw, backend);
   if (launch) return launch;
   const err = (title: string, message: string, tone?: "warning"): ErrorInfo => ({ title, message, ...(tone ? { tone } : {}) });
+  if (isGooglePlanSignInFailure(raw) && /sign.in expired|run \/connect/i.test(raw)) {
+    return err("Google AI Ultra needs attention", "The Google AI Ultra sign-in expired. Reconnect the affected account or choose another model, then resume.");
+  }
   if (/^(?:Authentication required:\s*)?provider authentication required[.!]?$/i.test(raw.trim())) {
     return err("Provider sign-in required", "The model provider could not authenticate this turn. Check the provider connection or choose another model, then resume.");
   }

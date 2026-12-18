@@ -9,11 +9,10 @@ import {
 
 /** The account row's third quota chip: the Google AI Ultra plan's sign-ins and their state. */
 export function GooglePlanChip(p: { account: string }) {
-  onMount(() => { void refreshGooglePlan(); });
   const chip = () => googlePlanChip(googlePlanAccount(p.account));
   return (
     <Show when={chip()}>{c => (
-      <span class={`p-usage-chip p-gplan-chip ${c().level}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
+      <span class={`p-usage-chip p-gplan-chip ${c().level === "crit" ? "exhausted" : c().level === "warn" ? "warning" : "ok"}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
         <span class="p-usage-label">AI Ultra</span>
         <span class="p-usage-pct">{c().text}</span>
       </span>
@@ -28,7 +27,6 @@ export function GooglePlanChip(p: { account: string }) {
  * ends on. Shown only to whoever manages the account, and before the pilot ends.
  */
 export function GooglePlanSection(p: { account: string; email?: string }) {
-  onMount(() => { void refreshGooglePlan(); });
   const [connecting, setConnecting] = createSignal<GooglePlanHarness | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -36,7 +34,7 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
   const login = (h: GooglePlanHarness) => account()?.logins.find(l => l.harness === h);
   const change = async (h: GooglePlanHarness, action: "disconnect" | "clear") => {
     setBusy(true); setError(null);
-    try { await changeGooglePlanLogin(p.account, h, action); await refreshGooglePlan(); }
+    try { await changeGooglePlanLogin(p.account, h, action); await refreshGooglePlan(true); }
     catch (e) { setError(providerWriteError(e, e instanceof Error ? e.message : String(e))); }
     finally { setBusy(false); }
   };
@@ -62,17 +60,41 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
         <Show when={error()}><p role="alert" class="inline-error p-gplan-error">{error()}</p></Show>
       </section>
       <Show when={connecting()}>{h => (
+        <PlanSignIn account={p.account} email={p.email} harness={h()} close={() => setConnecting(null)} />
+      )}</Show>
+    </Show>
+  );
+}
+
+function PlanSignIn(p: {account: string; email?: string; harness: GooglePlanHarness; close: () => void}) {
+  return (
         <OAuthLoginDialog
-          title={`Connect the AI Ultra plan for ${GOOGLE_PLAN_NAMES[h()]}`}
-          driver={googlePlanSignInDriver(p.account, h())}
+          title={`Connect the AI Ultra plan for ${GOOGLE_PLAN_NAMES[p.harness]}`}
+          driver={googlePlanSignInDriver(p.account, p.harness)}
           accountEmail={p.email}
           pasteLabel={() => "Address your browser ended on"}
           pastePlaceholder={() => "http://127.0.0.1:…/oauth2callback?code=…&state=…"}
           notice={GOOGLE_PLAN_NOTICE}
-          onClose={() => setConnecting(null)}
-          onDone={() => { setConnecting(null); void refreshGooglePlan(); }}
+          onClose={p.close}
+          onDone={() => { p.close(); void refreshGooglePlan(true); }}
         />
-      )}</Show>
-    </Show>
   );
+}
+
+export function GooglePlanReconnect(p: {account: string; email?: string; harness?: GooglePlanHarness; label?: string}) {
+  const [connecting, setConnecting] = createSignal<GooglePlanHarness>();
+  const account = () => googlePlanAccount(p.account);
+  return <Show when={account()?.manage && !googlePlanOverview().ended}>
+    <div class="p-gplan-reconnect">
+      <For each={GOOGLE_PLAN_HARNESSES}>{h =>
+        <Show when={(!p.harness || p.harness === h) && account()?.logins.some(l => l.harness === h && l.status === "reconnect")}>
+          <button type="button" class="p-gplan-act" title={p.email}
+            onClick={() => setConnecting(h)}>{p.label || GOOGLE_PLAN_NAMES[h]} · Reconnect</button>
+        </Show>
+      }</For>
+    </div>
+    <Show when={connecting()}>{h =>
+      <PlanSignIn account={p.account} email={p.email} harness={h()} close={() => setConnecting(undefined)} />
+    }</Show>
+  </Show>;
 }

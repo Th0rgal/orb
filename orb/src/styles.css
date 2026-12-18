@@ -1159,6 +1159,13 @@ button.under-model { color: inherit; }
 .p-gplan-act { padding: 0; border: 0; background: none; color: var(--fg-2); font: inherit; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .p-gplan-act:hover { color: var(--fg); }
 .p-gplan-act:disabled { opacity: .5; cursor: default; }
+.p-gplan-reconnect { display: flex; flex-direction: column; align-items: start; gap: 5px; max-width: 100%; }
+.p-gplan-reconnect:empty { display: none; }
+.p-gplan-reconnect .p-gplan-act { color: var(--danger); font-weight: 500; overflow-wrap: anywhere; text-align: left; }
+.p-gplan-reconnect .p-gplan-act:hover { color: var(--fg); }
+@container (max-width: 550px) {
+  .p-account-header:has(> .p-gplan-reconnect:not(:empty)) > .p-acc > .p-usage.compact { grid-column: 2; grid-row: 2; max-width: 100%; justify-content: start; }
+}
 .p-gplan-error { grid-column: 1 / -1; margin: 0; }
 @container (max-width: 520px) { .p-gplan { grid-template-columns: 1fr; } }
 .p-native-retry { padding: 0; color: var(--fg-2); font-size: 12px; text-decoration: underline; }

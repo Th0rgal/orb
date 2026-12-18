@@ -74,6 +74,15 @@ export const isArchivedMission = (mission: { status?: Status; tags?: readonly st
   isArchived((mission.status ?? "").toLowerCase()) || Boolean(mission.tags?.some(t => t === "archived" || t === "orb-archived"));
 export const isReopenable = has(REOPENABLE_STATUSES);
 export const isFailedStatus = has(FAILED_STATUSES);
+
+/** Client turns can settle with just metadata.error, including on replay. */
+export function statusSummary(data: Record<string, unknown>) {
+  const error = (data.metadata as Record<string, unknown> | undefined)?.error;
+  if (typeof data.status === "string" && isFailedStatus(data.status) &&
+      typeof error === "string" && error.trim() &&
+      (!data.summary || data.summary === "Model error")) return error.trim();
+  return typeof data.summary === "string" ? data.summary : undefined;
+}
 export const isReady = has(READY_STATUSES);
 /** Case-insensitive: settings are offered from any casing Core reports. */
 export const isSettingsIdle = (status: Status) => SETTINGS_IDLE_STATUSES.has((status ?? "").toLowerCase());

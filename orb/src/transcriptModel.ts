@@ -1,6 +1,6 @@
 import { confirmedGoalAnswer } from "./remoteGoal";
 import { shallowEqual } from "./poll";
-import { isFailedStatus } from "./missionStatus";
+import { isFailedStatus, statusSummary } from "./missionStatus";
 import type { DraftImage } from "./imageAttachments";
 import { deferredMessages } from "./deferredMessages";
 import {
@@ -641,7 +641,7 @@ export class TranscriptReducer {
           this.close();
           this.hoistTrailingThoughts();
         }
-        const summary = str(d.summary ?? d.content).trim();
+        const summary = str(statusSummary(d) ?? d.content).trim();
         if ((isFailedStatus(status) || status === "interrupted") && summary) {
           const lastUser = this.lastUser;
           // The harness already reported the concrete failure; the status summary

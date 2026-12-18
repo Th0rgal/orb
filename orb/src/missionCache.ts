@@ -1,3 +1,4 @@
+import { statusSummary } from "./missionStatus";
 import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import type { AnswerObservation } from "./answerRecovery";
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
@@ -1294,8 +1295,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
         sub.lastStatus = ev.data.status;
         sub.lastStatusReason =
           typeof ev.data?.reason === "string" ? ev.data.reason : null;
-        sub.lastStatusSummary =
-          typeof ev.data?.summary === "string" ? ev.data.summary : undefined;
+        sub.lastStatusSummary = statusSummary(ev.data);
         const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;
         sub.lastStatusAtMs = !Number.isNaN(parsedAt) ? parsedAt : Date.now();
       }

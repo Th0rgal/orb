@@ -230,7 +230,7 @@ class OrbMultiUserTest {
         assertTrue(canReconnectProviderOAuth(ownGoogleOauth, isAdmin = true))
 
         assertEquals(setOf("anthropic", "openai", "xai", "kimi"), availableOAuthPresetTypes(isAdmin = false))
-        assertEquals(setOf("anthropic", "openai", "google", "xai", "kimi"), availableOAuthPresetTypes(isAdmin = true))
+        assertEquals(setOf("anthropic", "openai", "google", "xai", "kimi", "mistral"), availableOAuthPresetTypes(isAdmin = true))
 
         assertTrue(isMemberCustomBaseUrlAllowed("https://api.example.com/v1"))
         assertTrue(isMemberCustomBaseUrlAllowed("https://100.example.com/v1"))

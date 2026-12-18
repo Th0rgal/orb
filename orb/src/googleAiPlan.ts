@@ -7,7 +7,7 @@
  * (`/api/providers/backend-models`). Mirrors `lean/OrbCore/OrbCore/GoogleAiPlanAccounts.lean`.
  */
 import { createSignal } from "solid-js";
-import { api } from "./api";
+import { api, connectionVersion, type AIProvider } from "./api";
 import type { OAuthLoginDriver } from "./AccountRows";
 import { providerWriteError } from "./providerPermissions";
 
@@ -22,6 +22,7 @@ export interface GooglePlanLogin {
   connected_at: number;
   parked_until: number;
   in_use: boolean;
+  available?: boolean;
 }
 
 export interface GooglePlanAccount {
@@ -63,10 +64,11 @@ export function parseGooglePlanOverview(raw: unknown): GooglePlanOverview {
       const logins = (Array.isArray(acc.logins) ? acc.logins : []).flatMap(l => {
         const row = (l && typeof l === "object" ? l : {}) as Record<string, unknown>;
         if (!isHarness(row.harness)) return [];
-        const status = STATUSES.has(row.status as GooglePlanStatus) ? row.status as GooglePlanStatus : "ok";
+        if (!STATUSES.has(row.status as GooglePlanStatus)) return [];
+        const status = row.status as GooglePlanStatus;
         return [{ harness: row.harness, status, detail: typeof row.detail === "string" ? row.detail : "",
           status_at: num(row.status_at), connected_at: num(row.connected_at), parked_until: num(row.parked_until),
-          in_use: row.in_use === true }];
+          available: typeof row.available === "boolean" ? row.available : undefined, in_use: row.in_use === true }];
       });
       return [{ account_id: acc.account_id, manage: acc.manage === true, logins }];
     }),
@@ -75,27 +77,50 @@ export function parseGooglePlanOverview(raw: unknown): GooglePlanOverview {
 
 const EMPTY: GooglePlanOverview = { pilot_end: 0, ended: false, accounts: [] };
 const [overview, setOverview] = createSignal<GooglePlanOverview>(EMPTY);
-export const googlePlanOverview = overview;
+const [scope, setScope] = createSignal<number>();
+export const googlePlanOverview = () => scope() === connectionVersion() ? overview() : EMPTY;
 /** Replace the state with Core's answer (after a sign-in or a change). */
-export const setGooglePlanOverview = (next: GooglePlanOverview) => setOverview(next);
+export function setGooglePlanOverview(next: GooglePlanOverview) {
+  setOverview(next);
+  setScope(connectionVersion());
+}
 
 let inFlight: Promise<GooglePlanOverview> | undefined;
+let requestScope: number;
 /** Re-reads the plan sign-ins from Core (one request at a time; a failure keeps what was known). */
-export function refreshGooglePlan(): Promise<GooglePlanOverview> {
-  if (inFlight) return inFlight;
-  inFlight = api<unknown>("/api/google-ai-plan")
+export function refreshGooglePlan(fresh = false): Promise<GooglePlanOverview> {
+  const version = connectionVersion();
+  if (!fresh && inFlight && version === requestScope) return inFlight;
+  requestScope = version;
+  const request: Promise<GooglePlanOverview> = api<unknown>("/api/google-ai-plan", { method: "GET" })
     .then(raw => {
-      const next = parseGooglePlanOverview(raw);
-      setOverview(next);
-      return next;
+      if (inFlight === request && version === connectionVersion() && Array.isArray((raw as GooglePlanOverview)?.accounts)) {
+        setGooglePlanOverview(parseGooglePlanOverview(raw));
+      }
+      return googlePlanOverview();
     })
-    .catch(() => overview())
-    .finally(() => { inFlight = undefined; });
-  return inFlight;
+    .catch(() => googlePlanOverview())
+    .finally(() => { if (inFlight === request) inFlight = undefined; });
+  inFlight = request;
+  return request;
 }
 
 export const googlePlanAccount = (accountId: string): GooglePlanAccount | undefined =>
-  overview().accounts.find(a => a.account_id === accountId);
+  googlePlanOverview().accounts.find(a => a.account_id === accountId);
+
+/** Count configured plan logins, independently of native Antigravity quota. */
+export function googlePlanPool(providers: AIProvider[], harness: GooglePlanHarness, state = googlePlanOverview()) {
+  const configured = providers.flatMap(provider => {
+    if (provider.provider_type !== "antigravity" || provider.enabled === false ||
+        provider.effective_enabled === false || provider.user_enabled === false || state.ended) return [];
+    const account = state.accounts.find(a => a.account_id === provider.id);
+    const login = account?.logins.find(l => l.harness === harness);
+    return login && account ? [{ provider, account, login }] : [];
+  });
+  const available = configured.filter(({ login }) => login.available ?? (login.status === "ok" && !login.in_use));
+  const reconnect = configured.filter(({ login }) => login.status === "reconnect");
+  return { total: configured.length, available: available.length, reconnect };
+}
 
 /** Readable "resets in …" for a parked sign-in. */
 function resetsIn(login: GooglePlanLogin, nowSec: number): string {
@@ -115,7 +140,7 @@ export function googlePlanStatusLabel(login: GooglePlanLogin, nowSec = Date.now(
     case "reconnect": return "Sign in again";
     case "not_eligible": return "Account not eligible";
     case "ended": return "Pilot ended";
-    default: return login.in_use ? "Available · in use" : "Available";
+    default: return login.in_use ? "In use" : login.available === false ? "Unavailable" : "Available";
   }
 }
 

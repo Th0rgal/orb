@@ -339,7 +339,9 @@ internal fun canManageProvider(provider: OrbRow, isAdmin: Boolean): Boolean =
     isAdmin || provider.bool("added_by_me") == true
 
 internal fun canEditProviderCredentials(provider: OrbRow, isAdmin: Boolean): Boolean =
-    canManageProvider(provider, isAdmin) && (provider.bool("has_api_key") == true || provider.bool("uses_oauth") != true)
+    canManageProvider(provider, isAdmin) &&
+        !(provider.str("provider_type") == "mistral" && provider.bool("uses_oauth") == true) &&
+        (provider.bool("has_api_key") == true || provider.bool("uses_oauth") != true)
 
 internal fun canEditProviderBaseUrl(provider: OrbRow?, providerType: String, isAdmin: Boolean): Boolean =
     providerType.trim() == "custom" && (provider == null || canManageProvider(provider, isAdmin))
@@ -347,6 +349,7 @@ internal fun canEditProviderBaseUrl(provider: OrbRow?, providerType: String, isA
 internal fun canReconnectProviderOAuth(provider: OrbRow, isAdmin: Boolean): Boolean {
     if (!canManageProvider(provider, isAdmin)) return false
     if (provider.bool("uses_oauth") != true) return false
+    if (provider.str("provider_type") == "mistral") return isAdmin
     if (provider.bool("has_oauth") != true && provider.bool("has_api_key") == true) return false
     val pType = provider.str("provider_type", "type") ?: ""
     val owner = provider.str("credential_owner") ?: ""
@@ -359,7 +362,7 @@ internal fun canReconnectProviderOAuth(provider: OrbRow, isAdmin: Boolean): Bool
 }
 
 internal fun availableOAuthPresetTypes(isAdmin: Boolean): Set<String> =
-    if (isAdmin) OrbProviderLoginFlow.subscriptionTypes else OrbProviderLoginFlow.subscriptionTypes - "google"
+    if (isAdmin) OrbProviderLoginFlow.subscriptionTypes + "mistral" else OrbProviderLoginFlow.subscriptionTypes - "google"
 
 internal fun isMemberCustomBaseUrlAllowed(raw: String): Boolean {
     val trimmed = raw.trim()
@@ -565,6 +568,8 @@ internal fun providerStatusSubtitle(provider: OrbRow, detail: OrbDict?, health: 
         detailStatus == "no_plan" -> "No active plan"
         providerLoginStatusLabel(statusType) != null -> providerLoginStatusLabel(statusType)!!
         providerLoginStatusLabel(detailStatus) != null -> providerLoginStatusLabel(detailStatus)!!
+        providerType == "mistral" && detail?.get("mistral_verified") != true && statusType in setOf("ready", "connected") ->
+            if (detailError.isNotEmpty()) "Configured · verification unavailable" else "Configured · unverified"
         detailError.isNotEmpty() -> "Usage unavailable"
         else -> {
             val q = quotaStatus(providerQuotaWindows(detail))
@@ -699,6 +704,7 @@ fun OrbProvidersSettingsPage(
             "openai" to "OpenAI (ChatGPT Plus / Pro)",
             "google" to "Google (Gemini / Antigravity)",
             "xai" to "xAI (Grok)",
+            "mistral" to "Mistral Vibe",
             "kimi" to "Kimi"
         ).filter { (type, _) -> type in allowed }
     }
@@ -831,6 +837,7 @@ fun OrbProvidersSettingsPage(
     // by Core) use the native flow, where the server accepts the provider type
     // in place of a provider UUID.
     fun usesCliProxyLogin(providerType: String, existingProvider: OrbRow?): Boolean {
+        if (providerType == "mistral") return true // Core-managed polling, including reconnects
         if (providerType == "google") return false
         if (existingProvider == null) return true
         val owner = existingProvider.str("credential_owner") ?: ""
@@ -869,9 +876,10 @@ fun OrbProvidersSettingsPage(
 
     fun cancelOauthFlow() {
         oauthSessionId?.let { sid ->
+            val path = providerLoginPath(oauthProviderType)
             scope.launch {
-                orbTry(OrbLog.Category.Network, "/api/ai/providers/cli-proxy-login") {
-                    core.request("/api/ai/providers/cli-proxy-login/${core.encodeComponent(sid)}", method = "DELETE")
+                orbTry(OrbLog.Category.Network, path) {
+                    core.request("$path/${core.encodeComponent(sid)}", method = "DELETE")
                 }
             }
         }
@@ -899,7 +907,7 @@ fun OrbProvidersSettingsPage(
                 val resp = if (proxy) {
                     val body = mutableMapOf<String, Any?>("provider" to providerType)
                     existingProvider?.id?.let { body["provider_id"] = it }
-                    val path = if (providerType == "mistral") "/api/ai/providers/mistral-login" else "/api/ai/providers/cli-proxy-login"
+                    val path = providerLoginPath(providerType)
                     core.request(path = path, method = "POST", body = body)
                 } else {
                     val idOrType = existingProvider?.id ?: providerType
@@ -937,8 +945,9 @@ fun OrbProvidersSettingsPage(
         val pType = oauthProviderType ?: return@LaunchedEffect
         while (isActive && oauthSessionId == sid) {
             delay(2000)
-            val state = orbTry(OrbLog.Category.Network, "/api/ai/providers/cli-proxy-login") {
-                OrbJSON.dict(core.request("/api/ai/providers/cli-proxy-login/${core.encodeComponent(sid)}"))
+            val path = providerLoginPath(pType)
+            val state = orbTry(OrbLog.Category.Network, path) {
+                OrbJSON.dict(core.request("$path/${core.encodeComponent(sid)}"))
             }.getOrNull() ?: continue
             if (oauthSessionId == sid) applyProxyState(pType, state)
         }
@@ -1347,6 +1356,9 @@ fun OrbProvidersSettingsPage(
                     )
                 }
 
+                if (planOverview.accounts.isNotEmpty() && !planOverview.ended) {
+                    item(key = "google_plan_counts") { OrbPlanCounts(planOverview, providers, usageEntries) }
+                }
                 if (providers.isEmpty() && (!hasLoadedProviders || (isRefreshing && errorBanner == null))) {
                     item {
                         Column(
@@ -1461,6 +1473,13 @@ fun OrbProvidersSettingsPage(
                                         )
                                     }
 
+                                    if (!expanded && providerType == "antigravity" && !planOverview.ended) {
+                                        OrbGooglePlan.HARNESSES.forEach { harness ->
+                                            OrbPlanReconnect(core, planOverview.account(pid), harness, splitName.account.ifEmpty { splitName.title }) {
+                                                scope.launch { loadGooglePlan() }
+                                            }
+                                        }
+                                    }
                                     if (expanded) {
                                         Column(
                                             modifier = Modifier
@@ -1472,6 +1491,16 @@ fun OrbProvidersSettingsPage(
                                                 AlternativeRouterSettings(core, pid)
                                                 ReserveOnlySettings(core, pid, provider.bool("reserve_only") == true) {
                                                     scope.launch { loadProvidersAndUsage() }
+                                                }
+                                            }
+                                            if (providerType == "mistral" && provider.bool("uses_oauth") == true) {
+                                                OrbJSON.str(detail, "mistral_plan")?.let {
+                                                    Text("Vibe plan · $it", color = OrbStyle.textSecondary)
+                                                }
+                                                if (manages && detail?.get("mistral_monthly_used_percent") == null) {
+                                                    TextButton(onClick = {
+                                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://admin.mistral.ai/subscription"))) }
+                                                    }) { Text("View monthly usage at Mistral") }
                                                 }
                                             }
                                             AccountVpnSettings(core, pid, providerType == "antigravity")
@@ -2084,11 +2113,11 @@ fun OrbProvidersSettingsPage(
                                         Text("Open sign-in page in browser", color = OrbStyle.inboxBlue, fontSize = 12.sp)
                                     }
                                 }
-                                OrbMiniField("Paste callback URL or authorization code", oauthCallbackInput) {
+                                if (oauthProviderType != "mistral") OrbMiniField("Paste callback URL or authorization code", oauthCallbackInput) {
                                     oauthCallbackInput = it
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Box(
+                                    if (oauthProviderType != "mistral") Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(Color.White)
@@ -2346,6 +2375,9 @@ fun OrbProvidersSettingsPage(
     }
 }
 
+
+internal fun providerLoginPath(type: String?) =
+    if (type == "mistral") "/api/ai/providers/mistral-login" else "/api/ai/providers/cli-proxy-login"
 
 object OrbProviderLoginFlow {
     /** Subscription types offered by iOS `OrbProvidersSettingsView.subscriptionTypes`. */

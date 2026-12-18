@@ -19,7 +19,7 @@ describe("Google AI Ultra plan per account", () => {
       ],
     });
     expect(o.accounts).toHaveLength(1);
-    expect(o.accounts[0].logins.map(l => [l.harness, l.status])).toEqual([["pi", "monthly_used"], ["opencode", "ok"]]);
+    expect(o.accounts[0].logins.map(l => [l.harness, l.status])).toEqual([["pi", "monthly_used"]]);
     expect(parseGooglePlanOverview(null).accounts).toEqual([]);
   });
 
@@ -28,7 +28,7 @@ describe("Google AI Ultra plan per account", () => {
     expect(googlePlanStatusLabel(login({ status: "monthly_used", parked_until: 1000 + 2 * 86400 }), 1000)).toBe("Monthly allowance used · resets in 2 days");
     expect(googlePlanStatusLabel(login({ status: "reconnect" }))).toBe("Sign in again");
     expect(googlePlanStatusLabel(login({ status: "not_eligible" }))).toBe("Account not eligible");
-    expect(googlePlanStatusLabel(login({ in_use: true }))).toBe("Available · in use");
+    expect(googlePlanStatusLabel(login({ in_use: true }))).toBe("In use");
   });
 
   it("shows one chip with the connected harnesses and what needs attention", () => {

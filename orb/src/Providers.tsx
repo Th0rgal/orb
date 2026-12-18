@@ -9,7 +9,8 @@ import { swallow } from "./log";
 import { AntigravityProvider } from "./AntigravityProvider";
 import { ErrorToast } from "./toast";
 import {CloudProviders} from './CloudProviders';
-import { GooglePlanChip, GooglePlanSection } from './GooglePlanAccount';
+import { GOOGLE_PLAN_HARNESSES, GOOGLE_PLAN_NAMES, googlePlanPool, refreshGooglePlan } from './googleAiPlan';
+import { GooglePlanChip, GooglePlanSection, GooglePlanReconnect } from './GooglePlanAccount';
 import { cloudAccounts } from "./cloudAgentApi";
 import { ProvidersLoadingCard } from "./ProvidersSkeleton";
 import {ProviderUsageChip, ProviderUsageMeter} from './ProviderUsageMeter';
@@ -311,8 +312,12 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
           return plans[0] && plans.every(x => x === plans[0]) ? plans[0] : undefined;
         });
         const bodyId = `p-group-${type.replace(/[^a-z0-9_-]/gi, "-")}`;
-        const open = () => p.isOpen(type, summary().attention);
-        const toggle = () => p.onToggle(type, summary().attention);
+        const plans = createMemo(() => type === "antigravity" ? GOOGLE_PLAN_HARNESSES.map(h => ({
+          label: GOOGLE_PLAN_NAMES[h], ...googlePlanPool(accounts(), h),
+        })).filter(pool => pool.total > 0) : []);
+        const attention = () => summary().attention || plans().some(pool => pool.reconnect.length > 0);
+        const open = () => p.isOpen(type, attention());
+        const toggle = () => p.onToggle(type, attention());
         return (
           <Show when={accounts().length > 1} fallback={<For each={accounts()}>{a => p.row(a)}</For>}>
             <div class="p-group">
@@ -327,7 +332,7 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
                       <For each={summary().parts}>{part => <><span class="p-dot" aria-hidden="true">·</span><span class={`p-st p-group-st ${part.tone}`}>{part.text}</span></>}</For>
                     </div>
                   </div>
-                  <Show when={summary().chips.length > 0}>
+                  <Show when={summary().chips.length > 0 || plans().length > 0}>
                     <div class="p-usage compact">
                       <For each={summary().chips}>
                         {c => (
@@ -337,6 +342,13 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
                           </span>
                         )}
                       </For>
+                      <For each={plans()}>{pool =>
+                        <span class={`p-usage-chip ${!pool.available ? "exhausted" : pool.reconnect.length ? "warning" : ""}`}
+                          title={`${pool.available} available AI Ultra sign-ins for ${pool.label}. ${pool.reconnect.length} need to reconnect.`}>
+                          <span class="p-usage-label">AI Ultra · {pool.label}</span>
+                          <span class="p-usage-pct">{pool.available} of {pool.total} available</span>
+                        </span>
+                      }</For>
                     </div>
                   </Show>
                   <span class={`chev p-acc-chev ${open() ? "open" : ""}`} aria-hidden="true"><Ic.ChevronRight size={14} /></span>
@@ -352,6 +364,9 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
 }
 
 function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountHealthSnapshot>; onRefresh: () => void; loading?: boolean; loadError?: string | null }) {
+  createEffect(on(() => p.list.some(a => a.provider_type === "antigravity") && connectionVersion(), version => {
+    if (version !== false) void refreshGooglePlan();
+  }));
   const [usage, setUsage] = createSignal<Record<string, ProviderUsage>>(
     cachePeek<Record<string, ProviderUsage>>("providers:usage") ?? {},
   );
@@ -539,7 +554,10 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   };
   onMount(() => {
     void refreshUsage(true, false).catch(swallow("providers.usage"));
-    const stop = pollWhileVisible(() => refreshUsage(false, true), 30_000, "providers.usage");
+    const stop = pollWhileVisible(() => {
+      if (p.list.some(a => a.provider_type === "antigravity")) void refreshGooglePlan();
+      return refreshUsage(false, true);
+    }, 30_000, "providers.usage");
     onCleanup(() => { disposed = true; stop(); });
   });
   createEffect(on(
@@ -1128,6 +1146,8 @@ function MistralUsageConnect(p: { a: AIProvider; usage?: ProviderUsage; onUsage?
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const state = () => p.usage?.mistral_usage_session;
+  // Only the AppKit shell has a console sign-in window. Linux locald returns null.
+  const canSignIn = !!nativeInvoke() && /^Mac/i.test(navigator.platform);
   const connect = async () => {
     const invoke = nativeInvoke();
     if (!invoke) { void openExternalUrl("https://admin.mistral.ai/subscription"); return; }
@@ -1148,14 +1168,18 @@ function MistralUsageConnect(p: { a: AIProvider; usage?: ProviderUsage; onUsage?
   };
   return <div class="p-detail">
     <Show when={state() !== "connected"}>
-      <p class="s-row-desc">{state() === "expired"
+      <p class="s-row-desc">{!canSignIn
+        ? "View your monthly Vibe allowance in the Mistral console."
+        : state() === "expired"
         ? "The Mistral console session expired. Sign in again to keep the monthly usage up to date."
         : "Mistral shows the monthly Vibe allowance only in its console. Sign in once with the same account to show it here, on every device."}</p>
     </Show>
     <Show when={error()}><p role="alert" class="inline-error">{error()}</p></Show>
     <div class="p-acc-actions">
       <Show when={state() !== "connected"} fallback={<button class="s-btn quiet" disabled={busy()} onClick={() => void disconnect()}>Disconnect usage</button>}>
-        <button class="s-btn" disabled={busy()} onClick={() => void connect()}>{busy() ? "Waiting for sign-in…" : state() === "expired" ? "Sign in again" : "Show monthly usage"}</button>
+        <Show when={canSignIn}>
+          <button class="s-btn" disabled={busy()} onClick={() => void connect()}>{busy() ? "Waiting for sign-in…" : state() === "expired" ? "Sign in again" : "Show monthly usage"}</button>
+        </Show>
         <button class="s-btn quiet" onClick={() => void openExternalUrl("https://admin.mistral.ai/subscription")}>Open console ↗</button>
       </Show>
     </div>
@@ -1259,7 +1283,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   // Quota severity uses the shared level colors (warning 80-99%, danger exhausted).
   const stClass = () => status() === "connected" ? "connected" : quotaCooldownMismatch() ? "warning" : ["quota_exhausted", "pool_exhausted", "out_of_credit"].includes(status()) ? "exhausted" : status() === "quota_warning" ? "warning" : ["needs_reauth", "needs_verification", "error", "auth_failed", "disabled_by_provider", "disabled", "no_plan"].includes(status()) ? "needs_reauth" : "not_configured";
   // Core's `ready` means credentials are saved, not that a live authentication probe succeeded.
-  const stLabel = () => (!isAdminUser() && globallyDisabled() ? "Disabled by admin" : !isAdminUser() && userSkipped() ? "Skipped for your missions" : quotaCooldownMismatch() ? "Cooling down" : ({ connected: "Connected", ready: "Configured", disabled: "Disabled", disabled_by_provider: "Disabled by provider", no_plan: "No active plan", needs_reauth: "Sign in again", needs_verification: "Verification required", quota_exhausted: quota()?.level === "exhausted" ? quota()!.label : "Quota exhausted", pool_exhausted: quota()?.label || "Quota exhausted", quota_warning: quota()?.label || "Connected", out_of_credit: "Out of credit", auth_failed: "Auth failed", needs_auth: "Needs auth", error: "Error" }[status()] ?? "Unknown"));
+  const stLabel = () => (!isAdminUser() && globallyDisabled() ? "Disabled by admin" : !isAdminUser() && userSkipped() ? "Skipped for your missions" : quotaCooldownMismatch() ? "Cooling down" : ({ connected: a.provider_type === "mistral" ? "Account verified" : "Connected", ready: "Configured", disabled: "Disabled", disabled_by_provider: "Disabled by provider", no_plan: "No active plan", needs_reauth: "Sign in again", needs_verification: "Verification required", quota_exhausted: quota()?.level === "exhausted" ? quota()!.label : "Quota exhausted", pool_exhausted: quota()?.label || "Quota exhausted", quota_warning: quota()?.label || "Connected", out_of_credit: "Out of credit", auth_failed: "Auth failed", needs_auth: "Needs auth", error: "Error" }[status()] ?? "Unknown"));
   // Pool names and percentages already live in the quota summary.
   const statusText = () => a.provider_type === "antigravity" && quota()
     ? ["quota_exhausted", "pool_exhausted"].includes(status()) ? "Limit reached"
@@ -1298,7 +1322,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   const plan = () => grouped() && fullPlan() === p.group?.plan ? undefined : fullPlan();
   const addedBy = () => a.created_by_username && (isAdminUser() || a.added_by_me) ? (a.added_by_me ? "Added by you" : `Added by ${a.created_by_username}`) : undefined;
   // A healthy grouped row is just its email and quota: "Connected" adds nothing there.
-  const showStatus = () => status() !== "connected" || (!plan() && !grouped());
+  const showStatus = () => a.provider_type === "mistral" || status() !== "connected" || (!plan() && !grouped());
   const hasLimits = () => a.rpm_limit != null || a.max_concurrency != null;
   const bodyMeta = () => [plan() ? undefined : fullPlan(), addedBy()].filter(Boolean).join(" · ");
   const title = () => a.provider_type === "antigravity" ? "Google Antigravity" : a.provider_type === "google" ? (a.has_api_key && !a.has_oauth ? "Gemini API" : "Gemini model access") : email() ? a.name.replace(`(${email()})`, "").trim() : a.name;
@@ -1342,11 +1366,14 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   return (
     <AccountRowFrame id={a.id} dataAttr={{ "data-provider-id": a.id }} rank={p.rank} disabled={rowDisabled()}
       open={open()} onOpenChange={setOpen} menuLabel={`Actions for ${a.name}`} menuItems={menuItems}
-      headerExtras={
+      headerExtras={<>
+        <Show when={a.provider_type === "antigravity" && !open() && !rowDisabled()}>
+          <GooglePlanReconnect account={a.id} email={email()} />
+        </Show>
         <Show when={mistralSubscription() && !open() && p.usage?.mistral_usage_session !== "connected"}>
           <button class="s-btn quiet" aria-label="View Mistral monthly usage" onClick={() => void openExternalUrl("https://admin.mistral.ai/subscription")}>Monthly usage ↗</button>
         </Show>
-      }
+      </>}
       header={<>
         <ProviderLogo type={a.provider_type} name={a.name} />
         <div class="s-row-text">

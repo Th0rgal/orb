@@ -136,6 +136,7 @@ export function effectiveProviderStatus(a: AIProvider, usage?: ProviderUsage, he
   // The provider or the router says the quota is spent even without a window figure.
   if (health?.account_state === "quota_exhausted" || usage?.unified_status?.trim().toLowerCase() === "rejected") return "quota_exhausted";
   if (quota?.level === "warning" && a.status.type === "connected") return "quota_warning";
+  if (a.provider_type === "mistral" && a.status.type === "connected" && !usage?.mistral_verified) return "ready";
   return a.status.type;
 }
 
