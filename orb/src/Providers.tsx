@@ -343,7 +343,7 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
                         )}
                       </For>
                       <For each={plans()}>{pool =>
-                        <span class={`p-usage-chip ${!pool.available ? "exhausted" : pool.reconnect.length ? "warning" : ""}`}
+                        <span class={`p-usage-chip p-gplan-chip ${!pool.available ? "exhausted" : pool.reconnect.length ? "warning" : ""}`}
                           title={`${pool.available} available AI Ultra sign-ins for ${pool.label}. ${pool.reconnect.length} need to reconnect.`}>
                           <span class="p-usage-label">AI Ultra · {pool.label}</span>
                           <span class="p-usage-pct">{pool.available} of {pool.total} available</span>
@@ -1403,7 +1403,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
         <Show when={!open() && ((p.usage && !p.usage!.error) || a.provider_type === "antigravity")}>
           <UsageSummary
             usage={p.usage}
-            extra={a.provider_type === "antigravity" ? <GooglePlanChip account={a.id} /> : undefined}
+            extra={a.provider_type === "antigravity" ? <GooglePlanChip account={a.id} reconnectActions={!rowDisabled()} /> : undefined}
           />
         </Show>
       </>}>

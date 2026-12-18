@@ -1,6 +1,6 @@
 import { missionAssignedNode, missionNode, nodeLabel } from "../machines/nodes";
 import { seedDelivered } from "../localFolder";
-import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
+import { statusSummary, canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
 import { errorText, log, swallow } from "../log";
 import { flushClientLink } from "../clientLink";
 import {CodexSpeedPicker, missionSpeed} from '../CodexSpeedPicker';
@@ -32,7 +32,6 @@ import { adoptTransferredWorkspace } from "../machineTransfer";
 const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { isGooglePlanSignInFailure } from "../ErrorNotice";
-import { statusSummary } from "../missionStatus";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
@@ -1104,10 +1103,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     return sendMsg(resumePrompt, [], []);
   };
   const [pickers, setPickers] = createSignal<RecoveryPickers>();
-  const recoveryActions = (text: string) => {
+  const recoveryActions = (text: string, key?: string) => {
     const backend = () => mission()?.backend;
     const target = () => backend() === "opencode" ? "pi" : "opencode";
     return <Show when={isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
+      (!key || (hasMissionFailure() && latestTurnError() === key)) &&
       !(clientPlaced() && localBinding(p.id)?.accountSource === "local") &&
       (backend() === "opencode" || backend() === "pi")}>
       <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
@@ -1921,6 +1921,15 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     return out;
   }, [], { equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]) });
   const visibleViewItems = createMemo(() => visibleTranscript(viewItems(), isFleetNodeOnline));
+  // An old failed turn must neither open sign-in actions nor suppress a new failure.
+  const latestTurnError = createMemo(() => {
+    const rows = visibleViewItems();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.kind === "error") return row.key;
+      if (row.kind === "user" && !row.queued) break;
+    }
+  });
   const planProgress = createPlanProgress({get mission(){return p.id;},get items(){return viewItems();},get active(){return clientPlaced()?localRunActive(p.id):busy();}});
   createEffect(() => { if (p.active !== false) p.onPlan?.(p.id, planProgress()); });
   const estimatedTokens = createMemo(() => estimateTokens(viewItems()));
@@ -2522,7 +2531,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             </Show>
             <Suspense><NativeInteraction mission={p.id} active={clientPlaced() ? localRunActive(p.id) : busy()} remote={!clientPlaced()} items={viewItems()} onSend={text => sendMsg(text, [], [])} /></Suspense>
             <Show when={!sendError()}>
-              <MissionFailure recoveryActions={recoveryActions} mission={mission()} active={busy() || localQueueActive() || working() || !!sentOverStop() || (awaiting() && mission()?.status_message === "Model error") || (!clientPlaced() && !hasMissionFailure() && (remoteQueuedIds().length > 0 || items().some(i => i.kind === "user" && i.queued)))} error={clientPlaced() ? localFailure(p.id) : undefined} localLogin={clientPlaced() && localBinding(p.id)?.accountSource !== "core"} onResume={goalRecovery() ? undefined : resume} onOpenSource={openOriginalSource()} failureInTranscript={visibleViewItems().some(item => item.kind === "error")} />
+              <MissionFailure recoveryActions={recoveryActions} mission={mission()} active={busy() || localQueueActive() || working() || !!sentOverStop() || (awaiting() && mission()?.status_message === "Model error") || (!clientPlaced() && !hasMissionFailure() && (remoteQueuedIds().length > 0 || items().some(i => i.kind === "user" && i.queued)))} error={clientPlaced() ? localFailure(p.id) : undefined} localLogin={clientPlaced() && localBinding(p.id)?.accountSource !== "core"} onResume={goalRecovery() ? undefined : resume} onOpenSource={openOriginalSource()} failureInTranscript={!!latestTurnError()} />
             </Show>
           </Show>
 

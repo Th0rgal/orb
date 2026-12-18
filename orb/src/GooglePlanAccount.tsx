@@ -8,11 +8,18 @@ import {
 } from "./googleAiPlan";
 
 /** The account row's third quota chip: the Google AI Ultra plan's sign-ins and their state. */
-export function GooglePlanChip(p: { account: string }) {
-  const chip = () => googlePlanChip(googlePlanAccount(p.account));
+export function GooglePlanChip(p: { account: string; reconnectActions?: boolean }) {
+  // A dedicated reconnect button already names each expired sign-in.
+  const chip = () => {
+    const account = googlePlanAccount(p.account);
+    if (p.reconnectActions && account?.manage && !googlePlanOverview().ended) {
+      return googlePlanChip({ ...account, logins: account.logins.filter(l => l.status !== "reconnect") });
+    }
+    return googlePlanChip(account);
+  };
   return (
     <Show when={chip()}>{c => (
-      <span class={`p-usage-chip p-gplan-chip ${c().level === "crit" ? "exhausted" : c().level === "warn" ? "warning" : "ok"}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
+      <span class={`p-usage-chip p-gplan-chip ${c().level === "crit" ? "exhausted" : c().level === "warn" ? "warning" : "normal"}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
         <span class="p-usage-label">AI Ultra</span>
         <span class="p-usage-pct">{c().text}</span>
       </span>
@@ -68,16 +75,16 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
 
 function PlanSignIn(p: {account: string; email?: string; harness: GooglePlanHarness; close: () => void}) {
   return (
-        <OAuthLoginDialog
-          title={`Connect the AI Ultra plan for ${GOOGLE_PLAN_NAMES[p.harness]}`}
-          driver={googlePlanSignInDriver(p.account, p.harness)}
-          accountEmail={p.email}
-          pasteLabel={() => "Address your browser ended on"}
-          pastePlaceholder={() => "http://127.0.0.1:…/oauth2callback?code=…&state=…"}
-          notice={GOOGLE_PLAN_NOTICE}
-          onClose={p.close}
-          onDone={() => { p.close(); void refreshGooglePlan(true); }}
-        />
+    <OAuthLoginDialog
+      title={`Connect the AI Ultra plan for ${GOOGLE_PLAN_NAMES[p.harness]}`}
+      driver={googlePlanSignInDriver(p.account, p.harness)}
+      accountEmail={p.email}
+      pasteLabel={() => "Address your browser ended on"}
+      pastePlaceholder={() => "http://127.0.0.1:…/oauth2callback?code=…&state=…"}
+      notice={GOOGLE_PLAN_NOTICE}
+      onClose={p.close}
+      onDone={() => { p.close(); void refreshGooglePlan(true); }}
+    />
   );
 }
 
