@@ -1159,6 +1159,10 @@ button.under-model { color: inherit; }
 .p-gplan-act { padding: 0; border: 0; background: none; color: var(--fg-2); font: inherit; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .p-gplan-act:hover { color: var(--fg); }
 .p-gplan-act:disabled { opacity: .5; cursor: default; }
+.p-gplan-reconnect { display: flex; flex-direction: column; align-items: start; gap: 5px; max-width: 100%; }
+.p-gplan-reconnect:empty { display: none; }
+.p-gplan-reconnect .p-gplan-act { color: var(--danger); font-weight: 500; overflow-wrap: anywhere; text-align: left; }
+.p-gplan-reconnect .p-gplan-act:hover { color: var(--fg); }
 .p-gplan-error { grid-column: 1 / -1; margin: 0; }
 @container (max-width: 520px) { .p-gplan { grid-template-columns: 1fr; } }
 .p-native-retry { padding: 0; color: var(--fg-2); font-size: 12px; text-decoration: underline; }
@@ -3249,6 +3253,24 @@ select.orb-select-native:disabled { cursor: default; }
   .p-usage.compact .p-usage-chip { width:auto;min-width:0;justify-content:flex-start; }
   .p-account-email { font-size:11.5px; }
   .p-group-left { display:none; }
+}
+/* Keep account names clear of ranks and reconnect actions as sign-in chips wrap. */
+@container (max-width: 900px) {
+  .p-acc:has(.p-gplan-chip), .p-account-header:has(> .p-gplan-reconnect:not(:empty)) > .p-acc { row-gap: 2px; }
+  .p-account-header:has(> .p-gplan-reconnect:not(:empty)) > .p-acc > .p-usage.compact,
+  .p-acc > .p-usage.compact:has(.p-gplan-chip) {
+    grid-column: 2 / 4; grid-row: 2; justify-content: start; max-width: 100%; margin-top: 4px;
+  }
+  .p-acc .p-usage.compact .p-gplan-chip { flex-wrap: wrap; max-width: 100%; }
+  .p-acc .p-usage.compact .p-gplan-chip .p-usage-pct { white-space: normal; text-align: left; }
+}
+.p-account-header:has(> .p-gplan-reconnect:not(:empty)) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+}
+@container (max-width: 510px) {
+  .p-account-header > .p-gplan-reconnect { grid-row: 2; grid-column: 1 / 3; margin: 0 0 10px 49px; }
+  .p-account-header > .p-gplan-reconnect:not(:empty) + .p-account-menu { grid-column: 3; grid-row: 1; }
+  .p-account-header:has(> .p-gplan-reconnect:not(:empty)) > .p-acc { grid-column: 1 / 3; }
 }
 @media(max-width:600px){.p-acc-body{padding-left:14px}}
 

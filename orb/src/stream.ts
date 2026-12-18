@@ -1,3 +1,4 @@
+import { statusSummary } from "./missionStatus";
 import {batch} from "solid-js";
 import { ApiError, InvalidApiResponseError, api, encodeWsJwtSubprotocol, recoverSessionAfter401, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
 import { log } from "./log";
@@ -464,7 +465,8 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       if (isCancellationRequestedNotice(ev.content)) return null;
       return d({ message: ev.content, resumable: false, ...(ev.metadata?.account_action ? { account_action: ev.metadata.account_action } : {}) });
     case "mission_status_changed":
-      return d({ status: ev.metadata?.status, reason: ev.metadata?.reason, summary: ev.content || undefined });
+      return d({ status: ev.metadata?.status, reason: ev.metadata?.reason,
+        summary: statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }) });
     case "goal_status":
     case "goal_iteration":
     case "secret_approval_decided":

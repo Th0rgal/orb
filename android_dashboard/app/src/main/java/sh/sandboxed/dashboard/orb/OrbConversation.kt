@@ -694,6 +694,7 @@ fun OrbConversationPage(
     var events by remember(missionId) {
         mutableStateOf(if (missionId != null) OrbReadCache.readMemoryRows(eventsCacheKey) else emptyList())
     }
+    var livePlanFailure by remember(missionId) { mutableStateOf<String?>(null) }
     // "Verify with Google" on a turn Google refused pending verification (OrbAccountAction):
     // shown only when Core lists the account in full to this viewer (its owner or an admin).
     val accountAction = remember(events) { OrbAccountAction.latestTurn(events) }
@@ -1640,6 +1641,13 @@ fun OrbConversationPage(
             ) { evType, parsed, storedRow ->
                 if (id != missionId) return@attachMissionListener
                 mState.streamConnected = evType != "disconnected"
+                if (evType == "mission_status_changed") {
+                    livePlanFailure = OrbGooglePlan.failure(parsed)?.takeIf {
+                        OrbGooglePlan.recoveryHarness(it, selectedBackend) != null
+                    }
+                } else if (evType == "user_message" && OrbJSON.bool(parsed, "queued") != true) {
+                    livePlanFailure = null
+                }
                 when {
                     evType == "sync_caught_up" -> {
                         mState.streamConnected = true
@@ -3241,9 +3249,25 @@ fun OrbConversationPage(
                 }
             }
             val failedStatusMessage = if (!isLive && currentMission?.str("status", "state") == "failed") {
-                currentMission?.str("status_message")?.trim()?.takeIf { it.isNotEmpty() }
+                livePlanFailure ?: OrbGooglePlan.failure(currentMission?.raw)?.takeIf {
+                    OrbGooglePlan.recoveryHarness(it, selectedBackend) != null
+                } ?: currentMission?.str("status_message")
             } else null
-            if (failedStatusMessage != null) {
+            val planHarness = OrbGooglePlan.recoveryHarness(failedStatusMessage, selectedBackend)
+            if (planHarness != null && missionId != null) {
+                item(key = "plan_recovery_${missionId}") {
+                    OrbPlanRecovery(
+                        core = core,
+                        harness = planHarness,
+                        canSend = !isSending && !isParticipant,
+                        onRetry = { queueFollowUp(missionId, OrbAccountAction.RETRY_PROMPT) },
+                        onPicker = {
+                            mState.initialHandoffBackend = it
+                            uiFlags.showAgentPicker = true
+                        }
+                    )
+                }
+            } else if (failedStatusMessage != null) {
                 item(key = "mission_failed_status") {
                     OrbRemoteLog(
                         title = failedStatusMessage,

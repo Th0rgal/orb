@@ -139,7 +139,9 @@ it("identifies the Mistral monthly allowance without fabricating an API percenta
   expect(ui.getByText('Mistral Vibe').closest('section')?.querySelector('h3')?.textContent).toBe('Subscriptions');
   expect(ui.queryByRole('progressbar')).toBeNull();
   expect(usageWindows({provider_type:'mistral'})).toEqual([]);
-  expect(effectiveProviderStatus(mistral, {provider_type:'mistral'})).toBe('connected');
+  expect(effectiveProviderStatus(mistral, {provider_type:'mistral'})).toBe('ready');
+  expect(effectiveProviderStatus(mistral, {provider_type:'mistral',mistral_verified:true})).toBe('connected');
+  expect(effectiveProviderStatus(mistral, {provider_type:'mistral',status:'needs_reauth'})).toBe('needs_reauth');
 });
 it("shows router circuit-breaker state instead of Connected", async () => {
   expect(effectiveProviderStatus(account("ben"), usage(10), { account_state: "disabled_by_provider", disabled_by_provider: true } as never)).toBe("disabled_by_provider");

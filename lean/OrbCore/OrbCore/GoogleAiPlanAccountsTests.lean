@@ -264,6 +264,34 @@ private def failoverTests (root : String) : IO Unit := do
   | .error e => check (hasSub e "monthly" && hasSub e "resets in about") s!"all exhausted: {e}"
   | .ok _ => check false "all exhausted is refused"
 
+/-- The client turn on 18 December exhausted OpenCode without affecting Pi.
+    The overview and next grant must agree after each refusal and reconnect. -/
+private def expiredOpenCodeTests (root : String) : IO Unit := do
+  let now := 1797604204
+  let never : String → IO Bool := fun _ => pure false
+  let accounts := #["first", "second", "third", "fourth", "fifth", "sixth", "reserve"]
+  let expired := some "Your Google AI Ultra plan sign-in expired. Run /connect to sign in with Google again."
+  let login := "[{\"id\":\"fixture\"}]"
+  for id in #["first", "second", "fifth", "reserve"] do
+    check (← connect root id "opencode" login now).isOk "OpenCode fixture"
+    check (← connect root id "pi" (piKept id) now).isOk "Pi fixture"
+  for id in #["first", "fifth", "second", "reserve"] do
+    let opts := if id == "fifth" then #[id] else accounts
+    check (okIs (← choose (← load root) opts "opencode" now never) id) "skip expired accounts"
+    check (← lend root "client-expiry" id "opencode" (pure now)).isOk "lend selected login"
+    discard <| finish root "client-expiry" expired now
+    let st ← load root
+    check ((rows st id now).any (fun row => row.fieldStr? "harness" == some "opencode" &&
+      row.fieldBool? "available" == some false && row.fieldStr? "status" == some "reconnect"))
+      "the refusal updates the OpenCode row"
+    check (usable st id "pi" now) "Pi remains usable"
+  match ← choose (← load root) accounts "opencode" now never with
+  | .error e => check (hasSub e "All 4 configured accounts" && hasSub e "OpenCode") "count only configured logins"
+  | .ok _ => check false "no available OpenCode login"
+  discard <| connect root "second" "opencode" login (now + 1)
+  check (okIs (← choose (← load root) accounts "opencode" (now + 1) never) "second")
+    "the reconnected account becomes eligible"
+
 /-- Turns on Core's host: Pi's `auth.json` and OpenCode's import/export with a fake OpenCode. -/
 private def hostTurnTests (root tmp : String) : IO Unit := do
   let now := 1797000000
@@ -553,6 +581,7 @@ def run : IO Unit := do
     IO.FS.createDirAll root
     lendTests root
     failoverTests root
+    expiredOpenCodeTests root
     hostTurnTests root tmp
     nodeCommandTests tmp
     versionGuardTests tmp

@@ -1,6 +1,6 @@
 import { missionAssignedNode, missionNode, nodeLabel } from "../machines/nodes";
 import { seedDelivered } from "../localFolder";
-import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
+import { statusSummary, canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
 import { errorText, log, swallow } from "../log";
 import { flushClientLink } from "../clientLink";
 import {CodexSpeedPicker, missionSpeed} from '../CodexSpeedPicker';
@@ -31,6 +31,8 @@ const preloadMachineDestinations = (id: string) => { void import("../ChangeMachi
 import { adoptTransferredWorkspace } from "../machineTransfer";
 const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
+import { isGooglePlanSignInFailure } from "../ErrorNotice";
+const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
@@ -306,7 +308,14 @@ export function reconcileLocalOriginEvents(
   return changed ? out : null;
 }
 
+type RecoveryPickers = {
+  changeModel: () => void;
+  canChangeModel: () => boolean;
+  canSwitch: (backend: string) => boolean;
+  switchTo: (backend: string) => void;
+};
 export function MissionDock(p: {
+  bindRecovery?: (actions: RecoveryPickers) => void;
   mission: Mission | null;
   active?: boolean;
   items: StreamItem[];
@@ -335,6 +344,7 @@ export function MissionDock(p: {
     if (transfer?.stage === "failed") return transfer.destination;
   };
   const [forkOpen, setForkOpen] = createSignal(false);
+  const [transferTarget, setTransferTarget] = createSignal<string>();
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
   const windowSize = () => contextWindow(p.mission?.backend);
   const pct = () => contextPct(used(), windowSize());
@@ -384,6 +394,18 @@ export function MissionDock(p: {
   const participant = createMemo(() => isMissionParticipant(p.mission));
   const models = () => choice()?.models ?? [];
   const canChangeModel = () => !participant() && !!p.mission && (models().length > 1 || (models().length === 1 && models()[0].value !== modelId()));
+  const toggleModelPicker = () => {
+    const opening = !modelOpen();
+    setModelOpen(opening);
+    if (opening && isConnected()) void refreshHarnessChoices();
+    if (opening) refreshDestinationCatalog(catalogMachine(), binding()?.accountSource);
+  };
+  p.bindRecovery?.({
+    canChangeModel,
+    changeModel: () => { if (!modelOpen()) toggleModelPicker(); },
+    canSwitch: id => harnessChoices(catalogMachine()).some(c => c.backend.id === id && c.models.length > 0),
+    switchTo: id => { setTransferTarget(id); setForkOpen(true); },
+  });
   // The mission's own stored effort, normalized against its harness: a mission
   // created before an effort was offered simply has none.
   const effort = () => normalizeEffort(p.mission?.model_effort, p.mission?.backend);
@@ -545,8 +567,8 @@ export function MissionDock(p: {
         <span class="under-sep" aria-hidden="true">·</span>
         <div class="fork-anchor">
           <Show when={!participant()} fallback={<span class="under-harness">{harnessName()}</span>}>
-            <button class="under-harness fork-trigger" title="Transfer to another agent" aria-label="Transfer to another agent" onClick={() => setForkOpen(true)}>{harnessName()} <Ic.ChevronDown size={10} /></button>
-            <Show when={forkOpen() && p.mission}>{m => <Suspense><ForkMission mission={m()} choices={harnessChoices(catalogMachine())} onOpen={() => refreshDestinationCatalog(catalogMachine())} destination={p.destination} onClose={() => setForkOpen(false)} onFork={forked => { setForkOpen(false); p.onFork?.(forked); }} /></Suspense>}</Show>
+            <button class="under-harness fork-trigger" title="Transfer to another agent" aria-label="Transfer to another agent" onClick={() => { setTransferTarget(undefined); setForkOpen(true); }}>{harnessName()} <Ic.ChevronDown size={10} /></button>
+            <Show when={forkOpen() && p.mission}>{m => <Suspense><ForkMission mission={m()} choices={harnessChoices(catalogMachine()).filter(c => !transferTarget() || c.backend.id === transferTarget())} onOpen={() => refreshDestinationCatalog(catalogMachine())} destination={p.destination} onClose={() => setForkOpen(false)} onFork={forked => { setForkOpen(false); p.onFork?.(forked); }} /></Suspense>}</Show>
           </Show>
         </div>
         <span class="under-sep" aria-hidden="true">·</span>
@@ -563,12 +585,7 @@ export function MissionDock(p: {
               class={`under-model ${modelOpen() ? "on" : ""}`}
               disabled={saving()}
               title={modelLabel()}
-              onClick={() => {
-                const opening = !modelOpen();
-                setModelOpen(opening);
-                if (opening && isConnected()) void refreshHarnessChoices();
-                if (opening) refreshDestinationCatalog(catalogMachine(), binding()?.accountSource);
-              }}
+              onClick={toggleModelPicker}
             >
               <span class="model-label">{modelLabel()}</span> <Ic.ChevronDown size={10} />
             </button>
@@ -1085,6 +1102,20 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if (queuedLocalMessages(p.id).length) return sendQueuedNow(p.id).catch(e => setSendError(e instanceof Error ? e.message : String(e)));
     return sendMsg(resumePrompt, [], []);
   };
+  const [pickers, setPickers] = createSignal<RecoveryPickers>();
+  const recoveryActions = (text: string, key?: string) => {
+    const backend = () => mission()?.backend;
+    const target = () => backend() === "opencode" ? "pi" : "opencode";
+    return <Show when={isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
+      (!key || (hasMissionFailure() && latestTurnError() === key)) &&
+      !(clientPlaced() && localBinding(p.id)?.accountSource === "local") &&
+      (backend() === "opencode" || backend() === "pi")}>
+      <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
+        onChangeModel={pickers()?.canChangeModel() ? pickers()!.changeModel : undefined}
+        onSwitch={pickers()?.canSwitch(target()) ? () => pickers()?.switchTo(target()) : undefined}
+      /></Suspense>
+    </Show>;
+  };
   const [followAttach, setFollowAttach] = createSignal<AttachChip[]>([]);
   // Near the top, or too short to scroll at all (a page of folded tool rows or
   // an incomplete spine), keep fetching older pages well ahead of the top edge
@@ -1491,7 +1522,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               // not a "Remote job stopped" failure, until the fresh read lands.
               setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}),
                 ...statusEventPatch(status, ev.data.reason, old?.remote_job, old?.execution),
-                status_message: typeof ev.data.summary === "string" ? ev.data.summary : old?.status_message }));
+                status_message: statusSummary(ev.data) ?? old?.status_message }));
               if (isArchived(status)) {
                 const snap = mission();
                 if (snap) {
@@ -1890,6 +1921,15 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     return out;
   }, [], { equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]) });
   const visibleViewItems = createMemo(() => visibleTranscript(viewItems(), isFleetNodeOnline));
+  // An old failed turn must neither open sign-in actions nor suppress a new failure.
+  const latestTurnError = createMemo(() => {
+    const rows = visibleViewItems();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.kind === "error") return row.key;
+      if (row.kind === "user" && !row.queued) break;
+    }
+  });
   const planProgress = createPlanProgress({get mission(){return p.id;},get items(){return viewItems();},get active(){return clientPlaced()?localRunActive(p.id):busy();}});
   createEffect(() => { if (p.active !== false) p.onPlan?.(p.id, planProgress()); });
   const estimatedTokens = createMemo(() => estimateTokens(viewItems()));
@@ -2469,7 +2509,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
               <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
-            <Transcript sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
+            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
             <Show when={(awaiting() && items().length > 0) || (syncing() && !working() && (() => { const list = nonQueuedViewItems(); const last = list[list.length - 1]; return last?.kind === "user" && !last.queued; })())}><ActivitySkeleton /></Show>
             <Show when={showTurnRecap()}>
               <Suspense><TurnRecap mission={mission() ?? undefined} items={viewItems()} busy={busy()} onDraft={text=>setSideRevision({text,append:false})} /></Suspense>
@@ -2491,7 +2531,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             </Show>
             <Suspense><NativeInteraction mission={p.id} active={clientPlaced() ? localRunActive(p.id) : busy()} remote={!clientPlaced()} items={viewItems()} onSend={text => sendMsg(text, [], [])} /></Suspense>
             <Show when={!sendError()}>
-              <MissionFailure mission={mission()} active={busy() || localQueueActive() || working() || !!sentOverStop() || (awaiting() && mission()?.status_message === "Model error") || (!clientPlaced() && !hasMissionFailure() && (remoteQueuedIds().length > 0 || items().some(i => i.kind === "user" && i.queued)))} error={clientPlaced() ? localFailure(p.id) : undefined} localLogin={clientPlaced() && localBinding(p.id)?.accountSource !== "core"} onResume={goalRecovery() ? undefined : resume} onOpenSource={openOriginalSource()} failureInTranscript={visibleViewItems().some(item => item.kind === "error")} />
+              <MissionFailure recoveryActions={recoveryActions} mission={mission()} active={busy() || localQueueActive() || working() || !!sentOverStop() || (awaiting() && mission()?.status_message === "Model error") || (!clientPlaced() && !hasMissionFailure() && (remoteQueuedIds().length > 0 || items().some(i => i.kind === "user" && i.queued)))} error={clientPlaced() ? localFailure(p.id) : undefined} localLogin={clientPlaced() && localBinding(p.id)?.accountSource !== "core"} onResume={goalRecovery() ? undefined : resume} onOpenSource={openOriginalSource()} failureInTranscript={!!latestTurnError()} />
             </Show>
           </Show>
 
@@ -2676,7 +2716,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             const resume = snap?.answerObservation?.action === "retry" && snap.cursor === snap.answerObservation.through;
             return Promise.all([refresh(true), resync(true, !!snap?.answerIncomplete && !resume)]);
           } }} onDismiss={() => { setDetailError(null); setTranscriptError(null); setQueueError(null); }} />
-          <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setDetailError} onClearError={() => setSendError(null)} onFork={p.onFork} />
+          <MissionDock bindRecovery={setPickers} mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setDetailError} onClearError={() => setSendError(null)} onFork={p.onFork} />
         </div>
       </div>
       <Show when={pendingCheckpointRevert()}>

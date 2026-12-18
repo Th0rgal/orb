@@ -12,7 +12,7 @@ const pools = (claude: number, gemini: number) => ({ provider_type: 'antigravity
   { label: 'Claude & GPT · 5h', used_percent: claude }, { label: 'Gemini · 5h', used_percent: gemini },
 ] });
 
-type Fixture = { providers: object[]; usage: Record<string, object> };
+type Fixture = { plan?: object; providers: object[]; usage: Record<string, object> };
 const four = (): Fixture => ({
   providers: [{ ...agy('one', 0), added_by_me: true, created_by_username: 'me' }, agy('two', 1), codex, agy('three', 2), agy('four', 3)],
   usage: {
@@ -28,7 +28,8 @@ async function open(page: Page, fixture: Fixture, theme = 'dark') {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     const one = path.match(/^\/api\/ai\/providers\/([^/]+)\/usage$/)?.[1];
-    const body = path === '/api/ai/providers' ? fixture.providers
+    const body = path === '/api/google-ai-plan' ? fixture.plan ?? { accounts: [] }
+      : path === '/api/ai/providers' ? fixture.providers
       : path === '/api/ai/providers/usage' ? { entries: fixture.usage }
       : one ? fixture.usage[one] ?? {}
       : path === '/api/projects' ? { projects: [] } : [];
@@ -194,4 +195,38 @@ test('an account that needs sign-in opens its group by default', async ({ page }
   await page.getByRole('button', { name: 'Inference', exact: true }).click();
   await expect(head(page)).toHaveAttribute('aria-expanded', 'false');
   await expect(head(page).locator('.s-row-desc')).toHaveText('2 accounts·1 needs sign-in');
+});
+
+for (const theme of ['dark','light']) test(`AI Ultra exposes a per-harness reconnect separately from native quota in ${theme}`, async ({page},info) => {
+  const fixture = four();
+  fixture.plan = {accounts: ['one','two','three','four'].map(account_id => ({
+    account_id, manage: account_id !== 'four', logins: [
+      {harness:'opencode', status:'reconnect', available:false},
+      {harness:'pi', status:'ok', available:true},
+    ],
+  }))};
+  await open(page,fixture,theme);
+  await expect(head(page)).toHaveAttribute('aria-expanded','true');
+  await expect(head(page)).toContainText('AI Ultra · OpenCode0 of 4 available');
+  await expect(head(page)).toContainText('AI Ultra · Pi4 of 4 available');
+  await expect(head(page)).toContainText('Gemini3 of 4 left');
+  await expect(page.getByRole('button',{name:'OpenCode · Reconnect'})).toHaveCount(3);
+  const reconnect = rows(page).nth(1).getByRole('button',{name:'OpenCode · Reconnect'});
+  await subscriptions(page).screenshot({path:info.outputPath(`plan-${theme}.png`)});
+  await page.route('**/api/google-ai-plan/sign-in',route=>{
+    expect(route.request().postDataJSON()).toEqual({provider_id:'two',harness:'opencode'});
+    return route.fulfill({json:{session_id:'demo',auth_url:'https://example.test/authorize'}});
+  });
+  for (const width of [1100, 390]) {
+    await page.setViewportSize({width,height:900});
+    const row = rows(page).nth(1);
+    const email = await row.locator('.p-email-domain').boundingBox();
+    const rank = await row.locator('.p-rank').boundingBox();
+    expect(email!.x + email!.width).toBeLessThanOrEqual(rank!.x);
+    expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  }
+  await page.evaluate(() => { window.open = () => null; });
+  await reconnect.focus();
+  await reconnect.press('Enter');
+  await expect(page.getByRole('dialog')).toContainText('Sign in as two@example.com');
 });

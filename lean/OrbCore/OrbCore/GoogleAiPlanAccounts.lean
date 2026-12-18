@@ -172,6 +172,7 @@ def rows (st : State) (account : String) (now : Nat) : Array JVal :=
       ("detail", .str (if shown == l.status then l.detail else "")),
       ("status_at", JVal.nat l.statusAt), ("connected_at", JVal.nat l.connectedAt),
       ("parked_until", JVal.nat (if shown == "monthly_used" then l.parkedUntil else 0)),
+      ("available", .bool (usable st l.account l.harness now)),
       ("in_use", .bool (leased st l.account l.harness now))]
 
 /-- Whether turns that may borrow from `accounts` can run the plan models of `harness`: one of
@@ -210,7 +211,12 @@ def unavailableReason (st : State) (candidates : Array String) (harness : String
     let hours := (soonest - now + 3599) / 3600
     s!"The monthly Google AI Ultra allowance is used on every account signed in for {name}; the next one resets in about {hours} h."
   else if ls.any (·.status == "reconnect") then
-    s!"Google asks to sign in again: reconnect the AI Ultra plan for {name} on the account in Inference."
+    let count := (ls.filter (·.status == "reconnect")).size
+    let reason :=
+      if count == 1 then "One account needs to sign in again."
+      else if count == ls.size then s!"All {count} configured accounts need to sign in again."
+      else s!"{count} accounts need to sign in again."
+    s!"Google AI Ultra plan unavailable for {name}. {reason} Reconnect in Inference."
   else
     s!"No Google AI Ultra plan sign-in for {name} can run a turn now (not eligible, or monthly allowance used). See Inference."
 

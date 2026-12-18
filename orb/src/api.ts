@@ -1846,6 +1846,8 @@ export interface ProviderUsage {
   muse_weekly_used_percent?: number;
   muse_weekly_reset?: number;
   mistral_plan?: string;
+  /** Core verified the Vibe account and its plan with Mistral. */
+  mistral_verified?: boolean;
   mistral_monthly_used_percent?: number;
   mistral_monthly_reset?: number;
   /** Console session that reads the Vibe plan's monthly usage. */

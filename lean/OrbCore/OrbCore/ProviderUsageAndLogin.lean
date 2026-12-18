@@ -118,6 +118,17 @@ private structure NativeCatalogRead where
   started : UInt64
   result : Task (Except IO.Error (Array (String × String)))
 
+private structure VibeLogin where
+  id : String
+  owner : String
+  target : String
+  process : String
+  pollUrl : String
+  verifier : String
+  expires : UInt64
+  busy : Bool := false
+  status : String := "pending"
+
 structure ProviderHubState where
   agyModelsCache? : Option (UInt64 × Array (String × String)) := none
   memberAgyCatalogs : Array NativeCatalogRead := #[]
@@ -153,6 +164,7 @@ abbrev RawUsageHttp :=
 
 structure ProviderRuntimeHub where
   mu : Std.Mutex ProviderHubState
+  vibeLogins : Std.Mutex (Array VibeLogin)
   legacyClearFence : Std.Mutex LegacyClearFenceState
   /-- Serializes legacy Core-owned Anthropic OAuth refreshes (`PROV10`). -/
   anthropicRefreshMu : Std.Mutex Unit
@@ -179,7 +191,8 @@ def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let legacyClearFence ← Std.Mutex.new ({} : LegacyClearFenceState)
   let anthropicRefreshMu ← Std.Mutex.new ()
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
-  return { mu, legacyClearFence, anthropicRefreshMu, anthropicRotations }
+  let vibeLogins ← Std.Mutex.new (#[] : Array VibeLogin)
+  return { mu, vibeLogins, legacyClearFence, anthropicRefreshMu, anthropicRotations }
 
 /-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
     client turns auto-expire) and update the mission's sticky account affinity. -/
@@ -488,6 +501,8 @@ def removeLegacyAIProviderJson (workingDir storeRoot pid : String) : IO Unit := 
               let _ ← writeAtomicPrivate0600 fp ((renderPretty outJv) ++ "\n").toUTF8
 
 structure HydratedProvider where
+  mistralSubscription : Bool := false
+  mistralCookie : String := ""
   id              : String
   name            : String
   providerType    : String
@@ -757,6 +772,10 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     let envKeyVal ← match metaInfo.envVar? with
       | some ev => if memberAdded then pure "" else pure ((← lookupInstanceEnv? ev).getD "")
       | none => pure ""
+    let cookie ←
+      if p.mistralSubscription && !p.mistralUsageSession.isEmpty then do
+        pure ((← decryptEnvValue key32? p.mistralUsageSession).toOption.getD "")
+      else pure ""
     let effApiKey := if !plainKey.isEmpty && plainKey != "cli-proxy-managed" then plainKey else envKeyVal
     let hasApiKey := !effApiKey.isEmpty
     let hasOAuth := matchedAuth?.isSome || (!legAccessTok.isEmpty) || (p.providerType.toLower == "muse-code" && !legRefreshFile.isEmpty && !legRefreshFile.endsWith ".json") || plainKey == "cli-proxy-managed"
@@ -804,6 +823,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       googleProjectId := legGoogleProj
       baseUrl := p.baseUrl
       apiKey := effApiKey
+      mistralSubscription := p.mistralSubscription
+      mistralCookie := cookie
       hasApiKey := hasApiKey
       hasOAuth := hasOAuth
       oauthToken := effOauthTok
@@ -815,7 +836,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       enabled := p.enabled
       isDefault := (p.id == defaultId)
       priority := prio
-      useForBackends := bksFromFile
+      useForBackends := if p.mistralSubscription && bksFromFile.isEmpty then #["opencode"] else bksFromFile
       customModels := cModels
       rpmLimit? := p.rpmLimit?
       maxConcurrency? := p.maxConcurrency?
@@ -878,6 +899,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         googleProjectId := gProj
         baseUrl := bUrl
         apiKey := if hasApi then aKey else ""
+        mistralSubscription := pType == "mistral" && leg.fieldBool? "mistral_subscription" == some true
         hasApiKey := hasApi
         hasOAuth := hasOa
         oauthToken := (matchedAuth?.map (·.accessToken)).getD effLegTok
@@ -1130,7 +1152,7 @@ def renderMemberHydratedProviderJv (hp : HydratedProvider) (displayName : String
         else
           .obj #[
             ("type", .str "connected"),
-            ("message", .str (if hp.hasOAuth then "Connected via OAuth" else "API key configured"))
+            ("message", .str (if hp.mistralSubscription then "Mistral Vibe configured" else if hp.hasOAuth then "Connected via OAuth" else "API key configured"))
           ]
   .obj #[
     ("id", .str gov.accountId),
@@ -1143,8 +1165,8 @@ def renderMemberHydratedProviderJv (hp : HydratedProvider) (displayName : String
     ("effective_enabled", .bool effEn),
     ("has_credentials", .bool hasCreds),
     ("has_api_key", .bool hp.hasApiKey),
-    ("has_oauth", .bool hp.hasOAuth),
-    ("uses_oauth", .bool metaInfo.usesOAuth),
+    ("has_oauth", .bool (hp.hasOAuth || hp.mistralSubscription)),
+    ("uses_oauth", .bool (metaInfo.usesOAuth || hp.mistralSubscription)),
     ("auto_reset_on_limit", .bool false),
     ("status", statusObj),
     ("custom_models", .arr (hp.customModels.map fun model =>
@@ -1173,7 +1195,8 @@ def renderHydratedProviderJv (hp : HydratedProvider) (userEnabled? : Option Bool
   let metaInfo := lookupProviderMeta hp.providerType
   let hasCreds := hp.hasApiKey || hp.hasOAuth
   let authMethods : Array JVal :=
-    if metaInfo.usesOAuth && metaInfo.envVar?.isSome then #[.str "oauth", .str "api_key"]
+    if hp.mistralSubscription then #[.str "oauth"]
+    else if metaInfo.usesOAuth && metaInfo.envVar?.isSome then #[.str "oauth", .str "api_key"]
     else if metaInfo.usesOAuth then #[.str "oauth"]
     else #[.str "api_key"]
   let statusObj : JVal :=
@@ -1202,9 +1225,9 @@ def renderHydratedProviderJv (hp : HydratedProvider) (userEnabled? : Option Bool
           .obj #[
             ("type", .str "connected"),
             ("auth_methods", .arr authMethods),
-            ("auth_type", .str (if hp.hasOAuth then "oauth" else "api_key")),
+            ("auth_type", .str (if hp.hasOAuth || hp.mistralSubscription then "oauth" else "api_key")),
             ("account", if hp.accountEmail.isEmpty then .null else .str hp.accountEmail),
-            ("message", .str (if hp.hasOAuth then "Connected via OAuth" else "API key configured"))
+            ("message", .str (if hp.mistralSubscription then "Mistral Vibe configured" else if hp.hasOAuth then "Connected via OAuth" else "API key configured"))
           ]
   let mut fields : Array (String × JVal) := #[
     ("id", .str hp.id),
@@ -1215,10 +1238,10 @@ def renderHydratedProviderJv (hp : HydratedProvider) (userEnabled? : Option Bool
     ("base_url", if hp.baseUrl.isEmpty then .null else .str hp.baseUrl),
     ("has_credentials", .bool hasCreds),
     ("has_api_key", .bool hp.hasApiKey),
-    ("has_oauth", .bool hp.hasOAuth),
+    ("has_oauth", .bool (hp.hasOAuth || hp.mistralSubscription)),
     ("enabled", .bool hp.enabled),
     ("is_default", .bool hp.isDefault),
-    ("uses_oauth", .bool metaInfo.usesOAuth),
+    ("uses_oauth", .bool (metaInfo.usesOAuth || hp.mistralSubscription)),
     ("env_var", match metaInfo.envVar? with | some ev => .str ev | none => .null),
     ("account_email", if hp.accountEmail.isEmpty then .null else .str hp.accountEmail),
     ("use_for_backends", .arr ((if hp.nativeOnly then #["antigravity"] else hp.useForBackends).map JVal.str)),
@@ -2321,6 +2344,70 @@ def persistAntigravityUsageWindows (oauthFile : String) (payload : JVal) (nowSec
             try IO.FS.writeFile fp (renderCompact updated) catch _ => pure ()
       break
 
+private def vibeApi := "https://console.mistral.ai/api/vibe"
+
+private def vibeUsageUrl :=
+  "https://console.mistral.ai/api-ui/trpc/billing.vibeUsage?batch=1&input=%7B%220%22%3A%7B%22json%22%3Anull%2C%22meta%22%3A%7B%22values%22%3A%5B%22undefined%22%5D%2C%22v%22%3A1%7D%7D%7D"
+
+/-- Keep only the two console cookie types needed for read-only Vibe usage. -/
+def vibeCookie? (raw : String) : Option (String × String) := do
+  guard (raw.length ≤ 16384 && raw.all (fun c => c.val ≥ 32 && c.val < 127))
+  let mut parts : Array String := #[]
+  let mut csrf : String := ""
+  let mut session : Bool := false
+  for part in raw.splitOn ";" do
+    let fields := part.trimAscii.toString.splitOn "="
+    let name : String := fields.headD ""
+    let value : String := String.intercalate "=" (fields.drop 1)
+    if value.isEmpty || value.contains ' ' then continue
+    if name == "csrftoken" then
+      guard csrf.isEmpty
+      csrf := value
+    else if name.startsWith "ory_session_" && name.all (fun (c : Char) => c.isAlphanum || c == '_' || c == '-') then
+      session := true
+    else continue
+    parts := parts.push (name ++ "=" ++ value)
+  guard (session && !csrf.isEmpty)
+  return (String.intercalate "; " parts.toList, csrf)
+
+private def vibeMonthly? (payload : JVal) : Option (Array (String × JVal)) := do
+  let .arr entries := payload | none
+  let row ← entries[0]?
+  let data := ((row.fieldOrNull "result").fieldOrNull "data").fieldOrNull "json"
+  let .num pct ← data.field? "usage_percentage" | none
+  let tenths ← parseNumTenths? pct
+  guard (!pct.startsWith "-" && tenths ≤ 1000)
+  let fields := #[("mistral_monthly_used_percent", JVal.num pct)]
+  if let some ts := (data.fieldStr? "reset_at").bind parseIso8601EpochU64? then
+    return fields.push ("mistral_monthly_reset", JVal.uint64 ts)
+  return fields
+
+private def vibeUsage (http : UsageHttp) (hp : HydratedProvider) : IO (String × Array (String × JVal)) := do
+  let mut fields : Array (String × JVal) := #[]
+  let mut status := "configured"
+  match ← http "GET" (vibeApi ++ "/whoami") (some hp.apiKey) none #[] 6000 65536 with
+  | .ok (200, _, some j) =>
+    let name := ((j.fieldStr? "plan_name").getD "").trimAscii.toString
+    let kind := ((j.fieldStr? "plan_type").getD "").trimAscii.toString
+    unless name.isEmpty do
+      let plan := if kind.isEmpty then name else kind ++ " · " ++ name
+      fields := fields.push ("mistral_plan", .str plan)
+      status := "connected"
+  | .ok (401, _, _) => status := "needs_reauth"
+  | _ => pure ()
+  fields := fields.push ("mistral_verified", .bool (status == "connected"))
+  let session (state : String) := fields.push ("mistral_usage_session", JVal.str state)
+  let some (cookie, csrf) := vibeCookie? hp.mistralCookie | return (status, session "missing")
+  let headers := #[("Cookie", cookie), ("X-CSRFToken", csrf), ("Referer", "https://console.mistral.ai/")]
+  match ← http "GET" vibeUsageUrl none none headers 6000 131072 with
+  | .ok (200, _, some payload) =>
+    if let some monthly := vibeMonthly? payload then return (status, session "connected" ++ monthly)
+  | .ok (code, _, _) =>
+    if code == 401 || code == 403 || code == 200 || (300 ≤ code && code < 400) then
+      return (status, session "expired")
+  | _ => pure ()
+  return (status, fields.push ("usage_note", .str "Mistral usage is temporarily unavailable."))
+
 /-- Read one provider account's usage from its vendor. `http` is the only way out to the vendor
     for the Kimi, Muse Code and Antigravity adapters (and the sidecar row Antigravity joins). -/
 def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp := liveUsageHttp)
@@ -2354,8 +2441,12 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
   let mut primaryWin : JVal := .null
   let mut statusStr := "connected"
 
+  if pType == "mistral" && hp.mistralSubscription then
+    let (state, fields) ← vibeUsage http hp
+    extraFields := fields
+    statusStr := state
   -- 1. OpenAI Codex OAuth (`wham/usage`) or OpenAI API Key rate-limit probe
-  if pType == "openai" then
+  else if pType == "openai" then
     if hp.hasOAuth && !hp.oauthToken.isEmpty then
       match ← http "GET" "https://chatgpt.com/backend-api/wham/usage" (some hp.oauthToken) none #[] 6000 262144 with
       | .ok (code, _, body?) =>
@@ -5333,6 +5424,148 @@ def clearAntigravityQuotaParks (hub : ProviderRuntimeHub) (accountId oauthFile :
             try IO.FS.writeFile fp (renderCompact (jv.setField "sandboxed_gemini_windows" next)) catch _ => pure ()
       break
 
+/-! Mistral Vibe subscriptions use the vendor's PKCE flow, independent of CLIProxyAPI.
+    One in-flight poll owns exchange. DELETE can retire it during either network round trip. -/
+private abbrev VibeReply := Nat × String × ByteArray
+
+private def vibeStart (hub : ProviderRuntimeHub) (store : CoreStore) (owner : String)
+    (request : JVal) : IO VibeReply := do
+  unless request.fieldStr? "provider" == some "mistral" do return jsonErr 400 "Expected Mistral"
+  let target := (request.fieldStr? "provider_id").getD ""
+  if !target.isEmpty then
+    let some row ← getAIProvider? store target | return jsonErr 404 "Account not found"
+    unless row.mistralSubscription && row.baseUrl.isEmpty do
+      return jsonErr 409 "Select a Mistral Vibe subscription to reconnect"
+  let .ok random ← OrbNetLeaf.Crypto.randBytes 64 | return jsonErr 503 "Cannot start sign-in"
+  let verifier := OrbBin.PosixExt.base64Encode random true false
+  let challenge := OrbBin.PosixExt.base64Encode (sha256Bytes verifier.toUTF8) true false
+  let body := JVal.obj #[("code_challenge", .str challenge), ("code_challenge_method", .str "S256")]
+  let .ok (code, _, some j) ← hub.usageHttp "POST" (vibeApi ++ "/sign-in") none (some body) #[] 20000 65536
+    | return jsonErr 502 "Could not reach Mistral sign-in"
+  let process := (j.fieldStr? "process_id").getD ""
+  let authUrl := (j.fieldStr? "sign_in_url").getD ""
+  let pollUrl := (j.fieldStr? "poll_url").getD ""
+  let valid (url : String) := url.all (fun c => c.val > 32 && c.val < 127 && c != '#' && c != '\\')
+  let now ← nowEpoch
+  let expires := min (now + 900) (((j.fieldStr? "expires_at").bind parseIso8601EpochU64?).getD 0)
+  unless code ≥ 200 && code < 300 && expires > now && !process.isEmpty &&
+      process.all (fun c => c.isAlphanum || c == '-' || c == '_') &&
+      valid authUrl && authUrl.startsWith "https://console.mistral.ai/" &&
+      valid pollUrl && pollUrl.startsWith (vibeApi ++ "/sign-in/") do
+    return jsonErr 502 "Invalid Mistral sign-in response"
+  let id := "mistral-" ++ (← newUuidV4)
+  hub.vibeLogins.atomically do
+    let st ← get
+    let active := st.filter fun l => l.expires > now
+    if active.size ≥ 64 then return jsonErr 429 "Too many pending Mistral sign-ins"
+    let login : VibeLogin := { id, owner, target, process, pollUrl, verifier, expires }
+    -- A later reconnect supersedes an unfinished attempt for that row.
+    set ((active.filter fun l => target.isEmpty || l.target != target).push login)
+    return jsonResp 200 (.obj #[("session_id", .str id), ("auth_url", .str authUrl),
+      ("flow", .str "device"), ("instructions", .str "Sign in to Mistral and approve Vibe access.")])
+
+private def vibeCheck (http : UsageHttp) (login : VibeLogin) : IO (String × String) := do
+  let .ok (code, _, payload) ← http "GET" login.pollUrl none none #[] 10000 65536
+    | return ("pending", "")
+  if code == 429 || code ≥ 500 then return ("pending", "")
+  let some j := payload | return ("failed", "")
+  if code != 200 then return ("failed", "")
+  if j.fieldStr? "status" == some "pending" then return ("pending", "")
+  let ticket := (j.fieldStr? "exchange_token").getD ""
+  unless j.fieldStr? "status" == some "completed" && !ticket.isEmpty do return ("failed", "")
+  let body := JVal.obj #[("exchange_token", .str ticket), ("code_verifier", .str login.verifier)]
+  let url := vibeApi ++ "/sign-in/" ++ login.process ++ "/exchange"
+  let .ok (status, _, some reply) ← http "POST" url none (some body) #[] 20000 65536
+    | return ("failed", "")
+  let key : String := (reply.fieldStr? "api_key").getD ""
+  if status < 200 || status ≥ 300 || key.isEmpty || !key.all (fun (c : Char) => decide (c.val > 32 ∧ c.val < 127)) then
+    return ("failed", "")
+  return ("completed", key)
+
+/-- Only the credential changes on reconnect. A renamed, disabled or reordered account keeps
+    those settings. A deleted or manually converted account cannot be recreated. -/
+private def saveVibeKey (store : CoreStore) (workingDir : String) (login : VibeLogin)
+    (plain id now : String) : IO Bool := do
+  let .ok k ← loadOrCreatePrivateKeyBytes workingDir store.rootDir | return false
+  let .ok key ← encryptEnvValue k plain | return false
+  let result ← if login.target.isEmpty then
+      execParamQuery store.missionsDb
+        ("INSERT INTO ai_providers(id,provider_type,name,api_key,mistral_subscription,updated_at,created_by_user_id,sort_order) " ++
+         "VALUES(?1,'mistral','Mistral Vibe',?2,1,?3,?4,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type='mistral'),0)) RETURNING id;")
+        #[id, key, now, login.owner]
+    else
+      execParamQuery store.missionsDb
+        ("UPDATE ai_providers SET api_key=?2,updated_at=?3,mistral_usage_session='' " ++
+         "WHERE id=?1 AND provider_type='mistral' AND mistral_subscription=1 AND base_url='' RETURNING id;")
+        #[id, key, now]
+  return result.toOption.any (fun rows => rows.size == 2)
+
+private def vibePollReply (state : String) : VibeReply :=
+  let msg := if state == "failed" then "Mistral sign-in failed or expired. Please start again." else ""
+  jsonResp 200 (.obj #[("status", .str state), ("message", .str msg)])
+
+private def vibePoll (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir owner id : String)
+    (cancel : Bool) : IO VibeReply := do
+  let now ← nowEpoch
+  let claim : Option VibeLogin ← hub.vibeLogins.atomically do
+    let st ← get
+    let found := st.find? (fun l => l.owner == owner && l.id == id && l.expires > now)
+    let active := st.filter fun l => l.expires > now && !(cancel && l.owner == owner && l.id == id)
+    set <| active.map fun l =>
+      if l.id == id && l.owner == owner && l.status == "pending" then { l with busy := true } else l
+    return found
+  if cancel then return jsonResp 200 (.obj #[("status", .str "ok")])
+  let some login := claim | return vibePollReply "failed"
+  if login.busy || login.status != "pending" then return vibePollReply login.status
+  let (state, key) ← try vibeCheck hub.usageHttp login catch _ => pure ("failed", "")
+  let account ← if login.target.isEmpty then newUuidV4 else pure login.target
+  let outcome ← hub.vibeLogins.atomically do
+    let st ← get
+    let ts ← nowEpoch
+    unless st.any (fun l => l.id == id && l.owner == owner && l.expires > ts) do
+      return "failed"
+    let mut result := state
+    if state == "completed" then
+      unless ← saveVibeKey store workingDir login key account (formatEpochIso8601Utc ts) do result := "failed"
+    set <| st.map fun l =>
+      if l.id != id then l else
+        { l with busy := false, status := result, verifier := if result == "pending" then l.verifier else "" }
+    return result
+  if outcome == "completed" then
+    clearRequestAuthEvidenceForAccount (some hub) store workingDir account
+    refreshProviderUsageOnEnable hub store workingDir account
+  return vibePollReply outcome
+
+private def vibeSession (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir id : String)
+    (clear : Bool) (body : ByteArray) : IO VibeReply := do
+  let some row ← getAIProvider? store id | return jsonErr 404 "Account not found"
+  let some hp := (← loadHydratedProviders store workingDir).find? (·.id == id)
+    | return jsonErr 404 "Account not found"
+  unless row.mistralSubscription && hp.mistralSubscription do return jsonErr 400 "Select a Mistral Vibe subscription"
+  let mut stored := ""
+  unless clear do
+    let .ok j := OrbBin.Json.parseBytes body | return jsonErr 400 "Invalid JSON"
+    let some (cookie, _) := (j.fieldStr? "cookie").bind vibeCookie?
+      | return jsonErr 400 "Incomplete Mistral console session"
+    let (_, fields) ← vibeUsage hub.usageHttp { hp with mistralCookie := cookie }
+    let status := (JVal.obj fields).fieldStr? "mistral_usage_session"
+    if status == some "expired" then return jsonErr 400 "Sign in to the Mistral console again"
+    if status != some "connected" then return jsonErr 503 "Mistral usage is temporarily unavailable"
+    let .ok k ← loadOrCreatePrivateKeyBytes workingDir store.rootDir | return jsonErr 503 "Session storage unavailable"
+    let .ok enc ← encryptEnvValue k cookie | return jsonErr 503 "Session storage unavailable"
+    stored := enc
+  let .ok rows ← execParamQuery store.missionsDb
+    ("UPDATE ai_providers SET mistral_usage_session=?2 WHERE id=?1 AND provider_type='mistral' " ++
+     "AND mistral_subscription=1 AND api_key=?3 AND mistral_usage_session=?4 RETURNING id;")
+    #[id, stored, row.apiKey, row.mistralUsageSession]
+    | return jsonErr 503 "Session storage unavailable"
+  if rows.size != 2 then return jsonErr 409 "Mistral account changed while signing in"
+  refreshProviderUsageOnEnable hub store workingDir id
+  let some next := (← loadHydratedProviders store workingDir).find? (·.id == id)
+    | return jsonErr 404 "Account not found"
+  let (live, _, _) ← awaitSingleflightUsageRefresh hub store workingDir next
+  return jsonResp 200 live
+
 def dispatchProviderAndAiRoute
     (hub : ProviderRuntimeHub)
     (store : CoreStore)
@@ -6055,6 +6288,18 @@ def dispatchProviderAndAiRoute
 
   -- 5. `/api/ai/providers*` Sub-Routes & Rich List/Get
   if segs.length >= 3 && segs[0]? == some "api" && segs[1]? == some "ai" && segs[2]? == some "providers" then
+    if segs[3]? == some "mistral-login" then
+      unless effAdmin do return some (jsonErr 403 "Administrator access required")
+      if method == "POST" && segs.length == 4 then
+        let .ok j := OrbBin.Json.parseBytes bodyBytes | return some (jsonErr 400 "Invalid JSON")
+        return some (← vibeStart hub store callerUserId j)
+      if segs.length == 5 && (method == "GET" || method == "DELETE") then
+        return some (← vibePoll hub store workingDir callerUserId segs[4]! (method == "DELETE"))
+      return some (jsonErr 405 "Unsupported Mistral login operation")
+    if segs.length == 5 && segs[4]? == some "mistral-usage-session" then
+      unless effAdmin do return some (jsonErr 403 "Administrator access required")
+      if method != "PUT" && method != "DELETE" then return some (jsonErr 405 "Unsupported Mistral usage operation")
+      return some (← vibeSession hub store workingDir segs[3]! (method == "DELETE") bodyBytes)
     let reorder := method == "POST" && segs == ["api", "ai", "providers", "reorder"]
     if reorder then
       let .ok reqJv := OrbBin.Json.parseBytes bodyBytes

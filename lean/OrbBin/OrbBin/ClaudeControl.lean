@@ -411,6 +411,11 @@ structure LocalRunState where
   receiptRunId?    : Option String := none
   deriving Repr, BEq, Inhabited
 
+/-- A plan refusal can select another login only before any visible work.
+    Tool activity alone is enough to rule out replay, even with no final text. -/
+def LocalRunState.blocksPlanReplay (s : LocalRunState) : Bool :=
+  s.stopping || !s.text.isEmpty || !s.activities.isEmpty
+
 def LocalRunState.toPollJVal (s : LocalRunState) : JVal := Id.run do
   let mut fields : Array (String × JVal) := #[
     ("text", .str s.text),

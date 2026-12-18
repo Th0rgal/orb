@@ -144,12 +144,28 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   let mut exact := false
   if let .ok setup := correct then
     exact := setup.model == some plan && setup.accountId? == some "fixture" && (← planPath.pathExists)
-    finishCorePlanTurn (response plan) "pi" setup none
+    let acknowledged ← finishCorePlanTurn (response plan) "pi" setup none
+    exact := exact && acknowledged
   let grantPath := "/api/control/missions/m-plan/google-ai-plan-grant"
   let planOk := refused && exact && !(← planPath.pathExists) &&
     (← callsRef.get) == #[grantPath, grantPath, "/api/google-ai-plan/turn-login"]
   total := total + 1
   if (← assertTrue "core_plan_grant_must_match_local_turn_then_finish" planOk) then passed := passed + 1
+
+  let rejected : OrbBin.ClaudeControl.LocalRunState := {
+    runId := "plan", generation := 3, harness := "opencode", cwd := root,
+    error? := some "Your Google AI Ultra plan sign-in expired. Run /connect to sign in with Google again." }
+  let usedTool := { rejected with activities := #[{ id := "write", label := "Write", done := true }] }
+  let exhausted := "Google AI Ultra plan unavailable for OpenCode. All 4 configured accounts need to sign in again. Reconnect in Inference."
+  let denied ← coreAccountsSetup (fakeCore 409 (renderCompact (.obj #[
+    ("error", .str "google_ai_plan_unavailable"), ("message", .str exhausted)])))
+    "opencode" "google-ai-plan/gemini-4-carbon" base root "m-plan" bin
+  total := total + 1
+  if (← assertTrue "plan_expiry_preserves_pool_reason_and_never_replays_work"
+      (OrbBin.GoogleAiPlan.switchesAccount rejected.error? && !rejected.blocksPlanReplay &&
+       usedTool.blocksPlanReplay && { rejected with text := "part" }.blocksPlanReplay &&
+       { rejected with stopping := true }.blocksPlanReplay && isErr denied exhausted)) then
+    passed := passed + 1
 
   -- Antigravity, as on a fleet node: the account Core chose, its login only in the mission's
   -- private home, every request through its VPN exit, the login gone after the turn.
