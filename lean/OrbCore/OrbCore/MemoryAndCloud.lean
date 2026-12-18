@@ -1003,9 +1003,12 @@ def loadCanonicalMissionTurns (st : CoreStore) (missionId : String) (preferCloud
                     turns := turns.push ("assistant", tres)
   if turns.isEmpty then
     let effSeqExpr := "(CASE WHEN COALESCE(seq,0)>0 THEN seq ELSE COALESCE(sequence,0) END)"
+    -- An edit can target a non-message event by id or sequence.
+    let turnFilter := if replaceTarget.isEmpty then
+      " AND event_type IN ('user_message','assistant_message','agent_message')" else ""
     if let .ok eRows ← execParamQuery st.missionsDb
         (s!"SELECT event_type, COALESCE(event_id,''), COALESCE(payload,''), COALESCE(content,''), COALESCE(content_file,''), COALESCE(id,0), {effSeqExpr} " ++
-         s!"FROM mission_events WHERE mission_id=?1 ORDER BY {effSeqExpr} ASC, id ASC;")
+         s!"FROM mission_events WHERE mission_id=?1{turnFilter} ORDER BY {effSeqExpr} ASC, id ASC;")
         #[missionId] then
       if eRows.size > 1 then
         let mut replaced := false
@@ -1228,25 +1231,22 @@ def forkOrHandoffMission
     tagsJson := initTagsJson
     ownerUserId := if !req.ownerUserId.isEmpty then req.ownerUserId else srcOwnerUserId
   }
-  match ← insertNewMission st mRec with
+  let histJson := encodeTurnsHistoryJson finalTurns req.nowAt
+  let events := finalTurns.map fun (role, content) =>
+    let evType := if role == "user" then "user_message" else "assistant_message"
+    let evPayload := renderCompact (.obj #[
+      ("type", .str evType),
+      ("role", .str role),
+      ("content", .str content),
+      ("mission_id", .str req.newMissionId)
+    ])
+    (evType, evPayload)
+  match ← insertForkWithHistory st mRec histJson events with
   | .error "mission_already_exists" =>
     return .error (409, "mission_already_exists")
   | .error e =>
     return .error (500, e)
   | .ok () =>
-    let histJson := encodeTurnsHistoryJson finalTurns req.nowAt
-    discard <| execParamQuery st.missionsDb
-      "UPDATE missions SET history_json=?2 WHERE id=?1;"
-      #[req.newMissionId, histJson]
-    for (role, content) in finalTurns do
-      let evType := if role == "user" then "user_message" else "assistant_message"
-      let evPayload := renderCompact (.obj #[
-        ("type", .str evType),
-        ("role", .str role),
-        ("content", .str content),
-        ("mission_id", .str req.newMissionId)
-      ])
-      discard <| appendMissionEvent st req.newMissionId evType evPayload req.nowAt
     return .ok {
       missionId := req.newMissionId
       forkedFrom := req.sourceMissionId

@@ -182,3 +182,15 @@ when the source was woken again) is specified in
   follow-up parity on deferred source archiving and process-launch error
   classification; backend `stdin` prompt transport (`PR #1406`) already protects
   mobile-initiated OpenCode transfers from `E2BIG` on updated Core servers.
+
+## Long transfers and interrupted copies (18 December 2026)
+
+For ordinary local history, `loadCanonicalMissionTurns` reads only user,
+assistant and legacy agent messages in effective sequence order. Edit and
+resend still considers every event because the cut point may be a tool event.
+
+`forkOrHandoffMission` publishes the child, history and copied events together.
+A failed second insert leaves no child or events and emits no notices. Retrying
+the same ID can then succeed. Once committed, another request for that ID
+returns 409 without changing the copy. One transaction avoids a writer queue
+round trip per turn. TurnOutcomeTests exercises these cases on a node fork.
