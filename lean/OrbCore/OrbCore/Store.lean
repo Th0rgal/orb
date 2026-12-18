@@ -3793,7 +3793,8 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
     let reserveParam := if p.reserveOnly then "1" else "0"
     let params := #[p.id, p.providerType, p.name, if p.enabled then "1" else "0", p.baseUrl, p.apiKey,
       rpmParam, concParam, renderCustomModelsJson p.customModels, p.updatedAt, p.createdByUserId,
-      p.cliProxyAuthFile.trimAscii.toString, p.accountEmail.trimAscii.toString, reserveParam]
+      p.cliProxyAuthFile.trimAscii.toString, p.accountEmail.trimAscii.toString, reserveParam,
+      if p.mistralSubscription then "1" else "", p.mistralUsageSession]
     if memberEdit then
       -- A stale settings edit must never restore an account disabled or deleted since authorization.
       let res ← execParamQuery st.missionsDb
@@ -3808,8 +3809,8 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
           if credentialOwner then "1" else "0"])
       return res.bind fun rows => if rows.size == 2 then .ok () else .error "provider_changed"
     let res ← execParamQuery st.missionsDb
-      ("INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id,cli_proxy_auth_file,account_email,reserve_only) " ++
-       "VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11,?12,?13,CAST(?14 AS INTEGER)) " ++
+      ("INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id,cli_proxy_auth_file,account_email,reserve_only,mistral_subscription,mistral_usage_session) " ++
+       "VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11,?12,?13,CAST(?14 AS INTEGER),NULLIF(?15,''),?16) " ++
        "ON CONFLICT(id) DO UPDATE SET provider_type=excluded.provider_type,name=excluded.name,enabled=excluded.enabled,base_url=excluded.base_url,api_key=excluded.api_key,rpm_limit=excluded.rpm_limit,max_concurrency=excluded.max_concurrency,custom_models_json=excluded.custom_models_json,updated_at=excluded.updated_at," ++
        "cli_proxy_auth_file=CASE WHEN excluded.cli_proxy_auth_file<>'' THEN excluded.cli_proxy_auth_file ELSE ai_providers.cli_proxy_auth_file END," ++
        "account_email=CASE WHEN excluded.account_email<>'' THEN excluded.account_email ELSE ai_providers.account_email END," ++

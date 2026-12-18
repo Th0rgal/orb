@@ -130,7 +130,6 @@ private structure VibeLogin where
   status : String := "pending"
 
 structure ProviderHubState where
-  vibeLogins : Array VibeLogin := #[]
   agyModelsCache? : Option (UInt64 × Array (String × String)) := none
   memberAgyCatalogs : Array NativeCatalogRead := #[]
   usageEntries    : Array CachedUsageEntry := #[]
@@ -165,6 +164,7 @@ abbrev RawUsageHttp :=
 
 structure ProviderRuntimeHub where
   mu : Std.Mutex ProviderHubState
+  vibeLogins : Std.Mutex (Array VibeLogin)
   legacyClearFence : Std.Mutex LegacyClearFenceState
   /-- Serializes legacy Core-owned Anthropic OAuth refreshes (`PROV10`). -/
   anthropicRefreshMu : Std.Mutex Unit
@@ -191,7 +191,8 @@ def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let legacyClearFence ← Std.Mutex.new ({} : LegacyClearFenceState)
   let anthropicRefreshMu ← Std.Mutex.new ()
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
-  return { mu, legacyClearFence, anthropicRefreshMu, anthropicRotations }
+  let vibeLogins ← Std.Mutex.new (#[] : Array VibeLogin)
+  return { mu, vibeLogins, legacyClearFence, anthropicRefreshMu, anthropicRotations }
 
 /-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
     client turns auto-expire) and update the mission's sticky account affinity. -/
@@ -5452,12 +5453,13 @@ private def vibeStart (hub : ProviderRuntimeHub) (store : CoreStore) (owner : St
       valid pollUrl && pollUrl.startsWith (vibeApi ++ "/sign-in/") do
     return jsonErr 502 "Invalid Mistral sign-in response"
   let id := "mistral-" ++ (← newUuidV4)
-  hub.mu.atomically do
+  hub.vibeLogins.atomically do
     let st ← get
-    let active := st.vibeLogins.filter fun l => l.expires > now
+    let active := st.filter fun l => l.expires > now
     if active.size ≥ 64 then return jsonErr 429 "Too many pending Mistral sign-ins"
     let login : VibeLogin := { id, owner, target, process, pollUrl, verifier, expires }
-    set { st with vibeLogins := active.push login }
+    -- A later reconnect supersedes an unfinished attempt for that row.
+    set ((active.filter fun l => target.isEmpty || l.target != target).push login)
     return jsonResp 200 (.obj #[("session_id", .str id), ("auth_url", .str authUrl),
       ("flow", .str "device"), ("instructions", .str "Sign in to Mistral and approve Vibe access.")])
 
@@ -5481,7 +5483,10 @@ private def vibeCheck (http : UsageHttp) (login : VibeLogin) : IO (String × Str
 
 /-- Only the credential changes on reconnect. A renamed, disabled or reordered account keeps
     those settings. A deleted or manually converted account cannot be recreated. -/
-private def saveVibeKey (store : CoreStore) (login : VibeLogin) (key id now : String) : IO Bool := do
+private def saveVibeKey (store : CoreStore) (workingDir : String) (login : VibeLogin)
+    (plain id now : String) : IO Bool := do
+  let .ok k ← loadOrCreatePrivateKeyBytes workingDir store.rootDir | return false
+  let .ok key ← encryptEnvValue k plain | return false
   let result ← if login.target.isEmpty then
       execParamQuery store.missionsDb
         ("INSERT INTO ai_providers(id,provider_type,name,api_key,mistral_subscription,updated_at,created_by_user_id,sort_order) " ++
@@ -5501,29 +5506,29 @@ private def vibePollReply (state : String) : VibeReply :=
 private def vibePoll (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir owner id : String)
     (cancel : Bool) : IO VibeReply := do
   let now ← nowEpoch
-  let claim : Option VibeLogin ← hub.mu.atomically do
+  let claim : Option VibeLogin ← hub.vibeLogins.atomically do
     let st ← get
-    let found := st.vibeLogins.find? (fun l => l.owner == owner && l.id == id && l.expires > now)
-    let active := st.vibeLogins.filter fun l => l.expires > now && !(cancel && l.owner == owner && l.id == id)
-    set { st with vibeLogins := active.map fun l =>
-      if l.id == id && l.owner == owner && l.status == "pending" then { l with busy := true } else l }
+    let found := st.find? (fun l => l.owner == owner && l.id == id && l.expires > now)
+    let active := st.filter fun l => l.expires > now && !(cancel && l.owner == owner && l.id == id)
+    set <| active.map fun l =>
+      if l.id == id && l.owner == owner && l.status == "pending" then { l with busy := true } else l
     return found
   if cancel then return jsonResp 200 (.obj #[("status", .str "ok")])
   let some login := claim | return vibePollReply "failed"
   if login.busy || login.status != "pending" then return vibePollReply login.status
   let (state, key) ← try vibeCheck hub.usageHttp login catch _ => pure ("failed", "")
   let account ← if login.target.isEmpty then newUuidV4 else pure login.target
-  let outcome ← hub.mu.atomically do
+  let outcome ← hub.vibeLogins.atomically do
     let st ← get
     let ts ← nowEpoch
-    unless st.vibeLogins.any (fun l => l.id == id && l.owner == owner && l.expires > ts) do
+    unless st.any (fun l => l.id == id && l.owner == owner && l.expires > ts) do
       return "failed"
     let mut result := state
     if state == "completed" then
-      unless ← saveVibeKey store login key account (formatEpochIso8601Utc ts) do result := "failed"
-    set { st with vibeLogins := st.vibeLogins.map fun l =>
+      unless ← saveVibeKey store workingDir login key account (formatEpochIso8601Utc ts) do result := "failed"
+    set <| st.map fun l =>
       if l.id != id then l else { l with busy := false, status := result,
-        verifier := if result == "pending" then l.verifier else "" } }
+        verifier := if result == "pending" then l.verifier else "" }
     return result
   if outcome == "completed" then
     clearRequestAuthEvidenceForAccount (some hub) store workingDir account
@@ -5532,9 +5537,10 @@ private def vibePoll (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir 
 
 private def vibeSession (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir id : String)
     (clear : Bool) (body : ByteArray) : IO VibeReply := do
+  let some row ← getAIProvider? store id | return jsonErr 404 "Account not found"
   let some hp := (← loadHydratedProviders store workingDir).find? (·.id == id)
     | return jsonErr 404 "Account not found"
-  unless hp.mistralSubscription do return jsonErr 400 "Select a Mistral Vibe subscription"
+  unless row.mistralSubscription && hp.mistralSubscription do return jsonErr 400 "Select a Mistral Vibe subscription"
   let mut stored := ""
   unless clear do
     let .ok j := OrbBin.Json.parseBytes body | return jsonErr 400 "Invalid JSON"
@@ -5549,7 +5555,8 @@ private def vibeSession (hub : ProviderRuntimeHub) (store : CoreStore) (workingD
     stored := enc
   let .ok rows ← execParamQuery store.missionsDb
     ("UPDATE ai_providers SET mistral_usage_session=?2 WHERE id=?1 AND provider_type='mistral' " ++
-     "AND mistral_subscription=1 AND api_key=?3 RETURNING id;") #[id, stored, hp.apiKey]
+     "AND mistral_subscription=1 AND api_key=?3 AND mistral_usage_session=?4 RETURNING id;")
+    #[id, stored, row.apiKey, row.mistralUsageSession]
     | return jsonErr 503 "Session storage unavailable"
   if rows.size != 2 then return jsonErr 409 "Mistral account changed while signing in"
   refreshProviderUsageOnEnable hub store workingDir id

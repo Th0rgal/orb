@@ -725,13 +725,31 @@ def hydrateLegacyDataDir
         for p in arr do
           let pid := ((p.fieldStr? "id").getD "").trimAscii.toString
           if !pid.isEmpty then
-            if (← getAIProvider? st pid).isNone then
+            let existing ← getAIProvider? st pid
+            let rawKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
+            let mut aKey := rawKey
+            let mut usage? : Option String := none
+            if p.fieldStr? "provider_type" == some "mistral" &&
+                p.fieldBool? "mistral_subscription" == some true then
+              -- Never stage the legacy subscription in plaintext. Retry on a later
+              -- startup if the key or the optional usage session cannot be sealed.
+              if rawKey.isEmpty || isEncryptedValue rawKey ||
+                  existing.any (fun row => row.mistralSubscription || row.apiKey != rawKey) then continue
+              let .ok k ← loadOrCreatePrivateKeyBytes workingDir dataRoot | continue
+              let .ok sealedKey ← encryptEnvValue k rawKey | continue
+              aKey := sealedKey
+              let cookie := (p.fieldStr? "mistral_usage_session").getD ""
+              if cookie.isEmpty then usage? := some ""
+              else
+                if isEncryptedValue cookie then continue
+                let .ok sealedCookie ← encryptEnvValue k cookie | continue
+                usage? := some sealedCookie
+            if existing.isNone then
               let rawType := ((p.fieldStr? "provider_type").getD "custom").trimAscii.toString
               let nm := ((p.fieldStr? "name").getD rawType).trimAscii.toString
               let en := (p.fieldBool? "enabled").getD true
               let rawBaseUrl := ((p.fieldStr? "base_url").getD "").trimAscii.toString
               let (pType, bUrl) := normalizeLegacyInfistarProvider rawType nm rawBaseUrl
-              let aKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
               let rpm? := (p.fieldNat? "rpm_limit").map Nat.toUInt32
               let conc? := (p.fieldNat? "max_concurrency").map Nat.toUInt32
               let cModels :=
@@ -758,22 +776,16 @@ def hydrateLegacyDataDir
                 baseUrl := bUrl, apiKey := aKey, rpmLimit? := rpm?, maxConcurrency? := conc?,
                 customModels := cModels, updatedAt := nowIso,
                 cliProxyAuthFile := authFile, accountEmail := accEmail
+                mistralSubscription := usage?.isSome, mistralUsageSession := usage?.getD ""
               }
 
             -- Recover browser sign-ins on already hydrated installs only while the original
             -- key still matches. An explicit key replacement (marker 0) stays a manual key.
-            if p.fieldStr? "provider_type" == some "mistral" && p.fieldBool? "mistral_subscription" == some true then
-              let oldKey := ((p.fieldStr? "api_key").getD "").trimAscii.toString
-              let cookie := (p.fieldStr? "mistral_usage_session").getD ""
-              let stored ← match key32? with
-                | some k => if cookie.isEmpty then pure "" else do
-                  return (← encryptEnvValue k cookie).toOption.getD ""
-                | none => pure ""
-              if !oldKey.isEmpty then
-                discard <| execParamQuery st.missionsDb
-                  ("UPDATE ai_providers SET mistral_subscription=1,mistral_usage_session=?3 " ++
-                   "WHERE id=?1 AND provider_type='mistral' AND api_key=?2 AND mistral_subscription IS NULL;")
-                  #[pid, oldKey, stored]
+            else if let some stored := usage? then
+              discard <| execParamQuery st.missionsDb
+                ("UPDATE ai_providers SET mistral_subscription=1,mistral_usage_session=?3,api_key=?4 " ++
+                 "WHERE id=?1 AND provider_type='mistral' AND api_key=?2 AND mistral_subscription IS NULL;")
+                #[pid, rawKey, stored, aKey]
 
   -- 3. Hydrate `model_chains.json` / `routing_chains.json` -> `model_routing_chains`
   for chainFile in #["model_chains.json", "routing_chains.json", "model_routing.json"] do

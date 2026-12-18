@@ -6152,6 +6152,32 @@ private def vibeContract (store : CoreStore) (root : String) : IO Unit := do
     let .ok j := parseBytes bytes | throw (IO.userError "invalid Vibe response")
     if (renderCompact j).contains "fixture-" then throw (IO.userError "Vibe response leaked credential")
     return (status, j)
+  let legacyDir := s!"{root}/vibe-legacy"
+  IO.FS.createDirAll legacyDir
+  let .ok legacy ← openCoreStore legacyDir | throw (IO.userError "legacy Vibe store")
+  let .ok managed ← openManagedComputeStore s!"{legacyDir}/managed_compute.db"
+    | throw (IO.userError "legacy Vibe managed store")
+  try
+    let record : AIProviderRecord := {
+      id := "legacy-vibe", providerType := "mistral", name := "Vibe", enabled := true,
+      apiKey := "fixture-legacy-key", updatedAt := "" }
+    IO.ofExcept (← upsertAIProvider legacy record)
+    IO.FS.writeFile s!"{legacyDir}/ai_providers.json" (renderCompact (.arr #[.obj #[
+      ("id", .str record.id), ("provider_type", .str "mistral"),
+      ("api_key", .str record.apiKey), ("mistral_subscription", .bool true)]]))
+    let hydrate := OrbCore.LegacyHydrate.hydrateLegacyDataDir legacyDir legacyDir legacy managed "" false
+    hydrate
+    let got := (← loadHydratedProviders legacy legacyDir).find? (·.id == record.id)
+    unless got.any (fun h => h.mistralSubscription && h.apiKey == record.apiKey) do
+      throw (IO.userError "legacy Vibe subscription was lost")
+    IO.ofExcept (← upsertAIProvider legacy { record with apiKey := "fixture-replacement" })
+    IO.ofExcept (← upsertAIProvider legacy record)
+    hydrate
+    if (← getAIProvider? legacy record.id).any (·.mistralSubscription) then
+      throw (IO.userError "legacy Vibe marker resurrected after manual edit")
+  finally
+    closeCoreStore legacy
+    closeManagedComputeStore managed
   let req := JVal.obj #[("provider", .str "mistral")]
   let (denied, _) ← call "POST" "mistral-login" req false
   unless denied == 403 && (← starts.get) == 0 do throw (IO.userError "Vibe member access")
@@ -6174,6 +6200,8 @@ private def vibeContract (store : CoreStore) (root : String) : IO Unit := do
     | throw (IO.userError "missing saved subscription")
   let some hp := (← loadHydratedProviders store root).find? (·.id == saved.id)
     | throw (IO.userError "missing hydrated subscription")
+  unless saved.apiKey != "fixture-vibe-key" && hp.apiKey == "fixture-vibe-key" do
+    throw (IO.userError "Vibe key must round-trip through encrypted storage")
   let row := renderHydratedProviderJv hp
   unless row.fieldBool? "uses_oauth" == some true && !(renderCompact row).contains "fixture-vibe-key" do
     throw (IO.userError "Vibe credential projection")
