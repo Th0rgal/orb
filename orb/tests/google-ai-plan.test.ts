@@ -23,9 +23,16 @@ describe("Google AI Ultra plan per account", () => {
     expect(parseGooglePlanOverview(null).accounts).toEqual([]);
   });
 
+  it("preserves reported zero and drops invalid monthly percentages", () => {
+    const accounts = [undefined, null, "0", -1, 101, NaN, 0, 37, 100].map((monthly_used_percent, i) =>
+      ({ account_id: String(i), monthly_used_percent }));
+    expect(parseGooglePlanOverview({ accounts }).accounts.map(a => a.monthly_used_percent))
+      .toEqual([undefined, undefined, undefined, undefined, undefined, undefined, 0, 37, 100]);
+  });
+
   it("labels each status", () => {
-    expect(googlePlanStatusLabel(login({ status: "monthly_used", detail: "12 days" }))).toBe("Monthly allowance used · resets in 12 days");
-    expect(googlePlanStatusLabel(login({ status: "monthly_used", parked_until: 1000 + 2 * 86400 }), 1000)).toBe("Monthly allowance used · resets in 2 days");
+    expect(googlePlanStatusLabel(login({ status: "monthly_used", parked_until: 12345 }))).toBe("Monthly allowance used");
+    expect(googlePlanStatusLabel(login({ available: false }))).toBe("Unavailable");
     expect(googlePlanStatusLabel(login({ status: "reconnect" }))).toBe("Sign in again");
     expect(googlePlanStatusLabel(login({ status: "not_eligible" }))).toBe("Account not eligible");
     expect(googlePlanStatusLabel(login({ in_use: true }))).toBe("In use");
@@ -37,7 +44,7 @@ describe("Google AI Ultra plan per account", () => {
     const both = (pi: GooglePlanLogin["status"], oc: GooglePlanLogin["status"]) => googlePlanChip({ account_id: "a", manage: true,
       logins: [login({ harness: "opencode", status: oc }), login({ harness: "pi", status: pi })] });
     expect(both("ok", "ok")).toEqual({ text: "OpenCode + Pi", level: "ok" });
-    expect(both("reconnect", "ok")).toEqual({ text: "OpenCode + Pi · Pi sign in again", level: "warn" });
+    expect(both("reconnect", "ok")).toEqual({ text: "OpenCode · Pi sign in again", level: "warn" });
     expect(both("monthly_used", "monthly_used")).toEqual({ text: "OpenCode + Pi · monthly used", level: "warn" });
     expect(both("reconnect", "reconnect")).toEqual({ text: "OpenCode + Pi · sign in again", level: "crit" });
   });

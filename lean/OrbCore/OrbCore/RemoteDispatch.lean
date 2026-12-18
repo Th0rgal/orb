@@ -1248,6 +1248,31 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
   | .ok rs => return ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD 1 > 0
   | .error _ => return true
 
+/-- The OpenCode one-shot adapter reports completed built-in lookups as results.
+    Never infer safety from the absence of assistant text alone. -/
+def planLookup (v : JVal) : Bool :=
+  v.fieldBool? "done" == some true && v.fieldBool? "failed" == some false &&
+  v.fieldBool? "background" == some false && v.fieldStr? "status" == some "completed" &&
+  ((v.fieldStr? "tool_name" == some "skill" && v.fieldStr? "kind" == some "tool") ||
+   (v.fieldStr? "tool_name" == some "read" && v.fieldStr? "kind" == some "read"))
+
+/-- A monthly refusal after reads can rotate only when every observed tool
+    survived in the log and neither source saw a write, partial answer or call. -/
+def planLookupReplayAllowed (store : CoreStore) (missionId : String) (lookups : Nat) : IO Bool := do
+  if lookups == 0 then return false
+  let .ok rows ← execParamQuery store.missionsDb
+    ("SELECT event_type,CASE WHEN event_type='tool_result' THEN payload ELSE '' END " ++
+     "FROM mission_events WHERE mission_id=?1 AND event_type IN " ++
+     "('tool_call','tool_result','text_delta','assistant_message','assistant_message_canonical','text_op') " ++
+     "AND id > (SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message');")
+    #[missionId] | return false
+  if rows.size != lookups + 1 then return false
+  for r in rows.extract 1 rows.size do
+    if cell r 0 != "tool_result" then return false
+    let .ok v := OrbBin.Json.parse (cell r 1) | return false
+    unless planLookup v do return false
+  return true
+
 /-- The caller captures these at launch or poller attachment, before callbacks.
     An empty job means one specific Core run, never an arbitrary job. -/
 structure RetryTurn where
@@ -1858,6 +1883,8 @@ private structure RemoteStreamAcc where
   text             : String := ""
   sawPartialDeltas : Bool   := false
   sawTool          : Bool   := false
+  /-- None once an unsafe or unknown tool is seen, including old checkpoints. -/
+  planLookups?     : Option Nat := some 0
   sessionId?       : Option String := none
   lastError?       : Option String := none
   lastMessageId?   : Option String := none
@@ -2829,7 +2856,9 @@ private def ingestRemoteHarnessLine
       emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
         (renderCompact (.obj #[("content", .str th)])) nowIso
     if let some act := parsed.activity? then
-      next := { next with sawTool := true }
+      let lookups := if harness == "opencode" && planLookup act.toJVal then
+        next.planLookups?.map (· + 1) else none
+      next := { next with sawTool := true, planLookups? := lookups }
       let evTy := if act.done then "tool_result" else "tool_call"
       let pl := act.toJVal
       emitMissionEventAndBroadcast store broadcastHub? missionId evTy (renderCompact pl) nowIso
@@ -2957,6 +2986,7 @@ private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
   renderCompact (.obj #[("mission", .str mid), ("job", .str job),
     ("generation", .str (toString gen)), ("offset", .str (toString offset)),
     ("text", .str acc.text), ("partial", .bool acc.sawPartialDeltas),
+    ("plan_lookups", (acc.planLookups?.map JVal.nat).getD .null),
     ("tool", .bool acc.sawTool), ("last_id", .str (acc.lastMessageId?.getD "")),
     ("activity", .bool acc.sawActivity), ("session", (acc.sessionId?.map JVal.str).getD .null),
     ("error", (acc.lastError?.map JVal.str).getD .null), ("model", (acc.model?.map JVal.str).getD .null),
@@ -2974,6 +3004,7 @@ private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset :
   let sawTool ← receipt.fieldBool? "tool"
   let lastId ← receipt.fieldStr? "last_id"
   return { text, sawPartialDeltas, sawTool,
+           planLookups? := if sawTool then receipt.fieldNat? "plan_lookups" else some 0,
            sawActivity := (receipt.fieldBool? "activity").getD (sawTool || !text.isEmpty),
            sessionId? := receipt.fieldStr? "session", lastError? := receipt.fieldStr? "error",
            model? := receipt.fieldStr? "model", inputTokens? := (receipt.fieldNat? "input").map Nat.toUInt64,
@@ -4263,7 +4294,13 @@ partial def spawnRemoteJobPoller
                 OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat (jobId := jobId)
               -- Refused on its sign-in before any output: rerun at once on the next account (or
               -- fall through to the next routed model for a promoted chain like `builtin/smart`).
-              let planProduced := acc.sawTool || !acc.text.isEmpty || (← turnProducedOutput store missionId)
+              let readOnlyRetry ←
+                if endedPlanLease?.isSome && backend == "opencode" && finalDrained &&
+                    acc.sawTool && acc.text.isEmpty &&
+                    (OrbBin.GoogleAiPlan.classify? planErr?).any (fun outcome => outcome.1 == .monthly) then
+                  planLookupReplayAllowed store missionId (acc.planLookups?.getD 0)
+                else pure false
+              let planProduced := !readOnlyRetry && (acc.sawTool || !acc.text.isEmpty || (← turnProducedOutput store missionId))
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
                 else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn

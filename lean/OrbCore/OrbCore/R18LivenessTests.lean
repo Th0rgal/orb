@@ -2486,6 +2486,22 @@ private def localPlanAdmission (root : String) : IO Unit := do
     let now : UInt64 := 1797000000
     let (app, owner, jwt) ← mkTestApp store root (clock? := some now)
     missionSql store.missionsDb "plan-local" "active" "client" 1
+    missionSql store.missionsDb "plan-lookups" "active" "managed" 1
+    let emit := fun (ty payload : String) => appendMissionEvent store "plan-lookups" ty payload "2026-12-11T00:00:00Z"
+    discard <| require (← emit "user_message" "{}")
+    for (name, kind) in #[("skill", "tool"), ("skill", "tool"), ("read", "read")] do
+      let payload := renderCompact (.obj #[("tool_name", .str name), ("kind", .str kind),
+        ("done", .bool true), ("failed", .bool false), ("background", .bool false), ("status", .str "completed")])
+      discard <| require (← emit "tool_result" payload)
+    check (← planLookupReplayAllowed store "plan-lookups" 3) "monthly refusal after three completed lookups"
+    check (!(← planLookupReplayAllowed store "plan-lookups" 2)) "incomplete checkpoint blocks replay"
+    discard <| require (← emit "tool_result" "{\"tool_name\":\"bash\"}")
+    check (!(← planLookupReplayAllowed store "plan-lookups" 4)) "unknown effects block replay"
+    let meter := fun (n : String) => OrbCore.ProviderUsageAndLogin.planQuotaReading?
+      (.obj #[("remainingPercentage", .num n)])
+    check (meter "37.5" == some (625, 0) && meter "0" == some (1000, 0) &&
+      meter "0.01" == some (999, 0) && (meter "101").isNone &&
+      (OrbCore.ProviderUsageAndLogin.planQuotaReading? (.obj #[])).isNone) "monthly meter accuracy"
     missionSql store.missionsDb "plan-remote" "active" "managed" 1
     discard <| require (← execParamQuery store.missionsDb
       "UPDATE missions SET owner_user_id=?1,backend='pi' WHERE id IN ('plan-local','plan-remote');" #[owner])

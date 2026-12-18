@@ -177,7 +177,7 @@ internal fun codexWindowLabel(
 }
 
 internal sealed interface QuotaReset {
-    data class At(val millis: Long) : QuotaReset
+    data class At(val millis: Long, val resetKnown: Boolean = true) : QuotaReset
     data class In(val duration: String) : QuotaReset
 }
 
@@ -1537,7 +1537,10 @@ fun OrbProvidersSettingsPage(
                                                     fontSize = 12.sp
                                                 )
                                             }
-                                            if (windows.isEmpty()) {
+                                            val plan = planOverview.account(pid)?.takeIf {
+                                                providerType == "antigravity" && !planOverview.ended && it.logins.isNotEmpty()
+                                            }
+                                            if (windows.isEmpty() && plan == null) {
                                                 Text(
                                                     text = "No quota information available.",
                                                     color = OrbStyle.textMuted,
@@ -1548,6 +1551,10 @@ fun OrbProvidersSettingsPage(
                                                 windows.groupBy { quotaPool(it.label) }.forEach { (pool, poolWindows) ->
                                                     OrbQuotaPoolRow(pool, poolWindows)
                                                 }
+                                            }
+
+                                            if (plan != null) {
+                                                OrbQuotaPoolRow("OpenCode + Pi", listOfNotNull(plan.monthlyWindow()), plan.monthlyUntil)
                                             }
 
                                             val cooldownSecs = providerCooldownRemainingSecs(providerHealth)
@@ -2408,11 +2415,14 @@ object OrbProviderLoginFlow {
 }
 
 @Composable
-private fun OrbQuotaPoolRow(pool: String, windows: List<OrbQuotaWindow>) {
-    val context = LocalContext.current
+private fun OrbQuotaPoolRow(pool: String, windows: List<OrbQuotaWindow>, monthlyUntil: QuotaReset.At? = null) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (pool.isNotEmpty()) {
             Text(text = pool, color = OrbStyle.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+        if (windows.isEmpty()) {
+            Text("Monthly · Not reported", color = OrbStyle.textSecondary, fontSize = 12.sp)
+            OrbQuotaDeadline(monthlyUntil)
         }
         windows.forEach { (label, used, reset) ->
             val pct = (used * 100.0).roundToInt()
@@ -2430,20 +2440,27 @@ private fun OrbQuotaPoolRow(pool: String, windows: List<OrbQuotaWindow>) {
                 Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(OrbStyle.card)) {
                     Box(modifier = Modifier.fillMaxWidth(used.toFloat()).height(4.dp).clip(CircleShape).background(level.color(OrbStyle.inboxBlue)))
                 }
-                val resetText = when (reset) {
-                    is QuotaReset.At -> {
-                        val date = java.util.Date(reset.millis)
-                        val day = android.text.format.DateFormat.getMediumDateFormat(context).format(date)
-                        val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
-                        "Resets $day, $time"
-                    }
-                    is QuotaReset.In -> "Resets in ${reset.duration}"
-                    null -> null
-                }
-                if (resetText != null) Text(text = resetText, color = OrbStyle.textSecondary, fontSize = 12.sp)
+                OrbQuotaDeadline(reset)
             }
         }
     }
+}
+
+@Composable
+private fun OrbQuotaDeadline(reset: QuotaReset?) {
+    val context = LocalContext.current
+    val text = when (reset) {
+        is QuotaReset.At -> {
+            val date = java.util.Date(reset.millis)
+            val day = android.text.format.DateFormat.getMediumDateFormat(context).format(date)
+            val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
+            val label = if (reset.resetKnown) "Resets" else "Retry after"
+            "$label $day, $time"
+        }
+        is QuotaReset.In -> "Resets in ${reset.duration}"
+        null -> return
+    }
+    Text(text, color = OrbStyle.textSecondary, fontSize = 12.sp)
 }
 
 @Composable

@@ -6,17 +6,17 @@ const resetDateTime = new Intl.DateTimeFormat(undefined, {
 });
 
 /** Core reports Unix seconds, milliseconds, ISO timestamps, or a remaining duration. */
-export function formatQuotaReset(value?: number | string | null): string | undefined {
+export function formatQuotaReset(value?: number | string | null, label: "Resets" | "Retry" = "Resets"): string | undefined {
   if (value == null || value === "") return undefined;
   if (typeof value === "string" && /^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d)\s*)+$/i.test(value)) {
-    return `Resets in ${value.trim()}`;
+    return `${label} in ${value.trim()}`;
   }
   const timestamp = typeof value === "number" || /^\d+$/.test(value)
     ? Number(value) * (Number(value) < 1e12 ? 1000 : 1)
     : Date.parse(value);
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime()) || timestamp <= 0) return undefined;
-  return `Resets ${resetDateTime.format(date)}`;
+  return `${label} ${resetDateTime.format(date)}`;
 }
 
 export function codexWindowLabel(

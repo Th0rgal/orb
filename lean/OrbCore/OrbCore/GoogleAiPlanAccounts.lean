@@ -39,6 +39,9 @@ structure Login where
   statusAt : Nat := 0
   /-- Monthly allowance used: not chosen before this time. -/
   parkedUntil : Nat := 0
+  meterAt : Nat := 0
+  resetAt : Nat := 0
+  usedTenths : Nat := 0
   deriving Repr, Inhabited, BEq
 
 /-- A sign-in lent to one turn of `mission`. Only the hash of the turn's write-back token is kept. -/
@@ -69,12 +72,16 @@ structure State where
 def Login.toJson (l : Login) : JVal := .obj #[
   ("account", .str l.account), ("harness", .str l.harness), ("connected_at", JVal.nat l.connectedAt),
   ("status", .str l.status), ("detail", .str l.detail), ("status_at", JVal.nat l.statusAt),
+  ("meter_at", JVal.nat l.meterAt),
+  ("reset_at", JVal.nat l.resetAt), ("used_tenths", JVal.nat l.usedTenths),
   ("parked_until", JVal.nat l.parkedUntil)]
 
 def Login.ofJson? (v : JVal) : Option Login := do
   let account ← v.fieldStr? "account"
   let harness ← v.fieldStr? "harness"
   return { account, harness, connectedAt := (v.fieldNat? "connected_at").getD 0
+           meterAt := (v.fieldNat? "meter_at").getD 0
+           resetAt := (v.fieldNat? "reset_at").getD 0, usedTenths := (v.fieldNat? "used_tenths").getD 0
            status := (v.fieldStr? "status").getD "ok", detail := (v.fieldStr? "detail").getD ""
            statusAt := (v.fieldNat? "status_at").getD 0, parkedUntil := (v.fieldNat? "parked_until").getD 0 }
 
@@ -141,13 +148,20 @@ def leased (st : State) (account harness : String) (now : Nat) : Bool :=
 def blocking (status : String) : Bool :=
   status == "reconnect" || status == "not_eligible" || status == "ended"
 
+/-- Google charges all connected apps against one account allowance. Read legacy
+    per-login refusals too, including a refusal recorded before this upgrade. -/
+def monthlyPark? (st : State) (account : String) (now : Nat) : Option Login :=
+  st.logins.foldl (fun (best : Option Login) l =>
+    if l.account == account && l.status == "monthly_used" && l.parkedUntil > now &&
+        best.all (fun b => b.parkedUntil < l.parkedUntil) then some l else best) (none : Option Login)
+
 /-- The sign-in can run a turn now: it exists, nothing blocks it, its monthly allowance is not
     parked and no other turn holds it. -/
 def usable (st : State) (account harness : String) (now : Nat) : Bool :=
   match findLogin? st account harness with
   | none => false
   | some l => now < OrbBin.GoogleAiPlan.pilotEndEpoch && !blocking l.status &&
-      l.parkedUntil ≤ now && !leased st account harness now
+      (monthlyPark? st account now).isNone && !leased st account harness now
 
 /-- A sign-in after a turn whose end said `outcome` (`OrbBin.GoogleAiPlan.classify?`). -/
 def applyOutcome (l : Login) (now : Nat) : OrbBin.GoogleAiPlan.Status × String → Login
@@ -182,6 +196,45 @@ def offers (st : State) (accounts : Array String) (harness : String) (now : Nat)
   now < OrbBin.GoogleAiPlan.pilotEndEpoch && accounts.any fun id =>
     (findLogin? st id harness).any fun l => l.status != "not_eligible" && l.status != "ended"
 
+/-- Use only the active plan entry in the harness export. Never refresh or log it. -/
+private def meterAccess? (raw harness : String) (now : Nat) : Option String := do
+  let .ok doc := parse raw | none
+  let entry ← if harness == "pi" then some doc else do
+    let .arr entries := doc | none
+    let #[active] := entries.filter (fun e => e.fieldStr? "integrationID" == some "google-ai-plan" &&
+      e.fieldBool? "active" == some true) | none
+    active.field? "value"
+  guard (entry.fieldStr? "type" == some "oauth")
+  guard ((← entry.fieldNat? "expires") > now * 1000)
+  let access ← entry.fieldStr? "access"
+  guard (!access.isEmpty && access.toList.all (fun c => c.toNat > 32 && c.toNat < 127))
+  return access
+
+/-- The usage upkeep loop probes each account once per pass. Network I/O
+    never holds the state lock. Drop replies after any account state change. -/
+def refreshMeter (root account : String) (now : Nat)
+    (fetch : String → IO (Option (Nat × Nat))) : IO Unit := do
+  let snapshot := (← load root).logins.filter fun l => l.account == account
+  for l in snapshot do
+    if blocking l.status then continue
+    let .ok raw ← OrbCore.Managed.openPlanLogin root (slotOf account l.harness) | continue
+    let some access := meterAccess? raw l.harness now | continue
+    let some (used, reset) ← fetch access | continue
+    if reset != 0 && reset ≤ now then continue
+    update root fun st =>
+      if (st.logins.filter fun x => x.account == account) != snapshot then (st, ()) else
+      let measured : Login := { l with meterAt := now, usedTenths := used, resetAt := reset }
+      let next := if used < 1000 then measured else
+        if reset > now then { measured with status := "monthly_used", parkedUntil := reset, statusAt := now, detail := "" }
+        else if (monthlyPark? st account now).isSome then measured else applyOutcome measured now (.monthly, "")
+      let logins := st.logins.map fun x =>
+        if x == l then next
+        else if x.account == account && x.status == "monthly_used" && used == 1000 && reset > now then
+          { x with parkedUntil := reset, resetAt := reset }
+        else x
+      ({ st with logins }, ())
+    return
+
 /-- `GET /api/google-ai-plan`: the sign-ins of every Antigravity account the caller sees
     (`(id, manages)`). -/
 def overview (st : State) (accounts : Array (String × Bool)) (now : Nat) : JVal :=
@@ -189,18 +242,34 @@ def overview (st : State) (accounts : Array (String × Bool)) (now : Nat) : JVal
     ("pilot_end", JVal.nat OrbBin.GoogleAiPlan.pilotEndEpoch),
     ("ended", .bool (now ≥ OrbBin.GoogleAiPlan.pilotEndEpoch)),
     ("accounts", .arr (accounts.map fun (id, mine) =>
-      .obj #[("account_id", .str id), ("manage", .bool mine), ("logins", .arr (rows st id now))]))]
+      let park := monthlyPark? st id now
+      let meter := st.logins.foldl (fun (best : Option Login) l =>
+        if l.account == id && l.meterAt > 0 && l.meterAt + 600 > now &&
+           (l.resetAt == 0 || l.resetAt > now) && best.all (fun b => b.meterAt < l.meterAt)
+        then some l else best) none
+      let reset := (meter.map (·.resetAt)).getD 0
+      let percent : JVal := match meter with
+        | some l => if l.usedTenths < 1000 then .num s!"{l.usedTenths / 10}.{l.usedTenths % 10}" else .null
+        | none => .null
+      .obj #[("account_id", .str id), ("manage", .bool mine),
+        ("monthly_exhausted", .bool park.isSome),
+        ("monthly_used_percent", if park.isSome then JVal.nat 100 else percent),
+        ("monthly_until", JVal.nat ((park.map (·.parkedUntil)).getD reset)),
+        ("monthly_reset_known", .bool (match park with
+          | some l => l.resetAt == l.parkedUntil || OrbBin.GoogleAiPlan.resetSecs l.detail 0 > 0
+          | none => reset > now)),
+        ("logins", .arr (rows st id now))]))]
 
 /-- Why no sign-in among `candidates` can run a turn of `harness` now. -/
 def unavailableReason (st : State) (candidates : Array String) (harness : String) (now : Nat) : String :=
   let name := OrbBin.GoogleAiPlan.harnessName harness
   let ls := candidates.filterMap (findLogin? st · harness)
-  let parked := ls.filter fun l => l.status == "monthly_used" && l.parkedUntil > now
+  let parked := ls.filterMap fun l => monthlyPark? st l.account now
   if now ≥ OrbBin.GoogleAiPlan.pilotEndEpoch then
     "The Google AI Ultra plan pilot has ended."
   else if ls.isEmpty then
     s!"No account has a Google AI Ultra plan sign-in for {name}. Connect one in Inference, on a Google Antigravity account."
-  else if ls.any (fun l => leased st l.account harness now && !blocking l.status && l.parkedUntil ≤ now) then
+  else if ls.any (fun l => leased st l.account harness now && !blocking l.status && (monthlyPark? st l.account now).isNone) then
     s!"Every available Google AI Ultra plan sign-in for {name} is in use by another turn. Try again when it ends."
   else if ls.all (·.status == "not_eligible") then
     s!"None of the connected accounts is eligible for the Google AI Ultra plan in {name}. See Inference."
@@ -209,7 +278,7 @@ def unavailableReason (st : State) (candidates : Array String) (harness : String
   else if !parked.isEmpty && parked.size == ls.size then
     let soonest := (parked.map (·.parkedUntil)).foldl min (parked[0]!.parkedUntil)
     let hours := (soonest - now + 3599) / 3600
-    s!"The monthly Google AI Ultra allowance is used on every account signed in for {name}; the next one resets in about {hours} h."
+    s!"The monthly Google AI Ultra allowance is used on every account signed in for {name}; retry in about {hours} h."
   else if ls.any (·.status == "reconnect") then
     let count := (ls.filter (·.status == "reconnect")).size
     let reason :=
@@ -245,7 +314,11 @@ def retireLogin (st : State) (account harness : String) : State :=
 
 def replacement (st : State) (account harness : String) (now : Nat) : State :=
   let prior := retireLogin st account harness
-  { prior with logins := #[{ account, harness, connectedAt := now, statusAt := now }] ++ prior.logins }
+  let fresh : Login := { account, harness, connectedAt := now, statusAt := now }
+  let login := match monthlyPark? st account now with
+    | some l => if l.harness == harness then { l with connectedAt := now } else fresh
+    | none => fresh
+  { prior with logins := #[login] ++ prior.logins }
 
 def connect (root account harness login : String) (now : Nat) : IO (Except String Unit) :=
   stateLock.atomically do
@@ -256,7 +329,16 @@ def connect (root account harness login : String) (now : Nat) : IO (Except Strin
 
 def disconnect (root account harness : String) : IO Unit :=
   stateLock.atomically do
-    save root (retireLogin (← load root) account harness)
+    let st ← load root
+    let prior := retireLogin st account harness
+    let logins := prior.logins.map fun l =>
+      match monthlyPark? st account 0 with
+      | some p => if l.account == account && !blocking l.status && p.parkedUntil > l.parkedUntil then
+          { l with status := p.status, statusAt := p.statusAt, detail := p.detail,
+                   parkedUntil := p.parkedUntil, resetAt := p.resetAt }
+        else l
+      | none => l
+    save root { prior with logins }
     OrbCore.Managed.deletePlanLogin root (slotOf account harness)
 
 /-- Forget what turns said about a sign-in (the user's Clear). -/

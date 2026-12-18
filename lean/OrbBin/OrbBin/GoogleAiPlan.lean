@@ -144,7 +144,7 @@ private def unitSecs (u : String) : Nat :=
 
 /-- Seconds until the allowance resets, from `resetHint` ("12 days", "3d 4h", "5 hours"); a day
     when the hint says nothing usable. -/
-def resetSecs (hint : String) : Nat :=
+def resetSecs (hint : String) (fallback : Nat := 86400) : Nat :=
   let words := ((hint.toLower.replace "," " ").splitOn " ").filter (!·.isEmpty)
   let step := fun (acc : Nat × Option Nat) (tok : String) =>
     let digits := (tok.takeWhile Char.isDigit).toString
@@ -154,7 +154,7 @@ def resetSecs (hint : String) : Nat :=
     | none, some n => (acc.1 + n * unitSecs tok, none)
     | none, none => (acc.1, none)
   let total := (words.foldl step (0, none)).1
-  if total == 0 then 86400 else total
+  if total == 0 then fallback else total
 
 /-- The plan status a finished plan turn reports, from the error it ended with (`none`: success).
     `none` when the error says nothing about the plan (a burst limit the harness retried, a network

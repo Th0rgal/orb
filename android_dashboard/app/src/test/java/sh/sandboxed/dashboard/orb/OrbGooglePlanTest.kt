@@ -23,8 +23,8 @@ class OrbGooglePlanTest {
 
     @Test fun labelsEachStatusLikeDesktop() {
         val l = OrbGooglePlan.Login("pi", "ok")
-        assertEquals("Monthly allowance used · resets in 12 days", OrbGooglePlan.statusLabel(l.copy(status = "monthly_used", detail = "12 days")))
-        assertEquals("Monthly allowance used · resets in 2 days", OrbGooglePlan.statusLabel(l.copy(status = "monthly_used", parkedUntil = 1000.0 + 2 * 86400), 1000.0))
+        assertEquals("Monthly allowance used", OrbGooglePlan.statusLabel(l.copy(status = "monthly_used", detail = "12 days")))
+        assertEquals("Monthly allowance used", OrbGooglePlan.statusLabel(l.copy(status = "monthly_used", parkedUntil = 1000.0 + 2 * 86400), 1000.0))
         assertEquals("Sign in again", OrbGooglePlan.statusLabel(l.copy(status = "reconnect")))
         assertEquals("Account not eligible", OrbGooglePlan.statusLabel(l.copy(status = "not_eligible")))
         assertEquals("In use", OrbGooglePlan.statusLabel(l.copy(inUse = true)))
@@ -44,7 +44,7 @@ class OrbGooglePlanTest {
         fun both(pi: String, oc: String) = OrbGooglePlan.chip(OrbGooglePlan.Account("a", true,
             listOf(OrbGooglePlan.Login("opencode", oc), OrbGooglePlan.Login("pi", pi))))
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi", OrbQuotaLevel.Normal), both("ok", "ok"))
-        assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · Pi sign in again", OrbQuotaLevel.Warning), both("reconnect", "ok"))
+        assertEquals(OrbGooglePlan.Chip("OpenCode · Pi sign in again", OrbQuotaLevel.Warning), both("reconnect", "ok"))
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · monthly used", OrbQuotaLevel.Warning), both("monthly_used", "monthly_used"))
         assertEquals(OrbGooglePlan.Chip("OpenCode + Pi · sign in again", OrbQuotaLevel.Exhausted), both("reconnect", "reconnect"))
     }
@@ -132,5 +132,35 @@ class OrbGooglePlanTest {
         assertEquals(false, canManageProvider(row, isAdmin = false))
         assertEquals("shared@example.test", splitProviderDisplayName(row).account)
         assertEquals(true, overview.pool("opencode", listOf(row)).reconnect.single().manage)
+    }
+
+    @Test fun thirdPartyAllowanceIsSharedButTheSignInsStayIndependent() {
+        val overview = OrbGooglePlan.parseOverview(OrbJSON.parse(
+            """{"accounts":[{"account_id":"a","monthly_exhausted":true,
+                "monthly_until":2000000000,"monthly_reset_known":false,
+                "logins":[{"harness":"opencode","status":"reconnect"},
+                          {"harness":"pi","status":"ok","available":true}]}]}"""))
+        val account = overview.accounts.single()
+        val providers = listOf(OrbRow("a", mapOf("provider_type" to "antigravity")))
+        assertEquals(OrbQuotaWindow("Monthly", 1.0, QuotaReset.At(2_000_000_000_000L, resetKnown = false)), account.monthlyWindow())
+        assertEquals(0, overview.pool("pi", providers).available)
+        assertEquals(listOf(account), overview.pool("opencode", providers).reconnect)
+        assertEquals("OpenCode sign in again · Pi unavailable", OrbGooglePlan.chip(account)?.text)
+        assertEquals("Sign in again", OrbGooglePlan.statusLabel(account.logins.first()))
+        assertEquals("Unavailable", OrbGooglePlan.statusLabel(account.logins.last()))
+    }
+
+    @Test fun monthlyMeterOnlyUsesReportedValuesAndKnownResets() {
+        fun parse(percent: String) = OrbGooglePlan.parseOverview(OrbJSON.parse(
+            """{"accounts":[{"account_id":"a","monthly_exhausted":false,"monthly_used_percent":$percent,
+                "monthly_until":2000000000,"monthly_reset_known":true,
+                "logins":[{"harness":"opencode","status":"ok"}]}]}""")).accounts.single()
+        assertNull(parse("null").monthlyWindow())
+        assertNull(parse("-2").monthlyWindow())
+        assertNull(parse("160").monthlyWindow())
+        assertEquals(true, parse("100").monthlyExhausted)
+        assertNull(parse("\"85\"").monthlyWindow())
+        assertEquals(0.0, parse("0").monthlyWindow()?.used)
+        assertEquals(OrbQuotaWindow("Monthly", 0.675, QuotaReset.At(2_000_000_000_000L)), parse("67.5").monthlyWindow())
     }
 }

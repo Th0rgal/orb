@@ -62,7 +62,20 @@ internal object OrbGooglePlan {
     ) {
         fun ready(now: Double) = available ?: (status == "ok" && !inUse && parkedUntil <= now)
     }
-    data class Account(val id: String, val manage: Boolean, val logins: List<Login>)
+    /** The vendor reports one third-party allowance, independent of either sign-in. */
+    data class Account(
+        val id: String,
+        val manage: Boolean,
+        val logins: List<Login>,
+        val monthlyExhausted: Boolean = false,
+        val monthlyUsedPercent: Double? = null,
+        val monthlyUntil: QuotaReset.At? = null,
+    ) {
+        fun monthlyWindow(): OrbQuotaWindow? {
+            val used = if (monthlyExhausted) 1.0 else monthlyUsedPercent?.div(100) ?: return null
+            return OrbQuotaWindow("Monthly", used, monthlyUntil)
+        }
+    }
     data class Overview(val ended: Boolean = false, val accounts: List<Account> = emptyList()) {
         fun account(id: String): Account? = accounts.firstOrNull { it.id == id }
 
@@ -73,7 +86,7 @@ internal object OrbGooglePlan {
             val entries = accounts.filter { it.id in enabled }.mapNotNull { account ->
                 account.logins.firstOrNull { it.harness == harness }?.let { account to it }
             }
-            return Pool(entries.size, if (ended) 0 else entries.count { it.second.ready(now) },
+            return Pool(entries.size, if (ended) 0 else entries.count { (account, login) -> !account.monthlyExhausted && login.ready(now) },
                 entries.filter { it.second.status == "reconnect" }.map { it.first })
         }
     }
@@ -113,30 +126,25 @@ internal object OrbGooglePlan {
         val d = OrbJSON.dict(raw) ?: return Overview()
         val accounts = OrbJSON.dictList(d["accounts"]).mapNotNull { a ->
             val id = a["account_id"] as? String ?: return@mapNotNull null
+            val percent = (a["monthly_used_percent"] as? Number)?.toDouble()?.takeIf { it in 0.0..100.0 }
+            val exhausted = a["monthly_exhausted"] == true || percent == 100.0
             val logins = OrbJSON.dictList(a["logins"]).mapNotNull { l ->
                 val h = l["harness"] as? String
                 if (h == null || h !in HARNESSES) return@mapNotNull null
                 val status = (l["status"] as? String)?.takeIf { it in STATUSES } ?: "ok"
-                Login(h, status, l["detail"] as? String ?: "", (l["parked_until"] as? Number)?.toDouble() ?: 0.0, l["in_use"] == true, l["available"] as? Boolean)
+                val available = if (exhausted) false else l["available"] as? Boolean
+                Login(h, status, l["detail"] as? String ?: "", (l["parked_until"] as? Number)?.toDouble() ?: 0.0, l["in_use"] == true, available)
             }
-            Account(id, a["manage"] == true, logins)
+            val until = (a["monthly_until"] as? Number)?.toLong()?.takeIf { it in 1..Long.MAX_VALUE / 1000 }
+            Account(id, a["manage"] == true, logins, exhausted, percent,
+                until?.let { QuotaReset.At(it * 1000, resetKnown = a["monthly_reset_known"] == true) })
         }
         return Overview(d["ended"] == true, accounts)
     }
 
     fun statusLabel(login: Login, nowSec: Double = System.currentTimeMillis() / 1000.0): String = when (login.status) {
-        "monthly_used" -> {
-            val secs = login.parkedUntil - nowSec
-            val days = (secs / 86400).toInt()
-            val whenText = login.detail.ifEmpty {
-                when {
-                    secs <= 0 -> ""
-                    days >= 1 -> "$days day${if (days == 1) "" else "s"}"
-                    else -> "${maxOf(1, kotlin.math.ceil(secs / 3600).toInt())} h"
-                }
-            }
-            if (whenText.isEmpty()) "Monthly allowance used" else "Monthly allowance used · resets in $whenText"
-        }
+        // A parked sign-in may only have a retry deadline. The account row owns reset details.
+        "monthly_used" -> "Monthly allowance used"
         "reconnect" -> "Sign in again"
         "not_eligible" -> "Account not eligible"
         "ended" -> "Pilot ended"
@@ -152,11 +160,23 @@ internal object OrbGooglePlan {
         val logins = account?.logins.orEmpty()
         if (logins.isEmpty()) return null
         val names = logins.joinToString(" + ") { NAMES[it.harness] ?: it.harness }
-        val off = logins.filter { it.status != "ok" }
-        if (off.isEmpty()) return Chip(names, OrbQuotaLevel.Normal)
-        val first = off.first()
-        if (off.size < logins.size) return Chip("$names · ${NAMES[first.harness]} ${SHORT[first.status]}", OrbQuotaLevel.Warning)
-        return Chip("$names · ${SHORT[first.status]}", if (first.status == "monthly_used") OrbQuotaLevel.Warning else OrbQuotaLevel.Exhausted)
+        fun reason(login: Login) = when {
+            login.status != "ok" -> SHORT[login.status]
+            login.inUse -> "in use"
+            account?.monthlyExhausted == true || login.available == false -> "unavailable"
+            else -> null
+        }
+        val reasons = logins.map(::reason).distinct()
+        val shared = reasons.singleOrNull()
+        if (reasons.size > 1) {
+            val text = logins.joinToString(" · ") { login ->
+                NAMES[login.harness].orEmpty() + reason(login)?.let { " $it" }.orEmpty()
+            }
+            return Chip(text, OrbQuotaLevel.Warning)
+        }
+        if (shared == null) return Chip(names, OrbQuotaLevel.Normal)
+        val level = if (logins.first().status in setOf("ok", "monthly_used")) OrbQuotaLevel.Warning else OrbQuotaLevel.Exhausted
+        return Chip("$names · $shared", level)
     }
 }
 

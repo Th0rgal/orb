@@ -1,4 +1,6 @@
 import { For, Show, createSignal, onMount } from "solid-js";
+import { ProviderUsageChip } from "./ProviderUsageMeter";
+import { formatQuotaReset } from "./providerUsage";
 import { OAuthLoginDialog } from "./AccountRows";
 import { providerWriteError } from "./providerPermissions";
 import {
@@ -6,6 +8,26 @@ import {
   googlePlanAccount, googlePlanChip, googlePlanOverview, googlePlanStatusLabel, refreshGooglePlan,
   googlePlanSignInDriver, prepareGooglePlanSignIn, type GooglePlanHarness,
 } from "./googleAiPlan";
+
+/** One monthly pool shared by the two independent harness sign-ins. */
+export function GooglePlanMonthlyUsage(p: { account: string }) {
+  const account = () => googlePlanAccount(p.account);
+  return <Show when={!googlePlanOverview().ended && !!account()?.logins.length && account()}>{plan => {
+    const hint = () => formatQuotaReset(plan().monthly_until, plan().monthly_reset_known ? "Resets" : "Retry");
+    return <div class="provider-usage-row provider-usage-group" data-testid="google-plan-monthly">
+      <span class="provider-usage-group-title">OpenCode + Pi</span>
+      <Show when={plan().monthly_used_percent != null} fallback={
+        <span class="provider-usage-chip provider-usage-unavailable" style={{"flex-wrap":"wrap"}}>
+          <span class="provider-usage-chip-label">Monthly</span>
+          <span>{plan().monthly_exhausted ? "Limit reached" : "Not reported"}</span>
+          <Show when={hint()}>{text => <span class="provider-usage-chip-reset">{text()}</span>}</Show>
+        </span>
+      }>
+        <ProviderUsageChip label="Monthly" usedPct={plan().monthly_used_percent!} hint={hint()} />
+      </Show>
+    </div>;
+  }}</Show>;
+}
 
 /** The account row's third quota chip: the Google AI Ultra plan's sign-ins and their state. */
 export function GooglePlanChip(p: { account: string; reconnectActions?: boolean }) {
