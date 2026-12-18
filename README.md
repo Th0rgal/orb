@@ -160,6 +160,8 @@ See [**`CONTRIBUTING.md`**](CONTRIBUTING.md) for the PR lanes & rules, and [**`R
 
 ---
 
+## Sponsors
+
 [![Orb × Infistar (无限星河AI)｜低至官方 0.1 折 · Claude, GPT, Gemini, Grok, DeepSeek & more, one key, up to 99% off](screenshots/infistar-banner.png)](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link)
 
 **[Orb × Infistar (无限星河AI)](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link)｜低至官方 0.1 折 · Claude, GPT, Gemini, Grok, DeepSeek & more, one key, up to 99% off**
