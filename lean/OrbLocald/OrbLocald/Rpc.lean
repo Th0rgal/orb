@@ -5939,6 +5939,11 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let agFailoverCountRef ← IO.mkRef (0 : Nat)
     let codexCoreFallbackRef ← IO.mkRef false
     let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
+    -- Buffer terminal `{ state: ... }` output events until `onTurnFinished` confirms no
+    -- automatic failover/retry (Google AI Plan rotation, Antigravity token renewal/rotation,
+    -- Codex Core-proxy fallback) will replace this attempt; otherwise `followLocal` settles
+    -- Core's client-run receipt as `failed` while Attempt #2 is already running on the same receipt.
+    let heldTerminalEvRef ← IO.mkRef (none : Option JVal)
     let latestSidTrackRef ← IO.mkRef sessionId?
     let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
     let cbsRef ← IO.mkRef ({} : OrbBin.ClaudeControl.HarnessCallbacks)
@@ -5950,7 +5955,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           onCoreAccounts && harness == "antigravity" &&
           ev.fieldStr? "type" == some "error" &&
           (((ev.fieldStr? "error").orElse (fun _ => ev.fieldStr? "message")).getD "").contains "[orb:token_expired]"
-        if isRecoverableTokenExpiry && (← tokenRenewalCountRef.get) < 6 then
+        if (ev.field? "state").isSome then
+          heldTerminalEvRef.set (some ev)
+        else if isRecoverableTokenExpiry && (← tokenRenewalCountRef.get) < 6 then
           heldExpiredErrRef.set (some ev)
         else
           stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
@@ -5997,7 +6004,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                   nextSetup.model effort? sessionId?
                   permMode worktreeMode imgPaths cbsNow none nextSetup.env nextSetup.args
                   (receiptRunId? := if settledAcquired then some settledRunId else none) with
-              | .ok _ => return ()
+              | .ok _ =>
+                heldTerminalEvRef.set none
+                return ()
               | .error e =>
                 planTurnRef.set none
                 releaseRelayStop
@@ -6033,7 +6042,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                 renewModel? effort? resumeSid?
                 permMode worktreeMode #[] renewCbs none renewedSetup.env renewedSetup.args
                 (receiptRunId? := if settledAcquired then some settledRunId else none) with
-            | .ok _ => return ()
+            | .ok _ =>
+              heldTerminalEvRef.set none
+              return ()
             | .error _ =>
               releaseRelayStop
               if let some (_, h) ← lentLoginRef.get then
@@ -6077,7 +6088,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                     nextSetup.model effort? sessionId?
                     permMode worktreeMode imgPaths nextCbs none nextSetup.env nextSetup.args
                     (receiptRunId? := if settledAcquired then some settledRunId else none) with
-                | .ok _ => return ()
+                | .ok _ =>
+                  heldTerminalEvRef.set none
+                  return ()
                 | .error _ =>
                   releaseRelayStop
                   if let some (_, h) ← lentLoginRef.get then
@@ -6110,10 +6123,15 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                   permMode worktreeMode imgPaths nextCbs none nextSetup.env nextSetup.args
                   (receiptRunId? := if settledAcquired then some settledRunId else none)
                   (freshSession := true) with
-              | .ok _ => return ()
+              | .ok _ =>
+                heldTerminalEvRef.set none
+                return ()
               | .error _ => codexCoreFallbackRef.set false
             | .error _ => codexCoreFallbackRef.set false
         let usedCoreFallback ← codexCoreFallbackRef.get
+        if let some termEv ← heldTerminalEvRef.modifyGet fun prev => (prev, none) then
+          stRef.modify fun s => s.publishChannelEvent "local_agents" termEv (some targetMissionId)
+          notifySseWakeups
         let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
           let nextOrigins := s.localOrigins.map fun row =>
             if row.id == targetMissionId then
