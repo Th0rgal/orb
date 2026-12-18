@@ -4613,9 +4613,9 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
     refreshed and the turn's outcome (`PUT /api/google-ai-plan/turn-login`, which ends the lease),
     then remove the sign-in from this computer. -/
 def finishCorePlanTurn (post : CorePost) (harness : String) (setup : OrbBin.HarnessProxy.HarnessProxySetup)
-    (err? : Option String) : IO Unit := do
-  let some lease := setup.planLease? | return
-  let some home := setup.planHome? | return
+    (err? : Option String) : IO Bool := do
+  let some lease := setup.planLease? | return false
+  let some home := setup.planHome? | return false
   let raw? ← if harness == "pi" then
       try some <$> IO.FS.readFile (System.FilePath.mk home / "auth.json") catch _ => pure none
     else match setup.bin? with
@@ -4629,11 +4629,14 @@ def finishCorePlanTurn (post : CorePost) (harness : String) (setup : OrbBin.Harn
   let mut body : Array (String × JVal) := #[("lease", .str lease), ("finished", .bool true),
     ("error", match err? with | some e => .str e | none => .null)]
   if let some raw := raw? then body := body.push ("login_b64", .str (OrbBin.PosixExt.base64Encode raw.toUTF8))
-  discard <| post "/api/google-ai-plan/turn-login" (.obj body)
+  let response ← post "/api/google-ai-plan/turn-login" (.obj body)
   if harness == "pi" then
     try IO.FS.removeFile (System.FilePath.mk home / "auth.json") catch _ => pure ()
   else
     try IO.FS.removeDirAll home catch _ => pure ()
+  return match response with
+    | .ok (status, _) => 200 ≤ status && status < 300
+    | .error _ => false
 
 /-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
 def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String)
@@ -5249,7 +5252,7 @@ private def prepareCoreAccountsTurn
         if setup.planLease?.isSome then
           -- Local mesh + WebSocket relay preflight failed before spawning the harness;
           -- release the lease without blaming Core's Google AI Ultra plan account.
-          finishCorePlanTurn post harness setup none
+          discard <| finishCorePlanTurn post harness setup none
         return .error msg
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
@@ -5985,32 +5988,33 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           planTurnRef.set none
           releaseRelayStop
           let stPost ← stRef.get
-          finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
+          let acknowledged ← finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
             harness plan cleanTurnErr
           -- Google refused the lent sign-in (monthly allowance used, sign in again, not eligible)
           -- before the turn produced anything: Core parked or marked it, so the same turn runs again
           -- at once on the next account Core lends. Preserve the final refusal for the UI and receipt.
           let switches ← planSwitchCountRef.get
-          if !finalRs.blocksPlanReplay && switches < 8 && OrbBin.GoogleAiPlan.switchesAccount cleanTurnErr then
+          if acknowledged && !finalRs.blocksPlanReplay && switches < 8 && OrbBin.GoogleAiPlan.switchesAccount cleanTurnErr then
             planSwitchCountRef.set (switches + 1)
             match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
             | .ok nextSetup =>
               planTurnRef.set (some nextSetup)
               relayStopRef.set nextSetup.stopRelay
               let cbsNow ← cbsRef.get
+              -- A fast replacement may finish before startHarnessTurn returns.
+              let previous ← heldTerminalEvRef.modifyGet fun ev => (ev, none)
               match ← OrbBin.ClaudeControl.startHarnessTurn
                   mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
                   nextSetup.model effort? sessionId?
                   permMode worktreeMode imgPaths cbsNow none nextSetup.env nextSetup.args
                   (receiptRunId? := if settledAcquired then some settledRunId else none) with
-              | .ok _ =>
-                heldTerminalEvRef.set none
-                return ()
+              | .ok _ => return ()
               | .error e =>
+                heldTerminalEvRef.set previous
                 planTurnRef.set none
                 releaseRelayStop
                 let stNext ← stRef.get
-                finishCorePlanTurn (fun path body => postCoreJson stNext epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
+                discard <| finishCorePlanTurn (fun path body => postCoreJson stNext epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
                   harness nextSetup (some e)
                 cleanTurnErr := some e
             | .error e => cleanTurnErr := some e
@@ -6232,7 +6236,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
       if proxySetup.planLease?.isSome then
         planTurnRef.set none
         let stPost ← stRef.get
-        finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
+        discard <| finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
           harness proxySetup (some e)
       if acquiredCoreReceipt then
         let stSettle ← stRef.get

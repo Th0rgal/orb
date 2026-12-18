@@ -144,7 +144,8 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   let mut exact := false
   if let .ok setup := correct then
     exact := setup.model == some plan && setup.accountId? == some "fixture" && (← planPath.pathExists)
-    finishCorePlanTurn (response plan) "pi" setup none
+    let acknowledged ← finishCorePlanTurn (response plan) "pi" setup none
+    exact := exact && acknowledged
   let grantPath := "/api/control/missions/m-plan/google-ai-plan-grant"
   let planOk := refused && exact && !(← planPath.pathExists) &&
     (← callsRef.get) == #[grantPath, grantPath, "/api/google-ai-plan/turn-login"]
