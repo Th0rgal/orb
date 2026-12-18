@@ -358,3 +358,11 @@ callback cannot publish a second status or charge the turn twice. Retry the
 transaction alone on temporary storage errors. External account maintenance
 and the scheduler's retry decisions have separate lifetimes and are outside
 this transaction.
+
+### Metadata-only refresh
+
+On mission detail and open, an explicit `include_history=false` omits history
+and skips both stored history and cloud fallback reads. Omission does not
+clear cached turns. Desktop and Android request this on cursor refreshes.
+Event pages and recovery markers still apply. A metadata-only response
+cannot satisfy a later full history read.

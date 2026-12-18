@@ -318,7 +318,10 @@ export async function getMissionOpenBundle(
   if (unsupportedMissionOpenOrigins.has(originKey)) return null;
   const params = new URLSearchParams();
   params.set("recovery", "1");
-  if (opts?.since !== undefined) params.set("since_seq", String(opts.since));
+  if (opts?.since !== undefined) {
+    params.set("since_seq", String(opts.since));
+    params.set("include_history", "false");
+  }
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
   params.set("max_payload", String(opts?.maxPayload ?? MAX_EVENT_PAYLOAD));
   params.set("spine_limit", String(opts?.spineLimit ?? 400));

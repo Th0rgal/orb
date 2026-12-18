@@ -1454,7 +1454,8 @@ def missionDetailJson
     (st : CoreStore)
     (missionId : String)
     (callerUserId? : Option String := none)
-    (bootstrapAdminId : String := "") : IO (Except String (Option String)) := do
+    (bootstrapAdminId : String := "")
+    (includeHistory : Bool := true) : IO (Except String (Option String)) := do
   let sql :=
     "SELECT m.id,m.title,m.status,m.backend,COALESCE(m.model_override,''),COALESCE(m.model_effort,'')," ++
     "m.working_directory,m.updated_at,m.total_cost_cents,m.authority_mode,m.placement_kind," ++
@@ -1471,7 +1472,7 @@ def missionDetailJson
     "COALESCE(NULLIF(m.created_at,''),m.updated_at),COALESCE(m.metadata_updated_at,'')," ++
     "COALESCE(m.short_description,''),COALESCE(m.workspace_id,'00000000-0000-0000-0000-000000000000')," ++
     "COALESCE(m.workspace_name,''),COALESCE(m.agent,''),COALESCE(m.config_profile,''),COALESCE(m.resumable,0)," ++
-    "COALESCE(m.history_json,'[]')," ++
+    (if includeHistory then "COALESCE(m.history_json,'[]')," else "NULL,") ++
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
     autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
@@ -1542,7 +1543,7 @@ def missionDetailJson
     let goalObjective := cell r 50
     let rawHist := cell r 47
     let mut histOut := if rawHist.startsWith "[" then rawHist else "[]"
-    if (cell r 3).startsWith "cloud_" && histOut == "[]" then
+    if includeHistory && (cell r 3).startsWith "cloud_" && histOut == "[]" then
       if let .ok cRows ← execParamQuery st.missionsDb
           "SELECT COALESCE(data,'{}') FROM cloud_executions WHERE mission_id=?1 ORDER BY revision DESC, rowid DESC LIMIT 1;"
           #[missionId] then
@@ -1595,7 +1596,8 @@ def missionDetailJson
       s!"\"lineage\":{missionLineageJson (cell r 0) superBy (cell r 14) (cell r 54)}," ++
       s!"\"state_revision\":{cellNat r 14},\"not_before\":{cellNat r 17},\"resume_intent\":{cellNat r 18}," ++
       s!"\"run_generation\":{cellNat r 19},\"health_verdict\":{jsonEscape verdict}," ++
-      s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++
+      s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}," ++
+      (if includeHistory then s!"\"history\":{histOut}," else "") ++
       s!"\"autonomous_decisions\":{cell r 52},\"remote_job\":{cell r 53}," ++
       s!"\"goal_mode\":{if goalMode then "true" else "false"},\"goal_objective\":{jsonEscape goalObjective},\"goal_iteration\":{cellNat r 51}" ++
       (if goalMode || (!mReason.isEmpty && (status == "interrupted" || status == "failed" || status == "cancelled" || status == "canceled" || status == "not_feasible" || (status == "awaiting_user" && mReason == "awaiting_wakeup")))

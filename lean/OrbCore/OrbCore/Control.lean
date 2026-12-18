@@ -4663,6 +4663,9 @@ private def maybeSpawnWarmHarnessTurn
       discard <| appendMissionEvent st.store missionId "error" errPl ts
     return none
 
+private def missionHistoryRequested (rawTarget : String) : Bool :=
+  !(parseQueryParams rawTarget).any (fun p => p.1 == "include_history" && p.2 == "false")
+
 /-- The caller has authorized the mission. Read only the terminal reference
     for this exact revision. An empty page cannot advance prior coverage.
     On a first tail query, start at the actual tail boundary, never at zero
@@ -4765,7 +4768,8 @@ private def dispatchMissionControlAndGitRoutes?
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return some (.ok (mkJson cCode cBody))
       let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-      match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId with
+      let includeHistory := missionHistoryRequested rawTarget
+      match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
       | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
       | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
       | .ok (some mJson) =>
@@ -9325,7 +9329,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
           return .ok (mkJson cCode cBody)
         let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-        match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId with
+        let includeHistory := missionHistoryRequested rawTarget
+        match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
         | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
         | .ok none => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
         | .ok (some body) => return .ok (mkJson 200 body)

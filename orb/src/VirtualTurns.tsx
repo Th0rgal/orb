@@ -35,7 +35,7 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  const guess=(item:T)=>{let h=estimates.get(item.key);if(h===undefined){h=Math.max(40,Math.round(p.estimate?.(item)??300));estimates.set(item.key,h);}return h;};
  const known=(key:string)=>sizes.get(key)??estimates.get(key)??300;
  const [mounted,setMounted]=createSignal(false);
- const [revision,setRevision]=createSignal(0),[viewport,setViewport]=createSignal({top:0,height:800,up:false});
+ const [revision,setRevision]=createSignal(0),[viewport,setViewport]=createSignal({top:0,height:800,up:false,unmeasured:false});
  const [pinned,setPinned]=createSignal(new Set<string>());
  const revealed=new Map<string,number>();
  let firstKey:string|undefined;
@@ -66,7 +66,9 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  }));
  const rowByKey=createMemo(()=>{const m=new Map<string,{item:T;top:number;height:number}>();for(const r of layout())m.set(r.item.key,r);return m;});
  const total=()=>{const rows=layout(),last=rows.at(-1);return last?last.top+last.height:0;};
- let rootOffset=0,rootOffsetDirty=true;
+ // Only read viewport dimensions with the offset. Reading clientHeight in
+ // the segments effect can force layout after each batch of row writes.
+ let rootOffset=0,rootOffsetDirty=true,scrollerHeight=0;
  const updatePinned=()=>{
   if(!root?.isConnected||root.closest('[hidden]'))return;
   const next=new Set<string>(revealed.keys());
@@ -93,17 +95,18 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    if(rootOffsetDirty||force){
     const rect=root.getBoundingClientRect(),box=scroller.getBoundingClientRect();
     rootOffset=box.height===0&&rect.height===0?0:rect.top-box.top+scroller.scrollTop;
+    scrollerHeight=scroller.clientHeight;
     rootOffsetDirty=false;
    }
    top=scroller.scrollTop-rootOffset;
   }else{
    top=-root.getBoundingClientRect().top;
   }
-  const vh=scroller?.clientHeight||innerHeight||800;
+  const vh=scrollerHeight||innerHeight||800,unmeasured=!scrollerHeight;
   setViewport(old=>{
    const up=top<old.top-1||(top<=old.top+1&&old.up);
-   if(!force&&old.height===vh&&old.up===up&&Math.abs(top-old.top)<0.5)return old;
-   return {top,height:vh,up};
+   if(!force&&old.height===vh&&old.unmeasured===unmeasured&&old.up===up&&Math.abs(top-old.top)<0.5)return old;
+   return {top,height:vh,up,unmeasured};
   });
  };
  const schedule=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;update();});};
@@ -168,14 +171,14 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  let prevSpacerHeights:number[]=[];
  createEffect(()=>timed("turns segments",()=>{
   const rows=layout(),isMounted=mounted(),keep=pinned(),out:Segment[]=[];let gap=0,gapStart='';
-  const hasBrowserLayout=typeof document!=="undefined"&&document.documentElement.clientHeight>0;
   const v=isMounted?viewport():(()=>{
-   const vh=(typeof window!=="undefined"&&window.innerHeight)||(typeof document!=="undefined"&&document.documentElement.clientHeight)||800;
+   const docHeight=typeof document!=="undefined"?document.documentElement.clientHeight:0;
+   const vh=(typeof window!=="undefined"&&window.innerHeight)||docHeight||800;
    const last=rows.at(-1),totalHeight=last?last.top+last.height:0;
-   return p.initialBottom?{top:Math.max(0,totalHeight-vh),height:vh,up:true}:{top:0,height:vh,up:false};
+   return {top:p.initialBottom?Math.max(0,totalHeight-vh):0,height:vh,up:!!p.initialBottom,unmeasured:!docHeight};
   })();
   const isHidden=isMounted&&Boolean(root?.closest('[hidden]'));
-  const renderAll=(isMounted?(!isHidden&&(!scroller||scroller.clientHeight===0)):!hasBrowserLayout)||rows.length<=8;
+  const renderAll=(v.unmeasured&&!isHidden)||rows.length<=8;
   const spacer=()=>{if(!gap)return;const key=`gap:${gapStart}`;let row=stable.get(key);if(!row){row={key,height:gap};stable.set(key,row);}row.height=gap;out.push(row);gap=0;};
   rows.forEach((row,index)=>{
    const visible=renderAll||keep.has(row.item.key)||index===rows.length-1||(row.top+row.height>=v.top-(v.up?3:2)*v.height&&row.top<=v.top+(v.up?2:3)*v.height);
@@ -214,6 +217,11 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
   if(p.initialBottom&&scroller&&(isScrollPinned(scroller)??true)){
    const keeper=scrollKeeper(scroller);
    if(keeper)keeper();else scroller.scrollTop=scroller.scrollHeight;
+  }
+  if(scroller){
+   const viewportResize=new ResizeObserver(scheduleResize);
+   viewportResize.observe(scroller);
+   onCleanup(()=>viewportResize.disconnect());
   }
   setMounted(true);
   const onSlotShown=()=>{rootOffsetDirty=true;flushMeasure();scheduleResize();};
