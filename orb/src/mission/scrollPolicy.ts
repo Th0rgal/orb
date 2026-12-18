@@ -135,7 +135,7 @@ export const correct = (height: number, client: number, top: number, anchorDoc: 
 /** One owner per conversation scroller: everything that changes its layout
  * (virtual rows measuring, a panel resizing the column) asks the keeper to
  * settle instead of adjusting scrollTop itself. */
-export type ScrollOwner = { settle: () => void; pinned: () => boolean; markIntent: () => void };
+export type ScrollOwner = { settle: () => void; pinned: () => boolean; markIntent: () => void; noteShift?: (delta: number) => void };
 const owners = new WeakMap<HTMLElement, ScrollOwner>();
 export const setScrollKeeper = (el: HTMLElement, owner: (() => void) | ScrollOwner | undefined) => {
   if (!owner) owners.delete(el);
@@ -145,3 +145,4 @@ export const setScrollKeeper = (el: HTMLElement, owner: (() => void) | ScrollOwn
 export const scrollKeeper = (el: HTMLElement | undefined | null) => (el ? owners.get(el)?.settle : undefined);
 export const isScrollPinned = (el: HTMLElement | undefined | null) => (el ? owners.get(el)?.pinned() : undefined);
 export const markScrollIntent = (el: HTMLElement | undefined | null) => { if (el) owners.get(el)?.markIntent(); };
+export const noteScrollShift = (el: HTMLElement | undefined | null, delta: number) => { if (el) owners.get(el)?.noteShift?.(delta); };

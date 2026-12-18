@@ -41,26 +41,61 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastClientWidth = 0, lastColHeight = 0, jumping = false;
   let anchor: { el: Element; top: number; row: Element | null; rowTop: number } | undefined;
   let content: HTMLElement | undefined, held = 0;
+  let anchorRaf = 0, refineTimer: ReturnType<typeof setTimeout> | undefined, anchorDirty = false;
+  const cancelAnchorTimers = () => {
+    if (anchorRaf) { cancelAnimationFrame(anchorRaf); anchorRaf = 0; }
+    if (refineTimer !== undefined) { clearTimeout(refineTimer); refineTimer = undefined; }
+  };
   const reserve = (px: number) => { held = px; scroller?.style.setProperty("--scroll-reserve", px ? `${px}px` : ""); };
   const intent = () => dragging || performance.now() - intentAt < INTENT_MS;
-  const recordGeometry = (el: HTMLElement | undefined) => {
-    lastTop = el?.scrollTop ?? 0;
-    lastScrollHeight = el?.scrollHeight ?? 0;
-    lastClientHeight = el?.clientHeight ?? 0;
-    lastClientWidth = el?.clientWidth ?? 0;
-    lastColHeight = content?.offsetHeight ?? 0;
+  const recordGeometry = (el: HTMLElement | undefined, top?: number, sh?: number, ch?: number, cw?: number, colH?: number) => {
+    lastTop = top ?? (el?.scrollTop ?? 0);
+    lastScrollHeight = sh ?? (el?.scrollHeight ?? 0);
+    lastClientHeight = ch ?? (el?.clientHeight ?? 0);
+    lastClientWidth = cw ?? (el?.clientWidth ?? 0);
+    lastColHeight = colH ?? (content?.offsetHeight ?? 0);
   };
   const syncBottom = (el: HTMLElement) => {
     toBottom(el);
     recordGeometry(el);
   };
-  const remember = () => {
+  /** Fast O(log N) lookup of the first visible turn row without forcing a full-page hit-test. */
+  const findTopTurnFast = (el: HTMLElement, boxTop: number): Element | null => {
+    const vroot = el.querySelector<HTMLElement>("[data-virtual-transcript]");
+    const children = vroot?.children;
+    if (children && children.length > 0) {
+      let lo = 0, hi = children.length - 1, hit = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        const r = children[mid]!.getBoundingClientRect();
+        if (r.bottom > boxTop) { hit = mid; hi = mid - 1; } else { lo = mid + 1; }
+      }
+      if (hit >= 0) {
+        for (let i = hit; i < children.length; i++) {
+          const c = children[i]!;
+          if (c.hasAttribute("data-turn-key") || c.hasAttribute("data-side-turn")) return c;
+        }
+      }
+    }
+    return null;
+  };
+  const remember = (fast = false) => {
+    anchorDirty = false;
     if (jumping || isHiddenEl(scroller)) return;
     const el = scroller;
     recordGeometry(el);
     // Hit-testing forces layout: only a reader who is not following needs an anchor.
-    if (!el || pinned() || typeof document.elementFromPoint !== "function") { anchor = undefined; return; }
+    if (!el || pinned()) { anchor = undefined; return; }
     const box = el.getBoundingClientRect();
+    if (fast) {
+      const row = findTopTurnFast(el, box.top);
+      if (row) {
+        const rowTop = row.getBoundingClientRect().top;
+        anchor = { el: row, top: rowTop, row, rowTop };
+        return;
+      }
+    }
+    if (typeof document.elementFromPoint !== "function") { anchor = undefined; return; }
     const hit = document.elementFromPoint(box.left + box.width / 2, box.top + 8);
     let row = hit?.closest(TURN_SELECTOR) ?? null;
     let target: Element | null | undefined = hit;
@@ -68,10 +103,26 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     // is inserted inside it, e.g. older turns paged in above: anchor on the
     // first turn the reader sees instead.
     if (!row) {
-      row = [...el.querySelectorAll(TURN_SELECTOR)].find(r => r.getBoundingClientRect().bottom > box.top) ?? null;
+      row = findTopTurnFast(el, box.top) ?? [...el.querySelectorAll(TURN_SELECTOR)].find(r => r.getBoundingClientRect().bottom > box.top) ?? null;
       target = row;
     }
     anchor = target && target !== el && el.contains(target) ? { el: target, top: target.getBoundingClientRect().top, row, rowTop: row?.getBoundingClientRect().top ?? 0 } : undefined;
+  };
+  /** Coalesce anchor capture to once per frame during active scrolling (using fast turn lookup),
+   * then refine to exact sub-element anchor once scrolling pauses so ResizeObserver folds stay exact. */
+  const scheduleRemember = () => {
+    anchorDirty = true;
+    if (!anchorRaf) {
+      anchorRaf = requestAnimationFrame(() => {
+        anchorRaf = 0;
+        if (anchorDirty && !jumping && !isHiddenEl(scroller)) remember(true);
+      });
+    }
+    if (refineTimer !== undefined) clearTimeout(refineTimer);
+    refineTimer = setTimeout(() => {
+      refineTimer = undefined;
+      if (!jumping && !pinned() && scroller?.isConnected && !isHiddenEl(scroller)) remember(false);
+    }, 80);
   };
   /** Put the anchor back where the reader saw it. A folded-away anchor falls back to its turn. */
   const restore = (fromKeeper = false) => {
@@ -86,8 +137,8 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     // scroll event. With overflow anchoring off, growth cannot clamp the
     // viewport. Keep that move without overriding virtual-row corrections.
     const directGrowth = !content && el.scrollHeight > lastScrollHeight;
-    if (!fromKeeper && !pinned() && intent() && (el.scrollHeight === lastScrollHeight || directGrowth) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
-      remember();
+    if (!fromKeeper && !pinned() && (intent() || anchorDirty) && (el.scrollHeight === lastScrollHeight || directGrowth) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+      remember(true);
       return;
     }
     const height = content?.offsetHeight ?? 0;
@@ -118,6 +169,18 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       }
     }
     remember();
+  };
+  /** Record a layout-driven scrollTop shift applied by VirtualTurns without yanking
+   * back to a stale pre-wheel anchor during active upward scrolling. */
+  const noteShift = (_delta: number) => {
+    const el = scroller;
+    if (!el || jumping || isHiddenEl(el)) return;
+    if (pinned()) {
+      if (held) reserve(0);
+      if (!el.querySelector(".user.editing")) syncBottom(el);
+    } else {
+      recordGeometry(el);
+    }
   };
   /** Bring the position back in line with the contract after any layout change. */
   const settle = () => {
@@ -196,7 +259,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     scroller = el;
     content = undefined;
     if (!el) return;
-    setScrollKeeper(el, { settle, pinned, markIntent });
+    setScrollKeeper(el, { settle, pinned, markIntent, noteShift });
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("touchstart", markIntent, { passive: true });
     el.addEventListener("touchmove", markIntent, { passive: true });
@@ -233,6 +296,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     watch();
     queueMicrotask(watch);
     detach = () => {
+      cancelAnchorTimers();
       observer.disconnect();
       blocks.disconnect();
       el.removeEventListener("wheel", onWheel);
@@ -300,30 +364,34 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     onScroll: () => {
       const el = scroller;
       if (!el || jumping || isHiddenEl(el)) return;
-      const top = el.scrollTop, gap = gapOf(el);
+      const top = el.scrollTop, sh = el.scrollHeight, ch = el.clientHeight, cw = el.clientWidth;
+      const colH = content ? content.offsetHeight : 0;
+      const gap = sh - top - ch;
       // A collapsing narration can clamp scrollTop before ResizeObserver runs.
       // This is layout, even inside the recent wheel-intent window. Preserve
       // the old anchor until restore has reserved the lost height; remembering
       // the clamped viewport here would silently choose a different message.
-      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      const clamped = !!content && content.offsetHeight < lastColHeight && lastTop > maxTop + 0.5 && Math.abs(top - maxTop) < 1;
-      if (!pinned() && content && content.offsetHeight !== lastColHeight && (!intent() || clamped || Math.abs(top - lastTop) < 0.5)) {
+      const maxTop = Math.max(0, sh - ch);
+      const clamped = !!content && colH < lastColHeight && lastTop > maxTop + 0.5 && Math.abs(top - maxTop) < 1;
+      if (!pinned() && content && colH !== lastColHeight && (!intent() || clamped || Math.abs(top - lastTop) < 0.5)) {
         restore();
         return;
       }
       // Sub-pixel jitter is not a move up.
-      const resized = Math.abs(el.scrollHeight - lastScrollHeight) >= 1
-        || Math.abs(el.clientHeight - lastClientHeight) >= 1
-        || (!!content && content.offsetHeight !== lastColHeight);
+      const resized = Math.abs(sh - lastScrollHeight) >= 1
+        || Math.abs(ch - lastClientHeight) >= 1
+        || (!!content && colH !== lastColHeight);
       const effectiveTop = top > lastTop - 0.5 ? Math.max(top, lastTop) : top;
-      const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent() || selectingText, resized, el.scrollHeight, el.clientHeight, effectiveTop);
+      const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent() || selectingText, resized, sh, ch, effectiveTop);
       if (next.pinned !== pinned()) setPinned(next.pinned);
       if (next.pinned && (held || (!dragging && !selectingText && gap >= 0.5 && !el.querySelector(".user.editing")))) {
         if (held) reserve(0);
         syncBottom(el);
         return;
       }
-      remember();
+      recordGeometry(el, top, sh, ch, cw, colH);
+      if (next.pinned) { anchor = undefined; cancelAnchorTimers(); }
+      else scheduleRemember();
     },
     /** First paint lands at the bottom: hide the column for the few frames the
      * virtual list needs to mount and measure the tail, instead of showing the top then jumping. */
