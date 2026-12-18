@@ -2352,17 +2352,18 @@ private def vibeUsageUrl :=
 /-- Keep only the two console cookie types needed for read-only Vibe usage. -/
 def vibeCookie? (raw : String) : Option (String × String) := do
   guard (raw.length ≤ 16384 && raw.all (fun c => c.val ≥ 32 && c.val < 127))
-  let mut parts := #[]
-  let mut csrf := ""
-  let mut session := false
+  let mut parts : Array String := #[]
+  let mut csrf : String := ""
+  let mut session : Bool := false
   for part in raw.splitOn ";" do
-    let name :: fields := part.trimAscii.toString.splitOn "=" | continue
-    let value := String.intercalate "=" fields
+    let fields := part.trimAscii.toString.splitOn "="
+    let name : String := fields.headD ""
+    let value : String := String.intercalate "=" (fields.drop 1)
     if value.isEmpty || value.contains ' ' then continue
     if name == "csrftoken" then
       guard csrf.isEmpty
       csrf := value
-    else if name.startsWith "ory_session_" && name.all (fun c => c.isAlphanum || c == '_' || c == '-') then
+    else if name.startsWith "ory_session_" && name.all (fun (c : Char) => c.isAlphanum || c == '_' || c == '-') then
       session := true
     else continue
     parts := parts.push (name ++ "=" ++ value)
@@ -5476,8 +5477,8 @@ private def vibeCheck (http : UsageHttp) (login : VibeLogin) : IO (String × Str
   let url := vibeApi ++ "/sign-in/" ++ login.process ++ "/exchange"
   let .ok (status, _, some reply) ← http "POST" url none (some body) #[] 20000 65536
     | return ("failed", "")
-  let key := (reply.fieldStr? "api_key").getD ""
-  if status < 200 || status ≥ 300 || key.isEmpty || !key.all (fun c => c.val > 32 && c.val < 127) then
+  let key : String := (reply.fieldStr? "api_key").getD ""
+  if status < 200 || status ≥ 300 || key.isEmpty || !key.all (fun (c : Char) => decide (c.val > 32 ∧ c.val < 127)) then
     return ("failed", "")
   return ("completed", key)
 
@@ -5527,8 +5528,8 @@ private def vibePoll (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir 
     if state == "completed" then
       unless ← saveVibeKey store workingDir login key account (formatEpochIso8601Utc ts) do result := "failed"
     set <| st.map fun l =>
-      if l.id != id then l else { l with busy := false, status := result,
-        verifier := if result == "pending" then l.verifier else "" }
+      if l.id != id then l else
+        { l with busy := false, status := result, verifier := if result == "pending" then l.verifier else "" }
     return result
   if outcome == "completed" then
     clearRequestAuthEvidenceForAccount (some hub) store workingDir account
