@@ -157,3 +157,17 @@ turbo-lean cache pull --project-dir lean && turbo-lean pr-verify --project-dir l
 ```
 
 See [**`CONTRIBUTING.md`**](CONTRIBUTING.md) for the PR lanes & rules, and [**`ROADMAP.md`**](ROADMAP.md) for active tracks to avoid overlapping and self-contained targets ready to grab.
+
+---
+
+[![Orb × Infistar (无限星河AI)｜低至官方 0.1 折 · Claude, GPT, Gemini, Grok, DeepSeek & more, one key, up to 99% off](screenshots/infistar-banner.png)](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link)
+
+**[Orb × Infistar (无限星河AI)](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link)｜低至官方 0.1 折 · Claude, GPT, Gemini, Grok, DeepSeek & more, one key, up to 99% off**
+
+- 💥 低至官方 0.1 折，省 99% / Up to 99% off (from 0.1x official pricing)
+- ✅ 100% 官方纯血可验真 / Official upstreams, 100% genuine & verifiable
+- ⚡ 上千线路冗余自动切换 / 1,000+ redundant routes with auto failover
+- 🧩 200+ 模型、16 品牌一个 Key / 200+ models from 16 brands under one key
+- 🏆 100+ 顶级开源项目推荐 / Recommended by 100+ top OSS (up to 100k+ stars)
+- 🎯 Run Claude Code, Codex, and OpenCode agents in Orb sandboxes with one unified API key / 在 Orb 沙箱中用一个 Key 统一调用多模型运行编码代理
+- 🎁 Orb 用户[专属链接](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link)注册直接送 ¥5 / Sign up via [exclusive link](https://www.infistar.cc/register?aff=NN9ELYAL&ref_source=link) for ¥5 free
