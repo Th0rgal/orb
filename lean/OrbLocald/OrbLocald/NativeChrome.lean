@@ -687,12 +687,13 @@ private def electForkGroupLeaders (missions : Array ChromeMissionInput) : Std.Ha
   return leaders
 
 private def sortMissions (xs : Array ChromeMissionInput) : Array ChromeMissionInput :=
-  xs.qsort fun a b =>
-    let pa := missionActivePriority a.status
-    let pb := missionActivePriority b.status
+  -- Normalizing a status allocates. Compute its rank once per mission.
+  let ranked := xs.map fun m => (missionActivePriority m.status, m)
+  let sorted := ranked.qsort fun (pa, a) (pb, b) =>
     if pa != pb then pa < pb
     else if a.updatedAtMs != b.updatedAtMs then a.updatedAtMs > b.updatedAtMs
     else a.id < b.id
+  sorted.map Prod.snd
 
 /-- Bounded parent-chain cycle check (`parentReachesSelf == 1` iff following `parentMissionId`
     from `m.parentMissionId` reaches `m.id` or exceeds `maxSteps` hops). -/
@@ -771,6 +772,11 @@ def defaultProjectSlug : String := "default"
 
 /-- Row id of the sidebar's Archived section toggle. -/
 def archiveRowId : String := "archive"
+
+-- Updating in place lets push reuse a large bucket instead of copying it on every insert.
+private def appendMission (buckets : Std.HashMap String (Array ChromeMissionInput))
+    (key : String) (m : ChromeMissionInput) : Std.HashMap String (Array ChromeMissionInput) :=
+  buckets.alter key fun prev => some ((prev.getD #[]).push m)
 
 /-- Project canonical flat `Array SidebarRow` from `ChromeScopeState` + optional `filterQuery`. -/
 def projectSidebarRows (st : ChromeScopeState) (filterQuery : String := "") : Array SidebarRow := Id.run do
@@ -1026,13 +1032,11 @@ def projectSidebarRows (st : ChromeScopeState) (filterQuery : String := "") : Ar
   let mut unassigned : Array ChromeMissionInput := #[]
   for m in retainedMissions do
     if let some pid := safeParentMap[m.id]? then
-      let prev := (childrenByParent[pid]?).getD #[]
-      childrenByParent := childrenByParent.insert pid (prev.push m)
+      childrenByParent := appendMission childrenByParent pid m
     else if m.project.isEmpty then
       unassigned := unassigned.push m
     if !m.project.isEmpty then
-      let pprev := (missionsByProject[m.project]?).getD #[]
-      missionsByProject := missionsByProject.insert m.project (pprev.push m)
+      missionsByProject := appendMission missionsByProject m.project m
 
   let subtreeFuel := retainedMissions.size + 1
 

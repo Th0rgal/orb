@@ -5430,12 +5430,8 @@ private def sessionAuthRoute? (st : CoreAppState) (req : HttpRequest) (path : St
   | .ok (.inl (u, next, nextExp)) =>
     return some (200, sessionGrantJson (effectiveJwtSecret st.cfg) u now (some (next, nextExp)))
 
-/-- The harness model pickers' catalog for `caller` (`GET /api/providers/backend-models`): per
-    harness, the model ids the desktop and Android pickers offer, with the Google AI Ultra plan
-    models once an account the caller's turns may borrow has a sign-in for the harness. MCP
-    `get_capabilities` returns the same catalog (`mcpModelsCatalog`). -/
-def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawTarget : String)
-    (nowEpochSec : UInt64) : IO String := do
+private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrincipal) (rawTarget : String)
+    (nowEpochSec : UInt64) (includeAntigravity : Bool) : IO String := do
   let isAdm := caller.isLegacyUnscoped || caller.role == "admin"
   let mkOpt (val lbl desc : String) : String :=
     if desc.isEmpty then
@@ -5500,7 +5496,11 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
       opencodeModels := opencodeModels.push (renderCompact opt)
   let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
   maybeRefreshDiscoveryAsync st.store st.cfg.workingDir pHub
-  let pairs ← nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
+  -- A cold native CLI probe can outlast the 150 ms advisory deadline.
+  -- No other harness consults the Antigravity catalog for successor warnings.
+  let pairs ← if includeAntigravity then
+      nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
+    else pure #[]
   let agyModels := pairs.map fun (mId, mLbl) => mkOpt mId mLbl ""
   let vibeModels : Array String := #[
     mkOpt "mistral/mistral-vibe-cli-latest" "Mistral Vibe" "Native Mistral Vibe CLI"
@@ -5525,6 +5525,14 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     s!"\"vibe\":{renderArr vibeModels}" ++
     "}}"
   return payload
+
+/-- The harness model pickers' catalog for `caller` (`GET /api/providers/backend-models`): per
+    harness, the model ids the desktop and Android pickers offer, with the Google AI Ultra plan
+    models once an account the caller's turns may borrow has a sign-in for the harness. MCP
+    `get_capabilities` returns the same catalog (`mcpModelsCatalog`). -/
+def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawTarget : String)
+    (nowEpochSec : UInt64) : IO String :=
+  renderBackendModelsJsonFor st caller rawTarget nowEpochSec true
 
 private def projectMcpAccountRow (r : JVal) : JVal :=
   let disabled := (r.fieldBool? "disabled").getD false
@@ -5557,7 +5565,7 @@ def mcpResolveModelWarning
     (isConsult : Bool) (backend rawSelected routedModel userId : String) (isAdmin : Bool) :
     IO (Option JVal) := do
   let caller : CallerPrincipal := { userId := userId, username := "", role := if isAdmin then "admin" else "member" }
-  let raw ← renderBackendModelsJson st caller "" nowEpochSec
+  let raw ← renderBackendModelsJsonFor st caller "" nowEpochSec (backend == "antigravity")
   let backends := ((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldOrNull "backends"
   let some backendOpts := backends.fieldArr? backend
     | return none

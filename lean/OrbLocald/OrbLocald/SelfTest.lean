@@ -3095,8 +3095,7 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
       let openEmptyProjRows ← dispatchRpcCommand ncRef "native_chrome_toggle_expand" (.obj #[("scope", .str "scope:folder-scale:1"), ("row_id", .str "proj:empty-proj")])
       let tScaleMs := (← IO.monoMsNow) - tScale0
       ncTotal := ncTotal + 1
-      let folderScaleOk : Bool :=
-        tScaleMs < 500 &&
+      let folderRowsOk : Bool :=
         match initFolderRows, openProjRows, openAuditsRows, openEmptyDirRows, openEmptyProjRows with
         | .ok rInit, .ok rProj, .ok rAud, .ok rEmpD, .ok rEmpP =>
           let idsInit := ((rInit.fieldArr? "rows").getD #[]).filterMap (·.fieldStr? "row_id")
@@ -3120,7 +3119,8 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
           (empProjOpen?.bind (·.fieldStr? "icon")) == some "folder-open" &&
           idsEmpP.contains "empty:empty-proj"
         | _, _, _, _, _ => false
-      if (← assertTrue "native_chrome_folder_file_expand_and_1500_mission_scale" folderScaleOk) then
+      let folderScaleOk := tScaleMs < 500 && folderRowsOk
+      if (← assertTrue s!"native_chrome_folder_file_expand_and_1500_mission_scale ({tScaleMs}ms, rows={folderRowsOk})" folderScaleOk) then
         ncPassed := ncPassed + 1
 
       -- High-fanout regression (80 projects, 2,400 missions, parent chains & fork lineages) completes in <1500ms
