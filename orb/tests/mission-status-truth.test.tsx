@@ -193,6 +193,9 @@ describe("mission status truth event replay", () => {
       ));
       const trigger = view.getByRole("button", { name: "Accounts: Core accounts" }) as HTMLButtonElement;
       expect(trigger.disabled).toBe(false);
+      expect(trigger.querySelector(".model-label")?.textContent).toBe("Core accounts");
+      expect(view.getByRole("button", { name: "Change machine" }).querySelector(".under-label")?.textContent).toBe("This computer");
+      expect(view.getByRole("button", { name: "Transfer to another agent" }).querySelector(".under-label")).toBeTruthy();
       fireEvent.click(trigger);
       fireEvent.click(screen.getByText("Local login"));
       await waitFor(() => {

@@ -2027,7 +2027,7 @@ export default function App() {
             if (event.data.kind !== "mission_activity") setProjectMissionHint({ id });
           }
           if (event.data.kind === "mission_activity") {
-            if (typeof id === "string") recordPresentationActivity(id, event.data.label);
+            if (typeof id === "string") recordPresentationActivity(id, event.data.label, true);
             return;
           }
           if (typeof id === "string" && typeof event.data.status === "string" && event.data.status.trim()) {

@@ -920,6 +920,12 @@ textarea:not(:placeholder-shown)::placeholder { color: transparent; opacity: 0; 
 .under-loc-anchor { flex: 0 2 auto; min-width: 0; }
 .under-harness-anchor { flex: 0 2 auto; min-width: 0; }
 .under-harness { cursor: default; }
+.under .under-loc-anchor { min-width: 27px; }
+.under .under-harness-anchor { min-width: 14px; }
+.under .under-model-wrap { min-width: 14px; }
+@container (min-width: 460px) {
+  .under:has(.under-account-wrap) .under-selected-model { min-width: 132px; }
+}
 .under-model-wrap { position: relative; min-width: 0; flex: 0 1 auto; display: inline-flex; }
 @container (min-width: 540px) {
   .under-effort-wrap, .under .speed-wrap { flex-shrink: 0; }

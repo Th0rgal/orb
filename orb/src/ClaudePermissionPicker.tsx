@@ -242,7 +242,7 @@ export function LocalAccountPicker(p: {
   return (
     <Show when={coreCapable() || p.harness === "antigravity" || value() === "core"}>
       <span class={p.compact ? "under-sep" : "picks-sep"} aria-hidden={p.compact ? "true" : undefined}>·</span>
-      <div class="under-model-wrap model-wrap">
+      <div class="under-model-wrap model-wrap under-account-wrap">
         <button
           ref={el => { triggerBtn = el; }}
           type="button"
@@ -254,7 +254,7 @@ export function LocalAccountPicker(p: {
           title={buttonTitle()}
           onClick={() => !p.disabled && setOpen(!open())}
         >
-          {localAccountLabel(value())} <Ic.ChevronDown size={p.compact ? 10 : 12} />
+          <span class="model-label">{localAccountLabel(value())}</span> <Ic.ChevronDown size={p.compact ? 10 : 12} />
         </button>
         <Show when={open()}>
           <Picker
