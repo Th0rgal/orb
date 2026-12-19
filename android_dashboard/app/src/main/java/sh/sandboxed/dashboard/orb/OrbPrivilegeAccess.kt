@@ -13,7 +13,7 @@ object OrbPrivilegeAccess {
     fun scopeLabel(scope: String?): String = when (scope) {
         "ops_read" -> "Read-only ops"
         "service_deploy" -> "Service deploy"
-        "root_exec" -> "Root"
+        "root_exec", "host_admin" -> "Root"
         else -> scope ?: ""
     }
 
@@ -26,7 +26,7 @@ object OrbPrivilegeAccess {
         return when (r["scope"]) {
             "service_deploy" -> if (unit.isNotEmpty()) "restart and deploy $unit only" else "restart and deploy services, including production"
             "ops_read" -> "logs, status and disk checks as root; no changes"
-            "root_exec" -> "any command as root"
+            "root_exec", "host_admin" -> "administrative changes as root, subject to command restrictions"
             else -> ""
         }
     }

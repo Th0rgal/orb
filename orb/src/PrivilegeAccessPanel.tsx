@@ -134,7 +134,7 @@ export function PrivilegeAccessPanel(p: { onError: (message: string) => void; in
         <div class="bw-requests" role="region" aria-label="Pending privileged access requests">
           <For each={pending()}>
             {(r) => (
-              <div class="secret-row bw-request-row" classList={{ "approval-critical": r.scope === "root_exec" }} data-testid="privilege-access-request">
+              <div class="secret-row bw-request-row" classList={{ "approval-critical": r.scope === "root_exec" || r.scope === "host_admin" }} data-testid="privilege-access-request">
                 <div class="bw-request-body">
                   <div class="bw-request-line">
                     <strong class="secret-row-key" title={requestTitle(r)}>{requestTitle(r)}</strong>

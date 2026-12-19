@@ -210,7 +210,7 @@
       },
       "title": "Root on its own node",
       "requester": "Mission 9a8b7c6d",
-      "detail": "Allows any command as root \u00b7 for 30 min"
+      "detail": "Allows administrative changes as root, subject to command restrictions \u00b7 for 30 min"
     },
     {
       "item": {
