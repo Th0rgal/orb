@@ -21,26 +21,32 @@ background tasks before proceeding; it does not resubmit the original task.
 This preserves conversational state, but cannot guarantee exactly-once execution
 of arbitrary external tools: the agent must reconcile their results before retrying.
 
-Transient failures wait 1, 2, 4, 8, then 10 minutes, plus up to 20% deterministic
-jitter. After twelve consecutive recoveries, operator intervention is required.
-A run with over 1,000 output tokens and at least ten minutes of execution resets
-that budget. A single large response does not reset it. Repeated observations of
-the same terminal job preserve the existing deadline and counter.
+## Hosted recovery policy
 
-Explicit authentication failures and operator stops do not enter this loop.
-Recognized usage limits retain their separate reset-time scheduling policy.
-The persisted remote wait ledger survives Core restarts. Stop or manual Resume
-invalidates the scheduled wait through the existing mission status/lease checks.
+Core's typed transient gate R28 permits two recoveries for one instruction,
+after 20 and 40 seconds. Permanent errors take precedence over HTTP status.
+The circuit breaker requires intervention on the third cut. Do not retry
+ambiguous submissions as fresh jobs. Reconcile the original job identity.
 
-The mission detail/list `recovery` projection reports kind, reason, resume time,
-and attempt budget only while the mission is actually waiting. Orb displays
-`Recovery scheduled`, the local resume time, `Resume now`, and `Cancel recovery`.
-Automatic recovery prompts appear in collapsed disclosures rather than user
-message bubbles; old quota-prefixed recovery prompts use the same presentation.
+Antigravity admission shares one load snapshot and reservation lock across
+Core, nodes and local grants. Usage older than the existing freshness
+interval is refreshed through the provider's shared probe before that lock.
+A reset is a reason to check capacity again. All applicable windows on one
+login must clear, and one eligible login suffices. Unknown deadlines and
+invalid sign-ins cannot supply a wake time.
 
-Verification: `cargo test -j 1 --lib usage_limit_wait`, Orb launch/transcript/Inbox
-unit tests, `pnpm build`, and `tests/recovery.browser.spec.ts` in Chromium and
-WebKit. The executable presentation fixture is `tests/recovery.html`.
+An ordinary remote instruction refused before submission can be held intact.
+A 429 after launch instead uses a reconciliation prompt. Both use the durable
+continuation table with the reason Waiting for Antigravity quota. A scheduler
+claim denied before submission can move to a later reset without using up
+its transient transport attempts. A side question, native goal claim or
+handoff cannot be converted into a fresh user instruction. Local-login
+clients own their own process and are outside Core's quota wait queue.
+
+Authentication, policy and budget denials with explicit intervention codes
+and a Codex process crash stop automatic dispatch. After review a user can
+resume the existing session. See [typed errors](specs/typed-errors.md)
+and [mission dependencies](specs/mission-dependencies.md).
 
 ## Incident evidence (2026-10-09)
 

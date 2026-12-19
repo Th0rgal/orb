@@ -901,16 +901,6 @@ def coreHostAntigravityAccount? (root missionId : String) : IO (Option String) :
 
 open Orb.LaunchAdmission (Availability)
 
-private def windowAvailability (w : JVal) (nowSec : UInt64) : Availability := Id.run do
-  let rawPct := match w.field? "used_percent" with
-    | some (.num raw) => raw.trimAscii.toString
-    | some (.str raw) => raw.trimAscii.toString
-    | _ => ""
-  unless rawPct == "100" || rawPct.startsWith "100." do return .ready
-  match (w.fieldUInt64? "reset_at").orElse (fun _ => (w.fieldStr? "resets_at").bind parseIso8601EpochU64?) with
-  | some r => return if r > nowSec then .waitUntil r else .ready
-  | none => return .unavailable
-
 /-- Quota pool family of an Antigravity model ID (`"gemini-pro"`, `"gemini-flash"`, `"gemini"`,
     `"claude"`, `"gpt"`, `"image"`). Gemini Pro (`carbon`, `argon`, `agy-*`, `pro`) and Gemini
     Flash (`neon`, `flash`) have independent upstream 429 pools (`cli_quota_429:gemini-pro` vs
@@ -976,7 +966,7 @@ private def antigravityAvailability
     | return .unavailable
   if rows.size > 1 then return .unavailable
   let observe := fun (state : Availability) (w : JVal) =>
-    if antigravityWindowAppliesToModel w model then state.both (windowAvailability w nowSec) else state
+    if antigravityWindowAppliesToModel w model then state.both (usageWindowAvailability w nowSec) else state
   let mut result := Availability.ready
   if let some hub := hub? then
     let entries ← hub.mu.atomically (do return (← get).usageEntries)
@@ -1184,9 +1174,7 @@ def adminDirectAntigravityStaticTarget?
         pool := pool.either (← antigravityAvailability store hub? hp nowSec model)
     if let .waitUntil due := pool then onQuota due
     return some ""
-  match hub? with
-  | none => choose
-  | some hub => hub.antigravityAdmissionMu.atomically do liftM choose
+  withAntigravityAdmission hub? choose
 
 /-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
     borrow, in priority order: enabled (also for them), and for a member only accounts they added,
@@ -2696,7 +2684,8 @@ def settleAntigravityQuotaFailover
     (coreWorkDir missionId nowIso : String)
     (nowSec : UInt64) (turn : RetryTurn)
     (errText? : Option String)
-    (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
+    (agyAcctId? agyOauthFile? : Option String)
+    (allowVpn : Bool := true) : IO (Option (String × String)) := do
   let some errText := errText? | return none
   let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
@@ -2712,8 +2701,13 @@ def settleAntigravityQuotaFailover
   -- Keep account identity, tenant preferences and route constraints on retries.
   let .ok binding ← nativeMissionAccount? store missionId | return none
   let allowed ← planCandidates store coreWorkDir turn.owner
-  let hydrated := (← loadHydratedProviders store coreWorkDir).filter fun hp =>
-    allowed.contains hp.id && !hp.boundOauthFile.isEmpty && binding.all (· == hp.id)
+  let hydrated ← (← loadHydratedProviders store coreWorkDir).filterM fun hp => do
+    unless allowed.contains hp.id && !hp.boundOauthFile.isEmpty && binding.all (· == hp.id) do
+      return false
+    match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
+    | .ok (.direct _) => return true
+    | .ok (.vpn _) => return allowVpn
+    | .error _ => return false
   if let some hub := hub? then
     refreshStaleAntigravityUsage hub store coreWorkDir hydrated nowSec
   let mut pool := Availability.unavailable
@@ -4704,6 +4698,7 @@ partial def spawnRemoteJobPoller
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && hold?.isNone && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
+                      (allowVpn := !effNodeId.startsWith "managed-" && sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
                   else pure none
                 let transientVerdict? ←
                   -- No exit receipt can prove the last command had no effects.

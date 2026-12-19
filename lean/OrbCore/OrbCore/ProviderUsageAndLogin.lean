@@ -23,6 +23,7 @@ import OrbCore.ProcessState
 import OrbCore.GoogleAiPlanAccounts
 import Std.Sync.Mutex
 import Orb.ProviderLogin
+import Orb.LaunchAdmission
 import Orb.HarnessCloudSpec
 import OrbCore.NativeCanary
 import OrbCore.ProviderCredentialIdentity
@@ -230,6 +231,14 @@ def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   let vibeLogins ← Std.Mutex.new (#[] : Array VibeLogin)
   return { mu, vibeLogins, legacyClearFence, antigravityAdmissionMu, anthropicRefreshMu, anthropicRotations }
+
+/-- The soft-cap snapshot and reservation have one serial order across
+client grants, Core and node launches. Do not hold this while probing usage. -/
+def withAntigravityAdmission {α : Type} (hub? : Option ProviderRuntimeHub)
+    (action : IO α) : IO α :=
+  match hub? with
+  | none => action
+  | some hub => hub.antigravityAdmissionMu.atomically do liftM action
 
 /-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
     client turns auto-expire) and update the mission's sticky account affinity. -/
@@ -2359,19 +2368,22 @@ private def matchingHostAgyToken? (hp : HydratedProvider) : IO (Option String) :
   if tok.isEmpty || tok == hp.oauthToken then return none
   return some tok
 
-private def usageWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
+def usageWindowAvailability (w : JVal) (nowSec : UInt64) : Orb.LaunchAdmission.Availability := Id.run do
   let rawPct := match w.field? "used_percent" with
     | some (.num raw) => raw.trimAscii.toString
     | some (.str raw) => raw.trimAscii.toString
     | _ => ""
-  unless rawPct == "100" || rawPct.startsWith "100." do return false
+  unless rawPct == "100" || rawPct.startsWith "100." do return .ready
   match (w.fieldUInt64? "reset_at").orElse (fun _ => (w.fieldStr? "resets_at").bind parseIso8601EpochU64?) with
-  | some r => nowSec == 0 || r > nowSec
-  | none => true
+  | some r => return if r > nowSec then .waitUntil r else .ready
+  | none => return .unavailable
+
+private def usageWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool :=
+  usageWindowAvailability w nowSec != .ready
 
 /-- Persist exhausted Antigravity quota windows (e.g. `"Gemini · Weekly"` at 100%) and plan tier
     (`antigravity_plan`) into the sidecar auth file's `sandboxed_gemini_windows` whenever usage is
-    read. After a Core restart, `RemoteDispatch.antigravityAccountExhaustedOrRejected?` reads
+    read. After a Core restart, `RemoteDispatch.antigravityAvailability` reads
     `sandboxed_gemini_windows` from disk before the in-memory usage cache warms up, so exhausted
     accounts are skipped immediately instead of burning failover turns. -/
 def persistAntigravityUsageWindows (oauthFile : String) (payload : JVal) (nowSec : UInt64) : IO Unit := do
