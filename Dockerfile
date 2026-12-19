@@ -60,7 +60,7 @@ RUN set -euo pipefail \
     && source_dir="/tmp/turbo-lean-${revision}" \
     && rm -rf "$source_dir" \
     && git init -q "$source_dir" \
-    && git -C "$source_dir" fetch --depth 1 https://github.com/Th0rgal/turbo-lean.git "$revision" \
+    && git -C "$source_dir" fetch --depth 1 https://github.com/lfglabs-dev/turbo-lean.git "$revision" \
     && git -C "$source_dir" checkout -q FETCH_HEAD \
     && test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" \
     && test -z "$(git -C "$source_dir" status --porcelain)" \

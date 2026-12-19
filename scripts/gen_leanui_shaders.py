@@ -11,7 +11,7 @@ PACKAGE = ROOT / "lean/OrbDesktop/.lake/packages/lean-ui"
 
 def main():
     if sys.argv[1:] != ["--check"]:
-        sys.exit("Regenerate shaders in Th0rgal/lean-ui, then update Orb's dependency pin and shader sources.")
+        sys.exit("Regenerate shaders in lfglabs-dev/lean-ui, then update Orb's dependency pin and shader sources.")
     subprocess.run([sys.executable, ROOT / "scripts/ensure_lean_ui.py"], check=True)
     for name in ("scene_sdf.glsl", "blur_box.comp.glsl"):
         if (ROOT / "shaders" / name).read_bytes() != (PACKAGE / "shaders" / name).read_bytes():

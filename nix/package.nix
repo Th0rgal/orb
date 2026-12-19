@@ -109,17 +109,17 @@
   };
 
   pinnedLeanSys = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
-    hash = "sha256-jSdNwi346xSoNcDpjCI95RK8ZwMpv35g8B9o2VHXVv4=";
+    hash = "sha256-oRsnAFlyxALqnSnxS2HmIGfAbyqDWne+4eEUBd5xolY=";
   };
 
   pinnedLeanUi = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-J1/oZKqJTpndxgUREAr3IBf+Nh/XBx8J5PCUodA60QI=";
+    hash = "sha256-ivkYs93in3viOQI4kRegQGokQHTC+0Bo4yxh1JKUYzY=";
   };
 
   resolvedTurboLean =

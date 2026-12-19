@@ -309,7 +309,7 @@ ensure_lean_sys_pkg() {
   if [[ -n "$seed" ]]; then
     git clone --quiet "$seed" "$pkg_dir"
   else
-    git clone --quiet https://github.com/Th0rgal/lean-sys.git "$pkg_dir"
+    git clone --quiet https://github.com/lfglabs-dev/lean-sys.git "$pkg_dir"
   fi
   (cd "$pkg_dir" && git checkout --quiet "$rev")
 }
