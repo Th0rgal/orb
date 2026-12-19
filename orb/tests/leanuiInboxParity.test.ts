@@ -20,13 +20,13 @@ const missions = [
   mission("tagged", { tags: ["archived"] }),
   mission("unknown", { project: "orphan" }),
   mission("unplaced", { project: null }),
-  mission("typed-client", { project: null, placement_kind: "client:desktop" }),
+  mission("typed-client", { created_at: "2026-10-31T23:59:00Z", project: null, placement_kind: "client:desktop" }),
   mission("typed-other", { project: null, origin: "orb-client", placement_kind: "managed" }),
-  mission("legacy-client", { project: null, tags: ["placement:client"] }),
-  mission("origin-client", { project: null, origin: "orb-client" }),
+  mission("legacy-client", { created_at: "2026-10-31T23:59:00Z", project: null, tags: ["placement:client"] }),
+  mission("origin-client", { created_at: "2026-10-31T23:59:00Z", project: null, origin: "orb-client" }),
   mission("btw-grandchild", { parent_mission_id: "btw-child" }),
   mission("revived-parent"),
-  mission("failed-child", { status: "failed", callback_parent_mission_id: "revived-parent" }),
+  mission("failed-child", { updated_at: "2026-11-01T00:01:00Z", status: "failed", callback_parent_mission_id: "revived-parent" }),
   mission("scheduled", { status: "interrupted", terminal_reason: "usage_limit_wait", recovery: {} } as Partial<Mission>),
   mission("manual", { first_viewed_at: time }),
   mission("viewed", { first_viewed_at: time }),
@@ -86,7 +86,16 @@ async function gtkSnapshot(user: string, input = missions) {
       const rows = input.filter(m =>
         (!q.has("project") || m.project === q.get("project")) &&
         (q.has("status") ? m.status === q.get("status") : q.has("all") || m.status !== "acknowledged"));
-      result = rows.slice(offset, offset + Number(q.get("limit")));
+      if (q.get("sidebar") === "true") {
+        // This fixture has a single folder. Core ranks questions ahead of running workers.
+        const rank = (m: Mission) => m.status === "awaiting_user" ? 0 : m.status === "active" ? 1 : 2;
+        result = rows.filter(m => m.status !== "completed").sort((a,b) => rank(a) - rank(b)).slice(0, Number(q.get("limit")));
+      } else {
+        const page = rows.slice(offset, offset + Number(q.get("limit")));
+        result = q.has("include_ancestors")
+          ? [...page, ...input.filter(m => page.some(child => child.parent_mission_id === m.id))]
+          : page;
+      }
     } else {
       expect(q.get("include_history")).toBe("false");
       result = input.find(m => url.pathname === "/api/control/missions/" + m.id);

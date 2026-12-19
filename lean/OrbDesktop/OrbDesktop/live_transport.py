@@ -1189,7 +1189,7 @@ def project_history(get, slug, rules, *, inbox_hidden=None):
     """Project history plus older open work under the shared desktop policy."""
     page_size = rules['pageSize']
     query = '/api/control/missions?project=' + urllib.parse.quote(slug, safe='') + f'&limit={page_size}'
-    history = get(query + '&all=true')
+    history = get(query + ('&sidebar=true' if inbox_hidden is None else '&all=true'))
     if not isinstance(history, list):
         raise ValueError('invalid project history')
     known = {row['id']: row for row in history}
@@ -1198,7 +1198,7 @@ def project_history(get, slug, rules, *, inbox_hidden=None):
     cutoff = time.time() - rules['recentDays'] * 86400
     # The open query is a subset of the all-status query. A short all-status
     # page exhausts both collections, including tag-only archives.
-    open_limit = rules['openLimit'] if len(history) >= page_size else 0
+    open_limit = rules['openLimit'] if inbox_hidden is not None and len(history) >= page_size else 0
     for offset in range(0, open_limit, page_size):
         page = get(query + (f'&offset={offset}' if offset else ''))
         if not isinstance(page, list):
