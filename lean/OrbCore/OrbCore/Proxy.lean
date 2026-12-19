@@ -250,9 +250,11 @@ def canonicalAntigravityProxyModelId (raw : String) : String :=
 
 /-- Rewrite `"model"` in JSON request `body` when `tgt.modelId` is non-empty so fallback targets
     receive their concrete upstream model identifier (canonicalizing Antigravity Carbon/Argon IDs). -/
-def rewriteTargetModelBody (tgt : ProviderTarget) (body : ByteArray) : ByteArray :=
+def rewriteTargetModelBody (tgt : ProviderTarget) (relPath : String) (body : ByteArray) : ByteArray :=
   let isAg := tgt.provider == "antigravity" || tgt.provider.startsWith "antigravity:"
-  if tgt.modelId.isEmpty && !isAg then body
+  let miniMaxChat := tgt.provider == "minimax" && relPath.endsWith "/chat/completions"
+  let rewriteModel := !tgt.modelId.isEmpty || isAg
+  if !rewriteModel && !miniMaxChat then body
   else
     match String.fromUTF8? body with
     | none => body
@@ -261,15 +263,22 @@ def rewriteTargetModelBody (tgt : ProviderTarget) (body : ByteArray) : ByteArray
       | .ok obj@(.obj _) =>
         let chosen := if !tgt.modelId.isEmpty then tgt.modelId else (obj.fieldStr? "model").getD ""
         let effMdl := if isAg then canonicalAntigravityProxyModelId chosen else chosen
-        if effMdl.isEmpty then body
-        else (renderCompact (obj.setField "model" (.str effMdl))).toUTF8
+        -- Both compaction and strip_thinking can request "none" before routing.
+        -- M4 requires adaptive thinking (2013). Let it use its default without
+        -- changing tool_choice or the request used for another fallback target.
+        let omitNone := miniMaxChat && effMdl.toLower == "minimax-m4" &&
+          obj.fieldStr? "reasoning_effort" == some "none"
+        let obj := if omitNone then obj.removeField "reasoning_effort" else obj
+        if rewriteModel && !effMdl.isEmpty then (renderCompact (obj.setField "model" (.str effMdl))).toUTF8
+        else if omitNone then (renderCompact obj).toUTF8
+        else body
       | _ => body
 
 /-- When a routing chain has `stripThinking = true` (e.g. `builtin/assistant`),
     inject `"reasoning_effort": "none"` into `/v1/chat/completions` payloads
     unless the caller already specified `reasoning_effort`. -/
 def applyStripThinkingToChatBody (stripThinking : Bool) (relPath : String) (body : ByteArray) : ByteArray :=
-  if !stripThinking || !(relPath == "/v1/chat/completions" || relPath.endsWith "/chat/completions") then body
+  if !stripThinking || !relPath.endsWith "/chat/completions" then body
   else
     match String.fromUTF8? body with
     | none => body
@@ -313,7 +322,7 @@ def isOpenCodeCompactionChatRequest (obj : JVal) : Bool :=
     (when omitted) so tool/reasoning-capable models cannot drop the summary text while keeping
     the `tools` prefix intact for KV-cache reuse. -/
 def applyCompactionGuardsToChatBody (relPath : String) (body : ByteArray) : ByteArray :=
-  if !(relPath == "/v1/chat/completions" || relPath.endsWith "/chat/completions") then body
+  if !relPath.endsWith "/chat/completions" then body
   else
     match String.fromUTF8? body with
     | none => body
@@ -1724,7 +1733,7 @@ def upstreamRequest (tgt : ProviderTarget) (relPath : String)
   let direct := fun (name : String) => tgt.provider == name && (host.splitOn name).length > 1
   let kimiDirect := direct "kimi"
   let tgt' := if tgt.provider == "zai" && tgt.modelId.endsWith "[1m]" then { tgt with modelId := (tgt.modelId.dropEnd 4).toString } else tgt
-  let rewritten := rewriteTargetModelBody tgt' body
+  let rewritten := rewriteTargetModelBody tgt' relPath body
   let outBody :=
     if !kimiDirect then rewritten
     else match (String.fromUTF8? rewritten).bind (fun raw => (OrbBin.Json.parse raw).toOption) with
