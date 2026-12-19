@@ -31,8 +31,9 @@ const preloadMachineDestinations = (id: string) => { void import("../ChangeMachi
 import { adoptTransferredWorkspace } from "../machineTransfer";
 const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
-import { isGooglePlanSignInFailure } from "../ErrorNotice";
+import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
+const DaybreakHardwareKeyRecovery = lazy(() => import("../DaybreakHardwareKeyRecovery").then(m => ({ default: m.DaybreakHardwareKeyRecovery })));
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
@@ -1110,15 +1111,24 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const recoveryActions = (text: string, key?: string) => {
     const backend = () => mission()?.backend;
     const target = () => backend() === "opencode" ? "pi" : "opencode";
-    return <Show when={isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
+    const googlePlan = () => isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
       (!key || (hasMissionFailure() && latestTurnError() === key)) &&
       !(clientPlaced() && localBinding(p.id)?.accountSource === "local") &&
-      (backend() === "opencode" || backend() === "pi")}>
-      <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
-        onChangeModel={pickers()?.canChangeModel() ? pickers()!.changeModel : undefined}
-        onSwitch={pickers()?.canSwitch(target()) ? () => pickers()?.switchTo(target()) : undefined}
-      /></Suspense>
-    </Show>;
+      (backend() === "opencode" || backend() === "pi");
+    const daybreakHardwareKey = () => isDaybreakHardwareKeyError(text) && !participant() && !busy() && !working() &&
+      (!key || latestTurnError() === key) &&
+      !(clientPlaced() && localBinding(p.id)?.accountSource === "local");
+    return <>
+      <Show when={googlePlan()}>
+        <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
+          onChangeModel={pickers()?.canChangeModel() ? pickers()!.changeModel : undefined}
+          onSwitch={pickers()?.canSwitch(target()) ? () => pickers()?.switchTo(target()) : undefined}
+        /></Suspense>
+      </Show>
+      <Show when={daybreakHardwareKey()}>
+        <Suspense><DaybreakHardwareKeyRecovery /></Suspense>
+      </Show>
+    </>;
   };
   const [followAttach, setFollowAttach] = createSignal<AttachChip[]>([]);
   // Near the top, or too short to scroll at all (a page of folded tool rows or

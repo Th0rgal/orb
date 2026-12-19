@@ -6401,6 +6401,20 @@ def run : IO Unit := do
           -- Clearing the mark also clears the reserve: marking again starts unreserved.
           remark2 == 200 && again.fieldBool? "reserved" == some false do
         failures := failures.push s!"cyber-access clear: {clearCode} {renderCompact cleared} {remark2} {renderCompact again}"
+      -- Hardware-key (YubiKey) Daybreak sign-in records timestamp, preserves it across reserve toggles, and clears on non-HW reconnect.
+      IO.ofExcept (← OrbCore.Cyber.recordHardwareKeySignIn store subRow.id "2026-12-19T10:00:00Z" false)
+      let hwView ← getJson app jwt cyberRoute now
+      let (_, hwReserved) ← putJson app jwt cyberRoute "{\"access\":\"daybreak\",\"reserved\":true}" now
+      IO.ofExcept (← OrbCore.Cyber.clearHardwareKeySignIn store subRow.id)
+      let hwCleared ← getJson app jwt cyberRoute now
+      unless hwView.fieldStr? "hardware_key_authenticated_at" == some "2026-12-19T10:00:00Z" &&
+          hwReserved.fieldStr? "hardware_key_authenticated_at" == some "2026-12-19T10:00:00Z" &&
+          hwCleared.fieldStr? "hardware_key_authenticated_at" == none &&
+          OrbCore.ProviderUsageAndLogin.ensureOAuthPromptLogin "https://auth.openai.com/oauth/authorize?client_id=abc&state=s1" ==
+            "https://auth.openai.com/oauth/authorize?client_id=abc&state=s1&prompt=login" &&
+          OrbCore.ProviderUsageAndLogin.ensureOAuthPromptLogin "https://auth.openai.com/oauth/authorize?prompt=consent&state=s1" ==
+            "https://auth.openai.com/oauth/authorize?prompt=login&state=s1" do
+        failures := failures.push s!"daybreak hardware key sign-in metadata/url: hw={renderCompact hwView} res={renderCompact hwReserved} clr={renderCompact hwCleared}"
       discard <| putJson app jwt cyberRoute "{\"access\":\"none\"}" now
       IO.ofExcept (← deleteAIProvider store subRow.id)
       let configuredIdentities := fun (session : String) => do

@@ -60,6 +60,9 @@ export function isNonResumableError(raw: string, backend?: string | null): boole
 export const isGooglePlanSignInFailure = (message: string) =>
   /google_ai_plan_unavailable|google ai ultra plan.*(?:sign.in|sign in|reconnect)|reconnect the (?:google )?ai ultra plan/i.test(message);
 
+export const isDaybreakHardwareKeyError = (message: string) =>
+  /approved for daybreak(?:\s+(?:blue|red))?[\s\S]*?hardware key|not authenticated with (?:one of )?your authorized hardware keys?|re-authenticate with your hardware key/i.test(message);
+
 export function describeError(raw: string, fallback = "Something went wrong", backend?: string | null): ErrorInfo {
   const launch = classifyProcessLaunchFailure(raw, backend);
   if (launch) return launch;
@@ -69,6 +72,14 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   }
   if (/^(?:Authentication required:\s*)?provider authentication required[.!]?$/i.test(raw.trim())) {
     return err("Provider sign-in required", "The model provider could not authenticate this turn. Check the provider connection or choose another model, then resume.");
+  }
+  if (isDaybreakHardwareKeyError(raw)) {
+    const tierMatch = raw.match(/daybreak\s+(blue|red)/i);
+    const tier = tierMatch ? `Daybreak ${tierMatch[1][0].toUpperCase()}${tierMatch[1].slice(1).toLowerCase()}` : "Daybreak";
+    return err(
+      `${tier} requires hardware key sign-in`,
+      `This OpenAI account is approved for ${tier}, but its current sign-in was not authenticated with an authorized hardware key (YubiKey). Re-authenticate with your hardware key in Inference, then resume. ${CONV_SAVED}.`,
+    );
   }
   if (/daybreak[^\n]*(?:isn|not)[^\n]*available/i.test(raw)) return err("Daybreak is unavailable for this account or model", "OpenAI refused Daybreak for the selected model on this connection. Check the account’s approved access or explicitly choose Standard. The model and program were not changed automatically.");
   if (/access_program_not_enabled/.test(raw)) return err("Cyber access is not enabled", "The account is not approved for this program and model. Check its Daybreak access or explicitly choose Standard. The selected model has not been changed.");

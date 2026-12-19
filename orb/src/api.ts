@@ -1985,11 +1985,20 @@ export interface CliProxyLoginState {
   message?: string;
 }
 
-export async function startSubscriptionLogin(provider: string, providerId?: string): Promise<CliProxyLoginStart> {
+export async function startSubscriptionLogin(
+  provider: string,
+  providerId?: string,
+  opts?: { hardwareKey?: boolean; markDaybreak?: boolean },
+): Promise<CliProxyLoginStart> {
   return api(`/api/ai/providers/${provider === "mistral" ? "mistral-login" : "cli-proxy-login"}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ provider, provider_id: providerId }),
+    body: JSON.stringify({
+      provider,
+      provider_id: providerId,
+      ...(opts?.hardwareKey ? { hardware_key: true } : {}),
+      ...(opts?.markDaybreak ? { mark_daybreak: true } : {}),
+    }),
   });
 }
 

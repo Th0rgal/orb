@@ -2425,7 +2425,8 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     let metadata := match answerSeq? with
       | some seq => metadata.push ("answer_sequence", .str (toString seq))
       | none => metadata
-    let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str text),
+    let eventContent := if outcome == "failed" then "" else text
+    let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str eventContent),
       ("reason", .str nextReason), ("metadata", .obj metadata)])
     return .ok (some payload, (nextStatus, nextReason, iteration))
   match ← appendPreparedMissionEvent store mid "mission_status_changed" ts prepare with

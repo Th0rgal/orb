@@ -77,9 +77,17 @@ object OrbCyberAccess {
         return null
     }
 
+    private val hardwareKeyPattern = Regex(
+        "approved for daybreak(?:\\s+(?:blue|red))?[\\s\\S]*?hardware key|not authenticated with (?:one of )?your authorized hardware keys?|re-authenticate with your hardware key",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isHardwareKeyError(text: String): Boolean = hardwareKeyPattern.containsMatchIn(text)
+
     fun error(error: Throwable): String {
         val text = error.message ?: "Cyber request failed"
         return when {
+            isHardwareKeyError(text) -> "Daybreak requires an OpenAI sign-in authenticated with an authorized hardware key (YubiKey). Re-authenticate this account with your hardware key in Inference, then resume."
             "access_program_not_enabled" in text -> "Daybreak is not enabled for this account and model. Check the account’s approved access, or explicitly select Standard. The model was not changed."
             "unsupported_access_program" in text -> "This connection cannot apply the requested cyber program. Choose another supported connection, or explicitly select Automatic. $text"
             "invalid_access_program" in text -> "The selected cyber program is incompatible with this model. Choose another program or model."

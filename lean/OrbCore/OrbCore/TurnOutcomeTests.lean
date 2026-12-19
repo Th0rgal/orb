@@ -2884,6 +2884,22 @@ def run : IO Unit := do
         "SELECT json_extract(payload,'$.metadata.answer_outcome') FROM mission_events WHERE mission_id=?1 ORDER BY id DESC LIMIT 1;"
         #[answerMid]) == "no_output") "tool-only success needs no invented answer"
 
+      -- A failed remote turn must NOT write partial assistant prose into mission_status_changed.content.
+      newMission "m-fail-prose" "[]"
+      discard <| execParamQuery db
+        "UPDATE missions SET placement_job_id='job-fail',run_generation=1,status='active' WHERE id='m-fail-prose';" #[]
+      insertMissionRunUnlocked db "run-fail-prose" "m-fail-prose" "1" "running" "" "job-fail" "t0"
+      let .ok _ ← settleRemoteAnswer store none "m-fail-prose" "job-fail" 1 23
+          "failed" "remote_job_failed" "Long partial assistant prose that must not become a second Mission failed card." none true true
+        | throw (IO.userError "failed settleRemoteAnswer rejected")
+      check ((← cellOf db
+        "SELECT COALESCE(json_extract(payload,'$.content'),'') FROM mission_events WHERE mission_id='m-fail-prose' AND event_type='mission_status_changed' ORDER BY id DESC LIMIT 1;"
+        #[]) == "") "failed settleRemoteAnswer omits partial assistant prose from mission_status_changed.content"
+      let parsedTurnFailed := OrbBin.ClaudeControl.parseOneShotHarnessEvent "codex"
+        "{\"type\":\"turn.failed\",\"error\":{\"message\":\"You're approved for Daybreak Blue, but this session was not authenticated with an authorized hardware key.\"}}"
+      check (parsedTurnFailed.errorMsg?.any (fun s => (s.splitOn "Daybreak Blue").length > 1))
+        "codex turn.failed extracts error.message cleanly"
+
       newMission "m-empty" "[]"
       reserveHostFixture db "m-empty"
       finishEmpty "m-empty"
