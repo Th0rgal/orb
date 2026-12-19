@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -4688,6 +4689,7 @@ fun OrbWorkFoldView(
                     color = OrbStyle.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -6486,8 +6488,8 @@ fun OrbAgentPickerSheet(
         }
     }
     val selectedModelLabel = when {
-        selectedModel == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL -> OrbSideSystem.DEFAULT_LOCAL_NPU_LABEL
         selectedModel == OrbSideSystem.LEGACY_BONSAI_MODEL -> OrbSideSystem.LEGACY_BONSAI_LABEL
+        OrbSideSystem.isLocalNpuModel(selectedModel) -> OrbSideSystem.DEFAULT_LOCAL_NPU_LABEL
         selectedModel.isBlank() -> "Service default"
         else -> modelChoices.firstOrNull { it.value == selectedModel }?.label ?: selectedModel
     }
@@ -6664,8 +6666,10 @@ fun OrbAgentPickerSheet(
                             .background(OrbStyle.surface)
                             .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
                     ) {
-                        if (showBonsai && trimmedModelQuery.isEmpty()) {
-                            val active = selectedModel == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL
+                        val showLocalNpuRow = showBonsai && OrbSideSystem.matchesLocalNpuQuery(trimmedModelQuery)
+                        val visibleChoices = filteredModelChoices.filterNot { OrbSideSystem.isLocalNpuModel(it.value) }
+                        if (showLocalNpuRow) {
+                            val active = OrbSideSystem.isLocalNpuModel(selectedModel)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -6686,7 +6690,9 @@ fun OrbAgentPickerSheet(
                                     Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
                                 }
                             }
-                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            if (trimmedModelQuery.isEmpty() || visibleChoices.isNotEmpty()) {
+                                HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            }
                         }
                         if (trimmedModelQuery.isEmpty()) {
                             val defaultActive = selectedModel.isBlank()
@@ -6706,8 +6712,7 @@ fun OrbAgentPickerSheet(
                                 }
                             }
                         }
-                        filteredModelChoices.forEachIndexed { idx, choice ->
-                            if (choice.value == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL || choice.value == OrbSideSystem.LEGACY_BONSAI_MODEL) return@forEachIndexed
+                        visibleChoices.forEachIndexed { idx, choice ->
                             if (trimmedModelQuery.isEmpty() || idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             val active = selectedModel == choice.value
                             Row(
@@ -6726,7 +6731,7 @@ fun OrbAgentPickerSheet(
                                 }
                             }
                         }
-                        if (filteredModelChoices.isEmpty() && trimmedModelQuery.isNotEmpty()) {
+                        if (!showLocalNpuRow && visibleChoices.isEmpty() && trimmedModelQuery.isNotEmpty()) {
                             Text("No results", color = OrbStyle.textMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
                         }
                     }
