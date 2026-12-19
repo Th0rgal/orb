@@ -2237,11 +2237,19 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
         ("sb-peer","b","awaiting_user","2026-01-04")] do
       exec ("INSERT INTO missions(id,folder,status,updated_at,owner_user_id,project) " ++
         "VALUES(?1,?2,?3,datetime(?4),?5,'sidebar-test');") #[mid,folder,status,stamp,adminId]
+    exec ("INSERT INTO missions(id,folder,status,owner_user_id,project,parent_mission_id,superseded_by_mission_id) VALUES " ++
+      "('sb-source','a','acknowledged',?1,'sidebar-test','','sb-transfer')," ++
+      "('sb-transfer','a','completed',?1,'sidebar-test','sb-source','');") #[adminId]
     let (sidebarCode, sidebarBody) ← sendRest app jwt "GET"
       "/api/control/missions?project=sidebar-test&limit=1&sidebar=true" ""
     check (sidebarCode == 200 && sidebarBody.contains "sb-old" && sidebarBody.contains "sb-peer" &&
       !sidebarBody.contains "sb-new" && !sidebarBody.contains "sb-failed" && !sidebarBody.contains "sb-stale")
       "sidebar filters before budgeting each folder and prioritizes running work"
+    check (sidebarBody.contains "sb-transfer") "finished transfer and active work share a folder without competing"
+    exec "UPDATE missions SET status='acknowledged' WHERE id='sb-transfer';" #[]
+    let (archivedCode, archivedBody) ← sendRest app jwt "GET"
+      "/api/control/missions?project=sidebar-test&limit=1&sidebar=true" ""
+    check (archivedCode == 200 && !archivedBody.contains "sb-transfer") "explicit archive hides the successor"
     exec "DELETE FROM missions WHERE project='sidebar-test';" #[]
     let committed ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
     let dstRevision ← cellOf "SELECT state_revision FROM missions WHERE id='t-dst';"

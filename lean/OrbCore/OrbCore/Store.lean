@@ -2704,10 +2704,10 @@ def listMissionsJson
   let nodeBootEpoch := nodeBootEpoch?.getD st.bootEpoch
   let mut conds : Array String := #[]
   let mut params : Array String := #[]
-  let viewerScope := "(m.owner_user_id = ?1 OR EXISTS (SELECT 1 FROM mission_shares s WHERE s.mission_id = m.id AND s.user_id = ?1))"
+  let viewerScope (row : String) := s!"({row}.owner_user_id = ?1 OR EXISTS (SELECT 1 FROM mission_shares s WHERE s.mission_id = {row}.id AND s.user_id = ?1))"
   if let some uid := callerUserId? then
     params := params.push uid
-    conds := conds.push viewerScope
+    conds := conds.push (viewerScope "m")
   let mut hasUpdatedSince := false
   if let some rawSince := filter.updatedSince? then
     let cleanSince := rawSince.trimAscii.toString
@@ -2781,12 +2781,17 @@ def listMissionsJson
     if !wsid.isEmpty then
       params := params.push wsid
       conds := conds.push s!"COALESCE(m.workspace_id,'') = ?{params.size}"
-  -- Rank only visible, unfinished rows. A busy sibling folder cannot consume
+  -- Rank visible, unfinished rows separately. A busy sibling folder cannot consume
   -- this folder's budget, and the expensive projection runs only for winners.
   let sidebar := filter.sidebar && !hasUpdatedSince && filter.tag?.isNone &&
     (filter.unassignedOnly || !(filter.project?.getD "").trimAscii.toString.isEmpty)
   if sidebar then
-    conds := conds.push "m.status NOT IN ('completed','succeeded','cancelled','canceled','acknowledged','archived','deleted')"
+    -- A transferred conversation is still filed here when its last answer finishes.
+    -- Require the source's authoritative replacement pointer, not a fork tag alone.
+    let sourceScope := if callerUserId?.isSome then " AND " ++ viewerScope "src" else ""
+    conds := conds.push ("(m.status NOT IN ('completed','succeeded','cancelled','canceled','acknowledged','archived','deleted') " ++
+      "OR (m.status='completed' AND EXISTS (SELECT 1 FROM missions src WHERE src.id=m.parent_mission_id " ++
+      "AND src.superseded_by_mission_id=m.id" ++ sourceScope ++ ")))")
     conds := conds.push "COALESCE(m.superseded_by_mission_id,'')=''"
     -- Preserve the sidebar's seven-day recovery window for stopped work.
     conds := conds.push "(m.status NOT IN ('failed','interrupted','paused','blocked') OR julianday(m.updated_at) >= julianday('now','-7 days'))"
@@ -2796,7 +2801,7 @@ def listMissionsJson
   let whereClause := if sidebar then
       let budget := max 1 (min 200 (filter.limit?.getD 200))
       "WHERE m.id IN (SELECT id FROM (SELECT m.id,ROW_NUMBER() OVER (" ++
-        "PARTITION BY COALESCE(m.folder,'') ORDER BY " ++
+        "PARTITION BY COALESCE(m.folder,''), (m.status='completed') ORDER BY " ++
         "CASE WHEN m.status='awaiting_user' THEN 0 " ++
         "WHEN m.status IN ('active','running','pending','queued','resuming','starting','waiting_background') THEN 1 ELSE 2 END," ++
         "m.updated_at DESC,m.id ASC) AS position FROM missions m " ++ whereClause ++
@@ -2820,7 +2825,7 @@ def listMissionsJson
   -- scope at every link, before reading the next parent of a shared mission.
   let (prefixSql, selection) :=
     if filter.includeAncestors && filter.limit?.isSome && !hasUpdatedSince && filter.tag?.isNone then
-      let scope := if callerUserId?.isSome then " AND " ++ viewerScope else ""
+      let scope := if callerUserId?.isSome then " AND " ++ viewerScope "m" else ""
       let prefixSql := "WITH RECURSIVE page(id,parent) AS (SELECT m.id,m.parent_mission_id FROM missions m " ++
         whereClause ++ tailClause ++ "), lineage(id,parent,depth) AS (SELECT id,parent,0 FROM page UNION " ++
         "SELECT m.id,m.parent_mission_id,l.depth+1 FROM lineage l JOIN missions m ON m.id=l.parent " ++
