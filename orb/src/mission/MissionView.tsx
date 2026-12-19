@@ -2462,7 +2462,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         if (outcome.forwardError) {
           log.warn("mission.forwardToReplacement", errorText(outcome.forwardError), { replacement: outcome.replacement.id, undelivered: outcome.undelivered.length });
           const count = outcome.undelivered.length;
-          notify({ kind: "error", key: `forward:${outcome.replacement.id}`, title: `Couldn’t send ${count} queued message${count === 1 ? "" : "s"} to the new conversation`, message: `${launchError(outcome.forwardError)} Not sent: ${outcome.undelivered.map(row => `“${messagePresentation(row.content).text.slice(0, 80)}”`).join(", ")}` });
+          notify({ kind: "error", key: `forward:${outcome.replacement.id}`, title: `Couldn’t send ${count} queued message${count === 1 ? "" : "s"} to the new conversation`, message: "Check the new conversation before resending missing messages." });
         }
         p.onFork?.(outcome.replacement);
         return;

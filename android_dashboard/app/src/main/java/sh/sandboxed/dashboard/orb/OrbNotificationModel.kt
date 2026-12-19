@@ -11,7 +11,7 @@ package sh.sandboxed.dashboard.orb
  */
 enum class OrbAlertState { Question, Approval, Blocked }
 
-enum class OrbOverviewTone { Running, Ready, Failed }
+enum class OrbOverviewTone { Running, Ready, Failed, Waiting }
 
 /** State overlay on the Orb image: colour is always paired with a symbol. */
 enum class OrbNotificationBadge(val color: Long, val symbol: String) {
@@ -55,9 +55,10 @@ data class OrbNotificationOverview(
     val ready: Int,
     val failed: Int,
     val needsYou: Int,
-    val entries: List<OrbOverviewEntry>
+    val entries: List<OrbOverviewEntry>,
+    val waiting: Int = 0
 ) {
-    val isIdle: Boolean get() = running == 0 && ready == 0 && failed == 0 && needsYou == 0
+    val isIdle: Boolean get() = running == 0 && ready == 0 && failed == 0 && needsYou == 0 && waiting == 0
 
     val title: String
         get() {
@@ -66,6 +67,7 @@ data class OrbNotificationOverview(
             if (needsYou > 0) parts.add(if (needsYou == 1) "1 needs you" else "$needsYou need you")
             if (failed > 0) parts.add("$failed failed")
             if (running > 0) parts.add("$running running")
+            if (waiting > 0) parts.add("$waiting waiting for quota")
             if (ready > 0) parts.add("$ready ready")
             return parts.joinToString(" · ")
         }
@@ -113,6 +115,7 @@ object OrbNotificationModel {
     }
 
     fun toneVerb(tone: OrbOverviewTone): String = when (tone) {
+        OrbOverviewTone.Waiting -> "waiting for quota"
         OrbOverviewTone.Running -> "running"
         OrbOverviewTone.Ready -> "ready"
         OrbOverviewTone.Failed -> "failed"
@@ -140,9 +143,11 @@ object OrbNotificationModel {
         val alerts = unread.mapNotNull { alertFor(it) }.take(MAX_ALERTS)
         val alertIds = alerts.map { it.missionId }.toSet()
         val failures = unread.filter { it.id !in alertIds && isFailure(it) }
-        val ready = unread.filter { it.id !in alertIds && it.kind == OrbInboxKind.Finished }
+        val finished = unread.filter { it.id !in alertIds && it.kind == OrbInboxKind.Finished }
+        val (waiting, ready) = finished.partition { OrbMissionRecovery.quota(it.mission) != null }
         val entries = buildList {
             failures.forEach { add(OrbOverviewEntry(it.id, OrbOverviewTone.Failed, shortName(it.headline), failureCause(it))) }
+            waiting.forEach { add(OrbOverviewEntry(it.id, OrbOverviewTone.Waiting, shortName(it.headline), OrbMissionRecovery.quota(it.mission).orEmpty())) }
             ready.forEach { add(OrbOverviewEntry(it.id, OrbOverviewTone.Ready, shortName(it.headline), clip(outcome(it), MAX_DETAIL_CHARS))) }
             workingMissions.forEach { add(OrbOverviewEntry(it.id, OrbOverviewTone.Running, shortName(OrbInboxModel.missionHeadline(it)), "")) }
         }.take(MAX_OVERVIEW_LINES)
@@ -150,6 +155,7 @@ object OrbNotificationModel {
             overview = OrbNotificationOverview(
                 running = workingMissions.size,
                 ready = ready.size,
+                waiting = waiting.size,
                 failed = failures.size,
                 needsYou = alerts.size,
                 entries = entries
@@ -202,7 +208,8 @@ object OrbNotificationModel {
 
     /** The latest real outcome: a fresh AI summary, else the mission's own last text. */
     fun outcome(item: OrbInboxItem): String =
-        if (isFreshDigest(item)) item.aiOverview!!.outcome else item.ownText.ifBlank { item.summary }
+        OrbMissionRecovery.interruption(item.mission) ?:
+            if (isFreshDigest(item)) item.aiOverview!!.outcome else item.ownText.ifBlank { item.summary }
 
     /**
      * Why a mission stopped: the mission's error fields, else its own latest error or reply. Never
@@ -210,6 +217,7 @@ object OrbNotificationModel {
      */
     fun failureCause(item: OrbInboxItem, max: Int = MAX_DETAIL_CHARS): String {
         val m = item.mission
+        OrbMissionRecovery.interruption(m)?.let { return clip(it, max) }
         val cause = listOf(
             OrbJSON.str(m.dict("remote_job"), "error"),
             m.str("error"),
