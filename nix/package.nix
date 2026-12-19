@@ -5,7 +5,7 @@
 #
 # Core and all companion binaries are compiled directly from the repository's
 # Pure Lean 4 packages (`lean/OrbBin`, `lean/OrbNode`, `lean/OrbCore`,
-# `lean/OrbLocald`) with the pinned Lean 4 v4.36.0 toolchain (`lean/lean-toolchain`)
+# `lean/OrbLocald`) with the pinned Lean 4 v4.37.1 toolchain (`lean/lean-toolchain`)
 # via `turbo-lean` + `clang`/`lld` and linked against OpenSSL (`libssl`, `libcrypto`)
 # and SQLite (`libsqlite3`).
 #
@@ -54,24 +54,24 @@
     (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
     desktopLakeManifest.packages;
 
-  leanVersion = "4.36.0";
+  leanVersion = "4.37.1";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
+        sha256 = "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
+        sha256 = "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f";
       };
       aarch64-darwin = {
         artifact = "lean-${leanVersion}-darwin_aarch64.tar.zst";
-        sha256 = "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd";
+        sha256 = "0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75";
       };
       x86_64-darwin = {
         artifact = "lean-${leanVersion}-darwin.tar.zst";
-        sha256 = "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce";
+        sha256 = "ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27";
       };
     }.${
       stdenv.hostPlatform.system

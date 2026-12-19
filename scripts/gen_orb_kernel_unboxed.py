@@ -8,7 +8,7 @@ macros so it compiles without the Lean runtime.
 
 The file holds two kernels: Orb.Kernel (lean/, this repo) followed by
 LeanSys.Spec (the `leansys_*` gates from the lean-sys repository at the pinned
-revision `LEANSYS_REV`, compiled with Lean 4.36.0).
+revision `LEANSYS_REV`, compiled with Lean 4.37.1).
 
 Usage:
   scripts/gen_orb_kernel_unboxed.py [--check] [--lean-c PATH] [--leansys-c PATH]

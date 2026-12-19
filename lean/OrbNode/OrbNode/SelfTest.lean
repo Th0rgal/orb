@@ -953,11 +953,11 @@ private def prepareSelfTestLeanToolchain (tmpRoot : String) : IO String := do
         if ← e.path.isDir then
           cached := cached.push e.fileName
   let chosenDir :=
-    if cached.contains "leanprover--lean4---v4.36.0" then
-      "leanprover--lean4---v4.36.0"
+    if cached.contains "leanprover--lean4---v4.37.1" then
+      "leanprover--lean4---v4.37.1"
     else
       (cached.find? (fun s => s.startsWith "leanprover--lean4---")).getD
-        (cached[0]?.getD "leanprover--lean4---v4.36.0")
+        (cached[0]?.getD "leanprover--lean4---v4.37.1")
   return elanDirNameToToolchain chosenDir ++ "\n"
 
 /-- Section 12: Round-2 regression checks (split UTF-8 log slicing, >150 KiB SQLite stdin,

@@ -240,8 +240,8 @@ mkdir -p "$2/bin"
 cp "$FIXTURE_ROOT/bin/lake.seed" "$2/bin/lake"
 ''')
         self.run_build('--ensure-lean', '--target-arch', 'aarch64', '--only', 'orb-privd')
-        self.assertIn('lean-4.36.0-linux_aarch64.tar.zst', (self.root / 'download.log').read_text())
-        self.assertIn('35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726',
+        self.assertIn('lean-4.37.1-linux_aarch64.tar.zst', (self.root / 'download.log').read_text())
+        self.assertIn('58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f',
                       (self.root / 'checksum.log').read_text())
 
     def test_missing_lean_without_bootstrap(self):

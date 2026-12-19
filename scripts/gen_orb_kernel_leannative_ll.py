@@ -37,7 +37,7 @@ OUT_X86_64 = CABI_DIR / "orb_kernel_leannative_x86_64.ll"
 OUT_AARCH64 = CABI_DIR / "orb_kernel_leannative_aarch64.ll"
 STAMP_JSON = CABI_DIR / "orb_kernel_leannative.sha256"
 
-LEAN_NATIVE_REV = "653b3fffd9c4e6d5a96144920b5e0a738c0b5d25"
+LEAN_NATIVE_REV = "24e092f51a4dcf617c20c9051fb53ee44a98aa8c"
 # LeanSys/Spec.lean at the same pin as gen_orb_kernel_unboxed.py.
 LEAN_SYS_SPEC_SHA256 = "23516fea5c5338e3d8ef260a126ce2e71a5a5c5b051adafcae19e9d1ae0f88d9"
 
@@ -1074,7 +1074,7 @@ def default_lean_bin_dir() -> Path:
             [lean_exe, "--print-prefix"], text=True
         ).strip()
         return Path(prefix) / "bin"
-    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.36.0/bin")
+    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.37.1/bin")
     return fallback
 
 

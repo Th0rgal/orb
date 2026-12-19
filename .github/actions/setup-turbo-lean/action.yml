@@ -1,10 +1,10 @@
-name: "Setup pinned Lean 4.36.0 and cached turbo-lean"
-description: "Installs SHA-256 verified Lean 4.36.0, restores or builds the pinned release turbo-lean binary once per revision, and persists the CAS and Lake artifacts."
+name: "Setup pinned Lean 4.37.1 and cached turbo-lean"
+description: "Installs SHA-256 verified Lean 4.37.1, restores or builds the pinned release turbo-lean binary once per revision, and persists the CAS and Lake artifacts."
 
 runs:
   using: "composite"
   steps:
-    - name: Install pinned Lean 4.36.0 toolchain and bubblewrap sandbox
+    - name: Install pinned Lean 4.37.1 toolchain and bubblewrap sandbox
       shell: bash
       run: |
         set -euo pipefail
@@ -71,27 +71,27 @@ runs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
         fi
-        lean_dest="$HOME/.elan/toolchains/leanprover--lean4---v4.36.0"
+        lean_dest="$HOME/.elan/toolchains/leanprover--lean4---v4.37.1"
         lean_cache=hit lean_bytes=()
         if [[ ! -x "$lean_dest/bin/lean" ]]; then
           lean_cache=miss
           if [[ "$os_name" == "Linux" && "$arch_name" == "x86_64" ]]; then
-            lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst"
-            lean_sha256="2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+            lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst"
+            lean_sha256="dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"
           elif [[ "$os_name" == "Linux" && "$arch_name" == "aarch64" ]]; then
-            lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux_aarch64.tar.zst"
-            lean_sha256="35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726"
+            lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux_aarch64.tar.zst"
+            lean_sha256="58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f"
           elif [[ "$os_name" == "Darwin" && "$arch_name" == "arm64" ]]; then
-            lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin_aarch64.tar.zst"
-            lean_sha256="49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd"
+            lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-darwin_aarch64.tar.zst"
+            lean_sha256="0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75"
           elif [[ "$os_name" == "Darwin" && "$arch_name" == "x86_64" ]]; then
-            lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin.tar.zst"
-            lean_sha256="476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce"
+            lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-darwin.tar.zst"
+            lean_sha256="ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27"
           else
-            echo "error: unsupported platform $os_name/$arch_name for Lean 4.36.0" >&2
+            echo "error: unsupported platform $os_name/$arch_name for Lean 4.37.1" >&2
             exit 1
           fi
-          lean_archive="/tmp/lean-4.36.0.tar.zst"
+          lean_archive="/tmp/lean-4.37.1.tar.zst"
           curl --retry 5 --retry-all-errors -fsSL "$lean_url" -o "$lean_archive"
           if command -v sha256sum >/dev/null 2>&1; then
             echo "${lean_sha256}  ${lean_archive}" | sha256sum -c -
@@ -104,7 +104,7 @@ runs:
           rm -f "$lean_archive"
         fi
         mkdir -p "$HOME/.local"
-        ln -sfn "$lean_dest" "$HOME/.local/lean-4.36.0"
+        ln -sfn "$lean_dest" "$HOME/.local/lean-4.37.1"
         echo "$lean_dest/bin" >> "$GITHUB_PATH"
         "$lean_dest/bin/lean" --version
         python3 scripts/ci_phase_timing.py end lean-toolchain --cache "$lean_cache" ${lean_bytes[@]+"${lean_bytes[@]}"}
@@ -127,7 +127,7 @@ runs:
         python3 scripts/ci_phase_timing.py end turbo-lean-restore \
           --cache "${{ steps.cache-bin.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" --bytes-path "$ORB_CI_CACHE/turbo-lean-bin"
         python3 scripts/ci_phase_timing.py begin turbo-lean-build
-        export PATH="$HOME/.elan/toolchains/leanprover--lean4---v4.36.0/bin:$HOME/.cargo/bin:$PATH"
+        export PATH="$HOME/.elan/toolchains/leanprover--lean4---v4.37.1/bin:$HOME/.cargo/bin:$PATH"
         revision="$(tr -d '[:space:]' < lean/turbo-lean-revision)"
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
         bin_dir="$ORB_CI_CACHE/turbo-lean-bin"

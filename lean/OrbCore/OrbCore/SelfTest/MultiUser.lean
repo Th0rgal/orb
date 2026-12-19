@@ -84,8 +84,10 @@ open OrbNetLeaf.TlsHttp
 open OrbNetLeaf.Gzip
 open LeanSys.WebSocket
 
+-- Keep the long scenario in order and bound elaboration memory per phase.
 set_option maxHeartbeats 1400000 in
 set_option maxRecDepth 8000 in
+mutual
 def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
   let muTs ← IO.monoNanosNow
   let muRoot := s!"/tmp/orb-core-multiuser-{muTs}"
@@ -440,6 +442,25 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
   if selfDemoteSt != 400 || selfDisableSt != 400 || selfDelSt != 400 then
     return (← fail s!"last-active-admin invariant violated: demote={selfDemoteSt} disable={selfDisableSt} del={selfDelSt}")
 
+  checkPlacementAndSharing muTs muRoot store mStore fail nowSec bootAdminId mfBoot telSink app (@sendReq) adminTok aliceId bobId bobTok aliceTok
+
+private def checkPlacementAndSharing
+    (muTs : Nat)
+    (muRoot : String)
+    (store : CoreStore)
+    (mStore : ManagedComputeStore)
+    (fail : String → IO UInt32)
+    (nowSec : UInt64)
+    (bootAdminId : String)
+    (mfBoot : ManagedFleetState)
+    (telSink : TelemetrySink)
+    (app : CoreAppState)
+    (sendReq : String → String → String → String → optParam String "" → optParam String "application/json" → IO (Nat × String × Array (String × String)))
+    (adminTok : String)
+    (aliceId : String)
+    (bobId : String)
+    (bobTok : String)
+    (aliceTok : String) : IO UInt32 := do
   -- 3. Placement confinement (`member` blocked from Core & colocated/admin-only nodes; allowed on `ashur`, `auto-managed`, and staged `/api/uploads`)
   let aliceTildeTok := String.intercalate "~" (aliceTok.splitOn ":")
   let wsTildeHdrs := #[("Sec-WebSocket-Protocol", s!"orb-sync.v1, jwt.{aliceTildeTok}")]
@@ -627,6 +648,26 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
      bobLeaveSt != 200 || bobAfterLeaveSt != 404 then
     return (← fail s!"mission sharing RBAC mismatch: pre={bobPreSt} sh={shCreateSt}:{shCreateBody} get={bobGetSt}:{bobGetBody} msg={bobMsgSt} evs={alEvsBody} del={bobDelSt} arc={bobArcSt} fork={bobForkSt} tx={bobTxSt} reshare={bobReShareSt} leave={bobLeaveSt} after={bobAfterLeaveSt}")
 
+  checkInferenceAndManagedRest muTs muRoot store mStore fail nowSec bootAdminId mfBoot telSink app (@sendReq) adminTok aliceId bobId bobTok aliceTok alMisId
+
+private def checkInferenceAndManagedRest
+    (muTs : Nat)
+    (muRoot : String)
+    (store : CoreStore)
+    (mStore : ManagedComputeStore)
+    (fail : String → IO UInt32)
+    (nowSec : UInt64)
+    (bootAdminId : String)
+    (mfBoot : ManagedFleetState)
+    (telSink : TelemetrySink)
+    (app : CoreAppState)
+    (sendReq : String → String → String → String → optParam String "" → optParam String "application/json" → IO (Nat × String × Array (String × String)))
+    (adminTok : String)
+    (aliceId : String)
+    (bobId : String)
+    (bobTok : String)
+    (aliceTok : String)
+    (alMisId : String) : IO UInt32 := do
   -- 6. Inference provider redaction, per-user provider preferences, `mission_proxy_token`, and per-user daily spend cap (`50` cents)
   let _ ← upsertAIProvider store { id := "prov-a", name := "OpenAI Primary", providerType := "openai", baseUrl := "https://internal-a.example/v1", apiKey := "sk-secret-openai-9999", enabled := true, updatedAt := "t1" }
   let _ ← upsertAIProvider store { id := "prov-b", name := "Anthropic Backup", providerType := "anthropic", baseUrl := "https://internal-b.example/v1", apiKey := "sk-secret-anth-8888", enabled := true, updatedAt := "t1" }
@@ -973,6 +1014,25 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
       ((asyncFinal.field? "result").getD .null).fieldStr? "id" != some asyncId || alicePollSt != 404 || asyncDelSt != 200 then
     return (← fail s!"managed REST action must settle on the real machine and stay owner-scoped: {OrbBin.Json.renderCompact asyncFinal} alice={alicePollSt} del={asyncDelSt}")
 
+  checkManagedMcp muTs muRoot store mStore fail nowSec mfBoot telSink app (@sendReq) adminTok aliceId bobId bobTok aliceTok alMisId
+
+private def checkManagedMcp
+    (muTs : Nat)
+    (muRoot : String)
+    (store : CoreStore)
+    (mStore : ManagedComputeStore)
+    (fail : String → IO UInt32)
+    (nowSec : UInt64)
+    (mfBoot : ManagedFleetState)
+    (telSink : TelemetrySink)
+    (app : CoreAppState)
+    (sendReq : String → String → String → String → optParam String "" → optParam String "application/json" → IO (Nat × String × Array (String × String)))
+    (adminTok : String)
+    (aliceId : String)
+    (bobId : String)
+    (bobTok : String)
+    (aliceTok : String)
+    (alMisId : String) : IO UInt32 := do
   -- MCP uses exactly the same mock provider/bootstrap pipeline as REST, with
   -- ownership derived from its authenticated mission rather than tool arguments.
   let .ok () ← upsertMission store {
@@ -1146,6 +1206,24 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
   if autoCreateResp.status != 400 || !autoCreateBody.contains "REMOTE_AUTH_REQUIRED" || leakedAutoCnt != beforeAutoRollbackCnt then
     return (← fail s!"auto-managed HTTP create preflight leaked VM or wrong status: st={autoCreateResp.status} body={autoCreateBody} before={beforeAutoRollbackCnt} after={leakedAutoCnt}")
 
+  checkTelemetryAndLegacy muTs muRoot store mStore fail nowSec telSink app (@sendReq) adminTok aliceId bobId bobTok aliceTok alMisId
+
+private def checkTelemetryAndLegacy
+    (muTs : Nat)
+    (muRoot : String)
+    (store : CoreStore)
+    (mStore : ManagedComputeStore)
+    (fail : String → IO UInt32)
+    (nowSec : UInt64)
+    (telSink : TelemetrySink)
+    (app : CoreAppState)
+    (sendReq : String → String → String → String → optParam String "" → optParam String "application/json" → IO (Nat × String × Array (String × String)))
+    (adminTok : String)
+    (aliceId : String)
+    (bobId : String)
+    (bobTok : String)
+    (aliceTok : String)
+    (alMisId : String) : IO UInt32 := do
   -- 7. Multi-user Opt-In Usage Telemetry & Speaker-Attributed Voice Relay (`/api/usage-telemetry/*`, `/api/voice/transcribe`)
   -- 7a. `scrubSecrets` covers API keys, hub tokens, GitHub tokens, Bearer headers, and password pairs without mangling prose
   if scrubSecrets "use sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv to call" != "use [REDACTED] to call" ||
@@ -1398,6 +1476,8 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
     return 1
 
   return 0
+
+end
 
 def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
   let ts ← IO.monoNanosNow
