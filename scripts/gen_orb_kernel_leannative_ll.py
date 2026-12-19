@@ -1012,7 +1012,7 @@ def scalar_probes(shards: list[str], functions: list[dict], arch: str) -> str:
                 raise ValueError(f"duplicate probe {symbol}")
             # The only scalar runtime import is the unsigned widening primitive
             # in LeanNative/runtime/lean_native_rt.c. No heap, trap or foreign call.
-            body = re.sub(r"call i32 @lean_native_rt_uint8_to_uint32\(i8 (%\w+)\)",
+            body = re.sub(r"call i32 @lean_native_rt_uint8_to_uint32\(i8 (?:zeroext )?(%\w+)\)",
                           r"zext i8 \1 to i32", body)
             if "@" in body or re.search(r"\b(call|invoke)\b", body):
                 raise ValueError(f"non-scalar probe {symbol}")
