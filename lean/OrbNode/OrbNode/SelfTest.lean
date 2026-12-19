@@ -1246,13 +1246,20 @@ private def runRound3RegressionTests
     | throw (IO.userError "chunked unpack stage failed")
   let chunkLfd ← OrbNode.Posix.tcpListen "127.0.0.1" 19491
   let chunkSrvTask ← IO.asTask do
-    let cfd ← OrbNode.Posix.tcpAccept chunkLfd 3000
-    if cfd != 0xFFFFFFFF then
-      if let .ok creq ← OrbNode.Server.readHttpRequest cfd tmpRoot then
-        let cresp ← handleRequestConcurrent mtx transferMtx creq
-        OrbNode.Server.sendHttpResponse cfd cresp
-      OrbNode.Posix.fdClose cfd
-    OrbNode.Posix.fdClose chunkLfd
+    try
+      let cfd ← OrbNode.Posix.tcpAccept chunkLfd 3000
+      if cfd == 0xFFFFFFFF then throw (IO.userError "chunked unpack accept failed")
+      try
+        match ← OrbNode.Server.readHttpRequest cfd tmpRoot with
+        | .error msg => throw (IO.userError s!"chunked unpack request failed: {msg}")
+        | .ok creq =>
+          let cresp ← handleRequestConcurrent mtx transferMtx creq
+          OrbNode.Server.sendHttpResponse cfd cresp
+          return cresp.status
+      finally
+        OrbNode.Posix.fdClose cfd
+    finally
+      OrbNode.Posix.fdClose chunkLfd
   let chunkInFile := System.FilePath.mk tmpRoot / "chunked-upload.tar.zst"
   IO.FS.writeBinFile chunkInFile packedZst
   let curlChunkRes ← IO.Process.output {
@@ -1266,9 +1273,9 @@ private def runRound3RegressionTests
       s!"http://127.0.0.1:19491/machine-transfer/archive/unpack?mission_id={missionId}&transfer_id={chunkTid}"
     ]
   }
-  let _ ← IO.wait chunkSrvTask
+  let status ← IO.ofExcept (← IO.wait chunkSrvTask)
   let .ok verifyChunked ← operateTransfer chunkDstArea none (.obj #[("op", .str "verify")])
-    | throw (IO.userError "chunked unpack verify failed")
+    | throw (IO.userError s!"chunked unpack verify failed (HTTP {status}, curl exit {curlChunkRes.exitCode})")
   let replyStr := curlChunkRes.stdout
   check "HTTP Transfer-Encoding: chunked streaming unpack + verify restores 1 MiB+ archive via disk temp file"
     (curlChunkRes.exitCode == 0 &&

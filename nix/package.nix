@@ -168,6 +168,7 @@
     export LEAN_BIN_DIR="${leanToolchain}/bin"
     export CC="${clang}/bin/clang"
     export LEAN_CC="${clang}/bin/clang"
+    export LEAN_AR="${binutils}/bin/ar"
     export TURBO_LEAN_BIN="${leanToolchain}/bin/lean"
     export TURBO_LEAN_HOME="$TMPDIR/turbo-lean-state"
     export TURBO_LEAN_STATE_DIR="$TMPDIR/turbo-lean-state"

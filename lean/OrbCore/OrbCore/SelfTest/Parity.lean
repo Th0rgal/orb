@@ -376,7 +376,7 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
     return false
 
   let tunRes ← tunnelHttpToManagedMachine rHub mStore "vm-boat-1" "GET" "/heartbeat" #[] ByteArray.empty 2000
-  let _ := pollWorker.get
+  discard <| IO.ofExcept (← IO.wait pollWorker)
   match tunRes with
   | .error e => return (← fail s!"tunnelHttpToManagedMachine failed: {e}")
   | .ok tResp =>
@@ -541,7 +541,7 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"
   OrbBin.PosixExt.unsetenvVar "ORB_TEST_ASHUR_TOK"
   OrbBin.PosixExt.unsetenvVar "ORB_TEST_SEPOLIA_TOK"
-  let _ := hbTask.get
+  discard <| IO.ofExcept (← IO.wait hbTask)
   let afterCordons ← OrbCore.RemoteFleetAndRelay.loadPersistedNodeCordons dataRoot
   if rnSt != 200 ||
      (rnBody.splitOn "\"enabled\":true").length < 2 ||
@@ -672,9 +672,11 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"
   OrbBin.PosixExt.unsetenvVar "ORB_TEST_ASHUR_TOK"
   OrbBin.PosixExt.unsetenvVar "ORB_TEST_NIPPUR_TOK"
-  let _ := ansTask.get
-  let _ := releaseStallTask.get
-  let _ := releaseStallTaskC.get
+  -- Join both stalled peers before measuring descriptor reuse in the next test.
+  -- A discarded pure Task.get can be eliminated, racing both sets of three closes.
+  discard <| IO.ofExcept (← IO.wait ansTask)
+  discard <| IO.ofExcept (← IO.wait releaseStallTask)
+  discard <| IO.ofExcept (← IO.wait releaseStallTaskC)
   let cachedStatic := (cachedFv.fieldArr? "static_nodes").getD #[]
   let nippurC? := cachedStatic.find? (·.fieldStr? "id" == some "nippur")
   let persistedAfterC ← OrbCore.RemoteFleetAndRelay.loadNodeHeartbeatCache fleetSubRoot
@@ -719,7 +721,7 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
       discard <| closeFd cfd
     discard <| closeFd httpOkFd
   let httpNormalRes ← OrbBin.HttpClient.sendRequest "GET" s!"http://127.0.0.1:{httpOkPort}/ok" #[] ByteArray.empty 2000
-  let _ := httpOkTask.get
+  discard <| IO.ofExcept (← IO.wait httpOkTask)
   let gNormalOk := match httpNormalRes with
     | .ok r => r.status == 200 && String.fromUTF8? r.body == some "{\"hello\":\"world\"}"
     | .error _ => false
@@ -752,7 +754,7 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   let .ok probeFdAfter ← openFd "/dev/null" 0
     | return (← fail "openFd /dev/null after connect-timeout test failed")
   discard <| closeFd probeFdAfter
-  let _ := gReleaseTask.get
+  discard <| IO.ofExcept (← IO.wait gReleaseTask)
   let gTimeoutErr := match httpTimeoutRes with | .error e => e | .ok _ => "unexpected_ok"
   let gTimeoutOk :=
     elapsedTimeoutMs < 3000 &&
@@ -1266,7 +1268,7 @@ def runRemoteDispatchWakeupAndBtwTests (_baseCfg : CoreConfig) : IO UInt32 := do
 
   let stopEnvAndMock : IO Unit := do
     stopMockRef.set true
-    let _ := mockTask.get
+    discard <| IO.ofExcept (← IO.wait mockTask)
     OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"
     OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODE_MOCKNODE_TOKEN"
     OrbBin.PosixExt.unsetenvVar "SANDBOXED_PUBLIC_URL"

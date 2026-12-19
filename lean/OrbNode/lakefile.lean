@@ -17,6 +17,8 @@ target orb_node_posix_o pkg : FilePath := do
   let srcJob ← inputTextFile <| pkg.dir / "c" / "orb_node_posix.c"
   let readyJob ← inputTextFile <| pkg.dir / "c" / "spawn_ready.h"
   let srcJob := srcJob.zipWith (fun src _ => src) readyJob
+  let waitJob ← inputTextFile <| pkg.dir / "c" / "socket_wait.h"
+  let srcJob := srcJob.zipWith (fun src _ => src) waitJob
   let leanIncludeDir ← getLeanIncludeDir
   buildO oFile srcJob #["-I", leanIncludeDir.toString] #["-std=gnu11", "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror"] ((← IO.getEnv "LEAN_CC").getD "cc")
 
