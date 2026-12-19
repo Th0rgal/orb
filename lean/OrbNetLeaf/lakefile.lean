@@ -9,7 +9,7 @@ package «orb-net-leaf» where
   ]
 
 require «lean-sys» from git
-  "https://github.com/lfglabs-dev/lean-sys.git" @ "549c0c611045a6c40126f69f6ddcdf8b4224186a"
+  "https://github.com/lfglabs-dev/lean-sys.git" @ "09a718d9358fd8ee6ecd39b891464867589c160f"
 
 target orb_net_leaf_o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "orb_net_leaf.o"
