@@ -36,7 +36,7 @@ export function AccountCyberAccessSetting(p: {
   const hardwareKeyDesc = () => {
     const base = "Daybreak requires an OpenAI session authenticated with an authorized hardware key (YubiKey).";
     const day = hardwareKeyDay();
-    return day ? `${base} Last signed in with hardware key on ${day}.` : base;
+    return day ? `${base} Last completed the Daybreak sign-in flow on ${day}.` : base;
   };
   const save = async (next: Pending) => {
     if (saving()) return;

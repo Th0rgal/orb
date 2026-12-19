@@ -101,7 +101,7 @@ it("offers hardware key sign-in for Daybreak accounts and shows last sign-in dat
     <AccountCyberAccessSetting account="a" value={hwOn} canManage onChanged={() => {}} onHardwareKeySignIn={onSignIn} />
   ));
   expect(screen.getByText("Hardware key sign-in")).toBeTruthy();
-  expect(screen.getByText(/Last signed in with hardware key on 2026-12-19\./)).toBeTruthy();
+  expect(screen.getByText(/Last completed the Daybreak sign-in flow on 2026-12-19\./)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Sign in with hardware key" }));
   expect(onSignIn).toHaveBeenCalledOnce();
   view.unmount();
