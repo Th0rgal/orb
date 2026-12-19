@@ -71,7 +71,7 @@
 
 clangStdenv.mkDerivation (finalAttrs: {
   pname = "wpewebkit";
-  version = "2.54.4";
+  version = "2.54.5";
 
   outputs = [ "out" "dev" ];
 
@@ -80,9 +80,9 @@ clangStdenv.mkDerivation (finalAttrs: {
 
   src = fetchurl {
     url = "https://wpewebkit.org/releases/wpewebkit-${finalAttrs.version}.tar.xz";
-    # sha256 1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7, as published in
-    # https://wpewebkit.org/releases/wpewebkit-2.54.4.tar.xz.sums
-    hash = "sha256-HCbwmZM2ZsFKh0JJB6Z7DLCCY+jqfHBlr2RIF8BQUfc=";
+    # sha256 f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c, as published in
+    # https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz.sums
+    hash = "sha256-+bi60Z0oc6WkM7LWmHcxmtHZEMsQ/OfTXirorEL293w=";
   };
 
   patches = [
