@@ -166,6 +166,10 @@ def _baseline_bit_scan(symbol: bytes, raw: bytes) -> bool:
     # where REP BSF and TZCNT agree. Flags are overwritten.
     if symbol == b"lean_int_trailing_zeros":
         return raw.split() == [b"f3", b"48", b"0f", b"bc", b"d1"]
+    # The bundled CaDiCaL skips this scan when x ^ (x-1) <= x-1
+    # (unsigned), which includes zero. A compare resets the flags.
+    if symbol == b"_ZN7CaDiCaL6Solver26transition_to_steady_stateEv":
+        return raw.split() == [b"f3", b"0f", b"bc", b"c8"]
     return bool(_REP_BSF.match(symbol))
 
 

@@ -61,6 +61,15 @@ class LeanRuntimeBitScan(unittest.TestCase):
         self.assertFalse(r._baseline_bit_scan(name, b"f3 48 0f bc d0"))
 
 
+    def test_cadical_nonzero_scan(self):
+        raw = b"f3 0f bc c8"
+        name = b"_ZN7CaDiCaL6Solver26transition_to_steady_stateEv"
+        self.assertTrue(r._baseline_bit_scan(name, raw))
+        self.assertFalse(r._baseline_bit_scan(name + b"_copy", raw))
+        self.assertFalse(r._baseline_bit_scan(name, b"f3 48 0f bc d1"))
+        self.assertFalse(r._baseline_bit_scan(b"lean_int_trailing_zeros", raw))
+
+
 class FakeGitHub(r.GitHub):
     def __init__(self, zip_path: Path, head_repo_id: int = 1, run_path: str = r.WORKFLOW_PATH):
         super().__init__("tok", repo="o/orb", opener=object())
