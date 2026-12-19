@@ -3599,15 +3599,16 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := finalSnap.blocksPlanReplay || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let codexCrash := OrbBin.ClaudeControl.isCodexCrash finalSnap.harness finalSnap.exitCode?
+    let hold? := if isErr then finalSnap.error?.bind OrbCore.ErrorClass.interventionReason? else none
     let planVerdict? ←
-      if isErr && !codexCrash then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
+      if isErr && !codexCrash && hold?.isNone then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str why)])) ts
     -- An Antigravity turn out of quota (or refused on its account) parks that account and
     -- reruns on the next one, as a node turn does (`RemoteDispatch.settleAntigravityQuotaFailover`).
     let agyQuotaVerdict? ←
-      if isErr && owner.backend == "antigravity" then do
+      if isErr && hold?.isNone && owner.backend == "antigravity" then do
         let bound? := match ← nativeMissionAccount? st.store missionId with
           | .ok b => b
           | .error _ => none
@@ -3621,6 +3622,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else pure none
     let transientVerdict? ←
       if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
+      else if let some reason := hold? then pure (some ("blocked", reason))
       else if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
       else if let some v := agyQuotaVerdict? then pure (some v)
@@ -3635,7 +3637,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else if isSideQ then "completed"
       else "awaiting_user"
     -- A failed turn must say why: record the harness's own error text.
-    if isErr && transientVerdict?.isNone then
+    if isErr && (transientVerdict?.isNone || hold?.isSome) then
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
         OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str errText)])) ts
     let reason := (transientVerdict?.map (·.2)).getD ""

@@ -386,7 +386,7 @@ it("shows a timed Antigravity retry without offering manual recovery", () => {
 });
 
 it("asks for manual review only for a typed Codex process interruption", () => {
-  const crash = mission({terminal_reason:"codex_exit_101",status_message:"raw output"});
+  const crash = mission({status:"blocked",terminal_reason:"codex_exit_101",status_message:"raw output"});
   expect(missionPhase(crash,true).detail).toContain("Review the last actions before resuming");
   expect(missionPhase(mission({status_message:"subprocess exit 101"}),true).detail).toBe("subprocess exit 101");
 });

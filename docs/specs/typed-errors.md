@@ -75,3 +75,9 @@ command did or did not run.
   just before the process died. Skip automatic retries and require review
   before manual resume. A command *inside* Codex returning 101 is not a
   process receipt. Other harnesses keep their existing failure policy.
+
+Manual holds use blocked so that a timer cannot wake the mission before
+review. Core recognizes explicit provider policy, hardware authentication
+and budget denials before transient classification. Native denial messages
+without a code are stop-only evidence. They never authorize account rotation.
+Exit 101 uses the same scheduler hold while preserving the original session.

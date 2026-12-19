@@ -25,10 +25,11 @@ internal object OrbMissionRecovery {
     }
 
     fun interruption(row: OrbRow): String? {
-        if (row.str("status", "state") !in listOf("failed", "interrupted")) return null
+        if (row.str("status", "state") !in listOf("failed", "interrupted", "blocked")) return null
         val reason = row.str("terminal_reason") ?: OrbJSON.str(row.dict("remote_job"), "terminal_reason")
             ?: OrbJSON.str(row.dict("execution"), "terminal_reason")
         return when (reason) {
+            "provider_budget_exhausted" -> "Review the spending limit before resuming."
             "codex_exit_101" -> "Codex stopped unexpectedly. Review the last actions before resuming."
             "remote_auth_required", "remote_grok_auth_required" -> "Reconnect the provider account or repair the node’s Core credentials, then resume."
             "remote_configuration" -> "Check the node’s CLI, selected model and workspace before resuming."

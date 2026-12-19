@@ -2679,7 +2679,7 @@ def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
 
 private def withinMissionDeadline (deadline : String) (due : UInt64) : Bool :=
   deadline.isEmpty || deadline == "0" ||
-    (deadline.toUInt64?.orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
+    ((deadline.toNat?.map Nat.toUInt64).orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
 
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 8
@@ -3962,6 +3962,95 @@ def sampledWork (before after : JobActivitySample) : Option String := Id.run do
       return some "Background job using CPU"
   return none
 
+private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec) :
+    IO (Except String Nat) := do
+  let query := execParamQueryUnlocked store.missionsDb
+  -- Fence ordinary turns against launching a competing second job while any
+  -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
+  -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
+  -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
+  let .ok active ← query
+    ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
+     "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+     "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
+    #[spec.missionId] | return .error "remote_inflight_read_failed"
+  let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
+  let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
+  let .ok mRows ← query
+    ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
+     "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
+     "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
+     "FROM missions m WHERE m.id=?1 LIMIT 1;")
+    #[spec.missionId] | return .error "remote_mission_read_failed"
+  if mRows.size ≤ 1 then
+    return .error "mission_not_found"
+  let mStatus := (cell mRows[1]! 0).trimAscii.toString
+  let mGen := cellNat mRows[1]! 1
+  let placementJobId := (cell mRows[1]! 2).trimAscii.toString
+  let liveRuns := cellNat mRows[1]! 3
+  let totalJobs := cellNat mRows[1]! 4
+  -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
+  -- which insert `status='active'` before their first job/run) or poller/pump
+  -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
+  let isFreshInitialLaunch :=
+    spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
+    totalJobs == 0 && placementJobId.isEmpty
+  let isCleanFollowupHandoff :=
+    spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
+  let effStatus :=
+    if isFreshInitialLaunch || isCleanFollowupHandoff then "awaiting_user" else mStatus
+  let reqGen := spec.expectedGeneration?.getD mGen
+  if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
+    if !activeJobId.isEmpty then
+      if activeJobState == "submitting" || activeJobState == "uncertain" then
+        return .error s!"existing_uncertain_job:{activeJobId}"
+      else
+        return .error s!"existing_active_job:{activeJobId}"
+    else if mGen != reqGen then
+      return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
+    else
+      return .error s!"existing_active_job:mission_{mStatus}"
+  return .ok mGen
+
+private def quotaWakeEpoch? (err : String) : Option UInt64 := do
+  let ["antigravity_quota_wait", raw] := err.splitOn ":" | none
+  raw.toNat?.map Nat.toUInt64
+
+/-- A preflight refusal precedes job submission, so the exact undelivered
+instruction can be held. Never synthesize a replacement for a claimed wakeup,
+goal, side question or handoff. They already have separate delivery owners. -/
+def parkUndeliveredTurn (store : CoreStore) (spec : RemoteTurnSpec)
+    (due now : UInt64) : IO (Except String String) := do
+  if spec.backend != "antigravity" || spec.sideQuestion || spec.rawCommandOverride?.isSome ||
+      spec.goalDispatch?.isSome || spec.wakeupClaim?.isSome || spec.allowFollowupHandoff ||
+      spec.prompt.trimAscii.isEmpty || due <= now then return .error s!"antigravity_quota_wait:{due}"
+  let cid ← newUuidV4
+  let iso := formatEpochIso8601Utc now
+  withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let generation ← match ← admitOrdinaryTurnUnlocked store spec with
+      | .ok g => pure g
+      | .error e => return .error e
+    let .ok rows ← query
+        ("UPDATE missions SET status='awaiting_user',terminal_reason='antigravity_quota_wait'," ++
+         "state_revision=state_revision+1,updated_at=?2 WHERE id=?1 AND COALESCE(owner_user_id,'')=?3 " ++
+         "AND backend='antigravity' AND COALESCE(model_override,'')=?4 " ++
+         "AND NOT EXISTS (SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (1,2) " ++
+         "AND source='antigravity-quota-wait' AND run_generation=CAST(?5 AS INTEGER)) RETURNING COALESCE(deadline,'');")
+        #[spec.missionId, iso, spec.ownerUserId, spec.modelOverride, toString generation]
+      | return .error "quota_wait_write_failed"
+    if rows.size != 2 then return .error "quota_wait_fenced"
+    unless withinMissionDeadline (cell rows[1]! 0) due do return .error "quota_wait_past_deadline"
+    let .ok _ ← query
+        ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt," ++
+         "request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+         "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'time','Waiting for Antigravity quota'," ++
+         "?5,'quota-wait:'||?1,'','antigravity-quota-wait','','',1,?6,?6);")
+        #[cid, spec.missionId, toString generation, toString due, spec.prompt, iso]
+      | return .error "quota_wait_insert_failed"
+    return .ok cid
+
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -4410,8 +4499,12 @@ partial def spawnRemoteJobPoller
                   planLookupReplayAllowed store missionId (acc.planLookups?.getD 0)
                 else pure false
               let planProduced := !readOnlyRetry && (acc.sawTool || !acc.text.isEmpty || (← turnProducedOutput store missionId))
+              let hold? := if turnState == "failed" then
+                  (nodeErr?.bind OrbCore.ErrorClass.interventionReason?).orElse fun _ =>
+                    acc.lastError?.bind OrbCore.ErrorClass.interventionReason?
+                else none
               let planVerdict? ←
-                if codexCrash || turnState == "succeeded" || turnState == "cancelled" then pure none
+                if codexCrash || hold?.isSome || turnState == "succeeded" || turnState == "cancelled" then pure none
                 else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
@@ -4609,13 +4702,14 @@ partial def spawnRemoteJobPoller
                 if backend == "antigravity" then
                   clearAntigravityTurn sup.providerHub? missionId
                 let agyQuotaVerdict? ←
-                  if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
+                  if backend == "antigravity" && hold?.isNone && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
                   -- No exit receipt can prove the last command had no effects.
                   -- Do not consult a previous transient error for this crash.
                   if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
+                  else if let some reason := hold? then pure (some ("blocked", reason))
                   else if let some (planStatus, _) := planVerdict? then
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
@@ -4648,94 +4742,6 @@ partial def spawnRemoteJobPoller
                 | .error _ =>
                   IO.eprintln "[orb-core] settlement write failed, run retained for recovery"
     releasePolledJob sup jobId
-
-private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec) :
-    IO (Except String Nat) := do
-  let query := execParamQueryUnlocked store.missionsDb
-  -- Fence ordinary turns against launching a competing second job while any
-  -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
-  -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
-  -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
-  let .ok active ← query
-    ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
-     "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
-     "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
-    #[spec.missionId] | return .error "remote_inflight_read_failed"
-  let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
-  let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
-  let .ok mRows ← query
-    ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
-     "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
-     "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
-     "FROM missions m WHERE m.id=?1 LIMIT 1;")
-    #[spec.missionId] | return .error "remote_mission_read_failed"
-  if mRows.size ≤ 1 then
-    return .error "mission_not_found"
-  let mStatus := (cell mRows[1]! 0).trimAscii.toString
-  let mGen := cellNat mRows[1]! 1
-  let placementJobId := (cell mRows[1]! 2).trimAscii.toString
-  let liveRuns := cellNat mRows[1]! 3
-  let totalJobs := cellNat mRows[1]! 4
-  -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
-  -- which insert `status='active'` before their first job/run) or poller/pump
-  -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
-  let isFreshInitialLaunch :=
-    spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
-    totalJobs == 0 && placementJobId.isEmpty
-  let isCleanFollowupHandoff :=
-    spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
-  let effStatus :=
-    if isFreshInitialLaunch || isCleanFollowupHandoff then "awaiting_user" else mStatus
-  let reqGen := spec.expectedGeneration?.getD mGen
-  if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
-    if !activeJobId.isEmpty then
-      if activeJobState == "submitting" || activeJobState == "uncertain" then
-        return .error s!"existing_uncertain_job:{activeJobId}"
-      else
-        return .error s!"existing_active_job:{activeJobId}"
-    else if mGen != reqGen then
-      return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
-    else
-      return .error s!"existing_active_job:mission_{mStatus}"
-  return .ok mGen
-
-private def quotaWakeEpoch? (err : String) : Option UInt64 := do
-  let ["antigravity_quota_wait", raw] := err.splitOn ":" | none
-  raw.toUInt64?
-
-/-- A preflight refusal precedes job submission, so the exact undelivered
-instruction can be held. Never synthesize a replacement for a claimed wakeup,
-goal, side question or handoff. They already have separate delivery owners. -/
-def parkUndeliveredTurn (store : CoreStore) (spec : RemoteTurnSpec)
-    (due now : UInt64) : IO (Except String String) := do
-  if spec.backend != "antigravity" || spec.sideQuestion || spec.rawCommandOverride?.isSome ||
-      spec.goalDispatch?.isSome || spec.wakeupClaim?.isSome || spec.allowFollowupHandoff ||
-      spec.prompt.trimAscii.isEmpty || due <= now then return .error s!"antigravity_quota_wait:{due}"
-  let cid ← newUuidV4
-  let iso := formatEpochIso8601Utc now
-  withImmediateTx store.missionsDb do
-    let query := execParamQueryUnlocked store.missionsDb
-    let generation ← match ← admitOrdinaryTurnUnlocked store spec with
-      | .ok g => pure g
-      | .error e => return .error e
-    let .ok rows ← query
-        ("UPDATE missions SET status='awaiting_user',terminal_reason='antigravity_quota_wait'," ++
-         "state_revision=state_revision+1,updated_at=?2 WHERE id=?1 AND COALESCE(owner_user_id,'')=?3 " ++
-         "AND backend='antigravity' AND COALESCE(model_override,'')=?4 " ++
-         "AND NOT EXISTS (SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (1,2) " ++
-         "AND source='antigravity-quota-wait' AND run_generation=CAST(?5 AS INTEGER)) RETURNING COALESCE(deadline,'');")
-        #[spec.missionId, iso, spec.ownerUserId, spec.modelOverride, toString generation]
-      | return .error "quota_wait_write_failed"
-    if rows.size != 2 then return .error "quota_wait_fenced"
-    unless withinMissionDeadline (cell rows[1]! 0) due do return .error "quota_wait_past_deadline"
-    let .ok _ ← query
-        ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt," ++
-         "request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-         "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'time','Waiting for Antigravity quota'," ++
-         "?5,'quota-wait:'||?1,'','antigravity-quota-wait','','',1,?6,?6);")
-        #[cid, spec.missionId, toString generation, toString due, spec.prompt, iso]
-      | return .error "quota_wait_insert_failed"
-    return .ok cid
 
 /-- Submit an asynchronous harness turn to `OrbNode` (`POST /jobs`), persist `mission_runs` + `remote_node_jobs`,
     transition `missions.status = 'active'`, and launch the live streaming poller. -/

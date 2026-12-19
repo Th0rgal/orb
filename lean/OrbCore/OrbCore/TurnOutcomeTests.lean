@@ -2065,6 +2065,12 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       check (carbonAfter == some "antigravity-ben.json")
         s!"a Neon park must leave Carbon's pool on the first account, got {reprStr carbonAfter}"
 
+      check (OrbCore.ErrorClass.interventionReason? "503 [orb:budget_exhausted]" == some "provider_budget_exhausted" &&
+          OrbCore.ErrorClass.interventionReason? "This content was flagged for possible cybersecurity risk." == some "remote_provider_policy" &&
+          OrbCore.ErrorClass.interventionReason? "this session was not authenticated with one of your authorized hardware keys" == some "remote_auth_required" &&
+          (OrbCore.ErrorClass.interventionReason? "HTTP 503").isNone)
+        "manual holds take precedence over transient errors"
+
       -- A later reset on the failing account must not mask another login's earlier reset.
       execute "INSERT INTO missions(id,status,title,backend,model_override,run_generation,created_at,updated_at) VALUES('m-agy-wait','active','Wait','antigravity','gemini-4-neon',1,'2026-12-19T20:55:17Z','2026-12-19T20:55:17Z');"
       execute "INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) VALUES('local-m-agy-wait-1','m-agy-wait',1,'running','local-core');"
@@ -2833,7 +2839,7 @@ def run : IO Unit := do
         }
         check ((← retries mid).isEmpty && (← cellOf db
           "SELECT status||':'||terminal_reason||':'||session_id FROM missions WHERE id=?1;" #[mid]) ==
-          "interrupted:codex_exit_101:session-101") "Codex process crash preserves manual resume without replay"
+          "blocked:codex_exit_101:session-101") "Codex process crash preserves manual resume without replay"
 
       -- Force a crash between the body and the terminal. Retrying the
       -- settlement must reuse the committed body and never publish twice.

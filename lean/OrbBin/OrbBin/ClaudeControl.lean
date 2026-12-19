@@ -2008,7 +2008,7 @@ def codexCrashMessage : String :=
   "Codex exited unexpectedly (code 101). Review the last command and workspace changes before resuming. " ++
   "For large files, read smaller ranges or filter the output."
 
-def codexCrashVerdict : String × String := ("interrupted", "codex_exit_101")
+def codexCrashVerdict : String × String := ("blocked", "codex_exit_101")
 
 def codexCrashPayload : JVal :=
   .obj #[("message", .str codexCrashMessage), ("code", .str codexCrashVerdict.2), ("retryable", .bool false)]
