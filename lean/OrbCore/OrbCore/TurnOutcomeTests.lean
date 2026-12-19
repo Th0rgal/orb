@@ -2110,6 +2110,7 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       let tooLate ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1500 1000
       check (match tooLate with | .error "quota_wait_past_deadline" => true | _ => false) "the deadline wins at equality"
       let armed ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
+      check (← OrbCore.RemoteDispatch.hasQuotaWait store "m-agy-before") "follow-ups must queue during a quota wait"
       let again ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
       check (armed.isOk && !again.isOk) "only one preflight wait owns an instruction"
       let heldRows ← execParamQuery db "SELECT prompt,due_epoch FROM mission_continuations WHERE mission_id='m-agy-before' AND phase=1;" #[]

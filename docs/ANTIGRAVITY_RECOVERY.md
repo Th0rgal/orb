@@ -48,6 +48,19 @@ and a Codex process crash stop automatic dispatch. After review a user can
 resume the existing session. See [typed errors](specs/typed-errors.md)
 and [mission dependencies](specs/mission-dependencies.md).
 
+### Waiting and follow-ups
+
+A preflight wait retains the original instruction. Its launch owns the transcript
+entry, so a scheduler wake does not create a second user message. A waiting
+child keeps its parent watch armed. Later messages stay queued behind the wait.
+An explicit resume during that wait returns HTTP 409.
+
+Core allows ten quota rechecks per wake-up, tracked separately from transport
+retries. A mission deadline takes priority. After a provider response, quota
+failovers and waits share a budget of eight per user instruction. Reservations
+belong to a specific job or local generation, so cleanup from an older turn
+cannot release a replacement.
+
 ## Incident evidence (2026-10-09)
 
 - `85cce150-8b72-4a5f-be57-61aea8043104` on `old-agent`: native

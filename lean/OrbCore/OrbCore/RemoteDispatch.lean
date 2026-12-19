@@ -2248,7 +2248,7 @@ private def withinMissionDeadline (deadline : String) (due : UInt64) : Bool :=
     ((deadline.toNat?.map Nat.toUInt64).orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
 
 private def wakeupRetryCount (err : String) : Nat :=
-  if err.startsWith "launch_retry:" then ((err.drop "launch_retry:".length).toString.toNat?).getD 0 else 0
+  if err.startsWith "launch_retry:" then (((err.splitOn ":")[1]?).bind String.toNat?).getD 0 else 0
 
 -- The caller owns the write transaction. For a remote attempt, settlement and
 -- job acceptance/rejection must commit together. A newer schedule wins over retry.
@@ -2272,6 +2272,8 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let recurrence := cell r 2
   let recurring := cellNat r 3 == 0 && recurrence.startsWith "interval:"
   let tries := wakeupRetryCount (cell r 4)
+  let waits := if (cell r 4).startsWith "launch_retry:" then
+      ((((cell r 4).splitOn ":")[2]?).bind String.toNat?).getD 0 else 0
   let generation := cellNat r 1
   let ownerGen := cellNat r 5
   let status := cell r 6
@@ -2286,6 +2288,9 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
     | .ok true => pure ()
   if !accepted && canRetry && jobId.isEmpty then
     if let some due := quotaDue? then
+      if waits ≥ maxWakeupLaunchTries then
+        return (← query ("UPDATE mission_continuations SET phase=4,error='quota_wait_exhausted', " ++
+          "updated_at=?4 WHERE " ++ fence ++ ";") (args ++ #[iso])).map (fun _ => ())
       unless withinMissionDeadline (cell r 8) due do
         return (← query ("UPDATE mission_continuations SET phase=4,error='quota_wait_past_deadline', " ++
           "updated_at=?4 WHERE " ++ fence ++ ";") (args ++ #[iso])).map (fun _ => ())
@@ -2294,11 +2299,11 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
         -- without charging another attempt so it cannot fire on every tick.
         return (← query ("UPDATE mission_continuations SET phase=1, due_epoch=CAST(?4 AS INTEGER), " ++
           "error=?5,updated_at=?6 WHERE " ++ fence ++ ";")
-          (args ++ #[toString due, s!"launch_retry:{tries}", iso])).map (fun _ => ())
+          (args ++ #[toString due, s!"launch_retry:{tries}:{waits+1}", iso])).map (fun _ => ())
   if !accepted && canRetry && (recurring || tries + 1 < maxWakeupLaunchTries) then
     let delay := if recurring then 60 else Nat.min 900 (60 * 2 ^ (Nat.min tries 4))
     return (← query ("UPDATE mission_continuations SET phase=1, dispatch_job_id='', due_epoch=CAST(?4 AS INTEGER), error=?5, updated_at=?6 WHERE " ++ fence ++ ";")
-      (args ++ #[s!"{nowSec + delay.toUInt64}", s!"launch_retry:{tries + 1}", iso])).map (fun _ => ())
+      (args ++ #[s!"{nowSec + delay.toUInt64}", (if waits == 0 then s!"launch_retry:{tries + 1}" else s!"launch_retry:{tries + 1}:{waits}"), iso])).map (fun _ => ())
   let outcome := if accepted then "" else if canRetry then "launch_failed" else "wakeup_claim_fenced"
   if let .error e ← query ("UPDATE mission_continuations SET phase=4, error=?4, updated_at=?5 WHERE " ++ fence ++ ";")
     (args ++ #[outcome, iso]) then return .error e
@@ -3920,7 +3925,7 @@ private def retirePendingSubmission (store : CoreStore) (mid jid ts state proxyS
     the exact job stops or the missing-job admission deadline passes. -/
 private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComputeStore)
     (hub? : Option RelayHub) (mid jid node proxySha ts : String) (nowSec : UInt64)
-    (wakeup? : Option WakeupClaim) : IO Unit := do
+    (wakeup? : Option WakeupClaim) (providerHub? : Option ProviderRuntimeHub := none) : IO Unit := do
   let .ok pending ← execParamQuery store.missionsDb
       "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2 AND state IN ('submitting','uncertain');"
       #[mid, jid] | return
@@ -3935,6 +3940,7 @@ private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComp
             return ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true)
           return .ok ()
         if retired then
+          clearAntigravityTurn providerHub? mid jid
           discard <| execParamQuery store.projectsDb
             "UPDATE remote_jobs SET state=?3, heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
             #[jid, ts, state]
@@ -3981,6 +3987,13 @@ def sampledWork (before after : JobActivitySample) : Option String := Id.run do
     if cur ≥ old + 25000 * (after.observed - before.observed).toNat then
       return some "Background job using CPU"
   return none
+
+def hasQuotaWait (store : CoreStore) (mid : String) : IO Bool := do
+  let .ok rows ← execParamQuery store.missionsDb
+    ("SELECT 1 FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
+     "WHERE m.id=?1 AND c.run_generation=m.run_generation AND c.phase IN (1,2) " ++
+     "AND c.source='antigravity-quota-wait' LIMIT 1;") #[mid] | return true
+  return rows.size > 1
 
 private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec) :
     IO (Except String Nat) := do
@@ -4589,7 +4602,8 @@ partial def spawnRemoteJobPoller
                 observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
               if turnState == "cancelled" then break
               let nextQueued? ←
-                if codexCrash || hold?.isSome || !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
+                if codexCrash || hold?.isSome || (backend == "antigravity" && (planErr?.bind antigravityFailureParkSecs?).isSome) ||
+                    !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
@@ -4677,6 +4691,7 @@ partial def spawnRemoteJobPoller
                   unless dispErr == "google_ai_plan_login_in_use" do
                     emitMissionEventAndBroadcast store broadcastHub? missionId "error"
                       (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
+                if backend == "antigravity" then clearAntigravityTurn sup.providerHub? missionId jobId
                 return ()
               | _, _ =>
                 if !(← pollerOwnsGeneration) then break
@@ -4998,6 +5013,7 @@ partial def submitRemoteMissionTurn
           "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND state='submitting';"
           #[jobId, submitNowIso]
         return .error "remote_dispatch_uncertain:rejection_not_committed"
+      rejected
       return .error s!"remote_node_rejected_{status}:{respTxt}"
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
@@ -5036,7 +5052,7 @@ partial def submitRemoteMissionTurn
     | .ok g => pure g
     | .error dbErr =>
       if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" then
-        cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim?
+        cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim? sup.providerHub?
         return .error dbErr
       -- The node accepted the work but Core could not activate its owner row.
       -- Preserve the accepted identity as uncertain and do not start a second

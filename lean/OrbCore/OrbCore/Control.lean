@@ -4187,6 +4187,7 @@ def tickLocalFollowupPump (st : CoreAppState) (nowSec : UInt64) : IO Nat := do
       ("SELECT m.id, COALESCE(m.run_generation,1) FROM missions m " ++
        "WHERE m.status IN ('awaiting_user','interrupted','completed','failed') " ++
        "AND COALESCE(m.placement_kind,'')='managed' " ++
+       "AND NOT EXISTS(SELECT 1 FROM mission_continuations c WHERE c.mission_id=m.id AND c.run_generation=m.run_generation AND c.source='antigravity-quota-wait' AND c.phase IN (1,2)) " ++
        "AND EXISTS(SELECT 1 FROM remote_message_queue q WHERE q.mission_id=m.id AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
        "  AND (NOT json_valid(q.payload) OR json_extract(q.payload,'$.job_id') IS NULL)) " ++
        "ORDER BY m.updated_at ASC LIMIT 16;") #[] | return 0
@@ -4417,7 +4418,7 @@ def updateMissionBoundManagedNode (store : CoreStore) (missionId concreteNode no
     The caller has already been authorized for `srcMid`. Returns (HTTP status, JSON body). -/
 private def remoteDispatchHttpStatus (error : String) : Nat :=
   if error == "node_owner_required" then 403
-  else if error.startsWith "remote_dispatch_busy:" then 409
+  else if error == "quota_wait_pending" || error.startsWith "remote_dispatch_busy:" then 409
   else if error.startsWith "REMOTE_HARNESS_UNSUPPORTED:" ||
           error.startsWith "REMOTE_PROMPT_REQUIRED:" ||
           error.startsWith "REMOTE_GOAL_UNSUPPORTED:" ||
@@ -6191,8 +6192,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let nodeBound : Bool ← match privNode? with
       | none => pure true
       | some n =>
-        if normReqTarget != "self" && normReqTarget != n then pure false
-        else if normLeaseHost == "all" || normLeaseHost == n then pure true
+        let host := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost n
+        if normReqTarget != "self" && normReqTarget != host then pure false
+        else if normLeaseHost == "all" || normLeaseHost == host then pure true
         else if normLeaseHost == "self" then
           let placedOn? ← resolveMissionRemoteNode? st.store st.managedStore? lease.missionId
           pure (placedOn? == some n)
@@ -10609,7 +10611,8 @@ private def dispatchFleetActions
         s!"\"mission_id\":{jsonEscape mid},\"sender_user_id\":{jsonEscape caller.userId},\"sender_username\":{jsonEscape caller.username}}"
       if let (some sup, some m, some targetNode) := (st.remoteSup?, mission?, ← resolveMissionRemoteNode? st.store st.managedStore? mid) then
         dispatchedRemote := true
-        if m.status == "active" || m.status == "pending" then
+        if m.status == "active" || m.status == "pending" ||
+            (m.backend == "antigravity" && (← OrbCore.RemoteDispatch.hasQuotaWait st.store mid)) then
           if let .error e ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
             -- The enqueue transaction rolled back. A retry may safely reuse this message ID.
             if keyed then
@@ -10906,6 +10909,8 @@ private def dispatchResumeAndSettings
       let deliv := if selectedSkills.isEmpty then rawPrompt else withDirective rawPrompt selectedSkills
       let nowIso := formatEpochIso8601Utc nowEpochSec
       if let (some sup, some targetNode) := (st.remoteSup?, resumeTargetNode?) then
+        if m.backend == "antigravity" && (← OrbCore.RemoteDispatch.hasQuotaWait st.store mid) then
+          return .ok (mkJson 409 "{\"error\":\"quota_wait_pending\"}")
         if m.status != "active" && m.status != "pending" then
           let isAutoManagedTarget :=
             let tl := targetNode.trimAscii.toString.toLower
