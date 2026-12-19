@@ -10,7 +10,7 @@ layout, focus decoration, scene construction and renderer/image uploads still
 run. Explicit full repaint remains an independent uncached oracle.
 
 Reuse requires exact equality of the transcript inputs: runtime session, atlas
-generation, all five font faces, full effective theme, scale, logical viewport,
+generation, the IDs and face pointers of all five fonts, full effective theme, scale, logical viewport,
 image dimensions/generations, screen, mission, completed turns, displayed stream
 and active-stream mode, scroll policy, history banner state, selected status and
 hover target. No content hash is an equality witness. A miss takes the existing
@@ -35,8 +35,9 @@ Keep offscreen focus placeholders and exact-height spacers.
 - Outside scope: renderer/font/driver correctness and constant-space storage for
   arbitrarily large loaded histories. Android uses its own native rendering cache;
   this change introduces no shared behavioral decision or visible feature gap.
-- Quorum: degraded (user prohibits child agents and paid resources). Independent
-  evidence is the forced-full renderer and existing mechanical regression suites.
+
+See [cache lifecycle and invalidation](typing-transcript-fixup.md) for the font,
+session and atlas regression tests.
 
 Measurement protocol: headless native runtime, 1280x800, 1000 distinct completed
 turns, warm then repeated composer edits. Timing starts before text-event reduction
@@ -85,8 +86,9 @@ isolates the two cache changes without shipping a second production path.
 candidate versus 81,116–82,200 KiB for the FIFO reconstruction (about 14 MiB
 more at the mean process peak). Whole-process elapsed time, including setup/warmup/parity, was 1.84–1.97 s
 versus 3.15–3.29 s. These are process peaks, not isolated retained-cache byte counts.
-Storage scales with the last rendered loaded history; leaving a transcript may
-retain that working set until the next live transcript replaces it.
+Storage scales with the loaded history. The measurements above predate the
+lifecycle fix. The next render after leaving a live transcript now releases
+the owning session's retained rows.
 
 Why not twice as fast again: with both cache changes, view construction still
 costs about 0.39 ms (exact key comparisons, chrome/composer shaping, layout and

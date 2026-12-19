@@ -44,10 +44,19 @@ private def key (st : DesktopState) := transcriptReuseKey reuseContext st none
 #guard key { reuseFixture with stream := { shown := ["delta"], pending := [], renders := 2 } } != key reuseFixture
 #guard transcriptReuseKey reuseContext reuseFixture (some loadOlderTurnsId) != key reuseFixture
 #guard ([{ reuseContext with sessionId := 1 }, { reuseContext with atlasGen := 1 },
-    { reuseContext with fonts := [1] }, { reuseContext with theme := orbLightTheme },
+    { reuseContext with fonts := [(1, 0)] }, { reuseContext with theme := orbLightTheme },
     { reuseContext with scale120 := 150 }, { reuseContext with availW := pxToSub 1000 },
     { reuseContext with availH := pxToSub 600 }, { reuseContext with images := [(1, 1, 1)] }]
   : List TranscriptRenderContext).all fun ctx => transcriptReuseKey ctx reuseFixture none != key reuseFixture
+
+-- Stable font identity changes even when FreeType reuses the face pointer.
+#guard transcriptReuseKey { reuseContext with fonts := [(1, 42)] } reuseFixture none !=
+  transcriptReuseKey { reuseContext with fonts := [(2, 42)] } reuseFixture none
+#guard reuseFixture.retainsLiveTranscript
+#guard { reuseFixture with screen := .missionSplitDiff }.retainsLiveTranscript
+#guard !{ reuseFixture with screen := .controlPopulated }.retainsLiveTranscript
+#guard !{ reuseFixture with openMission := none }.retainsLiveTranscript
+#guard !{ reuseFixture with liveData := false }.retainsLiveTranscript
 
 private def viewport : Rect := { x := 0, y := 0, w := 1470, h := 923 }
 private def initial : DesktopState := DesktopState.forScreen .missionTranscript true 120

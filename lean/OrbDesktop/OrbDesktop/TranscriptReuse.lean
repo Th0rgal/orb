@@ -8,7 +8,7 @@ remain owned by the renderer; only their upload identity is observed here. -/
 structure TranscriptRenderContext where
   sessionId : UInt64 := 0
   atlasGen : UInt64 := 0
-  fonts : List USize := []
+  fonts : List (Nat × USize) := []
   theme : Theme := orbDarkTheme
   scale120 : Nat := 120
   availW : SubPx := 0
@@ -32,6 +32,12 @@ structure TranscriptReuseKey where
   status : Option String
   hover : Option WidgetId
   deriving DecidableEq
+
+/-- Retained rows belong to an open live mission, including its split view. Full repaint
+is a rendering choice, not a lifecycle transition. -/
+def DesktopState.retainsLiveTranscript (st : DesktopState) : Bool :=
+  st.liveData && st.openMission.isSome &&
+    (st.screen == .missionTranscript || st.screen == .missionSplitDiff)
 
 def transcriptReuseKey (ctx : TranscriptRenderContext) (st : DesktopState)
     (hover : Option WidgetId) : TranscriptReuseKey :=
