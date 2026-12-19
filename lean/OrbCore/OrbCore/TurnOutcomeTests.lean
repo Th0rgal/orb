@@ -2888,7 +2888,9 @@ def run : IO Unit := do
       newMission "m-fail-prose" "[]"
       discard <| execParamQuery db
         "UPDATE missions SET placement_job_id='job-fail',run_generation=1,status='active' WHERE id='m-fail-prose';" #[]
-      insertMissionRunUnlocked db "run-fail-prose" "m-fail-prose" "1" "running" "" "job-fail" "t0"
+      let .ok _ ← db.mu.atomically do
+        insertMissionRunUnlocked db "run-fail-prose" "m-fail-prose" "1" "running" "" "job-fail" "t0"
+        | throw (IO.userError "failed prose fixture run")
       let .ok _ ← settleRemoteAnswer store none "m-fail-prose" "job-fail" 1 23
           "failed" "remote_job_failed" "Long partial assistant prose that must not become a second Mission failed card." none true true
         | throw (IO.userError "failed settleRemoteAnswer rejected")
