@@ -22,6 +22,7 @@ import OrbDesktop.Core
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.Chrome
 import OrbDesktop.Screens
+import OrbDesktop.TranscriptReuse
 import OrbDesktop.WpeShell
 import OrbDesktop.BenchWebView
 /-!
@@ -51,6 +52,7 @@ structure DesktopCliConfig where
   gpuReadbackAllPrims : Option System.FilePath := none
   screenOpt : Option ScreenId := none
   benchIterations : Option Nat := none
+  benchTypingIterations : Option Nat := none
   benchLongIterations : Option Nat := none
   benchWsiIterations : Option Nat := none
   verifyRepaint : Bool := false
@@ -77,6 +79,8 @@ def parseDesktopArgs (args : List String) : DesktopCliConfig :=
       loop rest { cfg with screenOpt := ScreenId.parse? scrStr }
     | "--bench" :: nStr :: rest =>
       loop rest { cfg with benchIterations := some (max 1 (nStr.toNat?.getD 20)) }
+    | "--bench-typing" :: nStr :: rest =>
+      loop rest { cfg with benchTypingIterations := some (max 1 (nStr.toNat?.getD 20)) }
     | "--bench-long" :: nStr :: rest =>
       loop rest { cfg with benchLongIterations := some (max 1 (nStr.toNat?.getD 60)) }
     | "--bench-wsi" :: nStr :: rest =>
@@ -90,7 +94,7 @@ def parseDesktopArgs (args : List String) : DesktopCliConfig :=
 (updating `GlyphAtlasCache`), or synthesize deterministic fallback `InlineRun` advances when
 running without a font face. -/
 def shapeDesktopRuns (ac : Text.GlyphAtlasCache) (font : Text.FontHandle)
-    (scale120 : Nat) (style : TextStyle) (text : String) :
+    (scale120 : Nat) (style : TextStyle) (text : String) (hardEnd : Bool := false) :
     IO (Text.GlyphAtlasCache × List InlineRun) := do
   if text.isEmpty then
     return (ac, [])
@@ -98,11 +102,18 @@ def shapeDesktopRuns (ac : Text.GlyphAtlasCache) (font : Text.FontHandle)
   if font.facePtr != 0 then
     -- Cache short labels, not the growing stream. UVs remain valid through
     -- append-only shelf allocation; resetAll discards all resolved runs.
-    let cacheable := text.utf8ByteSize ≤ Text.maxShapeCacheBytes
-    let cacheKey : Text.ResolvedRunKey := { face := font.facePtr, scale := scale120, sizeSub := style.sizeSub, text := text }
+    -- A completed editor line can survive edits on later lines. Keep the
+    -- growing tail on the normal short-run policy and bound retained text.
+    let cacheable := text.utf8ByteSize ≤ Text.maxShapeCacheBytes ||
+      (hardEnd && text.utf8ByteSize ≤ 512)
+    let cacheKey : Text.ResolvedRunKey := { fontId := font.fontId, face := font.facePtr, scale := scale120, sizeSub := style.sizeSub, text := text, producer := 1 }
     if cacheable then
-      if let some hit := ac.resolvedMap.get? cacheKey then
-        return (ac, [{ hit with style := style }])
+      if let some hit := ac.lookupResolvedRun cacheKey style then
+        -- Promotion normally leaves a second reference in the previous generation.
+        -- Move long runs instead, so even counting both maps we retain at most 32.
+        if text.utf8ByteSize > Text.maxShapeCacheBytes && hit.1.resolvedPrevMap.contains cacheKey then
+          return ({ hit.1 with resolvedPrevMap := hit.1.resolvedPrevMap.erase cacheKey }, [hit.2])
+        return (hit.1, [hit.2])
     let (ac', shaped) ← Text.shapeWithFallback ac font devSize64 text
     let mut curAc := ac'
     let mut glyphs : Array ShapedGlyph := #[]
@@ -142,17 +153,13 @@ def shapeDesktopRuns (ac : Text.GlyphAtlasCache) (font : Text.FontHandle)
       hardBreakAfter := false
     }
     if cacheable then
-      let entries := curAc.resolved.push ⟨font.facePtr, scale120, text, style, run⟩
-      let map' := curAc.resolvedMap.insert cacheKey run
-      if entries.size > Text.maxResolvedRuns then
-        let map'' := match entries[0]? with
-          | some evicted =>
-            let evKey : Text.ResolvedRunKey := { face := evicted.face, scale := evicted.scale, sizeSub := evicted.style.sizeSub, text := evicted.text }
-            if evKey == cacheKey then map' else map'.erase evKey
-          | none => map'
-        curAc := { curAc with resolved := entries.extract 1 entries.size, resolvedMap := map'' }
-      else
-        curAc := { curAc with resolved := entries, resolvedMap := map' }
+      -- Only a long editor miss pays for the scan. Short labels keep their normal policy.
+      if text.utf8ByteSize > Text.maxShapeCacheBytes then
+        let count := fun (n : Nat) (k : Text.ResolvedRunKey) (_ : InlineRun) =>
+          if k.producer == 1 && k.text.utf8ByteSize > Text.maxShapeCacheBytes then n + 1 else n
+        if curAc.resolvedPrevMap.fold count (curAc.resolvedMap.fold count 0) ≥ 32 then
+          return (curAc, [run])
+      curAc := curAc.insertResolvedRun cacheKey run
     return (curAc, [run])
   else
     return (ac, [{ overlaySynthRun style text with isSynthetic := false }])
@@ -217,14 +224,22 @@ private partial def shapeWidgetTreeWithSkip (ac : Text.GlyphAtlasCache) (font mo
         let mut shapedRuns : Array InlineRun := #[]
         for r in runs do
           if r.isSynthetic && !r.glyphs.isEmpty then
-            let txt := String.ofList (r.glyphs.map (fun g => Char.ofNat g.glyphId))
+            let txt := r.glyphs.foldl (fun s g => s.push (Char.ofNat g.glyphId)) ""
             let face := if r.style.monospace then mono else if r.style.weight >= 700 then bold else if r.style.weight >= 600 then semibold else if r.style.weight >= 500 then medium else font
-            let (ac', rs) ← shapeDesktopRuns curAc face scale120 r.style txt
+            let (ac', rs) ← shapeDesktopRuns curAc face scale120 r.style txt (r.editorStart.isSome && r.hardBreakAfter)
             curAc := ac'
             -- HarfBuzz clusters are UTF-8 byte offsets within this shaped run.
             -- Editor navigation and IME both address the draft in Unicode scalars.
-            let scalarAtByte := if r.editorStart.isSome && face.facePtr != 0 then
-                (txt.toList.mapIdx fun i c => List.replicate c.utf8Size i).flatten.toArray else #[]
+            -- ASCII byte offsets are already scalar offsets. Non-ASCII lookups must
+            -- also work for repeated clusters and descending RTL glyph order.
+            let mut scalarAtByte : Array Nat := #[]
+            if r.editorStart.isSome && face.facePtr != 0 && txt.utf8ByteSize != txt.length then
+              scalarAtByte := Array.emptyWithCapacity txt.utf8ByteSize
+              let mut i := 0
+              for c in txt do
+                for _ in [:c.utf8Size] do
+                  scalarAtByte := scalarAtByte.push i
+                i := i + 1
             for sr in rs do
               let glyphs := match r.editorStart with
                 | none => sr.glyphs
@@ -352,7 +367,9 @@ private structure CachedStreamPrefix where
 
 private structure CachedPlainStream where
   width : SubPx := 0
-  color : Color := 0
+  fontId : Nat := 0
+  face : USize := 0
+  style : TextStyle := {}
   stableText : String := ""
   stableRuns : List InlineRun := []
   fullText : String := ""
@@ -367,14 +384,48 @@ private structure TranscriptRenderCache where
   colW : SubPx := 0
   width : SubPx := 0
   turns : Std.HashMap (String × Nat) CachedTurnEntry := {}
-  turnKeys : Array (String × Nat) := #[]
   lineCache : Std.HashMap (Bool × String) (Option CachedRowEntry) := {}
   lineKeys : Array (Bool × String) := #[]
   streamPrefix : CachedStreamPrefix := {}
   plainStream : CachedPlainStream := {}
+  context : Option TranscriptRenderContext := none
+  assembled : Option (TranscriptReuseKey × CachedLiveTranscript) := none
   deriving Inhabited
 
+private def canRetainPlainStream (st : DesktopState) : Bool :=
+  (st.screen == .missionTranscript || st.screen == .missionSplitDiff) &&
+    st.stream.renders > 1 && !st.stream.shown.isEmpty
+
+private def finalizedPlainStream (cache : TranscriptRenderCache) (ps : CachedPlainStream)
+    (finalGeneration : UInt64) : TranscriptRenderCache :=
+  if finalGeneration == cache.atlasGen then { cache with plainStream := ps } else {}
+
+private structure TranscriptCacheStats where
+  reuseHits : Nat := 0
+  assemblies : Nat := 0
+  turnHits : Nat := 0
+  turnMisses : Nat := 0
+  deriving Repr, Inhabited
+
+private initialize transcriptCacheStatsRef : IO.Ref TranscriptCacheStats ← IO.mkRef {}
+
 initialize transcriptRenderCacheRef : IO.Ref TranscriptRenderCache ← IO.mkRef {}
+
+/-- Do not retain rows across navigation/close, or evict another runtime's transcript
+merely because this runtime renders a non-transcript screen. -/
+private def releaseInactiveTranscriptCache (rt : Runtime.RuntimeState DesktopState) : IO Unit := do
+  if !rt.app.retainsLiveTranscript then
+    transcriptRenderCacheRef.modify fun cache =>
+      if cache.sessionId == rt.sessionId &&
+          (cache.context.isSome || !canRetainPlainStream rt.app) then {} else cache
+
+/-- A generation change invalidates every row accumulated before it. Never relabel
+old UVs with the final generation, nor publish a partially old working set. -/
+private def finalizedTranscriptCache (cache : TranscriptRenderCache) (key : TranscriptReuseKey)
+    (assembled : CachedLiveTranscript) (finalGeneration : UInt64) : TranscriptRenderCache :=
+  if finalGeneration == key.context.atlasGen then
+    { cache with assembled := some (key, assembled) }
+  else {}
 
 private def utf8Slice (bytes : ByteArray) (lo hi : Nat) : String :=
   if hi ≤ lo || lo ≥ bytes.size then ""
@@ -470,12 +521,23 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
   let colW : SubPx := min (pxToSub 748) (transcriptW - pxToSub 48)
   let width : SubPx := transcriptTextWidth transcriptW
   let bodyH : SubPx := availH - chromeHeaderHeightSub - chromeComposerHeightSub
+  let ctx : TranscriptRenderContext := {
+    sessionId := rt.sessionId, atlasGen := ac.generation, theme, scale120 := sc, availW, availH
+    fonts := [rt.primaryFont, rt.monoFont, rt.boldFont, rt.mediumFont, rt.semiboldFont].map
+      fun font => (font.fontId, font.facePtr)
+    images := rt.vulkan.images.toList.map fun img => (img.width, img.height, img.generation) }
+  let key := transcriptReuseKey ctx st hoverRow
   let mut cache ← transcriptRenderCacheRef.get
-  if cache.sessionId != rt.sessionId || cache.atlasGen != ac.generation ||
-      cache.isDark != theme.isDark || cache.scale120 != sc ||
-      cache.colW != colW || cache.width != width then
+  if let some (prevKey, assembled) := cache.assembled then
+    if prevKey == key then
+      transcriptCacheStatsRef.modify fun s => { s with reuseHits := s.reuseHits + 1 }
+      return (ac, assembled)
+  transcriptCacheStatsRef.modify fun s => { s with assemblies := s.assemblies + 1 }
+  -- The lower caches also contain shaped glyph UVs. Clear them on any resource change,
+  -- including same-darkness theme edits and replaced font faces.
+  if cache.context != some ctx || cache.colW != colW || cache.width != width then
     cache := { sessionId := rt.sessionId, atlasGen := ac.generation,
-               isDark := theme.isDark, scale120 := sc, colW, width }
+               isDark := theme.isDark, scale120 := sc, colW, width, context := some ctx }
   let mut curAc := ac
   let mut allRows : Array CachedRowEntry := #[]
   -- 1. Optional history banner (depends on hover / loading state)
@@ -504,28 +566,32 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
     allRows := allRows.push {
       node := bannerShaped, height := transcriptHistoryBannerHeightSub,
       focusIds := collectWidgetFocusIds bannerShaped }
-  -- 2. Completed live turns (O(1) cache hit per unchanged turn)
+  -- 2. Retain the current working set: a bounded FIFO thrashes on sequential histories
+  -- longer than its capacity. Drop rows from previous missions/pages after this scan.
+  let mut turnHits := 0
+  let mut turnMisses := 0
+  let mut currentTurns : Std.HashMap (String × Nat) CachedTurnEntry := {}
   let mut band := liveDiagramBandBase
   for turn in st.liveTurns do
     let tKey := (turn, band)
     match cache.turns.get? tKey with
     | some entry =>
+      turnHits := turnHits + 1
+      currentTurns := currentTurns.insert tKey entry
       for r in entry.rows do allRows := allRows.push r
       band := entry.nextBand
     | none =>
+      turnMisses := turnMisses + 1
       let (rawRows, nextBand) := buildOneLiveTurn theme colW width band turn
       let (ac', shapedRows) ← shapeAndMeasureRows curAc rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc colW rawRows
       curAc := ac'
       let entry : CachedTurnEntry := { nextBand, rows := shapedRows }
-      let mut turns' := cache.turns.insert tKey entry
-      let mut keys' := cache.turnKeys.push tKey
-      if keys'.size > 512 then
-        if let some oldKey := keys'[0]? then
-          if oldKey != tKey then turns' := turns'.erase oldKey
-        keys' := keys'.extract 1 keys'.size
-      cache := { cache with turns := turns', turnKeys := keys' }
+      currentTurns := currentTurns.insert tKey entry
       for r in shapedRows do allRows := allRows.push r
       band := nextBand
+  cache := { cache with turns := currentTurns }
+  transcriptCacheStatsRef.modify fun s =>
+    { s with turnHits := s.turnHits + turnHits, turnMisses := s.turnMisses + turnMisses }
   -- 3. Growing streaming reply using `Orb.Stream.committedLen` + bounded line cache
   let currentText := streamedText st
   let streamActive := st.stream.renders > 1 && !currentText.isEmpty
@@ -623,7 +689,6 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
     let (ac', statusShaped) ← shapeWidgetTree curAc rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc statusRaw
     curAc := ac'
     allRows := allRows.push { node := statusShaped, height := pxToSub 21, focusIds := [] }
-  transcriptRenderCacheRef.set cache
   -- 5. Exact total height + viewport spacer virtualization (bit-exact visible coordinates & focus order)
   let gap := transcriptColumnGapSub
   let mut rowsH : SubPx := 0
@@ -665,13 +730,16 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
   if suffixCount > 0 then
     let spH := suffixRowsH + (suffixCount - 1) * gap
     outRows := outRows.push (buildVirtualizedSpacer colW spH suffixFocusIds)
-  return (curAc, { rows := outRows.toList, contentH })
+  let assembled : CachedLiveTranscript := { rows := outRows.toList, contentH }
+  transcriptRenderCacheRef.set (finalizedTranscriptCache cache key assembled curAc.generation)
+  return (curAc, assembled)
 
 /-- Render one frame of `DesktopState` via `OrbDesktop.buildDesktopScreen`, `Layout.layoutNode`,
 `Scene.buildSceneFromLayout`, and HarfBuzz/FreeType glyph shaping (`shapeDesktopRuns` + `Text.layoutTextRun`). -/
 def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
     IO (Runtime.FrameView × List Runtime.ScrollRegion) := do
   let st := rt.app
+  releaseInactiveTranscriptCache rt
   let liveWindow := !rt.wayland.headless
   let theme := if liveWindow then Theme.withWindowEffects st.theme else st.theme
   let pal := theme.palette
@@ -697,8 +765,7 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
         { (Theme.codeText theme) with sizeSub := pxToSub 12, lineHeightSub := pxToSub 17, color := pal.textPrimary }
         "+ buildDesktopScreen st availW availH shapedRuns"
     else pure (ac2, [])
-  let useLiveCache := st.liveData && !rt.forceFullRepaint &&
-    (st.screen == .missionTranscript || st.screen == .missionSplitDiff)
+  let useLiveCache := st.retainsLiveTranscript && !rt.forceFullRepaint
   let (ac5, streamRuns, cachedLive?) ←
     if useLiveCache then
       let (ac', cached) ← buildCachedLiveTranscript rt ac3 theme st availW availH hoverRow
@@ -714,12 +781,14 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
         -- checks `!_runs.streamRuns.isEmpty`. Pass a lightweight non-empty marker instead of
         -- shaping the entire string and discarding the result.
         pure (ac3, [{ style := plainStyle, glyphs := [] }], none)
-      else if !rt.forceFullRepaint then
+      else if !rt.forceFullRepaint && canRetainPlainStream st &&
+          !((← transcriptRenderCacheRef.get).context.any fun ctx => ctx.sessionId != rt.sessionId) then
         let cache ← transcriptRenderCacheRef.get
         let ps := cache.plainStream
         let sameCtx := cache.sessionId == rt.sessionId && cache.atlasGen == ac3.generation &&
           cache.isDark == theme.isDark && cache.scale120 == sc &&
-          ps.width == streamW && ps.color == pal.textPrimary
+          ps.width == streamW && ps.style == plainStyle &&
+          ps.fontId == rt.primaryFont.fontId && ps.face == rt.primaryFont.facePtr
         if sameCtx && !ps.fullText.isEmpty && streamText == ps.fullText then
           pure (ac3, ps.fullRuns, none)
         else if sameCtx && !ps.stableText.isEmpty && streamText.startsWith ps.stableText then
@@ -735,10 +804,10 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
           let nextStableRuns := ps.stableRuns ++ deltaRuns
           let nextStableText := ps.stableText ++ deltaStable
           let combined := nextStableRuns ++ tailRuns
-          transcriptRenderCacheRef.set { cache with
-            plainStream := { width := streamW, color := pal.textPrimary,
-                             stableText := nextStableText, stableRuns := nextStableRuns,
-                             fullText := streamText, fullRuns := combined } }
+          let nextPs := { ps with
+            stableText := nextStableText, stableRuns := nextStableRuns
+            fullText := streamText, fullRuns := combined }
+          transcriptRenderCacheRef.set (finalizedPlainStream cache nextPs acB.generation)
           pure (acB, combined, none)
         else
           let (stable, tailWord) := splitLastSpace streamText
@@ -750,16 +819,12 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
             else shapeStreamRuns acA rt.primaryFont sc plainStyle tailWord streamW
           let runs := stableRuns ++ tailRuns
           let nextPs : CachedPlainStream :=
-            { width := streamW, color := pal.textPrimary,
-              stableText := stable, stableRuns, fullText := streamText, fullRuns := runs }
-          let nextCache :=
-            if cache.sessionId == rt.sessionId && cache.atlasGen == acB.generation &&
-                cache.isDark == theme.isDark && cache.scale120 == sc then
-              { cache with plainStream := nextPs }
-            else
-              { sessionId := rt.sessionId, atlasGen := acB.generation, isDark := theme.isDark, scale120 := sc,
-                plainStream := nextPs }
-          transcriptRenderCacheRef.set nextCache
+            { width := streamW, style := plainStyle, fontId := rt.primaryFont.fontId
+              face := rt.primaryFont.facePtr, stableText := stable, stableRuns
+              fullText := streamText, fullRuns := runs }
+          let base : TranscriptRenderCache := {
+            sessionId := rt.sessionId, atlasGen := ac3.generation, isDark := theme.isDark, scale120 := sc }
+          transcriptRenderCacheRef.set (finalizedPlainStream base nextPs acB.generation)
           pure (acB, runs, none)
       else
         let (ac', runs) ← shapeStreamRuns ac3 rt.primaryFont sc plainStyle streamText streamW
@@ -2129,6 +2194,283 @@ private def u7CacheParitySelfTest (cfg : Runtime.RuntimeConfig) : IO Unit := do
   finally
     Runtime.shutdownRuntime rtSeg0
 
+/-- Check resolved editor admission, promotion and byte-to-scalar rebasing outside timed frames. -/
+private def checkEditorRuns (face : Text.FontHandle) (style : TextStyle) : IO Unit := do
+  let editor := fun (ac : Text.GlyphAtlasCache) (txt : String) (hard : Bool) (start : Nat) => do
+    let r := { composerSynthRun style txt with editorStart := some start, hardBreakAfter := hard }
+    let raw := WidgetNode.text (BoxStyle.row 0) 1280 [r]
+    let (next, .mk _ _ _ _ (.text _ [run] _) _) ←
+      shapeWidgetTreeWithSkip ac face face face face face 120 none raw
+      | throw (IO.userError "editor: missing shaped run")
+    unless run.editorStart == some start && run.hardBreakAfter == hard && !run.glyphs.isEmpty do
+      throw (IO.userError "editor: lost run metadata")
+    return (next, run.glyphs.map (·.cluster))
+  for bytes in [128, 129, 512, 513] do
+    let txt := String.ofList (List.replicate (bytes / 2) 'é' ++ List.replicate (bytes % 2) 'x')
+    for hard in [false, true] do
+      let (ac, _) ← editor {} txt hard 0
+      let expected := bytes == 128 || (hard && bytes ≤ 512)
+      unless ac.resolvedMap.size == (if expected then 1 else 0) do
+        throw (IO.userError s!"editor admission: {bytes} bytes, hard={hard}")
+  let rtl := String.ofList (List.replicate 65 'א')
+  let (cold, miss) ← editor {} rtl true 3
+  let mut full := cold
+  let line := fun i => rtl ++ toString (i : Nat)
+  for i in [:31] do full := (← editor full (line i) true 0).1
+  -- Start a new generation with all 32 long entries still in the old one.
+  let old := { full with resolvedPrevMap := full.resolvedMap, resolvedMap := {} }
+  let (warm, hit) ← editor old rtl true 17
+  let indices := (List.range 65).reverse
+  unless warm.shapeHits == old.shapeHits + 1 && miss == indices.map (· + 3) &&
+      hit == indices.map (· + 17) && warm.resolvedMap.size == 1 && warm.resolvedPrevMap.size == 31 do
+    throw (IO.userError "editor: RTL promotion or scalar rebasing failed")
+  let (blocked, _) ← editor warm (line 31) true 0
+  let (short, _) ← editor blocked "ok" false 0
+  unless blocked.resolvedMap.size == 1 && blocked.resolvedPrevMap.size == 31 &&
+      short.resolvedMap.size == 2 && short.resolvedPrevMap.size == 31 do
+    throw (IO.userError "editor: long-run cap or short-label admission failed")
+
+/-- Exercise the production cache and full renderer, with assembly reuse ablated in place.
+Counters assert work rather than treating a timing improvement as evidence of correctness. -/
+private def typingTranscriptSelfTest (cfg : Runtime.RuntimeConfig) (iters : Nat := 12) : IO Unit := do
+  let st : DesktopState := {
+    DesktopState.liveUnavailable cfg.darkTheme cfg.scale120 with
+    screen := .missionTranscript, openMission := some "typing-test", connectionBinding := "typing-test"
+    liveTurns := (List.range 1000).map fun i =>
+      if i % 100 == 0 then s!"Turn {i}\n```mermaid\nflowchart LR\n A --> B\n```"
+      else s!"Turn {i}: **completed** text with `code` and a distinct result."
+    historyHasMore := true, historyNextCursor := some 10
+    missionCards := [{ (default : MissionSummaryCard) with missionId := "typing-test", title := "Typing test", status := "active" }] }
+  let rt0 ← Runtime.initRuntime { cfg with headless := true, width := 1280, height := 800 } st
+  try
+    transcriptRenderCacheRef.set {}
+    transcriptCacheStatsRef.set {}
+    let mut rt := { rt0 with focus := st.initialFocusState, forceFullRepaint := false }
+    rt ← Runtime.stepFrameWithRegions rt desktopReducer renderDesktopView
+    let cold ← transcriptCacheStatsRef.get
+    unless cold.turnMisses == 1000 && (← transcriptRenderCacheRef.get).turns.size == 1000 do
+      throw (IO.userError s!"typing cache: cold working set incomplete: {repr cold}")
+    checkEditorRuns rt0.primaryFont (Theme.bodyText st.theme)
+    -- Atlas resets may repack UVs differently in the full renderer. Compare editor
+    -- geometry/clusters, not resource addresses; pixels above use each frame's atlas.
+    let observeRegions (rs : List Runtime.ScrollRegion) :=
+      rs.map fun (r : Runtime.ScrollRegion) =>
+        let lines := r.textLines.map fun (l : WrappedLine) => { l with glyphs := l.glyphs.map fun (g : PositionedGlyph) =>
+          { g with glyph := { g.glyph with atlasSrc := ⟨0, 0, 0, 0⟩, atlasPage := 0 } } }
+        (r.id, r.bounds, r.limitY, r.offsetY, r.hasScrollbar, lines)
+    let parity (label : String) (next : Runtime.RuntimeState DesktopState) : IO Unit := do
+      let ((acA, clearA, sceneA, hitsA, focusA), regionsA) ← renderDesktopView next
+      let ((acB, clearB, sceneB, hitsB, focusB), regionsB) ← renderDesktopView next.markFullDamage
+      let (w, h) := next.wayland.deviceBufferSize
+      let (fbA, _) := Vulkan.rasterizeScene w h clearA acA sceneA next.vulkan.images
+      let (fbB, _) := Vulkan.rasterizeScene w h clearB acB sceneB next.vulkan.images
+      unless fbA == fbB && hitsA == hitsB && focusA == focusB &&
+          observeRegions regionsA == observeRegions regionsB do
+        throw (IO.userError s!"typing cache parity: {label}; pixels={fbA == fbB}, hits={hitsA == hitsB}, focus={focusA == focusB}, scroll={observeRegions regionsA == observeRegions regionsB}")
+    -- Warm-hit parity must actually take the hit, including an IME update and focus paint.
+    let draft := { st.composer with text := "draft", cursorOffset := 2, imePreeditText := "候補" }
+    let edited := { rt with
+      app := { st with composer := draft, imeCursorHidden := true }
+      focus := { owner := some loadOlderTurnsId }, focusVisible := true }
+    parity "warm IME/focus" edited
+    unless (← transcriptCacheStatsRef.get).reuseHits == 1 do
+      throw (IO.userError "typing cache: warm IME/focus did not reuse rows")
+    -- Restore a warm cache after the independent full-render oracle.
+    let ((acWarm, _, _, _, _), _) ← renderDesktopView rt
+    rt := { rt with atlas := acWarm }
+    -- Warm the identical edit trace for both arms (including glyph subpixel phases).
+    for _ in List.range iters do
+      let (app, damage) := stepDesktopEvent cfg.scale120 rt.viewportDeviceRect rt.app (.text "x")
+      rt ← Runtime.stepFrameWithRegions { rt with app, damage } desktopReducer renderDesktopView
+    let viewTimeRef ← IO.mkRef (0 : Nat)
+    let timedView (next : Runtime.RuntimeState DesktopState) := do
+      let start ← IO.monoNanosNow
+      let result ← renderDesktopView next
+      viewTimeRef.set (((← IO.monoNanosNow) - start) / 1000)
+      return result
+    for ablate in [false, true] do
+      rt := { rt with app := st }
+      transcriptCacheStatsRef.set {}
+      let mut times : Array Nat := #[]
+      let mut frameTimes : Array Nat := #[]
+      let framesBefore := rt.framesRendered
+      for _ in List.range iters do
+        if ablate then transcriptRenderCacheRef.modify fun c => { c with assembled := none }
+        let start ← IO.monoNanosNow
+        let (app, damage) := stepDesktopEvent cfg.scale120 rt.viewportDeviceRect rt.app (.text "x")
+        let next := { rt with app, damage, forceFullRepaint := false }
+        rt ← Runtime.stepFrameWithRegions next desktopReducer timedView
+        frameTimes := frameTimes.push (((← IO.monoNanosNow) - start) / 1000)
+        times := times.push (← viewTimeRef.get)
+      unless rt.framesRendered - framesBefore == iters && rt.app.composer.text == String.ofList (List.replicate iters 'x') do
+        throw (IO.userError "typing cache: skipped frame or lost text edit")
+      let stats ← transcriptCacheStatsRef.get
+      unless stats.turnMisses == 0 &&
+          (if ablate then stats.assemblies == iters && stats.turnHits == 1000 * iters
+           else stats.reuseHits == iters && stats.assemblies == 0) do
+        throw (IO.userError s!"typing cache: unexpected work: {repr stats}")
+      let sorted := times.qsort (· < ·)
+      let frames := frameTimes.qsort (· < ·)
+      let retainedTurns := (← transcriptRenderCacheRef.get).turns.size
+      let rawFrames := String.intercalate "," (frameTimes.toList.map toString)
+      let rawViews := String.intercalate "," (times.toList.map toString)
+      IO.println s!"\{\"timing_scope\": \"text_event_to_cpu_frame\", \"event_cpu_us\": [{rawFrames}], \"view_us\": [{rawViews}], \"cold_turn_misses\": {cold.turnMisses}, \"retained_turns\": {retainedTurns}, \"measured_frames\": {rt.framesRendered - framesBefore}, \"typing_transcript\": true, \"ablate_assembly_reuse\": {ablate}, \"turns\": 1000, \"frame_p50_ms\": {fmtMs (frames[frames.size / 2]?.getD 0)}, \"frame_p95_ms\": {fmtMs (frames[min (frames.size - 1) (frames.size * 95 / 100)]?.getD 0)}, \"work_units\": {iters}, \"error_count\": 0, \"view_p50_ms\": {fmtMs (sorted[sorted.size / 2]?.getD 0)}, \"view_p95_ms\": {fmtMs (sorted[min (sorted.size - 1) (sorted.size * 95 / 100)]?.getD 0)}, \"reuse_hits\": {stats.reuseHits}, \"assemblies\": {stats.assemblies}, \"turn_hits\": {stats.turnHits}, \"turn_misses\": {stats.turnMisses}}"
+    -- Each state change must miss before independently matching full paint. The retained
+    -- turn working set is exercised by streaming/scroll changes above 512 turns.
+    let changes : List (String × DesktopState) := [
+      ("history loading", { st with historyLoading := true }),
+      ("history retry", { st with historyLoadError := true }),
+      ("history exhausted", { st with historyHasMore := false }),
+      ("older prepend", { st with liveTurns := "older turn" :: st.liveTurns, scroll := { pinned := false, topSub := pxToSub 100 } }),
+      ("stream delta", { st with stream := { shown := ["streaming **text**"], pending := [], renders := 2 } }),
+      ("turn boundary", { st with liveTurns := st.liveTurns ++ ["finished stream"] }),
+      ("scroll", { st with scroll := { pinned := false, topSub := pxToSub 200 } }),
+      ("side panel", { st with sidePanelOpen := true }),
+      ("split", { st with screen := .missionSplitDiff }),
+      ("mission", { st with openMission := some "other", liveTurns := ["other mission"] }),
+      ("status", { st with missionCards := [{ (default : MissionSummaryCard) with missionId := "typing-test", status := "completed" }] }) ]
+    let checkMiss (label : String) (next : Runtime.RuntimeState DesktopState) : IO Unit := do
+      let ((warmAc, _, _, _, _), _) ← renderDesktopView rt
+      let next := { next with atlas := if next.atlas.generation == rt.atlas.generation then warmAc else next.atlas }
+      transcriptCacheStatsRef.set {}
+      parity label next
+      unless (← transcriptCacheStatsRef.get).assemblies == 1 do
+        throw (IO.userError s!"typing cache: failed to invalidate {label}")
+    for (label, app) in changes do checkMiss label { rt with app }
+    checkMiss "hover" { rt with hoveredEntity := some loadOlderTurnsId }
+    checkMiss "session" { rt with sessionId := rt.sessionId + 1 }
+    checkMiss "atlas" { rt with atlas := rt.atlas.resetAll }
+    checkMiss "theme" { rt with app := { st with theme := { st.theme with palette := { st.theme.palette with textPrimary := 0xE0A080FF } } } }
+    checkMiss "font" { rt with boldFont := rt.monoFont }
+    checkMiss "image" { rt with vulkan := { rt.vulkan with images := #[{ width := 1, height := 1, rgba := ByteArray.empty, generation := 1 }] } }
+    -- Runtime geometry/scale invalidation is also covered by the context guards; use
+    -- native runtime dimensions here so fractional-scale layout reaches the real renderer.
+    checkMiss "height" { rt with wayland := { rt.wayland with pendingH := 720 } }
+    checkMiss "width" { rt with wayland := { rt.wayland with pendingW := 1100 } }
+    checkMiss "scale" { rt with wayland := { rt.wayland with scale120 := 150 } }
+    -- Font close/reopen may reuse a FreeType address. Both cache tiers must observe
+    -- the stable fontId even when every face pointer stays unchanged.
+    let fontChanges := [
+      ("primary fontId", { rt with primaryFont := { rt.primaryFont with fontId := rt.primaryFont.fontId + 10000 } }),
+      ("mono fontId", { rt with monoFont := { rt.monoFont with fontId := rt.monoFont.fontId + 10000 } }),
+      ("bold fontId", { rt with boldFont := { rt.boldFont with fontId := rt.boldFont.fontId + 10000 } }),
+      ("medium fontId", { rt with mediumFont := { rt.mediumFont with fontId := rt.mediumFont.fontId + 10000 } }),
+      ("semibold fontId", { rt with semiboldFont := { rt.semiboldFont with fontId := rt.semiboldFont.fontId + 10000 } }) ]
+    for (label, next) in fontChanges do
+      checkMiss label next
+      unless (← transcriptCacheStatsRef.get).turnMisses == 1000 do
+        throw (IO.userError s!"typing cache: retained rows survived {label}")
+    let style := Theme.bodyText st.theme
+    let (fontAc, _) ← shapeDesktopRuns rt.atlas rt.primaryFont cfg.scale120 style "font identity"
+    let alias := { rt.primaryFont with fontId := rt.primaryFont.fontId + 50000 }
+    let (aliasAc, _) ← shapeDesktopRuns fontAc alias cfg.scale120 style "font identity"
+    unless aliasAc.misses > fontAc.misses do
+      throw (IO.userError "typing cache: short-label cache ignored fontId")
+    let warmTranscript : IO (Runtime.RuntimeState DesktopState × TranscriptRenderCache) := do
+      let app := { st with stream := {
+        shown := ["committed **prefix**\n\nopen **tail**\nstill open"], pending := [], renders := 2 } }
+      let ((ac, _, _, _, _), _) ← renderDesktopView { rt with app }
+      let cache ← transcriptRenderCacheRef.get
+      unless cache.turns.size == 1000 && !cache.streamPrefix.rows.isEmpty && !cache.lineCache.isEmpty do
+        throw (IO.userError "typing cache: lifecycle fixture did not retain all cache tiers")
+      return ({ rt with app, atlas := ac }, cache)
+    let sameRetained (a b : TranscriptRenderCache) :=
+      a.context == b.context && a.assembled.map Prod.fst == b.assembled.map Prod.fst &&
+        a.turns.size == b.turns.size && a.plainStream.fullText == b.plainStream.fullText
+    for full in [false, true] do
+      for (label, app) in [
+          ("leave", { st with screen := .controlPopulated }),
+          ("close", { st with openMission := none }),
+          ("disconnect", { st with liveData := false }) ] do
+        let (warmRt, _) ← warmTranscript
+        parity s!"{label}, full={full}" { warmRt with app, forceFullRepaint := full }
+        let released ← transcriptRenderCacheRef.get
+        unless released.turns.isEmpty && released.assembled.isNone &&
+            released.streamPrefix.rows.isEmpty && released.lineCache.isEmpty do
+          throw (IO.userError s!"typing cache: retained rows after {label}, full={full}")
+      let (warmRt, saved) ← warmTranscript
+      -- A foreign runtime rendering plain streaming text must not overwrite this
+      -- runtime's retained transcript through the legacy plainStream path either.
+      let foreign := { warmRt with
+        sessionId := warmRt.sessionId + 1, forceFullRepaint := full
+        app := { st with
+          screen := .controlPopulated
+          stream := { shown := ["foreign plain stream"], pending := [], renders := 2 } } }
+      parity s!"foreign leave, full={full}" foreign
+      unless sameRetained saved (← transcriptRenderCacheRef.get) do
+        throw (IO.userError "typing cache: foreign navigation evicted retained rows")
+    let (warmRt, saved) ← warmTranscript
+    parity "active full repaint retains cache" warmRt.markFullDamage
+    unless sameRetained saved (← transcriptRenderCacheRef.get) do
+      throw (IO.userError "typing cache: full repaint evicted an active transcript")
+    parity "split retains cache" { warmRt with app := { st with screen := .missionSplitDiff } }
+    unless (← transcriptRenderCacheRef.get).turns.size == 1000 do
+      throw (IO.userError "typing cache: split transcript lost its working set")
+    -- Exercise the actual plainStream cache, then change context or pass through
+    -- the non-live path. The live full-context gate must discard stale runs.
+    let plain := { st with stream := { shown := ["plain stream tail"], pending := [], renders := 2 } }
+    checkMiss "plain stream context" { rt with app := plain }
+    checkMiss "plain stream fontId" { rt with app := plain, primaryFont := alias }
+    let ((nonLiveAc, _, _, _, _), _) ← renderDesktopView
+      { rt with app := { plain with liveData := false }, primaryFont := alias }
+    let localPlain := { rt with app := { plain with liveData := false }, atlas := nonLiveAc }
+    let initial ← transcriptRenderCacheRef.get
+    unless initial.plainStream.fontId == alias.fontId && !initial.plainStream.stableText.isEmpty do
+      throw (IO.userError "typing cache: plain stream fixture did not warm")
+    parity "plain stream changed font ID" localPlain
+    let refreshed ← transcriptRenderCacheRef.get
+    unless refreshed.plainStream.fontId == rt.primaryFont.fontId do
+      throw (IO.userError "typing cache: exact plain stream ignored font ID")
+    let extended := { localPlain.app with
+      stream := { shown := ["plain stream tail extended"], pending := [], renders := 3 } }
+    let otherFace := { rt.monoFont with fontId := rt.primaryFont.fontId }
+    parity "plain stream changed face" { localPlain with app := extended, primaryFont := otherFace }
+    let changed ← transcriptRenderCacheRef.get
+    unless changed.plainStream.face == otherFace.facePtr &&
+        changed.plainStream.fullText == streamedText extended do
+      throw (IO.userError "typing cache: plain stream prefix ignored font face")
+    let stale := finalizedPlainStream changed changed.plainStream (changed.atlasGen + 1)
+    unless stale.plainStream.fullText.isEmpty do
+      throw (IO.userError "typing cache: published mixed-generation plain stream")
+    -- Change only the body size. The palette, dark mode and font stay fixed.
+    let larger := { extended.theme with
+      typo := { extended.theme.typo with base := extended.theme.typo.base + pxToSub 2 } }
+    let resized := { localPlain with app := { extended with theme := larger }, primaryFont := otherFace }
+    parity "plain stream changed font size" resized
+    let restyled ← transcriptRenderCacheRef.get
+    unless restyled.plainStream.style.sizeSub == larger.typo.base &&
+        restyled.plainStream.fullText == streamedText extended do
+      throw (IO.userError "typing cache: exact plain stream ignored the body size")
+    let _ ← renderDesktopView { resized with app := { resized.app with screen := .controlPopulated } }
+    unless (← transcriptRenderCacheRef.get).plainStream.fullText.isEmpty do
+      throw (IO.userError "typing cache: plain stream survived navigation")
+    let ((reentryAc, _, _, _, _), _) ← renderDesktopView localPlain
+    transcriptCacheStatsRef.set {}
+    parity "plain stream reenter" { rt with app := plain, atlas := reentryAc }
+    unless (← transcriptCacheStatsRef.get).turnMisses == 1000 do
+      throw (IO.userError "typing cache: live context accepted non-live plainStream rows")
+    -- The pinned shaper allocates new pages without resetting the atlas. Validate
+    -- this on real glyphs, and inject a generation change at the production commit
+    -- boundary to ensure neither old rows nor a mixed assembly can be retained.
+    let tiny : Text.GlyphAtlasCache := { pageWidth := 16, pageHeight := 16 }
+    let raw := screenTextLine st.theme (pxToSub 700) (pxToSub 24) (pxToSub 16) (pxToSub 24)
+      st.theme.palette.textPrimary "Atlas page growth preserves the generation: ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let (grown, _) ← shapeAndMeasureRows tiny rt.primaryFont rt.monoFont rt.boldFont
+      rt.mediumFont rt.semiboldFont cfg.scale120 (pxToSub 700) [raw]
+    unless grown.generation == tiny.generation && grown.pages.size > 1 do
+      throw (IO.userError "typing cache: atlas growth changed generation or did not grow")
+    let (_, saved) ← warmTranscript
+    if let some (key, assembled) := saved.assembled then
+      let unchanged := finalizedTranscriptCache saved key assembled key.context.atlasGen
+      let changed := finalizedTranscriptCache saved key assembled (key.context.atlasGen + 1)
+      unless sameRetained unchanged saved && changed.turns.isEmpty &&
+          changed.lineCache.isEmpty && changed.streamPrefix.rows.isEmpty && changed.assembled.isNone do
+        throw (IO.userError "typing cache: mixed-generation rows were published")
+    else throw (IO.userError "typing cache: no real assembly for generation regression")
+  finally
+    transcriptRenderCacheRef.set {}
+    Runtime.shutdownRuntime rt0
+
 /-- `--self-test`: check live viewports, sidebar cache, window effects, WPE chrome, U7 cache parity, and quiescent rendering. -/
 def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt32 := do
   unless liveViewportRegression do
@@ -2160,6 +2502,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     return 1
   try
     u7CacheParitySelfTest cfg
+    typingTranscriptSelfTest cfg
   catch e =>
     IO.eprintln s!"orb-desktop self-test: U7 cache parity regression: {e}"
     return 1
@@ -2336,6 +2679,9 @@ def main (args : List String) : IO UInt32 := do
   let rcfg := dcfg.runtimeCfg
   if let some iters := dcfg.benchIterations then
     return (← runDesktopBench rcfg iters dcfg.verifyRepaint)
+  if let some typingIters := dcfg.benchTypingIterations then
+    typingTranscriptSelfTest rcfg typingIters
+    return 0
   if let some longIters := dcfg.benchLongIterations then
     return (← runLongTranscriptBench rcfg longIters dcfg.verifyRepaint)
   if let some wsiIters := dcfg.benchWsiIterations then
