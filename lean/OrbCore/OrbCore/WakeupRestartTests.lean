@@ -1059,6 +1059,7 @@ private def verifyMissionDependencies : IO Unit := do
       let .error _ ← arm "other" (child "other") | throw (IO.userError "foreign child accepted")
       let .ok _ ← arm "child" (child "child") | throw (IO.userError "child watch rejected")
       let gh := JVal.obj #[("kind", .str "ci"), ("repository", .str ci.repo), ("number", .nat ci.number)]
+      let .error _ ← arm " " gh | throw (IO.userError "blank request accepted")
       let .ok registered ← arm "check" gh | throw (IO.userError "CI watch rejected")
       let some cid := registered.fieldStr? "continuation_id" | throw (IO.userError "no id")
       let .ok _ ← registerContinuation store
@@ -1085,6 +1086,10 @@ private def verifyMissionDependencies : IO Unit := do
       check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id=?1;" #[cid]) == "4")
         "late successful poll cannot revive a cancelled watch"
       sql db "UPDATE missions SET status='blocked' WHERE id='child';"
+      sql db "UPDATE mission_continuations SET error='launch_retry:0' WHERE request_id='dependency:child';"
+      tick (t + 69)
+      check ((← prompts.get) == #["independent"]) "a settled child cannot bypass a quota retry deadline"
+      sql db "UPDATE mission_continuations SET error='' WHERE request_id='dependency:child';"
       tick (t + 70)
       tick (t + 71)
       check ((← prompts.get) == #["independent", "dependent step"]) "blocked child wakes parent exactly once"
@@ -1094,6 +1099,40 @@ private def verifyMissionDependencies : IO Unit := do
       let observed ← prompts.get
       check (observed.size == 3 && observed[2]!.contains "did not succeed" && observed[2]! != "dependent step")
         "failed run sends only a blocker notice"
+      sql db "INSERT INTO users(id,username,password_hash,role) VALUES('v','second','fixture','admin');"
+      sql db "UPDATE missions SET status='active' WHERE id='p';"
+      let .ok _ ← arm "first" gh | throw (IO.userError "first watch rejected")
+      pollOne store (t + 90) (fun _ => pure .ready)
+      check ((← cellOf db "SELECT trigger_kind FROM mission_continuations WHERE request_id='dependency:first';") == "dependency_ready")
+        "an active owner can have a ready watch"
+      let .ok _ ← arm "shared" gh | throw (IO.userError "replacement rejected")
+      check ((← cellOf db "SELECT count(*) FROM mission_continuations WHERE phase=1 AND trigger_kind='dependency_ready';") == "0")
+        "replacement removes the ready result"
+      pollOne store (t + 91) (fun _ => pure .ready)
+      check ((← cellOf db "SELECT trigger_kind FROM mission_continuations WHERE request_id='dependency:shared';") == "dependency_ready")
+        "replacement requires its own observation"
+      sql db "INSERT INTO mission_shares(mission_id,user_id) VALUES('p','v');"
+      sql db "UPDATE missions SET status='awaiting_user' WHERE id='p';"
+      tick (t + 92)
+      check ((← prompts.get).size == 3 &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE request_id='dependency:shared';") == "4")
+        "sharing a ready watch before settlement retires it without dispatch"
+      sql db "DELETE FROM mission_shares WHERE mission_id='p';"
+      let .ok legacy ← arm "legacy" gh | throw (IO.userError "legacy fixture rejected")
+      let some legacyId := legacy.fieldStr? "continuation_id" | throw (IO.userError "legacy id missing")
+      pollOne store (t + 93) (fun _ => pure .ready)
+      sql db "UPDATE mission_continuations SET dependency_owner='' WHERE id=?1;" #[legacyId]
+      let .ok .superseded ← actOnContinuation store legacyId "resume" "t2" (t + 94)
+        | throw (IO.userError "claim did not retire an unbound watch")
+      let .ok _ ← arm "transfer" gh | throw (IO.userError "transfer fixture rejected")
+      sql db "UPDATE missions SET owner_user_id='v' WHERE id='p';"
+      let queried ← IO.mkRef false
+      pollOne store (t + 95) fun _ => do
+        queried.set true
+        return .ready
+      check (!(← queried.get) &&
+        (← cellOf db "SELECT phase FROM mission_continuations WHERE request_id='dependency:transfer';") == "4")
+        "another administrator cannot inherit the original watch"
     finally
       closeCoreStore store
   finally

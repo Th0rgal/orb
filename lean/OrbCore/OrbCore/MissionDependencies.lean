@@ -94,7 +94,7 @@ def manage (store : CoreStore) (mid uid req : String) (gen now : UInt64)
     return .ok (.obj #[("continuation_id", .str cid), ("cancelled", .bool true)])
   let prompt := ((args.fieldStr? "prompt").getD "").trimAscii.toString
   let reason := ((args.fieldStr? "reason").getD "").trimAscii.toString
-  if prompt.isEmpty || reason.isEmpty || reason == "remote_goal" ||
+  if req.trimAscii.isEmpty || prompt.isEmpty || reason.isEmpty || reason == "remote_goal" ||
       #["delay_seconds", "delaySeconds", "next_at", "nextAt"].any (fun k => (args.field? k).isSome) then
     return .error "invalid_dependency_arguments"
   let target ← if kind == "mission" then
@@ -124,7 +124,7 @@ def manage (store : CoreStore) (mid uid req : String) (gen now : UInt64)
 def pollOne (store : CoreStore) (now : UInt64)
     (probe : Watch → IO Observation := fetch) : IO Unit := do
   let .ok rs ← execParamQuery store.missionsDb
-    ("SELECT c.id,c.mission_id,c.request_id,c.run_generation,c.job_id,c.due_epoch,m.owner_user_id " ++
+    ("SELECT c.id,c.mission_id,c.request_id,c.run_generation,c.job_id,c.due_epoch,c.dependency_owner " ++
      "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
      "WHERE c.phase=1 AND c.trigger_kind='github_pending' AND c.source='dependency' " ++
      "AND c.run_generation=m.run_generation AND c.due_epoch<=CAST(?1 AS INTEGER) " ++
@@ -146,13 +146,12 @@ def pollOne (store : CoreStore) (now : UInt64)
       "The watched dependency is unavailable, the pull request closed unmerged, or its CI run did not succeed. Inspect the dependency and continue independent work. Do not execute the deferred step."
     else ""
   discard <| execParamQuery store.missionsDb
-    ("UPDATE mission_continuations SET trigger_kind=?7,due_epoch=CAST(?8 AS INTEGER),updated_at=?9," ++
-     "phase=CASE WHEN ?10='1' THEN 1 ELSE 4 END,error=?11," ++
+    ("UPDATE mission_continuations AS c SET trigger_kind=?7,due_epoch=CAST(?8 AS INTEGER),updated_at=?9," ++
+     "phase=CASE WHEN ?10='1' AND " ++ githubWatchAllowedSql ++ " THEN 1 ELSE 4 END,error=?11," ++
      "prompt=CASE WHEN ?12='' THEN prompt ELSE ?12 END " ++
      "WHERE id=?1 AND mission_id=?2 AND request_id=?3 AND run_generation=CAST(?4 AS INTEGER) " ++
-     "AND job_id=?5 AND due_epoch=CAST(?6 AS INTEGER) AND phase=1 AND trigger_kind='github_pending' " ++
-     "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?2 AND m.run_generation=CAST(?4 AS INTEGER) " ++
-     "AND (?10='0' OR (m.owner_user_id=?13 AND NOT EXISTS(SELECT 1 FROM mission_shares s WHERE s.mission_id=m.id))));")
+     "AND dependency_owner=?13 AND job_id=?5 AND due_epoch=CAST(?6 AS INTEGER) AND phase=1 AND trigger_kind='github_pending' " ++
+     "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?2 AND m.run_generation=CAST(?4 AS INTEGER));")
     #[cid, mid, req, gen, key, due, kind, toString (if ready then now else now + delay),
       formatEpochIso8601Utc now, if authorized then "1" else "0",
       if result == .unavailable then "dependency_unavailable" else "", blocker, uid]

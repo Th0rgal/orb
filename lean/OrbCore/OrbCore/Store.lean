@@ -282,8 +282,15 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);" ++
   "CREATE TABLE IF NOT EXISTS queue_item_receipts (message_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, phase INTEGER NOT NULL DEFAULT 0, claimed_generation INTEGER NOT NULL DEFAULT 0, claim_boot_epoch INTEGER NOT NULL DEFAULT 0, delivered_seq INTEGER NOT NULL DEFAULT 0, edit_revision INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', scheduler_generation INTEGER, scheduler_prompt_after INTEGER, decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
+  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', scheduler_generation INTEGER, scheduler_prompt_after INTEGER, decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', dependency_owner TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
   "CREATE TABLE IF NOT EXISTS mission_supervision (mission_id TEXT PRIMARY KEY, bg_wait_arms INTEGER NOT NULL DEFAULT 0, stall_consecutive_arms INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TRIGGER IF NOT EXISTS revoke_shared_watch AFTER INSERT ON mission_shares BEGIN " ++
+  "UPDATE mission_continuations SET phase=4,error='dependency_revoked' WHERE mission_id=NEW.mission_id " ++
+  "AND phase=1 AND trigger_kind IN ('github_pending','dependency_ready'); END;" ++
+  "CREATE TRIGGER IF NOT EXISTS revoke_transferred_watch AFTER UPDATE OF owner_user_id ON missions " ++
+  "WHEN OLD.owner_user_id IS NOT NEW.owner_user_id BEGIN " ++
+  "UPDATE mission_continuations SET phase=4,error='dependency_revoked' WHERE mission_id=NEW.id " ++
+  "AND phase=1 AND trigger_kind IN ('github_pending','dependency_ready'); END;" ++
   "CREATE INDEX IF NOT EXISTS idx_pending_decision_due ON mission_continuations(due_epoch,id) WHERE phase=1 AND trigger_kind='decision_pending';" ++
   "CREATE TABLE IF NOT EXISTS mac_tether_requests (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', requester_label TEXT NOT NULL DEFAULT '', host_id TEXT NOT NULL DEFAULT '', is_managed_vm INTEGER NOT NULL DEFAULT 0, requested_scope TEXT NOT NULL DEFAULT 'sandbox_ssh', effective_scope TEXT NOT NULL DEFAULT '', effective_target TEXT NOT NULL DEFAULT 'sandbox', agent_ports_json TEXT NOT NULL DEFAULT '[]', mac_ports_json TEXT NOT NULL DEFAULT '[]', ttl_minutes INTEGER NOT NULL DEFAULT 60, session_scoped INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', agent_wg_pubkey TEXT NOT NULL DEFAULT '', agent_kem_pubkey TEXT NOT NULL DEFAULT '', agent_sign_pubkey_hex TEXT NOT NULL DEFAULT '', agent_ssh_pubkey TEXT NOT NULL DEFAULT '', agent_direct_endpoint TEXT NOT NULL DEFAULT '', mac_wg_pubkey TEXT NOT NULL DEFAULT '', mac_kem_pubkey TEXT NOT NULL DEFAULT '', mac_direct_endpoint TEXT NOT NULL DEFAULT '', relay_endpoint TEXT NOT NULL DEFAULT '', sealed_psk_b64 TEXT NOT NULL DEFAULT '', overlay_ip TEXT NOT NULL DEFAULT '', lease_token TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending', deny_reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_mac_tether_state ON mac_tether_requests(state, updated_at);" ++
@@ -419,6 +426,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
+  "ALTER TABLE mission_continuations ADD COLUMN dependency_owner TEXT NOT NULL DEFAULT '';",
   -- NULL means "never set": the stock default applies (see `chainResponse`).
   "ALTER TABLE model_routing_chains ADD COLUMN is_default INTEGER;",
   "ALTER TABLE model_routing_chains ADD COLUMN strip_thinking INTEGER;",
@@ -2516,8 +2524,16 @@ def renderContinuationNextAtJson (triggerKind : String) (dueEpoch : UInt64) : St
 def renderContinuationApiTrigger (triggerKind : String) : String :=
   if triggerKind == "durable_job_terminal" then "job" else if triggerKind == "child_mission_terminal" then "child_mission" else triggerKind
 
+-- Use the registering principal at every disclosure or claim, including after polling.
+def githubWatchAllowedSql : String :=
+  "(c.trigger_kind NOT IN ('github_pending','dependency_ready') OR (c.source='dependency' " ++
+  "AND c.dependency_owner<>'' AND EXISTS(SELECT 1 FROM missions own JOIN users u ON u.id=own.owner_user_id " ++
+  "WHERE own.id=c.mission_id AND own.owner_user_id=c.dependency_owner AND u.role='admin' AND u.disabled=0) " ++
+  "AND NOT EXISTS(SELECT 1 FROM mission_shares s WHERE s.mission_id=c.mission_id)))"
+
 /-- The list and detail projections show the same actionable recovery errors. -/
 def visibleContinuationSql : String :=
+  githubWatchAllowedSql ++ " AND " ++
   "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
   "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
 

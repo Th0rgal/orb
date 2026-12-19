@@ -30,6 +30,12 @@ overwrite a newer generation or request. Only the normal continuation
 scheduler or local client can claim a ready watch. No polling runs under
 the scheduler or SQLite transaction lock.
 
+Each GitHub watch requires a nonblank request key and retains the registering
+administrator's identity. Sharing or transferring the mission retires pending
+and ready watches. Polling, listing and claiming require that same enabled
+administrator to own an unshared mission. Legacy watches without a binding
+cannot run. Replacing a ready watch for the same target starts a fresh poll.
+
 The regression covers an independent timer and a dependency on the same
 mission, a blocked child, pending and failed checks, identity mismatches,
 and cancellation during an in-flight poll. A poll deadline never means the
