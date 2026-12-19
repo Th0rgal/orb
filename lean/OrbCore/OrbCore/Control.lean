@@ -5187,9 +5187,10 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
     "SELECT c.id, c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
     "COALESCE(c.trigger_kind,'time'), COALESCE(c.reason,''), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
     "COALESCE(m.status,'awaiting_user'), COALESCE(m.run_generation,1), COALESCE(m.backend,''), " ++
-    "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,'') " ++
+    "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,''),COALESCE(c.error,'') " ++
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
     "WHERE c.phase=1 AND COALESCE(m.placement_kind,'')='client' " ++
+    "AND " ++ OrbCore.Store.githubWatchAllowedSql ++ " " ++
     (if scopeAll then "" else "AND m.owner_user_id=?1 ") ++
     "ORDER BY CASE WHEN c.trigger_kind IN ('child_mission_terminal','durable_job_terminal','job') THEN 0 ELSE 1 END ASC, c.due_epoch ASC, c.id ASC LIMIT 256;"
   let qRes ← execParamQuery st.store.missionsDb sql (if scopeAll then #[] else #[caller.userId])
@@ -5217,7 +5218,7 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
       let sessionId := (cell r 15).trimAscii.toString
       let isIdle := mStatus == "awaiting_user" || mStatus == "completed" || mStatus == "interrupted"
       let mut triggerDue : Bool := decide (dueEp ≤ nowEpochSec)
-      if !triggerDue && !jobId.isEmpty then
+      if !triggerDue && !jobId.isEmpty && !(cell r 16).startsWith "launch_retry:" then
         if trigKind == "child_mission_terminal" || trigKind == "child_mission" then
           if let .ok chRes ← execParamQuery st.store.missionsDb
               ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then

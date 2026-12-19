@@ -63,7 +63,10 @@ ensure_lean_sys_pkg() {
     git -C "$pkg_dir" remote add origin "$upstream"
   fi
   if ! git -C "$pkg_dir" cat-file -e "$rev^{commit}" 2>/dev/null; then
-    git -C "$pkg_dir" fetch --quiet --no-tags --depth=1 "${seed:-$upstream}" "$rev"
+    # A partial clone may know the commit but lack blobs needed by upload-pack.
+    if [[ -z "$seed" ]] || ! git -C "$pkg_dir" fetch --quiet --no-tags --depth=1 "$seed" "$rev"; then
+      git -C "$pkg_dir" fetch --quiet --no-tags --depth=1 "$upstream" "$rev" || return 1
+    fi
   fi
   git -C "$pkg_dir" checkout --quiet --detach "$rev"
   test -f "$pkg_dir/lakefile.lean"

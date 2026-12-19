@@ -2223,6 +2223,10 @@ private def fencedSubmissionSql (column : String) : String :=
 /-- Launch attempts a one-shot wake-up gets before it is retired as `launch_failed`. -/
 def maxWakeupLaunchTries : Nat := 10
 
+private def withinMissionDeadline (deadline : String) (due : UInt64) : Bool :=
+  deadline.isEmpty || deadline == "0" ||
+    ((deadline.toNat?.map Nat.toUInt64).orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
+
 private def wakeupRetryCount (err : String) : Nat :=
   if err.startsWith "launch_retry:" then ((err.drop "launch_retry:".length).toString.toNat?).getD 0 else 0
 
@@ -2236,7 +2240,7 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let fence := "id=?1 AND request_id=?2 AND phase=2 AND dispatch_job_id=?3"
   let args := #[claim.id, claim.requestId, jobId]
   let .ok rows ← query ("SELECT c.mission_id,c.run_generation,c.recurrence,c.stop_after_first,c.error, " ++
-    "m.run_generation,m.status, " ++ wakeupReplacedSql ++
+    "m.run_generation,m.status, " ++ wakeupReplacedSql ++ ", COALESCE(m.deadline,'') " ++
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
     "c.id=?1 AND c.request_id=?2 AND c.phase=2 AND c.dispatch_job_id=?3;") args
     | return .error "wakeup_claim_read_failed"
@@ -2262,10 +2266,15 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
     | .ok true => pure ()
   if !accepted && canRetry && jobId.isEmpty then
     if let some due := quotaDue? then
+      unless withinMissionDeadline (cell r 8) due do
+        return (← query ("UPDATE mission_continuations SET phase=4,error='quota_wait_past_deadline', " ++
+          "updated_at=?4 WHERE " ++ fence ++ ";") (args ++ #[iso])).map (fun _ => ())
       if due > nowSec then
+        -- A child/job may already be terminal. Mark this as a timed retry
+        -- without charging another attempt so it cannot fire on every tick.
         return (← query ("UPDATE mission_continuations SET phase=1, due_epoch=CAST(?4 AS INTEGER), " ++
-          "error='',updated_at=?5 WHERE " ++ fence ++ ";")
-          (args ++ #[toString due, iso])).map (fun _ => ())
+          "error=?5,updated_at=?6 WHERE " ++ fence ++ ";")
+          (args ++ #[toString due, s!"launch_retry:{tries}", iso])).map (fun _ => ())
   if !accepted && canRetry && (recurring || tries + 1 < maxWakeupLaunchTries) then
     let delay := if recurring then 60 else Nat.min 900 (60 * 2 ^ (Nat.min tries 4))
     return (← query ("UPDATE mission_continuations SET phase=1, dispatch_job_id='', due_epoch=CAST(?4 AS INTEGER), error=?5, updated_at=?6 WHERE " ++ fence ++ ";")
@@ -2664,10 +2673,6 @@ def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
   else if OrbBin.ClaudeControl.isAntigravityQuotaError errText then
     some ((OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600)
   else none
-
-private def withinMissionDeadline (deadline : String) (due : UInt64) : Bool :=
-  deadline.isEmpty || deadline == "0" ||
-    ((deadline.toNat?.map Nat.toUInt64).orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
 
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 8
@@ -4560,7 +4565,7 @@ partial def spawnRemoteJobPoller
                 observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
               if turnState == "cancelled" then break
               let nextQueued? ←
-                if !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
+                if codexCrash || hold?.isSome || !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
@@ -5396,6 +5401,7 @@ def tickRemoteFollowupPump
       ("SELECT m.id, COALESCE(m.run_generation,1) FROM missions m " ++
        "WHERE m.status IN ('awaiting_user','interrupted','completed','active') " ++
        "AND COALESCE(m.placement_kind,'') NOT IN ('client','local') " ++
+       "AND NOT EXISTS(SELECT 1 FROM mission_continuations c WHERE c.mission_id=m.id AND c.run_generation=m.run_generation AND c.source='antigravity-quota-wait' AND c.phase IN (1,2)) " ++
        "AND EXISTS(SELECT 1 FROM remote_message_queue q WHERE q.mission_id=m.id AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
        "  AND (NOT json_valid(q.payload) OR json_extract(q.payload,'$.job_id') IS NULL)) " ++
        "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=m.id " ++
@@ -5968,7 +5974,7 @@ def coalescableChildNotices (rows : Array (Array String)) (primary mid : String)
       else cell o 5
     if oid != primary && !consumed.contains oid && (cell o 1).trimAscii.toString == mid &&
         (cellNat o 2).toUInt64 == gen && (kind == "child_mission_terminal" || kind == "child_mission") &&
-        cellNat o 10 == 1 && (cell o 11).isEmpty && wakeupRetryCount (cell o 8).trimAscii.toString == 0 && cell o 6 != "remote_goal"
+        cellNat o 10 == 1 && (cell o 11).isEmpty && !(cell o 8).startsWith "launch_retry:" && cell o 6 != "remote_goal"
     then some (oid, cell o 9, prompt) else none
 
 /-- A saved turn must reconstruct exactly. An old prompt has child IDs only,
@@ -6103,12 +6109,12 @@ def tickContinuationScheduler
     let rowErr := (cell r 8).trimAscii.toString
     let requestId := cell r 9
     let recoverClaim := cellNat r 10 == 2
-    let tries := wakeupRetryCount rowErr
+    let retrying := rowErr.startsWith "launch_retry:"
     let isChildTrigKind := trigKind == "child_mission_terminal" || trigKind == "child_mission"
     let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job" || isChildTrigKind
     let mut jobDue := !isJobTrigKind || dueEp ≤ nowSec
     -- A wake-up waiting out its retry backoff is not due early, even if its job/child is terminal.
-    if !jobDue && !jobId.isEmpty && tries == 0 then
+    if !jobDue && !jobId.isEmpty && !retrying then
       if isChildTrigKind then
         if let .ok chRes ← execParamQuery store.missionsDb
             ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then
@@ -6155,7 +6161,7 @@ def tickContinuationScheduler
           if let some why := block? then
             parkedMissions := parkedMissions.push mid
             let parkErr := s!"parked:{why}"
-            if tries == 0 && rowErr != parkErr then
+            if !retrying && rowErr != parkErr then
               discard <| execParamQuery store.missionsDb
                 "UPDATE mission_continuations SET error=?2, updated_at=?3 WHERE id=?1 AND phase=1 AND request_id=?4 AND run_generation=CAST(?5 AS INTEGER);"
                 #[cid, parkErr, nowIso, requestId, s!"{cGen}"]
@@ -6193,7 +6199,7 @@ def tickContinuationScheduler
                 else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true)) with
               | .ok (.ok _) => pure (some (basePrompt, ⟨cid, requestId, cGen, #[]⟩))
               | _ => pure none
-            else if tries == 0 && (cell r 11).isEmpty then
+            else if !retrying && (cell r 11).isEmpty then
               -- B-01/B-02/B-03: Claim the primary, query live eligible phase-1 companions under
               -- the write lock, and persist the durable `user_message` receipt atomically in one
               -- SQLite transaction. If persistence fails, the entire claim rolls back cleanly.
@@ -6210,7 +6216,7 @@ def tickContinuationScheduler
                 let curDisp := (cell pRow 1).trimAscii.toString
                 let curErr := (cell pRow 2).trimAscii.toString
                 let curSavedRaw := cell pRow 3
-                if !curSavedRaw.isEmpty || wakeupRetryCount curErr > 0 then
+                if !curSavedRaw.isEmpty || curErr.startsWith "launch_retry:" then
                   return .ok (none, none)
                 if recoverClaim then
                   unless curPhase == 2 && curDisp.isEmpty do return .ok (none, none)

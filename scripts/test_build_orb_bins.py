@@ -18,6 +18,7 @@ class BuildOrbBinsTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         (self.root / "scripts").mkdir()
+        shutil.copy2(SCRIPT.with_name("ensure_lean_sys.sh"), self.root / "scripts")
         shutil.copy2(SCRIPT, self.root / "scripts/build_orb_bins.sh")
         shutil.copy2(SCRIPT.with_name("turbo_lean.sh"), self.root / "scripts/turbo_lean.sh")
         for pkg in ("OrbBin", "OrbNode", "OrbCore", "OrbLocald", "OrbClient", "OrbNetLeaf", "OrbDesktop"):
