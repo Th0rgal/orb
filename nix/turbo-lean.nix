@@ -15,6 +15,8 @@
   llvm,
   makeWrapper,
   openssl,
+  pkg-config,
+  sqlite,
   procps,
   zstd,
   # One pin for Nix and CI: `lean/turbo-lean-revision` (read by kernel-abi.yml)
@@ -121,7 +123,7 @@ let
     inherit version;
     src = turboLeanSrc;
 
-    buildInputs = [openssl];
+    buildInputs = [openssl sqlite zstd];
     cargoLock = {
       lockFile = "${turboLeanSrc}/Cargo.lock";
     };
@@ -137,6 +139,7 @@ let
       lld
       binutils
       git
+      pkg-config
       zstd
     ];
 
