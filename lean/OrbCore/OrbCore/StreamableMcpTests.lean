@@ -290,7 +290,8 @@ def run : IO Unit := do
       let .ok cxPrep ← prepareRemoteHarnessCommand store none none sup root "uruk" "j-cx" (mkSpec "codex") nowSec
         | throw (IO.userError "prepare codex failed")
       assertTrue "codex uses direct HTTP MCP -c overrides with bearer_token_env_var without sandboxed-mcp launch"
-        ((cxPrep.command.splitOn "sandboxed-mcp launch").length == 1 &&
+        ((cxPrep.command.splitOn "tool_output_token_limit=4096").length == 2 &&
+         (cxPrep.command.splitOn "sandboxed-mcp launch").length == 1 &&
          (cxPrep.command.splitOn "mcp_servers.sandboxed.url=\"https://orbcore.thomas.md/api/mcp/rpc\"").length > 1 &&
          (cxPrep.command.splitOn "mcp_servers.sandboxed.bearer_token_env_var=\"SANDBOXED_MCP_TOKEN\"").length > 1 &&
          (cxPrep.command.splitOn "mcp1.").length == 1)

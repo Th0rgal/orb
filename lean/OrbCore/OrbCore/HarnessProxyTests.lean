@@ -128,6 +128,25 @@ def run : IO Unit := do
     check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 1 none) == some "pi exited with code 1")
       "without stderr the code alone is reported"
     check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 0 none).isNone) "exit 0 is no error"
+    IO.FS.writeFile errPath ("encoded-fragment".pushn 'X' 70000)
+    let crash ← OrbBin.ClaudeControl.oneShotExitError "codex" 101 (some errPath)
+      (some "[orb:stream_incomplete] stale error")
+    check (crash == some OrbBin.ClaudeControl.codexCrashMessage && !(← System.FilePath.pathExists errPath))
+      "exit 101 supersedes prior protocol errors and removes the private stderr file"
+  let receipt := OrbBin.Json.JVal.obj #[("exit_code", .num "101"), ("error", .str "irrelevant")]
+  let old := OrbBin.Json.JVal.obj #[("error", .str "command exited with Some(101)")]
+  check (codexCrashReceipt "codex" "failed" receipt && codexCrashReceipt "codex" "failed" old &&
+      !codexCrashReceipt "codex" "cancelled" receipt && !codexCrashReceipt "pi" "failed" receipt &&
+      !codexCrashReceipt "codex" "failed" (old.setField "exit_code" (.num "2")))
+    "the failed Codex process receipt owns crash recovery"
+  let encoded := ("partial-output".pushn 'x' 65500) ++ "[orb:stream_incomplete]"
+  for err in ["command exited with code 101", "command exited with Some(101): encoded-fragment"] do
+    let msg := remoteExitError "codex" err encoded
+    let payload := OrbBin.ClaudeControl.codexCrashPayload
+    check (msg == OrbBin.ClaudeControl.codexCrashMessage &&
+        payload.fieldStr? "code" == some "codex_exit_101" && payload.fieldBool? "retryable" == some false &&
+        (classifyTransientTurnFailureText? msg).isNone)
+      "a partial record never becomes a crash diagnostic or automatic replay instruction"
   -- A node job that exits 1 shows what the harness last printed (job 7bad7f4b on ashur, Pi 0.73.1):
   -- protocol records skipped, secrets scrubbed, a few lines only; older nodes' `Some(1)` too.
   let jobLog := "{\"type\":\"session\",\"id\":\"s1\"}\nstarting with key=sk-ant-REDACTMEREDACTMEREDACTME01\n" ++

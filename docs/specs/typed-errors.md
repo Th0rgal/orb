@@ -54,3 +54,24 @@ they differ), with a `text_cases` vector. A refusal that retrying cannot fix is 
 Replaces the substring classifier from #1880/#2358, which matched `stream_incomplete`,
 `overloaded`, `no available channel` and similar phrases anywhere in the text (Pi on Infistar,
 30 Nov 2026).
+
+## Codex process exits during large tool reads
+
+On 19 December 2026 a Codex process exited with status 101 after a large
+file read. The final 64 KiB of a log can start inside a JSON string containing
+tool data. That fragment is neither an error message nor evidence that a
+command did or did not run.
+
+- Keep at most 4096 tokens per tool output in managed Codex history using
+  [tool_output_token_limit](https://learn.chatgpt.com/docs/config-file/config-reference).
+  This bounds retained context. It cannot bound the subprocess's own memory.
+  Preserve the job log and its authenticated offset-based pages.
+- A failed Codex process with receipt 101, including a legacy node's bare
+  exit receipt, interrupts the turn with reason `codex_exit_101`. Prefer the
+  receipt to protocol errors, stderr and truncated log fragments. The
+  transcript remains available for review. Cancellation still wins.
+- Never infer replay safety from a quiet or incomplete transcript. Even a
+  fully drained job log cannot establish whether a command produced effects
+  just before the process died. Skip automatic retries and require review
+  before manual resume. A command *inside* Codex returning 101 is not a
+  process receipt. Other harnesses keep their existing failure policy.

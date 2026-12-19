@@ -1996,10 +1996,32 @@ def writeOneShotPromptFile (prompt : String) : IO System.FilePath := do
 def oneShotStderrPath (spoolPath : String) : String :=
   (if spoolPath.endsWith ".jsonl" then (spoolPath.dropEnd 6).toString else spoolPath) ++ ".stderr"
 
+/-- Bound individual tool outputs retained by Codex. The original source and job log
+    remain available for smaller reads. Shared by Core and remote launches. -/
+def codexOutputBudget : String := "tool_output_token_limit=4096"
+
+/-- Process receipt, never inferred from a tool's exit status or a transcript string. -/
+def isCodexCrash (harness : String) (code : Option Int) : Bool :=
+  harness == "codex" && code == some 101
+
+def codexCrashMessage : String :=
+  "Codex exited unexpectedly (code 101). Review the last command and workspace changes before resuming. " ++
+  "For large files, read smaller ranges or filter the output."
+
+def codexCrashVerdict : String × String := ("interrupted", "codex_exit_101")
+
+def codexCrashPayload : JVal :=
+  .obj #[("message", .str codexCrashMessage), ("code", .str codexCrashVerdict.2), ("retryable", .bool false)]
+
+private def oneShotErrorPayload (snap : LocalRunState) (message : String) : JVal :=
+  if isCodexCrash snap.harness snap.exitCode? then codexCrashPayload
+  else .obj #[("message", .str message)]
+
 /-- The error of a harness that exited with `code`: "pi exited with code 1", followed by what it
     said (`tail`, already scrubbed) when there is any. -/
 def exitErrorText (harness : String) (code : Int) (tail : String) : String :=
-  if tail.isEmpty then s!"{harness} exited with code {code}" else s!"{harness} exited with code {code}: {tail}"
+  if isCodexCrash harness (some code) then codexCrashMessage
+  else if tail.isEmpty then s!"{harness} exited with code {code}" else s!"{harness} exited with code {code}: {tail}"
 
 /-- The last `maxLines` lines of a harness's output log that a person can read (protocol JSON
     records skipped), secrets scrubbed and bounded (`OrbBin.Redact.stderrTail`); `""` when none. -/
@@ -2011,14 +2033,18 @@ def logErrorTail (raw : String) (maxLines : Nat := 3) : String :=
 /-- The error of a one-shot harness turn that exited non-zero: its code and the scrubbed, bounded
     tail of its stderr (`OrbBin.Redact.stderrTail`), so a failed turn never reads only "exited with
     code 1". The stderr file is removed once read. -/
-def oneShotExitError (harness : String) (code : UInt32) (errPath? : Option String) : IO (Option String) := do
+def oneShotExitError (harness : String) (code : UInt32) (errPath? : Option String)
+    (prior? : Option String := none) : IO (Option String) := do
+  let crash := isCodexCrash harness (some (Int.ofNat code.toNat))
   let tail ← match errPath? with
     | some p => do
-      let t ← try pure (OrbBin.Redact.stderrTail (← IO.FS.readFile p)) catch _ => pure ""
+      let t ← if crash || code == 0 || prior?.isSome then pure ""
+        else try pure (OrbBin.Redact.stderrTail (← IO.FS.readFile p)) catch _ => pure ""
       discard <| (IO.FS.removeFile p).toBaseIO
       pure t
     | none => pure ""
-  if code == 0 then return none
+  if crash then return some codexCrashMessage
+  if code == 0 || prior?.isSome then return prior?
   return some (exitErrorText harness (Int.ofNat code.toNat) tail)
 
 /-- Bounded error text of a failed tool call: an explicit error string, else the first text block of `content`. -/
@@ -3459,7 +3485,8 @@ def startHarnessTurn
           pure #["-c", "mcp_servers.sandboxed.env_vars=[\"SANDBOXED_SH_MISSION_ID\",\"MISSION_ID\"]"]
         else
           pure #[]
-    let effExtraArgs := extraArgs ++ codexMcpEnvArgs
+    let outputArgs := if harness == "codex" then #["-c", codexOutputBudget] else #[]
+    let effExtraArgs := extraArgs ++ codexMcpEnvArgs ++ outputArgs
     -- Extra arguments go right after the subcommand (`codex exec -c ...`).
     let cliArgs :=
       if effExtraArgs.isEmpty || baseArgs.isEmpty then baseArgs
@@ -3494,8 +3521,7 @@ def startHarnessTurn
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
       let priorErr? := (← stRef.get).error?
-      let exitErr? ← oneShotExitError harness code errPath?
-      let err? := priorErr?.orElse (fun _ => exitErr?)
+      let err? ← oneShotExitError harness code errPath? priorErr?
       let echoSnap := (← trackRef.get).echo
       stRef.modify fun s => {
         s with
@@ -3510,7 +3536,7 @@ def startHarnessTurn
       if !finalSnap.text.isEmpty && err?.isNone then
         cb.onStructuredEvent "assistant_message" (.obj #[("content", .str finalSnap.text)])
       if let some em := err? then
-        cb.onStructuredEvent "error" (.obj #[("message", .str em)])
+        cb.onStructuredEvent "error" (oneShotErrorPayload finalSnap em)
       cb.onOutputEvent (.obj #[
         ("text", .str ""),
         ("reset", .bool false),
@@ -3722,8 +3748,7 @@ def ensurePersistedRunsReattached
               replayLine tail
         let code := (← readExitCodeFile? exitPath).getD 137
         let priorErr? := (← stRef.get).error?
-        let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
-        let err? := priorErr?.orElse (fun _ => exitErr?)
+        let err? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath)) priorErr?
         let echoSnap := (← trackRef.get).echo
         stRef.modify fun s => {
           s with
@@ -3752,8 +3777,7 @@ def ensurePersistedRunsReattached
             return true
           if !owned then return ()
           let priorErr? := (← stRef.get).error?
-          let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
-          let err? := priorErr?.orElse (fun _ => exitErr?)
+          let err? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath)) priorErr?
           let echoSnap := (← trackRef.get).echo
           stRef.modify fun s => {
             s with
@@ -3767,7 +3791,7 @@ def ensurePersistedRunsReattached
           if !finalSnap.text.isEmpty && err?.isNone then
             cb.onStructuredEvent "assistant_message" (.obj #[("content", .str finalSnap.text)])
           if let some em := err? then
-            cb.onStructuredEvent "error" (.obj #[("message", .str em)])
+            cb.onStructuredEvent "error" (oneShotErrorPayload finalSnap em)
           cb.onOutputEvent (.obj #[
             ("text", .str ""),
             ("reset", .bool false),

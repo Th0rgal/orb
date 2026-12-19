@@ -2781,6 +2781,24 @@ def run : IO Unit := do
       let emptyErrors := fun (mid : String) =>
         cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='error' AND payload LIKE '%empty_turn%';" #[mid]
 
+      -- A stale provider hint and an unconfirmed tool call must never cause
+      -- the command to be repeated after an actual Codex process crash.
+      do
+        let mid := "m-codex-crash-101"
+        newMission mid "[]"
+        reserveHostFixture db mid
+        discard <| execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
+        discard <| appendMissionEvent store mid "tool_call" "{\"tool_call_id\":\"pending\"}" "t1"
+        let callbacks := buildCoreHarnessCallbacks app mid (some 1)
+        callbacks.onStructuredEvent "error" OrbBin.ClaudeControl.codexCrashPayload
+        callbacks.onTurnFinished {
+          runId := mid, generation := 1, harness := "codex", cwd := root, done := true
+          exitCode? := some 101, error? := some "[orb:stream_incomplete] stale", sessionId? := some "session-101"
+        }
+        check ((← retries mid).isEmpty && (← cellOf db
+          "SELECT status||':'||terminal_reason||':'||session_id FROM missions WHERE id=?1;" #[mid]) ==
+          "interrupted:codex_exit_101:session-101") "Codex process crash preserves manual resume without replay"
+
       -- Force a crash between the body and the terminal. Retrying the
       -- settlement must reuse the committed body and never publish twice.
       let answerMid := "m-answer-reference"
