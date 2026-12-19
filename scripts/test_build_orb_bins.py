@@ -182,6 +182,21 @@ chmod +x .lake/build/bin/orb-privd
         self.assertIn('OrbBin build lean-mesh-cli', self.log())
         self.assertEqual(os.readlink(self.root / 'target/debug/sandboxed-sh'), 'orb-core')
 
+    def test_audit_cannot_fall_back_to_lake(self):
+        self.env.update(ORB_SKIP_TURBO_LEAN='0', ORB_ALLOW_RAW_LAKE_FALLBACK='1')
+        self.write('turbo-lean', """#!/bin/sh
+if [ "$1" = --help ]; then exit 0; fi
+echo "$*" >> "$FIXTURE_ROOT/turbo.log"
+exit 37
+""")
+        result = self.run_build('--audit', '--only', 'orb-privd', success=False)
+        self.assertEqual(result.returncode, 37)
+        self.assertIn('build --audit orb-privd', (self.root / 'turbo.log').read_text())
+        self.assertFalse((self.root / 'build.log').exists())
+        self.env['ORB_SKIP_TURBO_LEAN'] = '1'
+        result = self.run_build('--audit', '--only', 'orb-privd', success=False)
+        self.assertIn('audited builds require turbo-lean', result.stderr)
+
     def test_no_telemetry_and_turbo(self):
         self.env['ORB_SKIP_TURBO_LEAN'] = '0'
         self.write('turbo-lean', '''#!/bin/sh

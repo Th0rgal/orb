@@ -4,13 +4,14 @@
 # `target/debug` and `target/release` directories.
 #
 # Usage:
-#   ./scripts/build_orb_bins.sh [--target-arch <native|aarch64|x86_64>] [--no-telemetry] [--ensure-lean] [--with-tests] [--out-dir <dir>]... [--only <bin>]...
+#   ./scripts/build_orb_bins.sh [--target-arch <native|aarch64|x86_64>] [--no-telemetry] [--ensure-lean] [--with-tests] [--audit] [--out-dir <dir>]... [--only <bin>]...
 set -euo pipefail
 export TURBO_LEAN_TELEMETRY=off LEAN_NATIVE_TELEMETRY=off
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ENSURE_LEAN=0
 WITH_TESTS=0
+AUDIT=0
 OUT_DIRS=()
 ONLY_BINS=()
 TARGET_ARCH="${ORB_TARGET_ARCH-native}"
@@ -28,6 +29,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ensure-lean)
       ENSURE_LEAN=1
+      shift
+      ;;
+    --audit)
+      AUDIT=1
       shift
       ;;
     --with-tests)
@@ -359,6 +364,9 @@ build_lean_package() {
       if [[ -n "${TURBO_LEAN_HOME:-}" ]]; then
         tl_flags+=(--cache-dir "${TURBO_LEAN_HOME}")
       fi
+      # Only kernel-replayed actions may enter the public cache. A raw
+      # Lake retry cannot produce that evidence.
+      if (( AUDIT )); then set -- --audit "$@"; fi
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
       if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
@@ -379,6 +387,7 @@ build_lean_package() {
           "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
       fi
       if [[ "$status" -ne 0 ]]; then
+        if (( AUDIT )); then exit "$status"; fi
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true
       fi
@@ -386,6 +395,10 @@ build_lean_package() {
       local fallback_reason="turbo-lean not found on PATH"
       if [[ "${ORB_SKIP_TURBO_LEAN:-0}" == "1" ]]; then
         fallback_reason="ORB_SKIP_TURBO_LEAN=1"
+      fi
+      if (( AUDIT )); then
+        echo "error: audited builds require turbo-lean" >&2
+        exit 1
       fi
       if [[ "${ORB_ALLOW_RAW_LAKE_FALLBACK:-0}" != "1" ]]; then
         echo "error: ${fallback_reason} in ${pkg_dir##*/}; raw Lake fallback requires ORB_ALLOW_RAW_LAKE_FALLBACK=1" >&2
