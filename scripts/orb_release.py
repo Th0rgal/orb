@@ -160,6 +160,15 @@ _REP_BSF = re.compile(
 )
 
 
+def _baseline_bit_scan(symbol: bytes, raw: bytes) -> bool:
+    # Lean 4.37.1 runtime/object.cpp guards countr_zero with n == 0.
+    # Linux x64 tests ECX and selects RDX only for nonzero inputs,
+    # where REP BSF and TZCNT agree. Flags are overwritten.
+    if symbol == b"lean_int_trailing_zeros":
+        return raw.split() == [b"f3", b"48", b"0f", b"bc", b"d1"]
+    return bool(_REP_BSF.match(symbol))
+
+
 def check_release_instructions(name: str, path: Path) -> None:
     """Stream disassembly with raw instruction bytes because orb-core-test alone is over 100 MiB."""
     cmd = ["objdump", "-d", "-w", str(path)]
@@ -191,7 +200,7 @@ def check_release_instructions(name: str, path: Path) -> None:
                     not enc_hit
                     and instruction.startswith(b"tzcnt")
                     and not _NON_BASELINE_OPERAND_OR_PREFIX.search(instruction)
-                    and _REP_BSF.match(symbol)
+                    and _baseline_bit_scan(symbol, raw_bytes)
                 ):
                     continue
                 detail = (symbol + b" " + line.strip()).decode(errors="replace")

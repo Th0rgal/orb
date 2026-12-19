@@ -51,6 +51,16 @@ def artifact_zip(src: Path, dest: Path, extra: dict | None = None) -> Path:
     return dest
 
 
+class LeanRuntimeBitScan(unittest.TestCase):
+    def test_exact_runtime_symbol_and_encoding(self):
+        raw = b"f3 48 0f bc d1"
+        name = b"lean_int_trailing_zeros"
+        self.assertTrue(r._baseline_bit_scan(name, raw))
+        self.assertFalse(r._baseline_bit_scan(name + b"_copy", raw))
+        self.assertFalse(r._baseline_bit_scan(b"main", raw))
+        self.assertFalse(r._baseline_bit_scan(name, b"f3 48 0f bc d0"))
+
+
 class FakeGitHub(r.GitHub):
     def __init__(self, zip_path: Path, head_repo_id: int = 1, run_path: str = r.WORKFLOW_PATH):
         super().__init__("tok", repo="o/orb", opener=object())
