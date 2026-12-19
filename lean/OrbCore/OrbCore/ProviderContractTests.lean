@@ -2730,10 +2730,10 @@ private def v2RoutingEndToEndContract
     -- Verify `rewriteTargetModelBody` injects `"model"` when caller omits `"model"` (both direct and narrowed OAuth prefix).
     let rewrittenDirect := String.fromUTF8! (rewriteTargetModelBody
       { accountId := acctB, provider := "xai", baseUrl := "https://api.x.ai/v1", apiKey := "k", modelId := "grok-4" }
-      noModelBody.toUTF8)
+      "/v1/chat/completions" noModelBody.toUTF8)
     let rewrittenOAuth := String.fromUTF8! (rewriteTargetModelBody
       { accountId := "oa-2", provider := "openai", baseUrl := "http://127.0.0.1:8317/v1", apiKey := "k", modelId := "orb-oa-2/gpt-6.1-sol" }
-      noModelBody.toUTF8)
+      "/v1/chat/completions" noModelBody.toUTF8)
     if (rewrittenDirect.splitOn "\"model\":\"grok-4\"").length <= 1 ||
        (rewrittenOAuth.splitOn "\"model\":\"orb-oa-2/gpt-6.1-sol\"").length <= 1 then
       failures := failures.push s!"v2: rewriteTargetModelBody must inject model on model-less body: direct={rewrittenDirect} oauth={rewrittenOAuth}"
