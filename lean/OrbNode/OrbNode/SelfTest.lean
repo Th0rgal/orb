@@ -953,11 +953,11 @@ private def prepareSelfTestLeanToolchain (tmpRoot : String) : IO String := do
         if ← e.path.isDir then
           cached := cached.push e.fileName
   let chosenDir :=
-    if cached.contains "leanprover--lean4---v4.36.0" then
-      "leanprover--lean4---v4.36.0"
+    if cached.contains "leanprover--lean4---v4.37.1" then
+      "leanprover--lean4---v4.37.1"
     else
       (cached.find? (fun s => s.startsWith "leanprover--lean4---")).getD
-        (cached[0]?.getD "leanprover--lean4---v4.36.0")
+        (cached[0]?.getD "leanprover--lean4---v4.37.1")
   return elanDirNameToToolchain chosenDir ++ "\n"
 
 /-- Section 12: Round-2 regression checks (split UTF-8 log slicing, >150 KiB SQLite stdin,
@@ -1246,13 +1246,20 @@ private def runRound3RegressionTests
     | throw (IO.userError "chunked unpack stage failed")
   let chunkLfd ← OrbNode.Posix.tcpListen "127.0.0.1" 19491
   let chunkSrvTask ← IO.asTask do
-    let cfd ← OrbNode.Posix.tcpAccept chunkLfd 3000
-    if cfd != 0xFFFFFFFF then
-      if let .ok creq ← OrbNode.Server.readHttpRequest cfd tmpRoot then
-        let cresp ← handleRequestConcurrent mtx transferMtx creq
-        OrbNode.Server.sendHttpResponse cfd cresp
-      OrbNode.Posix.fdClose cfd
-    OrbNode.Posix.fdClose chunkLfd
+    try
+      let cfd ← OrbNode.Posix.tcpAccept chunkLfd 3000
+      if cfd == 0xFFFFFFFF then throw (IO.userError "chunked unpack accept failed")
+      try
+        match ← OrbNode.Server.readHttpRequest cfd tmpRoot with
+        | .error msg => throw (IO.userError s!"chunked unpack request failed: {msg}")
+        | .ok creq =>
+          let cresp ← handleRequestConcurrent mtx transferMtx creq
+          OrbNode.Server.sendHttpResponse cfd cresp
+          return cresp.status
+      finally
+        OrbNode.Posix.fdClose cfd
+    finally
+      OrbNode.Posix.fdClose chunkLfd
   let chunkInFile := System.FilePath.mk tmpRoot / "chunked-upload.tar.zst"
   IO.FS.writeBinFile chunkInFile packedZst
   let curlChunkRes ← IO.Process.output {
@@ -1266,9 +1273,9 @@ private def runRound3RegressionTests
       s!"http://127.0.0.1:19491/machine-transfer/archive/unpack?mission_id={missionId}&transfer_id={chunkTid}"
     ]
   }
-  let _ ← IO.wait chunkSrvTask
+  let status ← IO.ofExcept (← IO.wait chunkSrvTask)
   let .ok verifyChunked ← operateTransfer chunkDstArea none (.obj #[("op", .str "verify")])
-    | throw (IO.userError "chunked unpack verify failed")
+    | throw (IO.userError s!"chunked unpack verify failed (HTTP {status}, curl exit {curlChunkRes.exitCode})")
   let replyStr := curlChunkRes.stdout
   check "HTTP Transfer-Encoding: chunked streaming unpack + verify restores 1 MiB+ archive via disk temp file"
     (curlChunkRes.exitCode == 0 &&

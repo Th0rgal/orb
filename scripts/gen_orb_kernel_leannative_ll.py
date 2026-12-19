@@ -37,6 +37,9 @@ OUT_X86_64 = CABI_DIR / "orb_kernel_leannative_x86_64.ll"
 OUT_AARCH64 = CABI_DIR / "orb_kernel_leannative_aarch64.ll"
 STAMP_JSON = CABI_DIR / "orb_kernel_leannative.sha256"
 
+# The offline LLVM producer and its .oleans must use the same audited compiler.
+# Orb's application toolchain independently generates the C reference.
+LLVM_TOOLCHAIN = "leanprover/lean4:v4.36.0"
 LEAN_NATIVE_REV = "653b3fffd9c4e6d5a96144920b5e0a738c0b5d25"
 # LeanSys/Spec.lean at the same pin as gen_orb_kernel_unboxed.py.
 LEAN_SYS_SPEC_SHA256 = "23516fea5c5338e3d8ef260a126ce2e71a5a5c5b051adafcae19e9d1ae0f88d9"
@@ -1174,6 +1177,11 @@ def generate_ir_files(
         raise RuntimeError(f"build a clean Th0rgal/lean-native checkout at {LEAN_NATIVE_REV}")
     if sha256_file(lean_sys_root / "LeanSys/Spec.lean") != LEAN_SYS_SPEC_SHA256:
         raise RuntimeError("LeanSys.Spec does not match the pinned source")
+    version = subprocess.check_output([str(lean_bin_dir / "lean"), "--version"], text=True)
+    if (native_root / "lean-toolchain").read_text().strip() != LLVM_TOOLCHAIN or (
+        "version " + LLVM_TOOLCHAIN.split(":v")[1] + ","
+    ) not in version:
+        raise RuntimeError(f"LLVM regeneration requires {LLVM_TOOLCHAIN} and matching LeanNative")
     compiler = native_root / ".lake/build/bin/lean-native"
     loader = os.environ.get("LEAN_NATIVE_LOADER")
     command = [*([loader] if loader else []), str(compiler)]
@@ -1295,7 +1303,8 @@ def compute_stamp_payload() -> dict[str, str]:
         "schema": "orb.kernel.leannative.ll.v2",
         "lean_native_revision": LEAN_NATIVE_REV,
         "lean_sys_spec_sha256": LEAN_SYS_SPEC_SHA256,
-        "toolchain": (ROOT / "lean/lean-toolchain").read_text().strip(),
+        "toolchain": LLVM_TOOLCHAIN,
+        "reference_toolchain": (ROOT / "lean/lean-toolchain").read_text().strip(),
         "generator_sha256": sha256_file(Path(__file__)),
         "kernel_lean_sha256": sha256_file(ROOT / "lean/Orb/Kernel.lean"),
         "kernel_abi_json_sha256": sha256_file(MANIFEST),

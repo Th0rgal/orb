@@ -118,10 +118,11 @@ LEAN_EXPORT lean_obj_res orb_node_tcp_listen(b_lean_obj_arg host, uint16_t port,
     return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
 }
 
+#include "socket_wait.h"
+
 LEAN_EXPORT lean_obj_res orb_node_tcp_accept(uint32_t listen_fd, uint32_t timeout_ms, lean_obj_arg w) {
     (void)w;
-    struct pollfd pfd = { .fd = (int)listen_fd, .events = POLLIN, .revents = 0 };
-    int pr = poll(&pfd, 1, (int)timeout_ms);
+    int pr = orb_socket_wait((int)listen_fd, timeout_ms);
     if (pr <= 0) return lean_io_result_mk_ok(lean_box_uint32(0xFFFFFFFFu));
     int cfd = accept((int)listen_fd, NULL, NULL);
     if (cfd < 0) return lean_io_result_mk_ok(lean_box_uint32(0xFFFFFFFFu));
@@ -136,7 +137,7 @@ LEAN_EXPORT lean_obj_res orb_node_fd_read(uint32_t fd, size_t max_bytes, lean_ob
     (void)w;
     size_t cap = max_bytes == 0 ? 1 : (max_bytes > 65536 ? 65536 : max_bytes);
     lean_object *ba = lean_alloc_sarray(1, 0, cap);
-    ssize_t n = read((int)fd, lean_sarray_cptr(ba), cap);
+    ssize_t n = orb_socket_read((int)fd, lean_sarray_cptr(ba), cap);
     if (n < 0) {
         lean_dec_ref(ba);
         return lean_io_result_mk_ok(lean_alloc_sarray(1, 0, 0));

@@ -13,6 +13,17 @@ ACTION = Path(__file__).resolve().parents[1] / ".github/actions/setup-turbo-lean
 COMPILER = ACTION / "linux-compiler.sh"
 
 
+class SocketInterrupt(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux node signal regression")
+    def test_interrupted_socket_wait(self):
+        src = ACTION.parents[2] / "lean/OrbNode/tests/socket_interrupt.c"
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "socket_interrupt"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                            str(src), "-o", str(exe)], check=True)
+            subprocess.run([exe], check=True, timeout=5)
+
+
 class NativeCompiler(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

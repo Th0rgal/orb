@@ -23,23 +23,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && case "$BUILD_ARCH" in \
          amd64) \
            LEAN_PLATFORM=linux; \
-           LEAN_SHA256=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb; \
+           LEAN_SHA256=dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1; \
            RUSTUP_TARGET=x86_64-unknown-linux-gnu; \
            RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;; \
          arm64) \
            LEAN_PLATFORM=linux_aarch64; \
-           LEAN_SHA256=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726; \
+           LEAN_SHA256=58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f; \
            RUSTUP_TARGET=aarch64-unknown-linux-gnu; \
            RUSTUP_SHA256=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;; \
          *) echo "Unsupported Docker build architecture: $BUILD_ARCH" >&2; exit 1 ;; \
        esac \
-    && LEAN_ARCHIVE="/tmp/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
+    && LEAN_ARCHIVE="/tmp/lean-4.37.1-${LEAN_PLATFORM}.tar.zst" \
     && curl --retry 5 --retry-all-errors -fsSL \
-       "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
+       "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-${LEAN_PLATFORM}.tar.zst" \
        -o "$LEAN_ARCHIVE" \
     && echo "${LEAN_SHA256}  ${LEAN_ARCHIVE}" | sha256sum -c - \
-    && mkdir -p /opt/lean-4.36.0 \
-    && tar --zstd -xf "$LEAN_ARCHIVE" --strip-components=1 -C /opt/lean-4.36.0 \
+    && mkdir -p /opt/lean-4.37.1 \
+    && tar --zstd -xf "$LEAN_ARCHIVE" --strip-components=1 -C /opt/lean-4.37.1 \
     && rm -f "$LEAN_ARCHIVE" \
     && RUSTUP_ARCHIVE="/tmp/rustup-init" \
     && curl --retry 5 --retry-all-errors -fsSL \
@@ -49,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chmod 0755 "$RUSTUP_ARCHIVE" \
     && RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo "$RUSTUP_ARCHIVE" -y --no-modify-path --profile minimal --default-toolchain 1.93.0 \
     && rm -f "$RUSTUP_ARCHIVE"
-ENV RUSTUP_HOME="/opt/rustup" CARGO_HOME="/opt/cargo" PATH="/opt/lean-4.36.0/bin:/opt/cargo/bin:${PATH}"
+ENV RUSTUP_HOME="/opt/rustup" CARGO_HOME="/opt/cargo" PATH="/opt/lean-4.37.1/bin:/opt/cargo/bin:${PATH}"
 
 WORKDIR /build
 
@@ -60,7 +60,7 @@ RUN set -euo pipefail \
     && source_dir="/tmp/turbo-lean-${revision}" \
     && rm -rf "$source_dir" \
     && git init -q "$source_dir" \
-    && git -C "$source_dir" fetch --depth 1 https://github.com/Th0rgal/turbo-lean.git "$revision" \
+    && git -C "$source_dir" fetch --depth 1 https://github.com/lfglabs-dev/turbo-lean.git "$revision" \
     && git -C "$source_dir" checkout -q FETCH_HEAD \
     && test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision" \
     && test -z "$(git -C "$source_dir" status --porcelain)" \

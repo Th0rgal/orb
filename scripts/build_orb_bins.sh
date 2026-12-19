@@ -4,13 +4,14 @@
 # `target/debug` and `target/release` directories.
 #
 # Usage:
-#   ./scripts/build_orb_bins.sh [--target-arch <native|aarch64|x86_64>] [--no-telemetry] [--ensure-lean] [--with-tests] [--out-dir <dir>]... [--only <bin>]...
+#   ./scripts/build_orb_bins.sh [--target-arch <native|aarch64|x86_64>] [--no-telemetry] [--ensure-lean] [--with-tests] [--audit] [--out-dir <dir>]... [--only <bin>]...
 set -euo pipefail
 export TURBO_LEAN_TELEMETRY=off LEAN_NATIVE_TELEMETRY=off
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ENSURE_LEAN=0
 WITH_TESTS=0
+AUDIT=0
 OUT_DIRS=()
 ONLY_BINS=()
 TARGET_ARCH="${ORB_TARGET_ARCH-native}"
@@ -28,6 +29,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ensure-lean)
       ENSURE_LEAN=1
+      shift
+      ;;
+    --audit)
+      AUDIT=1
       shift
       ;;
     --with-tests)
@@ -103,10 +108,10 @@ fi
 # Discover `lake` on common toolchain paths before optionally bootstrapping.
 for candidate_dir in \
   "${LEAN_BIN_DIR:-}" \
-  "$HOME/.local/lean-4.36.0/bin" \
-  "/opt/lean-4.36.0/bin" \
+  "$HOME/.local/lean-4.37.1/bin" \
+  "/opt/lean-4.37.1/bin" \
   "$HOME/.elan/bin" \
-  "/root/.local/lean-4.36.0/bin" \
+  "/root/.local/lean-4.37.1/bin" \
   "/root/.elan/bin"
 do
   if [[ -n "$candidate_dir" && -x "$candidate_dir/lake" ]]; then
@@ -133,30 +138,30 @@ if ! command -v lake >/dev/null 2>&1; then
   if [[ "$ENSURE_LEAN" == "1" ]]; then
     os_name="$(uname -s)"
     arch_name="$(uname -m)"
-    lean_dest="${HOME:-/tmp}/.local/lean-4.36.0"
+    lean_dest="${HOME:-/tmp}/.local/lean-4.37.1"
     if [[ ! -x "$lean_dest/bin/lake" ]]; then
       if [[ "$os_name" == "Linux" && "$arch_name" == "x86_64" ]]; then
-        lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst"
-        lean_sha256="2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+        lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst"
+        lean_sha256="dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"
         lean_ext=".tar.zst"
       elif [[ "$os_name" == "Linux" && "$HOST_ARCH" == "aarch64" ]]; then
-        lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux_aarch64.tar.zst"
-        lean_sha256="35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726"
+        lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux_aarch64.tar.zst"
+        lean_sha256="58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f"
         lean_ext=".tar.zst"
       elif [[ "$os_name" == "Darwin" && "$arch_name" == "arm64" ]]; then
-        lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin_aarch64.tar.zst"
-        lean_sha256="49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd"
+        lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-darwin_aarch64.tar.zst"
+        lean_sha256="0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75"
         lean_ext=".tar.zst"
       elif [[ "$os_name" == "Darwin" && "$arch_name" == "x86_64" ]]; then
-        lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin.tar.zst"
-        lean_sha256="476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce"
+        lean_url="https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-darwin.tar.zst"
+        lean_sha256="ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27"
         lean_ext=".tar.zst"
       else
         echo "error: --ensure-lean automatic bootstrap unsupported on $os_name/$arch_name" >&2
         exit 1
       fi
       mkdir -p "$(dirname "$lean_dest")"
-      lean_archive="$(mktemp "/tmp/lean-4.36.0-XXXXXX${lean_ext}")"
+      lean_archive="$(mktemp "/tmp/lean-4.37.1-XXXXXX${lean_ext}")"
       lean_stage="$(mktemp -d "${lean_dest}.stage.XXXXXX")"
       cleanup_bootstrap() {
         rm -f "$lean_archive"
@@ -177,7 +182,7 @@ if ! command -v lake >/dev/null 2>&1; then
     fi
     export PATH="$lean_dest/bin:$PATH"
   else
-    echo "error: Lean 4 'lake' not found on PATH (pass --ensure-lean to bootstrap v4.36.0)" >&2
+    echo "error: Lean 4 'lake' not found on PATH (pass --ensure-lean to bootstrap v4.37.1)" >&2
     exit 1
   fi
 fi
@@ -309,7 +314,7 @@ ensure_lean_sys_pkg() {
   if [[ -n "$seed" ]]; then
     git clone --quiet "$seed" "$pkg_dir"
   else
-    git clone --quiet https://github.com/Th0rgal/lean-sys.git "$pkg_dir"
+    git clone --quiet https://github.com/lfglabs-dev/lean-sys.git "$pkg_dir"
   fi
   (cd "$pkg_dir" && git checkout --quiet "$rev")
 }
@@ -361,6 +366,7 @@ build_lean_package() {
       fi
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
+      if (( AUDIT )); then set -- --audit "$@"; fi
       if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
         local scratch
         scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/orb-link.XXXXXXXX")"
@@ -379,6 +385,7 @@ build_lean_package() {
           "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
       fi
       if [[ "$status" -ne 0 ]]; then
+        if (( AUDIT )); then exit "$status"; fi
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true
       fi
@@ -386,6 +393,10 @@ build_lean_package() {
       local fallback_reason="turbo-lean not found on PATH"
       if [[ "${ORB_SKIP_TURBO_LEAN:-0}" == "1" ]]; then
         fallback_reason="ORB_SKIP_TURBO_LEAN=1"
+      fi
+      if (( AUDIT )); then
+        echo "error: audited builds require turbo-lean" >&2
+        exit 1
       fi
       if [[ "${ORB_ALLOW_RAW_LAKE_FALLBACK:-0}" != "1" ]]; then
         echo "error: ${fallback_reason} in ${pkg_dir##*/}; raw Lake fallback requires ORB_ALLOW_RAW_LAKE_FALLBACK=1" >&2
@@ -434,6 +445,22 @@ if [[ "$WITH_TESTS" == "1" ]]; then
   ORB_LOCALD_TARGETS+=("orb-locald-test")
 fi
 
+# The release verifier must be able to rebuild host-sensitive imports.
+# A common root keeps every native package inside its writable workspace.
+if (( AUDIT )); then
+  if (( ${#ORB_DESKTOP_TARGETS[@]} )); then
+    echo "error: the release workspace excludes OrbDesktop" >&2
+    exit 2
+  fi
+  targets=(Orb LeanMesh LeanSys OrbNetLeaf OrbBin OrbNode OrbCore OrbLocald OrbClient
+    "${ORB_NET_LEAF_TARGETS[@]}" "${ORB_BIN_TARGETS[@]}" "${ORB_NODE_TARGETS[@]}"
+    "${ORB_CORE_TARGETS[@]}" "${ORB_LOCALD_TARGETS[@]}" "${ORB_CLIENT_TARGETS[@]}")
+  if (( WITH_TESTS )); then targets+=(orb-client-test); fi
+  run_lean_pkg_build "$ROOT_DIR" "${targets[@]}"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    { echo 'targets<<END_TARGETS'; printf '%s\n' "${targets[@]}"; echo END_TARGETS; } >> "$GITHUB_OUTPUT"
+  fi
+else
 # turbo-lean never compiles or publishes into outside-project path dependencies
 # (`require ... from ".."` / `"../..."`). Pre-build required upstream libraries
 # in topological order before any package that imports them.
@@ -528,6 +555,8 @@ if [[ ${#ORB_DESKTOP_TARGETS[@]} -gt 0 ]]; then
   )
 fi
 
+fi
+
 if [[ ${#OUT_DIRS[@]} -eq 0 ]]; then
   target_base="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
   OUT_DIRS=("$target_base/debug" "$target_base/release")
@@ -586,7 +615,7 @@ if [[ "$WITH_TESTS" == "1" ]]; then
   run_self_test "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
   run_self_test "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
   run_self_test "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
-  run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test
+  if (( ! AUDIT )); then run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test; fi
   run_self_test "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
   run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
   run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"

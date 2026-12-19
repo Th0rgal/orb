@@ -182,6 +182,21 @@ chmod +x .lake/build/bin/orb-privd
         self.assertIn('OrbBin build lean-mesh-cli', self.log())
         self.assertEqual(os.readlink(self.root / 'target/debug/sandboxed-sh'), 'orb-core')
 
+    def test_audit_cannot_fall_back_to_lake(self):
+        self.env.update(ORB_SKIP_TURBO_LEAN='0', ORB_ALLOW_RAW_LAKE_FALLBACK='1')
+        self.write('turbo-lean', """#!/bin/sh
+if [ "$1" = --help ]; then exit 0; fi
+echo "$*" >> "$FIXTURE_ROOT/turbo.log"
+exit 37
+""")
+        result = self.run_build('--audit', '--only', 'orb-privd', success=False)
+        self.assertEqual(result.returncode, 37)
+        self.assertIn('build --audit Orb LeanMesh LeanSys', (self.root / 'turbo.log').read_text())
+        self.assertFalse((self.root / 'build.log').exists())
+        self.env['ORB_SKIP_TURBO_LEAN'] = '1'
+        result = self.run_build('--audit', '--only', 'orb-privd', success=False)
+        self.assertIn('audited builds require turbo-lean', result.stderr)
+
     def test_no_telemetry_and_turbo(self):
         self.env['ORB_SKIP_TURBO_LEAN'] = '0'
         self.write('turbo-lean', '''#!/bin/sh
@@ -240,8 +255,8 @@ mkdir -p "$2/bin"
 cp "$FIXTURE_ROOT/bin/lake.seed" "$2/bin/lake"
 ''')
         self.run_build('--ensure-lean', '--target-arch', 'aarch64', '--only', 'orb-privd')
-        self.assertIn('lean-4.36.0-linux_aarch64.tar.zst', (self.root / 'download.log').read_text())
-        self.assertIn('35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726',
+        self.assertIn('lean-4.37.1-linux_aarch64.tar.zst', (self.root / 'download.log').read_text())
+        self.assertIn('58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f',
                       (self.root / 'checksum.log').read_text())
 
     def test_missing_lean_without_bootstrap(self):
@@ -284,6 +299,13 @@ if not args:
 for target in args:
     target = {'lean-mesh-cli': 'lean-mesh', 'orb-node': 'sandboxed-node'}.get(target, target)
     binary = pathlib.Path('.lake/build/bin') / target
+    if '--audit' in args and pathlib.Path('lean/OrbCore').is_dir():
+        package = {'orb-net-leaf-test': 'OrbNetLeaf', 'orb-client-test': 'OrbClient',
+                   'orb-core': 'OrbCore', 'orb-core-test': 'OrbCore', 'orb-spec-runner': 'OrbCore',
+                   'orb-airvpn-sidecar-test': 'OrbCore', 'orb-locald': 'OrbLocald',
+                   'orb-locald-test': 'OrbLocald', 'sandboxed-node': 'OrbNode',
+                   'orb-node-test': 'OrbNode'}.get(target, 'OrbBin')
+        binary = pathlib.Path('lean') / package / binary
     binary.parent.mkdir(parents=True, exist_ok=True)
     if target.endswith('-test') or target == 'orb-spec-runner':
         binary.write_text('#!/bin/sh\nexit 0\n')
@@ -428,7 +450,7 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         source_stage = dockerfile.split('FROM ubuntu:24.04 AS lean-prebuilt', 1)[0]
         self.assertIn('SHELL ["/bin/bash", "-o", "pipefail", "-c"]', source_stage)
         self.assertIn('lean/turbo-lean-revision', source_stage)
-        self.assertIn('https://github.com/Th0rgal/turbo-lean.git', source_stage)
+        self.assertIn('https://github.com/lfglabs-dev/turbo-lean.git', source_stage)
         self.assertIn('https://static.rust-lang.org/rustup/archive/1.28.2/${RUSTUP_TARGET}/rustup-init', source_stage)
         self.assertIn('20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c', source_stage)
         self.assertIn('--default-toolchain 1.93.0', source_stage)
@@ -449,7 +471,7 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         managed = (ROOT / 'scripts' / 'managed_image.py').read_text()
         build_script = managed.split('BUILD_SCRIPT = r\'\'\'', 1)[1].split('\'\'\'', 1)[0]
         self.assertIn('lean/turbo-lean-revision', build_script)
-        self.assertIn('https://github.com/Th0rgal/turbo-lean.git', build_script)
+        self.assertIn('https://github.com/lfglabs-dev/turbo-lean.git', build_script)
         self.assertIn('https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init', build_script)
         self.assertIn('20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c', build_script)
         self.assertIn('--default-toolchain 1.93.0', build_script)
@@ -512,6 +534,18 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
             'lean/OrbNode/.lake/build/.turbo_verified_sources.json',
         ):
             self.assertFalse((self.root / rel).exists(), f'{rel} should be cleared for downstream adoption')
+
+    def test_release_workspace_exports_exactly_the_built_targets(self):
+        self._enable_lakefiles()
+        output = self.root / 'outputs'
+        result = self.build('--audit', '--with-tests', GITHUB_OUTPUT=str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [c['args'] for c in self.calls() if c['tool'] == 'turbo-lean' and 'build' in c['args']]
+        self.assertEqual(len(builds), 1)
+        args = builds[0][builds[0].index('build') + 1:]
+        self.assertEqual(args[0], '--audit')
+        self.assertEqual(output.read_text().splitlines()[1:-1], args[1:])
+        self.assertCountEqual(args[1:], """Orb LeanMesh LeanSys OrbNetLeaf orb-net-leaf-test OrbBin fido-agent-proxy orb-privd orb-sudo lean-mesh-cli palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp orb-bin-test OrbNode orb-node orb-node-test OrbCore orb-core orb-core-test orb-spec-runner orb-airvpn-sidecar-test OrbLocald orb-locald orb-locald-test OrbClient orb-client-test""".split())
 
     def test_desktop_only_prebuilds_orb_spec_without_unrelated_deps(self):
         self._enable_lakefiles()

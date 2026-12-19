@@ -14,12 +14,15 @@
   lld,
   llvm,
   makeWrapper,
+  openssl,
+  pkg-config,
+  sqlite,
   procps,
   zstd,
   # One pin for Nix and CI: `lean/turbo-lean-revision` (read by kernel-abi.yml)
   # and its Nix source hash in `lean/turbo-lean-hash`.
   turboLeanSrc ? fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "turbo-lean";
     rev = lib.trim (builtins.readFile ../lean/turbo-lean-revision);
     hash = lib.trim (builtins.readFile ../lean/turbo-lean-hash);
@@ -28,24 +31,24 @@
 }:
 let
   version = "0.1.0-${builtins.substring 0 7 (turboLeanSrc.rev or "82a9406")}";
-  leanVersion = "4.36.0";
+  leanVersion = "4.37.1";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
+        sha256 = "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
+        sha256 = "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f";
       };
       aarch64-darwin = {
         artifact = "lean-${leanVersion}-darwin_aarch64.tar.zst";
-        sha256 = "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd";
+        sha256 = "0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75";
       };
       x86_64-darwin = {
         artifact = "lean-${leanVersion}-darwin.tar.zst";
-        sha256 = "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce";
+        sha256 = "ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27";
       };
     }.${stdenv.hostPlatform.system}
       or (throw "Unsupported system for Lean ${leanVersion}: ${stdenv.hostPlatform.system}");
@@ -90,7 +93,7 @@ let
   ) (throw "lean-sys entry missing from turbo-lean lean/lake-manifest.json") leanManifest.packages;
 
   pinnedLeanSys = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
     hash = "sha256-ZR9yVxTaImW0z7NzlRPrNLlNiOZF77u6q76A7CBka70=";
@@ -120,6 +123,7 @@ let
     inherit version;
     src = turboLeanSrc;
 
+    buildInputs = [openssl sqlite zstd];
     cargoLock = {
       lockFile = "${turboLeanSrc}/Cargo.lock";
     };
@@ -135,6 +139,7 @@ let
       lld
       binutils
       git
+      pkg-config
       zstd
     ];
 
@@ -195,6 +200,7 @@ let
       export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${resolvedLeanToolchain}/bin:$PATH"
       export CC="${clang}/bin/clang"
       export LEAN_CC="${clang}/bin/clang"
+      export LEAN_AR="${binutils}/bin/ar"
       export LEAN_SYSROOT="${resolvedLeanToolchain}"
       export TURBO_LEAN_BIN="${resolvedLeanToolchain}/bin/lean"
 
@@ -213,6 +219,7 @@ in
 stdenv.mkDerivation (finalAttrs: {
   pname = "turbo-lean";
   inherit version;
+  buildInputs = [openssl];
   dontUnpack = true;
   dontConfigure = true;
 
@@ -234,6 +241,7 @@ stdenv.mkDerivation (finalAttrs: {
     export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${resolvedLeanToolchain}/bin:$PATH"
     export CC="${clang}/bin/clang"
     export LEAN_CC="${clang}/bin/clang"
+    export LEAN_AR="${binutils}/bin/ar"
     export LEAN_SYSROOT="${resolvedLeanToolchain}"
     export TURBO_LEAN_BIN="${resolvedLeanToolchain}/bin/lean"
     export TURBO_LEAN_HOME="$TMPDIR/turbo-lean-state"
@@ -280,6 +288,7 @@ stdenv.mkDerivation (finalAttrs: {
       --set-default LEAN_SYSROOT "${resolvedLeanToolchain}" \
       --set-default TURBO_LEAN_BIN "${resolvedLeanToolchain}/bin/lean" \
       --set-default LEAN_CC "${clang}/bin/clang" \
+      --set-default LEAN_AR "${binutils}/bin/ar" \
       --set-default TURBO_LEAN_GIT "${git}/bin/git" \
       --suffix PATH : "${runtimeToolPath}"
 

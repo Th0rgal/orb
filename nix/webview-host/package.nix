@@ -18,18 +18,7 @@
   dejavu_fonts,
   mesa,
 }: let
-  desktopLakeManifest = lib.importJSON ../../lean/OrbDesktop/lake-manifest.json;
-  leanUiPkg =
-    lib.findFirst
-    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
-    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
-    desktopLakeManifest.packages;
-  src = fetchFromGitHub {
-    owner = "Th0rgal";
-    repo = "lean-ui";
-    inherit (leanUiPkg) rev;
-    hash = "sha256-J1/oZKqJTpndxgUREAr3IBf+Nh/XBx8J5PCUodA60QI=";
-  };
+  src = import ../lean-ui-source.nix {inherit lib fetchFromGitHub;};
   host = stdenv.mkDerivation {
     pname = "orb-webview-host";
     version = "0.1.0";

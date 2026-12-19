@@ -312,11 +312,11 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config libssl-dev libsqlite3-dev bubblewrap curl ca-certificates git sqlite3 zstd python3 >/dev/null
 rm -rf "$HOME/src" && mkdir -p "$HOME/src" && tar -xf "$HOME/src.tar" -C "$HOME/src"
 cd "$HOME/src"
-lean_dest="$HOME/.local/lean-4.36.0"
+lean_dest="$HOME/.local/lean-4.37.1"
 if [[ ! -x "$lean_dest/bin/lean" ]]; then
-  lean_archive="/tmp/lean-4.36.0.tar.zst"
-  curl --retry 5 --retry-all-errors -fsSL "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst" -o "$lean_archive"
-  echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  ${lean_archive}" | sha256sum -c -
+  lean_archive="/tmp/lean-4.37.1.tar.zst"
+  curl --retry 5 --retry-all-errors -fsSL "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst" -o "$lean_archive"
+  echo "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  ${lean_archive}" | sha256sum -c -
   mkdir -p "$lean_dest"
   tar --zstd -xf "$lean_archive" --strip-components=1 -C "$lean_dest"
   rm -f "$lean_archive"
@@ -338,7 +338,7 @@ if ! command -v turbo-lean >/dev/null 2>&1; then
   source_dir="/tmp/turbo-lean-${revision}"
   rm -rf "$source_dir"
   git init -q "$source_dir"
-  git -C "$source_dir" fetch --depth 1 https://github.com/Th0rgal/turbo-lean.git "$revision"
+  git -C "$source_dir" fetch --depth 1 https://github.com/lfglabs-dev/turbo-lean.git "$revision"
   git -C "$source_dir" checkout -q FETCH_HEAD
   test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
   test -z "$(git -C "$source_dir" status --porcelain)"

@@ -5,7 +5,7 @@
 #
 # Core and all companion binaries are compiled directly from the repository's
 # Pure Lean 4 packages (`lean/OrbBin`, `lean/OrbNode`, `lean/OrbCore`,
-# `lean/OrbLocald`) with the pinned Lean 4 v4.36.0 toolchain (`lean/lean-toolchain`)
+# `lean/OrbLocald`) with the pinned Lean 4 v4.37.1 toolchain (`lean/lean-toolchain`)
 # via `turbo-lean` + `clang`/`lld` and linked against OpenSSL (`libssl`, `libcrypto`)
 # and SQLite (`libsqlite3`).
 #
@@ -42,36 +42,30 @@
 }: let
   orbPackageJson = lib.importJSON ../orb/package.json;
   coreLakeManifest = lib.importJSON ../lean/OrbCore/lake-manifest.json;
-  desktopLakeManifest = lib.importJSON ../lean/OrbDesktop/lake-manifest.json;
   leanSysPkg =
     lib.findFirst
     (p: p.name == "«lean-sys»" || p.name == "lean-sys")
     (throw "lean-sys entry missing from lean/OrbCore/lake-manifest.json")
     coreLakeManifest.packages;
-  leanUiPkg =
-    lib.findFirst
-    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
-    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
-    desktopLakeManifest.packages;
 
-  leanVersion = "4.36.0";
+  leanVersion = "4.37.1";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
+        sha256 = "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
+        sha256 = "58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f";
       };
       aarch64-darwin = {
         artifact = "lean-${leanVersion}-darwin_aarch64.tar.zst";
-        sha256 = "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd";
+        sha256 = "0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75";
       };
       x86_64-darwin = {
         artifact = "lean-${leanVersion}-darwin.tar.zst";
-        sha256 = "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce";
+        sha256 = "ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27";
       };
     }.${
       stdenv.hostPlatform.system
@@ -109,18 +103,13 @@
   };
 
   pinnedLeanSys = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
-    hash = "sha256-jSdNwi346xSoNcDpjCI95RK8ZwMpv35g8B9o2VHXVv4=";
+    hash = "sha256-IbGfMiMb4GzYjWtiMUMbpsDxSTbkkq9K1JhSTsYUcPs=";
   };
 
-  pinnedLeanUi = fetchFromGitHub {
-    owner = "Th0rgal";
-    repo = "lean-ui";
-    inherit (leanUiPkg) rev;
-    hash = "sha256-J1/oZKqJTpndxgUREAr3IBf+Nh/XBx8J5PCUodA60QI=";
-  };
+  pinnedLeanUi = import ./lean-ui-source.nix {inherit lib fetchFromGitHub;};
 
   resolvedTurboLean =
     if turbo-lean != null
@@ -168,6 +157,7 @@
     export LEAN_BIN_DIR="${leanToolchain}/bin"
     export CC="${clang}/bin/clang"
     export LEAN_CC="${clang}/bin/clang"
+    export LEAN_AR="${binutils}/bin/ar"
     export TURBO_LEAN_BIN="${leanToolchain}/bin/lean"
     export TURBO_LEAN_HOME="$TMPDIR/turbo-lean-state"
     export TURBO_LEAN_STATE_DIR="$TMPDIR/turbo-lean-state"
