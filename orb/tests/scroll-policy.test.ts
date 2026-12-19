@@ -69,4 +69,123 @@ describe("shared/orb-spec/fixtures/scroll-policy.json (lean/Orb/Scroll.lean)", (
       dispose();
     });
   });
+
+  it("keeps downward scrolling in /btw when mutations or settle fire before deferred anchor rAF", async () => {
+    const { createRoot } = await import("solid-js");
+    const { createPinnedScroll } = await import("../src/mission/pinnedScroll");
+    await createRoot(async (dispose) => {
+      const scroller = document.createElement("div");
+      scroller.className = "btw-thread";
+      const turn = document.createElement("article");
+      turn.setAttribute("data-side-turn", "t1");
+      scroller.appendChild(turn);
+      document.body.appendChild(scroller);
+
+      let sh = 2400;
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 500 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => sh });
+      scroller.getBoundingClientRect = () => ({ top: 0, left: 0, right: 500, bottom: 400, width: 500, height: 400, x: 0, y: 0, toJSON() {} });
+      turn.getBoundingClientRect = () => ({ top: -scroller.scrollTop, left: 0, right: 500, bottom: sh - scroller.scrollTop, width: 500, height: sh, x: 0, y: -scroller.scrollTop, toJSON() {} });
+
+      // Queue rAF callbacks manually so we can test the exact window between onScroll and anchorRaf.
+      const rafs: FrameRequestCallback[] = [];
+      const origRaf = globalThis.requestAnimationFrame;
+      const origCaf = globalThis.cancelAnimationFrame;
+      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length; }) as typeof requestAnimationFrame;
+      globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+      try {
+        scroller.scrollTop = 2000;
+        const ps = createPinnedScroll({ key: () => "btw:m1" });
+        ps.ref(scroller);
+        await Promise.resolve();
+
+        // Scroll up to unpin and capture the initial anchor at scrollTop = 400.
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        scroller.scrollTop = 400;
+        ps.onScroll();
+        expect(ps.pinned()).toBe(false);
+        while (rafs.length) rafs.shift()!(performance.now());
+
+        // Now scroll DOWN continuously while mutations/settles happen BEFORE anchorRaf runs.
+        for (const nextTop of [480, 560, 640]) {
+          scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 80 }));
+          scroller.scrollTop = nextTop;
+          ps.onScroll();
+          // MutationObserver + settle fire before anchorRaf (e.g., streaming text or elapsed clock).
+          sh += 20;
+          const chunk = document.createElement("p");
+          chunk.textContent = `streamed ${nextTop}`;
+          scroller.appendChild(chunk);
+          await Promise.resolve();
+          ps.settle();
+          expect(scroller.scrollTop).toBe(nextTop);
+        }
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+        globalThis.cancelAnimationFrame = origCaf;
+        scroller.remove();
+        dispose();
+      }
+    });
+  });
+
+  it("does not re-pin on resize right after an upward wheel unpins near the bottom", async () => {
+    const { createRoot } = await import("solid-js");
+    const { createPinnedScroll } = await import("../src/mission/pinnedScroll");
+    await createRoot(async (dispose) => {
+      const scroller = document.createElement("div");
+      scroller.className = "btw-thread";
+      const turn = document.createElement("article");
+      turn.setAttribute("data-side-turn", "t1");
+      scroller.appendChild(turn);
+      document.body.appendChild(scroller);
+
+      let sh = 1400;
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 500 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => sh });
+      scroller.getBoundingClientRect = () => ({ top: 0, left: 0, right: 500, bottom: 400, width: 500, height: 400, x: 0, y: 0, toJSON() {} });
+      turn.getBoundingClientRect = () => ({ top: -scroller.scrollTop, left: 0, right: 500, bottom: sh - scroller.scrollTop, width: 500, height: sh, x: 0, y: -scroller.scrollTop, toJSON() {} });
+
+      const rafs: FrameRequestCallback[] = [];
+      const origRaf = globalThis.requestAnimationFrame;
+      const origCaf = globalThis.cancelAnimationFrame;
+      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { rafs.push(cb); return rafs.length; }) as typeof requestAnimationFrame;
+      globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+      try {
+        scroller.scrollTop = 1000;
+        const ps = createPinnedScroll({ key: () => "btw:m2" });
+        ps.ref(scroller);
+        await Promise.resolve();
+        expect(ps.pinned()).toBe(true);
+
+        // Small upward wheel stays within NEAR (24px) of bottom, before anchorRaf captures an anchor.
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+        scroller.scrollTop = 990;
+        ps.onScroll();
+        expect(ps.pinned()).toBe(false);
+
+        sh = 1420;
+        scroller.appendChild(document.createElement("p"));
+        await Promise.resolve();
+        expect(ps.pinned()).toBe(false);
+        expect(scroller.scrollTop).toBe(990);
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+        globalThis.cancelAnimationFrame = origCaf;
+        scroller.remove();
+        dispose();
+      }
+    });
+  });
+
+  it("prevents horizontal-only markdown blocks from auto-promoting overflow-y to auto", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "styles.css"), "utf8");
+    for (const selector of [".codeblock pre", ".md-table-wrap", ".md pre", ".md-math-block"]) {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rule = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`));
+      expect(rule?.[0], selector).toMatch(/overflow-y:\s*hidden/);
+    }
+  });
 });

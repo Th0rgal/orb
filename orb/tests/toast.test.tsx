@@ -160,20 +160,26 @@ describe("unified workspace ErrorToast & Toaster", () => {
       notify({ key: "approval-queue", kind: "info", variant: "secret", title: "Touch ID required" });
       window.dispatchEvent(new Event("resize"));
       const toaster = document.querySelector<HTMLElement>(".toaster")!;
-      // 2 panels open: workspace spans 220..1440 (excluding 0..220 sidebar) -> center 830px, straddle width 580px.
-      expect(toaster.style.left).toBe("830px");
+      // 2 panels open: workspace spans 220..1440 (excluding 0..220 sidebar) -> center 830px, straddle width 580px, left 540px (no translateX(-50%)).
+      expect(toaster.style.left).toBe("540px");
       expect(toaster.style.width).toBe("580px");
       // Overlaps the docked composer at top=818 -> lifts to 900 - 818 + 12 = 94px.
       expect(toaster.style.bottom).toBe("94px");
 
-      // Close side panel -> 1 panel open: main spans 220..1440, centered 748px composer spans 456..1204 (center 830px).
+      // Close side panel -> 1 panel open: main spans 220..1440, centered 748px composer spans 456..1204 -> flush left 456px, width 748px.
       filePanel.remove();
       main.getBoundingClientRect = () => rect(220, 35, 1440, 900);
       composer.getBoundingClientRect = () => rect(456, 818, 1204, 884);
       window.dispatchEvent(new Event("resize"));
-      expect(toaster.style.left).toBe("830px");
+      expect(toaster.style.left).toBe("456px");
       expect(toaster.style.width).toBe("748px");
       expect(toaster.style.bottom).toBe("94px");
+
+      // Odd composer width / fractional center still snaps to integer left & width so borders and text stay crisp.
+      composer.getBoundingClientRect = () => rect(456.4, 818, 1203.4, 884);
+      window.dispatchEvent(new Event("resize"));
+      expect(toaster.style.left).toBe("456px");
+      expect(toaster.style.width).toBe("747px");
     } finally {
       sidebar.remove();
       main.remove();

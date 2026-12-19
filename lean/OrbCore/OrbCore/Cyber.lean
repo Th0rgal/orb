@@ -439,17 +439,19 @@ def onlyReservedAccountsMessage : String :=
   "Every subscription account that serves this model is kept for Daybreak or CVP requests. Turn off \"Keep for marked requests\" on one of them in Settings, Inference, or choose another model. Nothing was sent."
 
 structure AccountAccessRow where
-  accountId : String
-  access    : String
-  source    : String
-  updatedAt : String
+  accountId     : String
+  access        : String
+  source        : String
+  updatedAt     : String
   /-- Ordinary requests never use this account (`Proxy.applyCyberAccountPolicy`). -/
-  reserved  : Bool := false
+  reserved      : Bool := false
+  /-- ISO 8601 UTC timestamp of the last hardware-key (YubiKey) Daybreak sign-in, if any. -/
+  hardwareKeyAt : String := ""
   deriving Repr, DecidableEq, Inhabited
 
 def listAccountAccess (st : CoreStore) : IO (Except String (Array AccountAccessRow)) := do
   match ← execParamQuery st.missionsDb
-      "SELECT account_id, access, source, updated_at, CAST(reserved AS TEXT) FROM account_cyber_access;" #[] with
+      "SELECT account_id, access, source, updated_at, CAST(reserved AS TEXT), COALESCE(hardware_key_at, '') FROM account_cyber_access;" #[] with
   | .error e => return .error e
   | .ok rows =>
     let mut out : Array AccountAccessRow := #[]
@@ -457,7 +459,9 @@ def listAccountAccess (st : CoreStore) : IO (Except String (Array AccountAccessR
       let r := rows[i]!
       out := out.push {
         accountId := (r[0]?).getD "", access := (r[1]?).getD "",
-        source := (r[2]?).getD "", updatedAt := (r[3]?).getD "", reserved := (r[4]?).getD "0" == "1" }
+        source := (r[2]?).getD "", updatedAt := (r[3]?).getD "",
+        reserved := (r[4]?).getD "0" == "1",
+        hardwareKeyAt := (r[5]?).getD "" }
     return .ok out
 
 /-- `(accountId, access)` pairs in the shape `OrbCore.Proxy.applyCyberAccountPolicy` reads. -/
@@ -485,13 +489,40 @@ def setAccountAccess (st : CoreStore) (accountId access source updatedAt : Strin
         #[accountId, access, source, updatedAt, flag]
   return res.map (fun _ => ())
 
+/-- Record that an OpenAI subscription completed a hardware-key (YubiKey) sign-in. When
+    `markDaybreak` is true (admin-initiated Daybreak sign-in), also marks the account as Daybreak
+    if not already marked; otherwise updates `hardware_key_at` on an existing Daybreak row. -/
+def recordHardwareKeySignIn (st : CoreStore) (accountId updatedAt : String)
+    (markDaybreak : Bool := false) : IO (Except String Unit) := do
+  let res ←
+    if markDaybreak then
+      execParamQuery st.missionsDb
+        ("INSERT INTO account_cyber_access(account_id,access,source,updated_at,reserved,hardware_key_at) " ++
+         "VALUES(?1,'daybreak','operator',?2,0,?2) " ++
+         "ON CONFLICT(account_id) DO UPDATE SET hardware_key_at=excluded.hardware_key_at;")
+        #[accountId, updatedAt]
+    else
+      execParamQuery st.missionsDb
+        "UPDATE account_cyber_access SET hardware_key_at=?2 WHERE account_id=?1 AND access='daybreak';"
+        #[accountId, updatedAt]
+  return res.map (fun _ => ())
+
+/-- Clear `hardware_key_at` after a regular (non-hardware-key) Codex reconnect so Orb never
+    displays a stale hardware-key timestamp for a newly minted session. -/
+def clearHardwareKeySignIn (st : CoreStore) (accountId : String) : IO (Except String Unit) := do
+  let res ← execParamQuery st.missionsDb
+    "UPDATE account_cyber_access SET hardware_key_at='' WHERE account_id=?1 AND access='daybreak';"
+    #[accountId]
+  return res.map (fun _ => ())
+
 /-- The `cyber_access` object of a provider row. `available` is the access this account's
     provider family can hold, so a client knows which mark to offer. -/
 def accountAccessJv (available : String) (row? : Option AccountAccessRow) : JVal :=
   match row? with
   | some r =>
-    .obj #[("access", .str r.access), ("available", .str available),
+    let base : Array (String × JVal) := #[("access", .str r.access), ("available", .str available),
       ("source", .str r.source), ("updated_at", .str r.updatedAt), ("reserved", .bool r.reserved)]
+    .obj (if r.hardwareKeyAt.isEmpty then base else base.push ("hardware_key_authenticated_at", .str r.hardwareKeyAt))
   | none =>
     .obj #[("access", .str "none"), ("available", .str available),
       ("source", .null), ("updated_at", .null), ("reserved", .bool false)]

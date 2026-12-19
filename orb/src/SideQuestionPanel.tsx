@@ -10,7 +10,7 @@ import {attachMissionStream} from "./missionCache";
 import {btwConfig} from "./sideQuestionStorage";
 import {AgentActivity} from "./AgentActivity";
 import { Composer, floatingDock } from "./composer/Composer";
-import type { DraftImage } from "./imageAttachments";
+import { imagePrompt, stageRemoteImages, type DraftImage } from "./imageAttachments";
 import { uploadToken, type UploadedFile } from "./uploads";
 import { Portal } from 'solid-js/web';
 import { useSidePanel } from './FilePanel';
@@ -80,7 +80,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
  const [preparing,setPreparing]=createSignal(false);
  const [runStatus,setRunStatus]=createSignal('');
  const [notSent,setNotSent]=createSignal(false);
- const [draftRevision,setDraftRevision]=createSignal<{text:string;append?:boolean}|undefined>();
+ const [draftRevision,setDraftRevision]=createSignal<{text:string;append?:boolean;images?:DraftImage[]}|undefined>();
  const [question,setQuestion]=createSignal(''),[answer,setAnswer]=createSignal(''),[narration,setNarration]=createSignal<string[]>([]),[draft,setDraft]=createSignal(''),[error,setError]=createSignal(''),[model,setModel]=createSignal('');
  const [startedAt,setStartedAt]=createSignal<string|undefined>();
  let abort:AbortController|undefined;
@@ -1093,14 +1093,14 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
      onEmptySubmit={sendQueueFromSideComposer}
      onEditFirstQueued={editFirstSideQueued}
-     onDraft={val=>{setDraft(val);queuedEdit.trackDraft(val);}}
+     onDraft={(val,_hasAttach,images)=>{setDraft(val);queuedEdit.trackDraft(val,images);}}
      onSend={async(text,images,files)=>{
       const id=editingQueued();
       if(!id)return ask(text,images,files);
       usageTelemetry.action('message_edit','queue');
        if(queuedEdit.editingRemote()&&remoteQueue){
         const queueRef=remoteQueue;
-        if(images.length||files?.length){
+        if(files?.length){
          const saved=await queueRef.replaceEdited(
           id,
           ()=>submitQueuedFollowUp(text,images,files??[],undefined),
@@ -1115,15 +1115,28 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
          return saved;
         }
         const version=connectionVersion(), parent=p.mission, target=sideSessionId();
+        let stagedText=text;
+        if(images.length){
+         try{
+          const paths=await stageRemoteImages(images,undefined,btwSession(p.mission)?.placement);
+          if(disposed||p.mission!==parent||sideSessionId()!==target||version!==connectionVersion())return false;
+          stagedText=imagePrompt(text,paths,images);
+         }catch(e){
+          if(!disposed&&p.mission===parent&&sideSessionId()===target&&version===connectionVersion()){
+           setQueueToast(e instanceof Error?e.message:String(e));
+          }
+          return false;
+         }
+        }
         const revertFinish=queuedEdit.finish(false);
-        const result=await queueRef.editInPlace(id,text);
+        const result=await queueRef.editInPlace(id,stagedText);
         if(disposed||p.mission!==parent||sideSessionId()!==target||version!==connectionVersion())return false;
         if(result==='failed'){
-         revertFinish(text);
+         revertFinish(text,images);
          return false;
         }
         if(result!=='unsupported')return true;
-        revertFinish(text);
+        revertFinish(text,images);
         const saved=await queueRef.replaceEdited(
          id,
          ()=>submitQueuedFollowUp(text,images,files??[],undefined),
@@ -1137,7 +1150,9 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
         if(saved)queuedEdit.finish(false);
         return saved;
        }
-      return queuedEdit.saveLocal(edit=>submitQueuedFollowUp(text,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,edit));
+      const existingUploaded=images.filter(img=>img.uploadedPath);
+      const localText=existingUploaded.length?imagePrompt(text,existingUploaded.map(img=>img.uploadedPath!),existingUploaded):text;
+      return queuedEdit.saveLocal(edit=>submitQueuedFollowUp(localText,images,files??[],undefined,id as ReturnType<typeof crypto.randomUUID>,edit));
      }}
      onStop={cancel}
     />

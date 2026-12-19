@@ -2495,7 +2495,7 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
       return { errorMsg? := some OrbBin.OpenCodeCompaction.pauseMessage }
     if ty == "acp_session" then
       return { sessionId? := (jv.fieldStr? "sessionId").filter (!·.isEmpty) }
-    if ty == "error" then
+    if ty == "error" || ty == "turn.failed" then
       let errObj := jv.fieldOrNull "error"
       let errData := errObj.fieldOrNull "data"
       let rawMsg :=

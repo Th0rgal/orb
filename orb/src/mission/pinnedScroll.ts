@@ -61,7 +61,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   };
   /** Fast O(log N) lookup of the first visible turn row without forcing a full-page hit-test. */
   const findTopTurnFast = (el: HTMLElement, boxTop: number): Element | null => {
-    const vroot = el.querySelector<HTMLElement>("[data-virtual-transcript]");
+    const vroot = el.querySelector<HTMLElement>("[data-virtual-transcript]") ?? (el.matches(".btw-thread") ? el : null);
     const children = vroot?.children;
     if (children && children.length > 0) {
       let lo = 0, hi = children.length - 1, hit = -1;
@@ -136,6 +136,15 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     if (jumping || selectingText || isHiddenEl(scroller)) return;
     const el = scroller;
     if (!el) return;
+    // When `onScroll` has already accepted a reader scroll and scheduled a
+    // deferred anchor capture (`anchorDirty`), `anchor` still belongs to the
+    // pre-scroll viewport and `lastTop` already matches `el.scrollTop`.
+    // Restoring that stale anchor would snap the reader back to before their
+    // scroll; refresh the anchor from the current viewport instead.
+    if (!pinned() && anchorDirty) {
+      remember(true);
+      return;
+    }
     // User scroll that landed before its DOM `scroll` event ran owns the new position;
     // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
     // An explicit `settle()` from `scrollKeeper` (e.g. after `VirtualTurns` adjusted
@@ -144,7 +153,8 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     // scroll event. With overflow anchoring off, growth cannot clamp the
     // viewport. Keep that move without overriding virtual-row corrections.
     const directGrowth = !content && el.scrollHeight > lastScrollHeight;
-    if (!fromKeeper && !pinned() && (intent() || anchorDirty) && (el.scrollHeight === lastScrollHeight || directGrowth) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+    const movedDown = el.scrollTop > lastTop + 0.5;
+    if (!fromKeeper && !pinned() && intent() && (el.scrollHeight === lastScrollHeight || directGrowth || movedDown) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
       remember(true);
       return;
     }
@@ -152,7 +162,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     const hasConnectedAnchor = Boolean(anchor && (anchor.el.isConnected || anchor.row?.isConnected));
     if (!hasConnectedAnchor) {
       if (held) reserve(0);
-      if (gapOf(el) < NEAR) {
+      if (gapOf(el) < NEAR && !intent()) {
         setPinned(true);
         syncBottom(el);
         return;
@@ -391,6 +401,10 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       const resized = Math.abs(sh - lastScrollHeight) >= 1
         || Math.abs(ch - lastClientHeight) >= 1
         || (!!content && colH !== lastColHeight);
+      if (!pinned() && !intent() && !selectingText && resized && Math.abs(top - lastTop) < 0.5) {
+        restore();
+        return;
+      }
       const effectiveTop = top > lastTop - 0.5 ? Math.max(top, lastTop) : top;
       const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent() || selectingText, resized, sh, ch, effectiveTop);
       if (next.pinned !== pinned()) setPinned(next.pinned);
@@ -400,7 +414,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
         return;
       }
       recordGeometry(el, top, sh, ch, cw, colH);
-      if (next.pinned) { anchor = undefined; cancelAnchorTimers(); }
+      if (next.pinned) { anchor = undefined; anchorDirty = false; cancelAnchorTimers(); }
       else scheduleRemember();
     },
     /** First paint lands at the bottom: hide the column for the few frames the

@@ -6219,6 +6219,94 @@ private def vibeContract (store : CoreStore) (root : String) : IO Unit := do
     throw (IO.userError "Vibe reconnect replaced a manual key")
   IO.ofExcept (← deleteAIProvider store saved.id)
 
+private def daybreakHardwareKeyContract (app : CoreAppState) (store : CoreStore)
+    (jwt providerId cyberRoute : String) (now : UInt64) : IO (Array String) := do
+  let mut failures : Array String := #[]
+  -- Hardware-key (YubiKey) Daybreak sign-in records timestamp, preserves it across reserve toggles, and clears on non-HW reconnect.
+  IO.ofExcept (← OrbCore.Cyber.recordHardwareKeySignIn store providerId "2026-12-19T10:00:00Z" false)
+  let hwView ← getJson app jwt cyberRoute now
+  let (_, hwReserved) ← putJson app jwt cyberRoute "{\"access\":\"daybreak\",\"reserved\":true}" now
+  IO.ofExcept (← OrbCore.Cyber.clearHardwareKeySignIn store providerId)
+  let hwCleared ← getJson app jwt cyberRoute now
+  unless hwView.fieldStr? "hardware_key_authenticated_at" == some "2026-12-19T10:00:00Z" &&
+      hwReserved.fieldStr? "hardware_key_authenticated_at" == some "2026-12-19T10:00:00Z" &&
+      hwCleared.fieldStr? "hardware_key_authenticated_at" == none &&
+      OrbCore.ProviderUsageAndLogin.ensureOAuthPromptLogin "https://auth.openai.com/oauth/authorize?client_id=abc&state=s1" ==
+        "https://auth.openai.com/oauth/authorize?client_id=abc&state=s1&prompt=login" &&
+      OrbCore.ProviderUsageAndLogin.ensureOAuthPromptLogin "https://auth.openai.com/oauth/authorize?prompt=consent&state=s1" ==
+        "https://auth.openai.com/oauth/authorize?prompt=login&state=s1" do
+    failures := failures.push s!"daybreak hardware key sign-in metadata/url: hw={renderCompact hwView} res={renderCompact hwReserved} clr={renderCompact hwCleared}"
+  return failures
+
+private def staleQuotaCooldownReconcileContract : IO (Array String) := do
+  let mut failures : Array String := #[]
+  -- 1. Human-readable cooldown formatting (never raw 156417s).
+  if formatCooldownDuration 45 != "45s" then
+    failures := failures.push s!"formatCooldownDuration 45 expected 45s, got {formatCooldownDuration 45}"
+  if formatCooldownDuration 312 != "5m 12s" then
+    failures := failures.push s!"formatCooldownDuration 312 expected 5m 12s, got {formatCooldownDuration 312}"
+  if formatCooldownDuration 900 != "15m" then
+    failures := failures.push s!"formatCooldownDuration 900 expected 15m, got {formatCooldownDuration 900}"
+  if formatCooldownDuration 8100 != "2h 15m" then
+    failures := failures.push s!"formatCooldownDuration 8100 expected 2h 15m, got {formatCooldownDuration 8100}"
+  if formatCooldownDuration 156417 != "1d 19h" then
+    failures := failures.push s!"formatCooldownDuration 156417 expected 1d 19h, got {formatCooldownDuration 156417}"
+  -- 2. Stale Dec 14 weekly cooldown (retry_at Dec 19 = 1797672097) vs live Codex wham/usage
+  --    showing new window (reset_at Dec 22 = 1797925587, 2% used, allowed=true, limit_reached=false).
+  let liveCodex2Pct : JVal := .obj #[
+    ("status", .str "connected"),
+    ("status_code", JVal.nat 200),
+    ("codex_source", .str "usage"),
+    ("codex_allowed", .bool true),
+    ("codex_limit_reached", .bool false),
+    ("optimize_windows", .arr #[.obj #[
+      ("key", .str "weekly"),
+      ("pct_used", .num "2"),
+      ("pct_remaining", JVal.nat 98),
+      ("reset_at", .str "2026-12-22T07:46:27Z")
+    ]])
+  ]
+  if !shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "credential_quota") 156417 (some 1797672097) then
+    failures := failures.push "stale weekly quota cooldown must auto-clear when live usage moved to a new 2%-used window"
+  if !shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "quota") 7200 none then
+    failures := failures.push "long quota cooldown (>=30m) must auto-clear when live usage has >=10% remaining"
+  -- 3. Guardrails: must NOT clear real exhausted/near-exhausted quota, short rate limits, or auth errors.
+  let liveCodex100Pct : JVal := .obj #[
+    ("status", .str "connected"),
+    ("status_code", JVal.nat 200),
+    ("codex_allowed", .bool false),
+    ("codex_limit_reached", .bool true),
+    ("optimize_windows", .arr #[.obj #[
+      ("key", .str "weekly"),
+      ("pct_used", .num "100"),
+      ("pct_remaining", JVal.nat 0),
+      ("reset_at", .str "2026-12-19T09:21:37Z")
+    ]])
+  ]
+  if shouldAutoClearStaleQuotaCooldown liveCodex100Pct (some "credential_quota") 156417 (some 1797672097) then
+    failures := failures.push "genuinely exhausted quota (100% used) must NOT auto-clear"
+  let liveCodex95PctSameWin : JVal := .obj #[
+    ("status", .str "connected"),
+    ("status_code", JVal.nat 200),
+    ("codex_allowed", .bool true),
+    ("codex_limit_reached", .bool false),
+    ("optimize_windows", .arr #[.obj #[
+      ("key", .str "weekly"),
+      ("pct_used", .num "95"),
+      ("pct_remaining", JVal.nat 5),
+      ("reset_at", .str "2026-12-19T09:21:37Z")
+    ]])
+  ]
+  if shouldAutoClearStaleQuotaCooldown liveCodex95PctSameWin (some "credential_quota") 7200 (some 1797672097) then
+    failures := failures.push "near-exhausted quota (95% used, same window) must NOT auto-clear"
+  if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "rate_limit") 156417 (some 1797672097) then
+    failures := failures.push "non-quota rate_limit cooldown must NOT auto-clear via quota reconciliation"
+  if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "auth_failure") 156417 (some 1797672097) then
+    failures := failures.push "auth_failure cooldown must NOT auto-clear via quota reconciliation"
+  if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "quota") 300 (some 1797925587) then
+    failures := failures.push "short (<30m) cooldown in same window must NOT auto-clear"
+  return failures
+
 def run : IO Unit := do
   checkHermeticSidecarDefault
   checkNativeCanary
@@ -6401,6 +6489,7 @@ def run : IO Unit := do
           -- Clearing the mark also clears the reserve: marking again starts unreserved.
           remark2 == 200 && again.fieldBool? "reserved" == some false do
         failures := failures.push s!"cyber-access clear: {clearCode} {renderCompact cleared} {remark2} {renderCompact again}"
+      failures := failures ++ (← daybreakHardwareKeyContract app store jwt subRow.id cyberRoute now)
       discard <| putJson app jwt cyberRoute "{\"access\":\"none\"}" now
       IO.ofExcept (← deleteAIProvider store subRow.id)
       let configuredIdentities := fun (session : String) => do
@@ -6578,74 +6667,6 @@ def run : IO Unit := do
       failures := failures ++ (← v2RoutingEndToEndContract app store root jwt memberJwt cooldownsRef now)
       failures := failures ++ (← r8DualStoreClearAndRequestEvidenceContract app store root r8Jwt r8MemberJwt member.id hub cooldownsRef)
       failures := failures ++ (← r21ProviderUsageTruthContract app store root r8Jwt r8MemberJwt member.id r8Now)
-      let staleQuotaCooldownReconcileContract : IO (Array String) := do
-        let mut failures : Array String := #[]
-        -- 1. Human-readable cooldown formatting (never raw 156417s).
-        if formatCooldownDuration 45 != "45s" then
-          failures := failures.push s!"formatCooldownDuration 45 expected 45s, got {formatCooldownDuration 45}"
-        if formatCooldownDuration 312 != "5m 12s" then
-          failures := failures.push s!"formatCooldownDuration 312 expected 5m 12s, got {formatCooldownDuration 312}"
-        if formatCooldownDuration 900 != "15m" then
-          failures := failures.push s!"formatCooldownDuration 900 expected 15m, got {formatCooldownDuration 900}"
-        if formatCooldownDuration 8100 != "2h 15m" then
-          failures := failures.push s!"formatCooldownDuration 8100 expected 2h 15m, got {formatCooldownDuration 8100}"
-        if formatCooldownDuration 156417 != "1d 19h" then
-          failures := failures.push s!"formatCooldownDuration 156417 expected 1d 19h, got {formatCooldownDuration 156417}"
-        -- 2. Stale Dec 14 weekly cooldown (retry_at Dec 19 = 1797672097) vs live Codex wham/usage
-        --    showing new window (reset_at Dec 22 = 1797925587, 2% used, allowed=true, limit_reached=false).
-        let liveCodex2Pct : JVal := .obj #[
-          ("status", .str "connected"),
-          ("status_code", JVal.nat 200),
-          ("codex_source", .str "usage"),
-          ("codex_allowed", .bool true),
-          ("codex_limit_reached", .bool false),
-          ("optimize_windows", .arr #[.obj #[
-            ("key", .str "weekly"),
-            ("pct_used", .num "2"),
-            ("pct_remaining", JVal.nat 98),
-            ("reset_at", .str "2026-12-22T07:46:27Z")
-          ]])
-        ]
-        if !shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "credential_quota") 156417 (some 1797672097) then
-          failures := failures.push "stale weekly quota cooldown must auto-clear when live usage moved to a new 2%-used window"
-        if !shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "quota") 7200 none then
-          failures := failures.push "long quota cooldown (>=30m) must auto-clear when live usage has >=10% remaining"
-        -- 3. Guardrails: must NOT clear real exhausted/near-exhausted quota, short rate limits, or auth errors.
-        let liveCodex100Pct : JVal := .obj #[
-          ("status", .str "connected"),
-          ("status_code", JVal.nat 200),
-          ("codex_allowed", .bool false),
-          ("codex_limit_reached", .bool true),
-          ("optimize_windows", .arr #[.obj #[
-            ("key", .str "weekly"),
-            ("pct_used", .num "100"),
-            ("pct_remaining", JVal.nat 0),
-            ("reset_at", .str "2026-12-19T09:21:37Z")
-          ]])
-        ]
-        if shouldAutoClearStaleQuotaCooldown liveCodex100Pct (some "credential_quota") 156417 (some 1797672097) then
-          failures := failures.push "genuinely exhausted quota (100% used) must NOT auto-clear"
-        let liveCodex95PctSameWin : JVal := .obj #[
-          ("status", .str "connected"),
-          ("status_code", JVal.nat 200),
-          ("codex_allowed", .bool true),
-          ("codex_limit_reached", .bool false),
-          ("optimize_windows", .arr #[.obj #[
-            ("key", .str "weekly"),
-            ("pct_used", .num "95"),
-            ("pct_remaining", JVal.nat 5),
-            ("reset_at", .str "2026-12-19T09:21:37Z")
-          ]])
-        ]
-        if shouldAutoClearStaleQuotaCooldown liveCodex95PctSameWin (some "credential_quota") 7200 (some 1797672097) then
-          failures := failures.push "near-exhausted quota (95% used, same window) must NOT auto-clear"
-        if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "rate_limit") 156417 (some 1797672097) then
-          failures := failures.push "non-quota rate_limit cooldown must NOT auto-clear via quota reconciliation"
-        if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "auth_failure") 156417 (some 1797672097) then
-          failures := failures.push "auth_failure cooldown must NOT auto-clear via quota reconciliation"
-        if shouldAutoClearStaleQuotaCooldown liveCodex2Pct (some "quota") 300 (some 1797925587) then
-          failures := failures.push "short (<30m) cooldown in same window must NOT auto-clear"
-        return failures
       failures := failures ++ (← v1LocalHarnessAndChainRefreshContract app store root jwt now)
       failures := failures ++ (← staleQuotaCooldownReconcileContract)
       if !failures.isEmpty then

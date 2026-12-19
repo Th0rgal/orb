@@ -4,6 +4,7 @@ import { log, swallow } from "./log";
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { ErrorToast } from "./toast";
 import { isBtwWrappedPrompt, messagePresentation, replaceMessageUserText } from "./messagePresentation";
+import { messageImages } from "./messageImages";
 import { api, ApiError, connectionVersion, editQueuedMessage, listQueuedMessages, type QueuedMessage } from "./api";
 import { consumeMissionOpenQueue, isMissionWarmLive } from "./missionCache";
 import {
@@ -547,7 +548,7 @@ export function RemoteQueue(p: {
     editFirst: () => {
       const first = visibleRows()[0];
       if (first && p.onEdit && !p.editDisabled && !p.editing && !working()) {
-        p.onEdit({ id: first.id, text: messagePresentation(first.content).text, remote: true });
+        p.onEdit({ id: first.id, text: messagePresentation(edits()[first.id] ?? first.content).text, remote: true });
       }
     },
     hasQueued: () => visibleRows().length > 0,
@@ -590,16 +591,17 @@ export function RemoteQueue(p: {
         // "confirmed": its spinner fades instead of the row being rebuilt.
         let last: Row | undefined;
         const r = () => (last = rowsById().get(id) ?? last)!;
-        const text = () => messagePresentation(edits()[r().id] ?? r().content).text;
+        const rawText = () => messagePresentation(edits()[r().id] ?? r().content).text;
+        const text = () => messageImages(rawText()).text;
         const attached = () => r().attached || messagePresentation(r().content).attached;
         const inert = () => !!r().sending;
         return <li class="queue-row" classList={{editing:p.editing===r().id,sending:!!r().sending,failed:!!r().queue_error||!!p.terminal}}>
-          <div class="queue-line" onDblClick={()=>{if(p.onEdit&&!p.editDisabled&&!inert()&&!working()&&!p.editing&&cancelling()!==r().id)p.onEdit({id:r().id,text:text(),remote:true});}}>
+          <div class="queue-line" onDblClick={()=>{if(p.onEdit&&!p.editDisabled&&!inert()&&!working()&&!p.editing&&cancelling()!==r().id)p.onEdit({id:r().id,text:rawText(),remote:true});}}>
             <div class="queue-text" title={text()}><span>{text()}</span><Show when={attached()}><small class="user-context">Attached context</small></Show></div>
             <span class="queue-trailing">
               <span class="queue-sending" classList={{visible:!!r().sending}} role={r().sending ? "status" : undefined}><Show when={r().sending}><span class="sr-only">Sending…</span></Show></span>
               <Show when={p.editing===r().id} fallback={<span class="queue-row-actions" classList={{pending:inert()}}>
-                <button type="button" class="queue-action-btn" aria-label={`Edit queued message: ${text()}`} disabled={p.editDisabled||inert()||working()||!!p.editing||cancelling()===r().id} onClick={()=>p.onEdit?.({id:r().id,text:text(),remote:true})}><Ic.PencilIcon size={14}/><span class="queue-tooltip" aria-hidden="true"><span>Edit</span><kbd>→</kbd></span></button>
+                <button type="button" class="queue-action-btn" aria-label={`Edit queued message: ${text()}`} disabled={p.editDisabled||inert()||working()||!!p.editing||cancelling()===r().id} onClick={()=>p.onEdit?.({id:r().id,text:rawText(),remote:true})}><Ic.PencilIcon size={14}/><span class="queue-tooltip" aria-hidden="true"><span>Edit</span><kbd>→</kbd></span></button>
                 <button type="button" class="queue-action-btn" aria-label={`Send now: ${text()}`} disabled={inert()||working()||!!p.editing||cancelling()===r().id} onClick={()=>void sendNow(r().id)}><Ic.ArrowUpIcon size={14}/><span class="queue-tooltip" aria-hidden="true"><span>Send now</span><kbd>↵</kbd></span></button>
                 <button type="button" class="queue-action-btn" aria-label={`Remove queued message: ${text()}`} disabled={inert()||working()||cancelling()===r().id||p.editing===r().id} onClick={()=>void cancel(r().id)}><Ic.TrashIcon size={14}/><span class="queue-tooltip" aria-hidden="true"><span>Delete</span></span></button>
               </span>}><span class="queue-editing">Editing</span></Show>

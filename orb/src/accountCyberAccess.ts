@@ -13,6 +13,8 @@ export interface AccountCyberAccess {
   updated_at?: string | null;
   /** Ordinary missions never use this account, not even as the last resort. */
   reserved?: boolean;
+  /** ISO 8601 UTC timestamp of the last hardware-key (YubiKey) Daybreak sign-in, if any. */
+  hardware_key_authenticated_at?: string | null;
 }
 
 export interface AccountCyberAccessView {

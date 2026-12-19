@@ -77,4 +77,13 @@ describe("provider usage limits", () => {
     expect(alert.querySelector("p")?.textContent).toBe("Node ashur answers ping but its API is unresponsive.");
     expect(alert.querySelector("details")).toBeNull();
   });
+  it("classifies Daybreak hardware-key sign-in refusals cleanly without generic Mission failed", () => {
+    const raw = "You’re approved for Daybreak Blue, but this response cannot be shown as this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key and try your request again.";
+    render(() => <ErrorNotice error={raw} title="Mission failed" />);
+    const alert = screen.getByRole("alert");
+    expect(alert.querySelector("strong")?.textContent).toBe("Daybreak Blue requires hardware key sign-in");
+    expect(alert.textContent).not.toContain("Mission failed");
+    expect(alert.textContent).toContain("YubiKey");
+    expect(alert.querySelector("details pre")?.textContent).toBe(raw);
+  });
 });

@@ -3,7 +3,7 @@ vi.mock("../src/api", () => ({api: vi.fn(), getApiUrl:()=>"https://images.test",
 vi.mock("../src/localAgents", () => ({writeLocalFiles: vi.fn()}));
 import {api} from "../src/api";
 import {writeLocalFiles} from "../src/localAgents";
-import {readImage, stageLocalImages, stageRemoteImages, imagePrompt} from "../src/imageAttachments";
+import {readImage, stageLocalImages, stageRemoteImages, imagePrompt, extractDraftImages, nextImageReference} from "../src/imageAttachments";
 beforeEach(() => vi.clearAllMocks());
 it("reads binary clipboard images and writes their bytes into the local workspace", async () => {
  const image = await readImage(new File([new Uint8Array([137,80,78,71])], "pasted.png", {type:"image/png"}));
@@ -67,4 +67,29 @@ it("recognizes Proton Mail placeholders from the real clipboard format", async (
  const result = await readImagePaste(html, 'Before\nAfter', [new File(['image'], 'image.png', {type:'image/png'})], 1);
  expect(result.text).toBe('Before\n[Image #1]\nAfter');
  expect(result.images).toHaveLength(1);
+});
+
+it("extracts already-uploaded images for editing and continues numbering without colliding", async () => {
+ const raw = "Check [Image #1] and [Image #2]\n\n[Image #1] [Uploaded: /uploads/one.png]\n\n[Image #2] [Uploaded: /uploads/two.jpg]";
+ const extracted = extractDraftImages(raw);
+ expect(extracted.text).toBe("Check [Image #1] and [Image #2]");
+ expect(extracted.images.map(img => ({ reference: img.reference, uploadedPath: img.uploadedPath, name: img.name }))).toEqual([
+  { reference: 1, uploadedPath: "/uploads/one.png", name: "one.png" },
+  { reference: 2, uploadedPath: "/uploads/two.jpg", name: "two.jpg" },
+ ]);
+ expect(nextImageReference(extracted.images, extracted.text)).toBe(3);
+ expect(nextImageReference([], "Keep [Image #1] and [Image #4]")).toBe(5);
+
+ vi.mocked(api).mockResolvedValue({ path: "/uploads/three.png" });
+ const fresh = await readImage(new File(["three"], "three.png", { type: "image/png" }));
+ fresh.reference = 3;
+ const all = [...extracted.images, fresh];
+ const remotePaths = await stageRemoteImages(all, { id: "m1", workspace_id: "w1" } as any);
+ expect(remotePaths).toEqual(["/uploads/one.png", "/uploads/two.jpg", "/uploads/three.png"]);
+ expect(api).toHaveBeenCalledTimes(1);
+
+ const localPaths = await stageLocalImages("/workspace", all);
+ expect(localPaths).toEqual(["/uploads/one.png", "/uploads/two.jpg", `/workspace/.paloma/images/${fresh.name}`]);
+ expect(writeLocalFiles).toHaveBeenCalledTimes(1);
+ expect(writeLocalFiles).toHaveBeenCalledWith("/workspace", [{ rel: `.paloma/images/${fresh.name}`, content: fresh.dataUrl.split(",")[1], encoding: "base64" }]);
 });

@@ -467,9 +467,18 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;
       return d({ message: ev.content, resumable: false, ...(ev.metadata?.account_action ? { account_action: ev.metadata.account_action } : {}) });
-    case "mission_status_changed":
-      return d({ status: ev.metadata?.status, reason: ev.metadata?.reason,
-        summary: statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }) });
+    case "mission_status_changed": {
+      const hasMetaError = typeof ev.metadata?.error === "string" && !!ev.metadata.error.trim();
+      const failedAnswerOutcome = ev.metadata?.answer_outcome === "failed" && !hasMetaError;
+      return d({
+        status: ev.metadata?.status,
+        reason: ev.metadata?.reason,
+        ...(ev.metadata?.answer_outcome ? { answer_outcome: ev.metadata.answer_outcome } : {}),
+        summary: failedAnswerOutcome
+          ? undefined
+          : statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }),
+      });
+    }
     case "goal_status":
     case "goal_iteration":
     case "secret_approval_decided":

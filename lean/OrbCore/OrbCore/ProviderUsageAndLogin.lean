@@ -110,7 +110,40 @@ structure CliLoginSession where
   message?      : Option String := none
   /-- Caller who started the login; only they (or an admin) may poll, call back or cancel it. -/
   userId        : String := ""
+  /-- True when the sign-in was initiated for Daybreak hardware-key (YubiKey) authentication. -/
+  hardwareKey   : Bool := false
+  /-- True when an admin also requested marking the resulting OpenAI account as Daybreak. -/
+  markDaybreak  : Bool := false
   deriving Repr, Inhabited
+
+/-- Ensure an OAuth authorization URL carries `prompt=login` so OpenAI performs a fresh
+    interactive login (triggering hardware-key / YubiKey MFA) instead of silently reusing an
+    existing non-hardware-key browser session. Preserves all other query parameters and fragments. -/
+def ensureOAuthPromptLogin (url : String) : String :=
+  let (baseAndQuery, frag) :=
+    match url.splitOn "#" with
+    | b :: f :: rest => (b, "#" ++ "#".intercalate (f :: rest))
+    | _ => (url, "")
+  match baseAndQuery.splitOn "?" with
+  | [base] => s!"{base}?prompt=login{frag}"
+  | base :: qs => Id.run do
+    let query := "?".intercalate qs
+    let parts := query.splitOn "&" |>.filter (!·.isEmpty)
+    let mut replaced := false
+    let mut out : List String := []
+    for p in parts do
+      let key := (p.splitOn "=").headD ""
+      if key == "prompt" then
+        if !replaced then
+          out := out ++ ["prompt=login"]
+          replaced := true
+      else
+        out := out ++ [p]
+    if !replaced then
+      out := out ++ ["prompt=login"]
+    let joined := "&".intercalate out
+    return s!"{base}?{joined}{frag}"
+  | [] => url
 
 private structure NativeCatalogRead where
   account : String
@@ -4832,13 +4865,20 @@ def reconcileCliLoginCompletion
       for hp in freshAffected do
         refreshProviderUsageAsync hub store workingDir hp
       -- Reconnecting refreshes the credential only; a turned-off account stays off.
+      if !completedProvId.isEmpty && sess.authFileType == "codex" then
+        let tsIso := formatEpochIso8601Utc now
+        if sess.hardwareKey then
+          discard <| OrbCore.Cyber.recordHardwareKeySignIn store completedProvId tsIso (sess.markDaybreak && sessIsAdmin)
+        else
+          discard <| OrbCore.Cyber.clearHardwareKeySignIn store completedProvId
       let turnedOff := newFile.disabled || (target?.map (fun hp => !hp.enabled)).getD false
       let doneMsg :=
         if turnedOff then "Reconnected. This account is turned off; turn it on in Inference to use it."
         else "Connected"
       result := { result with status := "completed", message? := some doneMsg }
       appendProviderAuditLog store sess.userId "" "login_complete" completedProvId
-        #[s!"provider_type:{sess.providerSlug}"] (formatEpochIso8601Utc now)
+        (if sess.hardwareKey then #[s!"provider_type:{sess.providerSlug}", "hardware_key"] else #[s!"provider_type:{sess.providerSlug}"])
+        (formatEpochIso8601Utc now)
   else if now >= started + 60 then
     result := { result with status := "failed", message? := some "Authentication completed but the new auth file was not visible within 60 seconds. Try reconnecting again." }
   hub.mu.atomically do
@@ -6500,6 +6540,8 @@ def dispatchProviderAndAiRoute
         let some (slug, authType, flow) := mapLoginSlug rawProv
           | return some (jsonErr 400 s!"Unsupported CLIProxy login provider `{rawProv}`")
         let targetProvId? := reqJv.fieldStr? "provider_id"
+        let hardwareKey := authType == "codex" && (reqJv.fieldBool? "hardware_key").getD false
+        let markDaybreak := effAdmin && hardwareKey && (reqJv.fieldBool? "mark_daybreak").getD false
         if let some tid := targetProvId? then
           if !effAdmin then
             let some trow ← getAIProvider? store tid
@@ -6552,10 +6594,11 @@ def dispatchProviderAndAiRoute
         match login with
         | .ok (code, rawTxt, some uJv) =>
           if 200 ≤ code && code < 300 then
-            let authUrl := (uJv.fieldStr? "url").getD ""
+            let rawAuthUrl := (uJv.fieldStr? "url").getD ""
             let stTok := (uJv.fieldStr? "state").getD ""
-            if authUrl.isEmpty || stTok.isEmpty then
+            if rawAuthUrl.isEmpty || stTok.isEmpty then
               return some (jsonErr 502 "CLIProxy returned incomplete auth URL response")
+            let authUrl := if hardwareKey then ensureOAuthPromptLogin rawAuthUrl else rawAuthUrl
             let routedFile? := routedRequest?.bind (fun data => data.fieldStr? "name")
             if routedFile?.isSome && uJv.fieldStr? "target_auth_id" != routedFile? then
               return some (jsonErr 502 "Sidecar did not confirm the requested OAuth credential.")
@@ -6565,22 +6608,29 @@ def dispatchProviderAndAiRoute
               sessionId := sid, providerSlug := slug, authFileType := authType,
               targetProvId? := targetProvId?, routedFile? := routedFile?, routeGeneration := routeGeneration, stateToken := stTok, authUrl := authUrl,
               flow := flow, createdSec := nowSec, beforeFiles := beforeFiles,
-              userId := callerUserId
+              userId := callerUserId,
+              hardwareKey := hardwareKey,
+              markDaybreak := markDaybreak
             }
             appendProviderAuditLog store callerUserId (if effAdmin then "admin" else "member") "login_start"
-              (targetProvId?.getD "") #[s!"provider_type:{slug}"] (formatEpochIso8601Utc nowSec)
+              (targetProvId?.getD "")
+              (if hardwareKey then #[s!"provider_type:{slug}", "hardware_key"] else #[s!"provider_type:{slug}"])
+              (formatEpochIso8601Utc nowSec)
             hub.mu.atomically do
               let st ← get
               let kept := st.loginSessions.filter (fun s => nowSec ≤ s.createdSec + 900)
               set { st with loginSessions := kept.push sess }
             let instr :=
-              if flow == "device" then "Open the authorization URL and complete device verification."
+              if hardwareKey then
+                "Sign in with your authorized hardware key (YubiKey) in the browser window that opens. If your browser skips the hardware key prompt, open the link in a private window or sign out of ChatGPT first, then paste the callback URL here."
+              else if flow == "device" then "Open the authorization URL and complete device verification."
               else "Open the login link in your browser, sign in, and paste the callback URL if prompted."
             return some (jsonResp 200 (.obj #[
               ("session_id", .str sid),
               ("auth_url", .str authUrl),
               ("flow", .str flow),
-              ("instructions", .str instr)
+              ("instructions", .str instr),
+              ("hardware_key", .bool hardwareKey)
             ]))
           else if routedRequest?.isNone then
             return some (jsonErr 502 s!"CLIProxy auth-url failed: {rawTxt}")
