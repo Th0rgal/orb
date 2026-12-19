@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: lfglabs-dev/lean-native
-          ref: 24e092f51a4dcf617c20c9051fb53ee44a98aa8c
+          ref: 653b3fffd9c4e6d5a96144920b5e0a738c0b5d25
           path: producer
           persist-credentials: false
       - uses: actions/checkout@v6
@@ -35,6 +35,14 @@ jobs:
         run: |
           LEAN_SYS_DIR="$PWD/sys" python3 scripts/gen_orb_kernel_unboxed.py
           python3 scripts/build_orb_kernel_wasm.py --lean-bin-dir "$(lean --print-prefix)/bin" --out orb/src/assets/orb_kernel.wasm --receipt wasm.json
+      - run: |
+          set -euo pipefail
+          curl --retry 4 -fsSL https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
+          echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  $RUNNER_TEMP/lean.tar.zst" | sha256sum -c
+          rm -rf "$RUNNER_TEMP/lean"
+          mkdir "$RUNNER_TEMP/lean"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
       - name: Build stock LeanNative driver
         working-directory: producer
         env:
