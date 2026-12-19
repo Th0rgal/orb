@@ -245,6 +245,11 @@ request, ordered by `attempt_index` when reconstructing the sequence.
 
 ## Context limits and automatic compaction
 
+MiniMax-M4 requires adaptive thinking. For MiniMax chat completions, Core omits
+`reasoning_effort: "none"` after selecting M4, including during OpenCode checkpoint
+creation and retries. The summary still uses `tool_choice: "none"`. Each fallback
+starts from the original guarded body so other models retain their own settings.
+
 Core resolves the combined context window and maximum completion for each model and supplies them to OpenCode and Pi at launch. An explicit route or account limit takes precedence over endpoint discovery. A missing field falls back independently to the exact provider/model default, then the harness fallback. A fallback chain advertises the smallest limits among its eligible targets. The maximum completion describes provider capability. Each harness reserves space for the next reply using its own compaction policy.
 
 | Endpoint and model | Context tokens | Maximum completion tokens | Evidence |

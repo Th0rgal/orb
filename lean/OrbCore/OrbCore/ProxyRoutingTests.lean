@@ -76,6 +76,25 @@ private def chain (id name model : String) : RoutingChain := {
   targets := #[{ accountId := id, provider := "openai", baseUrl := "http://127.0.0.1:1", apiKey := "fixture-only", modelId := model }]
 }
 
+private def verifyMiniMaxCompaction (initial retry stripped explicitEff : ByteArray) : IO Unit := do
+  let chat := "/v1/chat/completions"
+  let wire := fun (model path : String) (body : ByteArray) =>
+    let target := { (chain "fixture" "fixture" model).targets[0]! with provider := "minimax" }
+    let (_, _, _, _, _, bytes) := upstreamRequest target path #[] body
+    ((String.fromUTF8? bytes).bind fun s => (OrbBin.Json.parse s).toOption).getD .null
+  for body in #[initial, retry] do
+    let m4 := wire "MiniMax-M4" chat body
+    check (m4.fieldStr? "model" == some "MiniMax-M4" && (m4.field? "reasoning_effort").isNone &&
+      m4.fieldStr? "tool_choice" == some "none" && (m4.fieldArr? "tools").isSome)
+      "M4 compaction keeps the tool guard and uses default adaptive thinking"
+    check ((wire "MiniMax-M3" chat body).fieldStr? "reasoning_effort" == some "none")
+      "a fallback to M3 retains the original compaction guard"
+  let direct := "{\"model\":\"MiniMax-M4\",\"reasoning_effort\":\"none\"}".toUTF8
+  check ((wire "" chat direct).field? "reasoning_effort").isNone "M4 without a target model override"
+  check ((wire "MiniMax-M4" chat stripped).field? "reasoning_effort").isNone "M4 overrides strip_thinking"
+  check ((wire "MiniMax-M4" chat explicitEff).fieldStr? "reasoning_effort" == some "high") "M4 keeps explicit effort"
+  check ((wire "MiniMax-M4" "/v1/messages" stripped).fieldStr? "reasoning_effort" == some "none") "other protocols unchanged"
+
 private class PumpOutcome (α : Type) where
   unpack : α → ByteArray × Bool
 private instance : PumpOutcome ByteArray := ⟨(·, true)⟩
@@ -2874,6 +2893,7 @@ def run : IO Unit := do
     let compactRetryJv := (String.fromUTF8? compactRetryOut).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
     check (compactRetryJv.fieldStr? "reasoning_effort" == some "none" && compactRetryJv.fieldStr? "tool_choice" == some "none")
       "compaction guard injects reasoning_effort=none and tool_choice=none on retry prompt"
+    verifyMiniMaxCompaction compactInitOut compactRetryOut stripApplied explicitEff
     let compactExplicit := ("{\"model\":\"obliterated\",\"reasoning_effort\":\"low\",\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\"}}]," ++
       "\"messages\":[{\"role\":\"user\",\"content\":\"You MUST summarize the conversation above into a structured summary.\\n\\nDo not continue the task or call tools.\"}]}").toUTF8
     let compactExplicitOut := applyCompactionGuardsToChatBody "/v1/chat/completions" compactExplicit
