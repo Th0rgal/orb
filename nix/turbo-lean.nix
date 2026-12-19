@@ -197,6 +197,7 @@ let
       export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${resolvedLeanToolchain}/bin:$PATH"
       export CC="${clang}/bin/clang"
       export LEAN_CC="${clang}/bin/clang"
+      export LEAN_AR="${binutils}/bin/ar"
       export LEAN_SYSROOT="${resolvedLeanToolchain}"
       export TURBO_LEAN_BIN="${resolvedLeanToolchain}/bin/lean"
 
@@ -237,6 +238,7 @@ stdenv.mkDerivation (finalAttrs: {
     export PATH="${clang}/bin:${lld}/bin:${binutils}/bin:${resolvedLeanToolchain}/bin:$PATH"
     export CC="${clang}/bin/clang"
     export LEAN_CC="${clang}/bin/clang"
+    export LEAN_AR="${binutils}/bin/ar"
     export LEAN_SYSROOT="${resolvedLeanToolchain}"
     export TURBO_LEAN_BIN="${resolvedLeanToolchain}/bin/lean"
     export TURBO_LEAN_HOME="$TMPDIR/turbo-lean-state"
@@ -283,6 +285,7 @@ stdenv.mkDerivation (finalAttrs: {
       --set-default LEAN_SYSROOT "${resolvedLeanToolchain}" \
       --set-default TURBO_LEAN_BIN "${resolvedLeanToolchain}/bin/lean" \
       --set-default LEAN_CC "${clang}/bin/clang" \
+      --set-default LEAN_AR "${binutils}/bin/ar" \
       --set-default TURBO_LEAN_GIT "${git}/bin/git" \
       --suffix PATH : "${runtimeToolPath}"
 
