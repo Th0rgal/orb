@@ -141,7 +141,7 @@ shows the same actionable error as a move made through the menu.
 
 Core's `listMissionsJson` applies viewer and project scope before ranking
 unfinished, non-superseded rows in each folder for `sidebar=true`. Each folder
-gets up to 200 rows, with live work ahead of stopped work and newest updates
+gets up to 200 rows. Questions come first, then live work, then failed, interrupted, paused and blocked work from the last seven days. Newest updates come
 first within a tier. A flood of completions or activity in another folder
 cannot evict an active transfer. Parents may be fetched separately for context.
 A completed transfer is still completed for this query. Inbox and archive reads

@@ -4447,8 +4447,10 @@ partial def spawnRemoteJobPoller
                         "UPDATE missions SET status='awaiting_user', terminal_reason='queue_dispatch_retry', state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER) AND status IN ('active','pending');"
                         #[missionId, nowIso, s!"{effGen}"]
                     discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-                  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                    (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
+                  -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
+                  unless dispErr == "google_ai_plan_login_in_use" do
+                    emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                      (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
                 return ()
               | _, _ =>
                 if !(← pollerOwnsGeneration) then break
@@ -5330,8 +5332,10 @@ def tickRemoteFollowupPump
              "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER);")
             #[mid, if prevGoalMode then "1" else "0", prevGoalObjective, nowIso, s!"{effGen}"]
         discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-      emitMissionEventAndBroadcast store broadcastHub? mid "error"
-        (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
+      -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
+      unless e == "google_ai_plan_login_in_use" do
+        emitMissionEventAndBroadcast store broadcastHub? mid "error"
+          (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
   return pumped
 
 /-- How far back a restart looks for follow-ups it left unanswered (a stop drains for at most a minute). -/

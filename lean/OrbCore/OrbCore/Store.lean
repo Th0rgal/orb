@@ -2788,6 +2788,8 @@ def listMissionsJson
   if sidebar then
     conds := conds.push "m.status NOT IN ('completed','succeeded','cancelled','canceled','acknowledged','archived','deleted')"
     conds := conds.push "COALESCE(m.superseded_by_mission_id,'')=''"
+    -- Preserve the sidebar's seven-day recovery window for stopped work.
+    conds := conds.push "(m.status NOT IN ('failed','interrupted','paused','blocked') OR julianday(m.updated_at) >= julianday('now','-7 days'))"
   let whereClause :=
     if conds.isEmpty then ""
     else "WHERE " ++ String.intercalate " AND " conds.toList ++ " "
