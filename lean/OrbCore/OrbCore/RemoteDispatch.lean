@@ -2747,8 +2747,16 @@ def settleAntigravityQuotaFailover
         if genuineQuota then state.both (.waitUntil resetAt) else Availability.unavailable
       else state
     pool := pool.either eligibility
+  let prior := match ← execParamQuery store.missionsDb
+      ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 " ++
+       "AND source IN ('antigravity-quota-failover','antigravity-quota-wait') AND request_id<>('orb-retry:'||json_array(?2,?3,?4)) " ++
+       "AND created_at >= COALESCE((SELECT timestamp FROM mission_events WHERE mission_id=?1 AND event_type='user_message' " ++
+       "AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.source'),'')<>'wakeup' ELSE 1 END ORDER BY id DESC LIMIT 1),'');")
+      #[missionId, toString turn.generation, turn.owner, turn.job] with
+    | .ok rs => ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD maxAntigravityQuotaFailovers
+    | .error _ => maxAntigravityQuotaFailovers
   if let .waitUntil due := pool then
-    unless genuineQuota && due > nowSec do return none
+    unless genuineQuota && due > nowSec && prior < maxAntigravityQuotaFailovers do return none
     unless withinMissionDeadline (cell models[1]! 1) due do return none
     let cid ← newUuidV4
     let retry : TurnRetry := ⟨cid, "antigravity-quota-wait", "Waiting for Antigravity quota",
@@ -2761,13 +2769,6 @@ def settleAntigravityQuotaFailover
         ("retryable", .bool true)])) nowIso
     return if armed then some ("awaiting_user", "antigravity_quota_wait") else none
   unless pool == .ready do return none
-  let prior := match ← execParamQuery store.missionsDb
-      ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 " ++
-       "AND source='antigravity-quota-failover' AND request_id<>('orb-retry:'||json_array(?2,?3,?4)) " ++
-       "AND created_at >= COALESCE((SELECT timestamp FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1),'');")
-      #[missionId, toString turn.generation, turn.owner, turn.job] with
-    | .ok rs => ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD maxAntigravityQuotaFailovers
-    | .error _ => maxAntigravityQuotaFailovers
   if prior < maxAntigravityQuotaFailovers then
     let cid ← newUuidV4
     let backoffSec : UInt64 := 5
@@ -3998,11 +3999,14 @@ private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec
   let .ok mRows ← query
     ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
      "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
-     "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
+     "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id), " ++
+     "EXISTS(SELECT 1 FROM mission_continuations c WHERE c.mission_id=m.id AND c.run_generation=m.run_generation " ++
+     "AND c.phase IN (1,2) AND c.source='antigravity-quota-wait' AND c.request_id='quota-wait:'||c.id) " ++
      "FROM missions m WHERE m.id=?1 LIMIT 1;")
     #[spec.missionId] | return .error "remote_mission_read_failed"
   if mRows.size ≤ 1 then
     return .error "mission_not_found"
+  if cellNat mRows[1]! 5 != 0 && spec.wakeupClaim?.isNone then return .error "quota_wait_pending"
   let mStatus := (cell mRows[1]! 0).trimAscii.toString
   let mGen := cellNat mRows[1]! 1
   let placementJobId := (cell mRows[1]! 2).trimAscii.toString
@@ -6220,7 +6224,9 @@ def tickContinuationScheduler
                 else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true)) with
               | .ok (.ok _) => pure (some (basePrompt, ⟨cid, requestId, cGen, #[]⟩))
               | _ => pure none
-            else if !retrying && (cell r 11).isEmpty then
+            -- The original launch already owns this transcript entry. Resume the
+            -- exact instruction through the claim path without adding a wakeup message.
+            else if !retrying && requestId != "quota-wait:" ++ cid && (cell r 11).isEmpty then
               -- B-01/B-02/B-03: Claim the primary, query live eligible phase-1 companions under
               -- the write lock, and persist the durable `user_message` receipt atomically in one
               -- SQLite transaction. If persistence fails, the entire claim rolls back cleanly.
@@ -6324,7 +6330,7 @@ def tickContinuationScheduler
                         #[mid, toString cGen, cid, toString nowSec]
                       | return .error "wakeup_retry_companions_read_failed"
                     pure ch
-                let eligible := coalescableChildNotices children cid mid cGen #[]
+                let eligible := if requestId == "quota-wait:" ++ cid then #[] else coalescableChildNotices children cid mid cGen #[]
                 match wakeupDelivery? basePrompt liveSaved? eligible with
                 | none =>
                   -- Never replay a cancelled notice or silently shrink a stored turn.

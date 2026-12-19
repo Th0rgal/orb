@@ -1966,7 +1966,7 @@ def dispatchMcpToolCall
     let mut resFields : Array (String × JVal) := #[
       ("mission_id", .str mid),
       ("id", .str mid),
-      ("status", .str initStatus),
+      ("status", .str (((← getMission? store mid).map (·.status)).getD initStatus)),
       ("backend", .str backend),
       ("model_override", if modelOv.isEmpty then .null else .str modelOv),
       -- What the caller asked for and what the turn is launched with (null: harness default).
@@ -2383,7 +2383,7 @@ def dispatchMcpToolCall
           discard <| appendMissionEvent store mid "user_message"
             (renderCompact (.obj #[("content", .str effPrompt), ("source", .str "mcp_resume")])) nowIso
           let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args
-            (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str "active")]) nowIso mid
+            (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str (((← getMission? store mid).map (·.status)).getD "active"))]) nowIso mid
             | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
           return mcpOk settled
       if let some mr ← getMission? store mid then

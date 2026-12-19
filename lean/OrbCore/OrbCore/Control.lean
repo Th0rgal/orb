@@ -3621,8 +3621,10 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
           | none => OrbCore.RemoteDispatch.coreHostAntigravityAccount? st.store.rootDir missionId
         let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
         let oauth? := acct?.bind fun a => (hydrated.find? (·.id == a)).map (·.boundOauthFile)
-        OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
-          st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
+        if acct?.isNone then pure none
+        else
+          OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
+            st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
       else pure none
     let transientVerdict? ←
       if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
@@ -6163,9 +6165,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       match OrbBin.Json.parse lease.allowedUnitsJson with
       | .ok (.arr us) => us.filterMap JVal.asStr?
       | _ => #[]
-    let normLeaseHost := normalizeTargetHost lease.targetHost
-    let normReqTarget := normalizeTargetHost targetHost
-    let normExecHost  := normalizeTargetHost execHost
+    let normLeaseHost := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost lease.targetHost
+    let normReqTarget := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost targetHost
+    let normExecHost  := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost execHost
     let targetMatches := OrbCore.SecretAndApproval.grantTargetMatches normLeaseHost normReqTarget normExecHost
     let execMatches : Bool :=
       normReqTarget == "self" ||
@@ -10965,7 +10967,7 @@ private def dispatchResumeAndSettings
             observeControlUserPrompt tSink (caller.isLegacyUnscoped || caller.role == "admin") actorUid? actorUname? mid rawPrompt nowEpochSec
           let permMode := (bodyJv.fieldStr? "permission_mode").getD "supervised"
           discard <| maybeSpawnWarmHarnessTurn st caller m.placementKind mid m.backend m.workingDirectory deliv m.modelOverride m.modelEffort permMode "" true
-      return .ok (mkJson 200 s!"\{\"id\":{jsonEscape mid},\"status\":\"active\"{deliveredField}}")
+      return .ok (mkJson 200 s!"\{\"id\":{jsonEscape mid},\"status\":{jsonEscape (((← getMission? st.store mid).map (·.status)).getD "active")}{deliveredField}}")
 
   -- Delivered skill catalog (`GET /api/library/skill-delivery`)
   if req.method == "GET" && cleanPath == "/api/library/skill-delivery" then

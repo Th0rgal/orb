@@ -325,7 +325,7 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'scripts').mkdir()
-        for name in ('build_orb_bins.sh', 'turbo_lean.sh'):
+        for name in ('build_orb_bins.sh', 'turbo_lean.sh', 'ensure_lean_sys.sh'):
             shutil.copy2(ROOT / 'scripts' / name, self.root / 'scripts' / name)
         for name in ('OrbNetLeaf', 'OrbBin', 'OrbNode', 'OrbClient', 'OrbCore', 'OrbLocald', 'OrbDesktop'):
             (self.root / 'lean' / name).mkdir(parents=True)

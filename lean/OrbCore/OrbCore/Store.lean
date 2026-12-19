@@ -2588,7 +2588,9 @@ def settledChildContinuationTargetStatusesSql : String :=
     has settled (ended its turn or is dead) or no longer exists. -/
 def settledChildContinuationSql (alias : String) : String :=
   "(EXISTS(SELECT 1 FROM missions ch WHERE ch.id=" ++ alias ++ ".job_id AND COALESCE(ch.status,'') IN (" ++
-  settledChildContinuationTargetStatusesSql ++ ")) OR (COALESCE(" ++ alias ++ ".job_id,'')<>'' AND " ++
+  settledChildContinuationTargetStatusesSql ++ ") AND NOT (ch.status='awaiting_user' AND EXISTS(" ++
+  "SELECT 1 FROM mission_continuations retry WHERE retry.mission_id=ch.id AND retry.phase IN (1,2) " ++
+  "AND retry.run_generation=ch.run_generation AND retry.source IN (" ++ runRetrySourcesSql ++ ")))) OR (COALESCE(" ++ alias ++ ".job_id,'')<>'' AND " ++
   "NOT EXISTS(SELECT 1 FROM missions ch WHERE ch.id=" ++ alias ++ ".job_id)))"
 
 /-- Direct children executing, queued, waiting for background work, or holding an armed

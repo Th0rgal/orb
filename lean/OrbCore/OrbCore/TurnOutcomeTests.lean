@@ -2116,6 +2116,10 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       check (heldRows.toOption.any fun rows => rows.size == 2 && rows[1]! == #["held instruction", "1400"])
         "a preflight wait must preserve the undelivered instruction"
 
+      let settled ← execParamQuery db
+        ("SELECT 1 FROM (SELECT 'm-agy-before' AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ ";") #[]
+      check (settled.toOption.any fun rows => rows.size ≤ 1) "quota-parked children cannot spend a parent watch"
+
       -- 5c. Cross-harness migration (`session_id = NULL` on a mission with prior assistant turns)
       --     carries over mission board + recent conversation history without altering brand-new missions.
       execute "INSERT INTO missions(id,status,title,backend,created_at,updated_at) VALUES('m-handoff','awaiting_user','Pareto','antigravity','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z');"
