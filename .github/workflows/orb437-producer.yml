@@ -24,8 +24,6 @@ jobs:
           ref: 549c0c611045a6c40126f69f6ddcdf8b4224186a
           path: sys
           persist-credentials: false
-      - uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
-        id: cli
       - run: |
           set -euo pipefail
           curl --retry 4 -fsSL https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
@@ -40,10 +38,9 @@ jobs:
       - name: Build stock LeanNative driver
         working-directory: producer
         env:
-          CLI: ${{ steps.cli.outputs.binary }}
           LEAN_NUM_THREADS: '2'
         run: |
-          "$CLI" --no-daemon build --max-memory-mb 6000 lean-native --project-dir . --trust-domain untrusted
+          lake build lean-native
           git status --short
       - name: Verify LLVM and Android
         run: |
