@@ -1294,6 +1294,7 @@ class MergeCandidateTest(unittest.TestCase):
     def test_triage_does_not_merge_before_review(self):
         triage = (ROOT / ".github/workflows/triage.yml").read_text()
         self.assertIn("enable-auto-merge: false", triage)
+        self.assertRegex(triage, r"uses: lfglabs-dev/turbo-lean/\.github/workflows/pr-triage\.yml@[0-9a-f]{40}\s")
 
     def test_ci_ok_depends_on_selected_workflows_and_every_shard(self):
         directory = ROOT / ".github/workflows"
