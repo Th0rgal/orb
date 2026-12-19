@@ -2497,7 +2497,8 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
     | throw (IO.userError "F2 handoff listen failed")
   try
     let adminCaller : CallerPrincipal := { userId := "goal-test-admin", username := "goal-test-admin", role := "admin", sessionEpoch := 1 }
-    let srvTask ← IO.asTask do
+    -- The blocking session must leave the single CI worker free for its async writer.
+    let srvTask ← IO.asTask (prio := .dedicated) do
       match ← LeanSys.Posix.tcpAcceptPoll hListenFd 2000 with
       | .ok cfd =>
         try
@@ -2645,7 +2646,7 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
     | throw (IO.userError "RBAC presentation listen failed")
   try
     let otherCaller : CallerPrincipal := { userId := "goal-test-other", username := "goal-test-other", role := "member", sessionEpoch := 1 }
-    let rbacSrvTask ← IO.asTask do
+    let rbacSrvTask ← IO.asTask (prio := .dedicated) do
       match ← LeanSys.Posix.tcpAcceptPoll rbacListenFd 2000 with
       | .ok cfd =>
         try
