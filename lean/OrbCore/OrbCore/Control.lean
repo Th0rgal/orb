@@ -5746,7 +5746,10 @@ private def handlePreviewProxyRoute?
         outHdrs := outHdrs.push (k, v)
     return some { status := stCode, contentType := ctype, extraHdrs := outHdrs, body := bodyBytes }
 
+-- Keep dispatch in tail-called sections to bound elaboration memory. Only the
+-- entry point resolves the caller. Each protected section receives that same caller.
 set_option maxHeartbeats 2400000 in
+mutual
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
   let rawTarget := if req.path == legacyManagedPrefix || req.path.startsWith (legacyManagedPrefix ++ "/") || req.path.startsWith (legacyManagedPrefix ++ "?") then
@@ -6833,6 +6836,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   let some caller ← resolveCallerPrincipal? st req.headers nowEpochSec
     | return .ok (mkJson 401 "{\"error\":\"unauthorized\"}")
   let utcDay := currentUtcDay nowEpochSec
+  dispatchProtectedRoutes st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal utcDay
+
+private def dispatchProtectedRoutes
+    (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64)
+    (rawTarget cleanPath : String) (reqOrigin? : Option String) (caller : CallerPrincipal)
+    (mkJson : Nat → String → CoreHttpResponse) (queueRefusal : String → String → CoreHttpResponse) (utcDay : String) :
+    IO (Except ByteArray CoreHttpResponse) := do
 
   -- Retired dynamic MCP server management & `/api/tools` surface: explicit 501 after auth (`MCP-18`).
   if cleanPath == "/api/mcp" || cleanPath == "/api/tools" || cleanPath.startsWith "/api/tools/" then
@@ -7580,7 +7590,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error "successor_changed" => return .ok (mkJson 409 "{\"error\":\"successor_changed\"}")
       | .error "successor_archived" => return .ok (mkJson 409 "{\"error\":\"successor_archived\"}")
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+  dispatchMissionActions st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal utcDay
 
+private def dispatchMissionActions
+    (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64)
+    (rawTarget cleanPath : String) (reqOrigin? : Option String) (caller : CallerPrincipal)
+    (mkJson : Nat → String → CoreHttpResponse) (queueRefusal : String → String → CoreHttpResponse) (utcDay : String) :
+    IO (Except ByteArray CoreHttpResponse) := do
   if let some params := matchRoutePattern? "/api/control/missions/:id/interrupt" rawTarget then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
@@ -9020,7 +9036,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       publishControlEvent st.broadcastHub? "mission_placement_changed" evPayload
     let movedJson := "[" ++ String.intercalate "," (clientAll.map renderMissionPlacementItemJson).toList ++ "]"
     return .ok (mkJson 200 s!"\{\"moved\":{movedJson},\"client_op_id\":{opJson},\"client_id\":{cidJson}}")
+  dispatchMissionQueries st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal utcDay
 
+private def dispatchMissionQueries
+    (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64)
+    (rawTarget cleanPath : String) (reqOrigin? : Option String) (caller : CallerPrincipal)
+    (mkJson : Nat → String → CoreHttpResponse) (queueRefusal : String → String → CoreHttpResponse) (utcDay : String) :
+    IO (Except ByteArray CoreHttpResponse) := do
   -- Mission Resolve (`GET /api/control/missions/resolve`)
   if req.method == "GET" && cleanPath == "/api/control/missions/resolve" then
     let qParams := parseQueryParams rawTarget
@@ -10078,7 +10100,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if let .ok live ← loadManagedFleet mst mf.enabled mf.boatEnabled mf.dailyCapCents mf.spentTodayCents mf.maxConcurrent then
           st.managedRef.set live
         return .ok (mkJson 200 (renderCompact result))
+  dispatchFleetActions st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal utcDay
 
+private def dispatchFleetActions
+    (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64)
+    (rawTarget cleanPath : String) (reqOrigin? : Option String) (caller : CallerPrincipal)
+    (mkJson : Nat → String → CoreHttpResponse) (queueRefusal : String → String → CoreHttpResponse) (utcDay : String) :
+    IO (Except ByteArray CoreHttpResponse) := do
   if let some params := matchRoutePattern? "/api/managed-machines/actions/:id" rawTarget then
     if req.method == "GET" then
       let actionId := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
@@ -10759,7 +10787,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId 200 receipt nowIso then
         return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
     return .ok (mkJson 200 receipt)
+  dispatchResumeAndSettings st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal
 
+private def dispatchResumeAndSettings
+    (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64)
+    (rawTarget cleanPath : String) (reqOrigin? : Option String) (caller : CallerPrincipal)
+    (mkJson : Nat → String → CoreHttpResponse) (queueRefusal : String → String → CoreHttpResponse) :
+    IO (Except ByteArray CoreHttpResponse) := do
   -- Mission Resume (`POST /api/control/missions/:id/resume`)
   let goalResumeRoute := matchRoutePattern? "/api/control/missions/:id/resume-goal" rawTarget
   if let some params := goalResumeRoute.orElse (fun _ => matchRoutePattern? "/api/control/missions/:id/resume" rawTarget) then
@@ -11616,6 +11650,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     return .ok (hardenedDownloadResponse req.method cleanPath rawTarget req.bodySlice.toByteArray sysCode sysCtype sysBody reqOrigin?)
 
   return .ok (mkJson 404 s!"\{\"error\":\"not_found\",\"path\":{jsonEscape cleanPath}}")
+end
 
 /-- Dispatch a parsed `HttpRequest` against `CoreAppState` (`routes` capability parity:
     `"/api/control/missions/:id/automations"`, `"/api/model-routing"`), emitting authorized
