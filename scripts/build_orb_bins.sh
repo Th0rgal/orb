@@ -364,22 +364,9 @@ build_lean_package() {
       if [[ -n "${TURBO_LEAN_HOME:-}" ]]; then
         tl_flags+=(--cache-dir "${TURBO_LEAN_HOME}")
       fi
-      # Only kernel-replayed actions may enter the public cache. A raw
-      # Lake retry cannot produce that evidence.
-
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
-      if (( AUDIT )); then
-        # Each consumer has a separate LeanSys checkout. Materialize its
-        # audited imports before checking the read-only OrbNetLeaf traces.
-        case "${pkg_dir##*/}" in
-          OrbBin|OrbNode|OrbCore|OrbLocald)
-            RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
-              "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build --audit LeanSys
-            ;;
-        esac
-        set -- --audit "$@"
-      fi
+      if (( AUDIT )); then set -- --audit "$@"; fi
       if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
         local scratch
         scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/orb-link.XXXXXXXX")"
@@ -458,6 +445,22 @@ if [[ "$WITH_TESTS" == "1" ]]; then
   ORB_LOCALD_TARGETS+=("orb-locald-test")
 fi
 
+# The release verifier must be able to rebuild host-sensitive imports.
+# A common root keeps every native package inside its writable workspace.
+if (( AUDIT )); then
+  if (( ${#ORB_DESKTOP_TARGETS[@]} )); then
+    echo "error: the release workspace excludes OrbDesktop" >&2
+    exit 2
+  fi
+  targets=(Orb LeanMesh LeanSys OrbNetLeaf OrbBin OrbNode OrbCore OrbLocald OrbClient
+    "${ORB_NET_LEAF_TARGETS[@]}" "${ORB_BIN_TARGETS[@]}" "${ORB_NODE_TARGETS[@]}"
+    "${ORB_CORE_TARGETS[@]}" "${ORB_LOCALD_TARGETS[@]}" "${ORB_CLIENT_TARGETS[@]}")
+  if (( WITH_TESTS )); then targets+=(orb-client-test); fi
+  run_lean_pkg_build "$ROOT_DIR" "${targets[@]}"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    { echo 'targets<<END_TARGETS'; printf '%s\n' "${targets[@]}"; echo END_TARGETS; } >> "$GITHUB_OUTPUT"
+  fi
+else
 # turbo-lean never compiles or publishes into outside-project path dependencies
 # (`require ... from ".."` / `"../..."`). Pre-build required upstream libraries
 # in topological order before any package that imports them.
@@ -552,6 +555,8 @@ if [[ ${#ORB_DESKTOP_TARGETS[@]} -gt 0 ]]; then
   )
 fi
 
+fi
+
 if [[ ${#OUT_DIRS[@]} -eq 0 ]]; then
   target_base="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
   OUT_DIRS=("$target_base/debug" "$target_base/release")
@@ -610,7 +615,7 @@ if [[ "$WITH_TESTS" == "1" ]]; then
   run_self_test "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
   run_self_test "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
   run_self_test "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
-  run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test
+  if (( ! AUDIT )); then run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test; fi
   run_self_test "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
   run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
   run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"

@@ -89,3 +89,4 @@ __pycache__/
 
 # CI-staged native Lean binaries for Docker's prebuilt builder.
 /docker/prebuilt/
+/.lake/

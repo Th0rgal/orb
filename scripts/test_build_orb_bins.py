@@ -191,7 +191,7 @@ exit 37
 """)
         result = self.run_build('--audit', '--only', 'orb-privd', success=False)
         self.assertEqual(result.returncode, 37)
-        self.assertIn('build --audit LeanSys', (self.root / 'turbo.log').read_text())
+        self.assertIn('build --audit Orb LeanMesh LeanSys', (self.root / 'turbo.log').read_text())
         self.assertFalse((self.root / 'build.log').exists())
         self.env['ORB_SKIP_TURBO_LEAN'] = '1'
         result = self.run_build('--audit', '--only', 'orb-privd', success=False)
@@ -299,6 +299,13 @@ if not args:
 for target in args:
     target = {'lean-mesh-cli': 'lean-mesh', 'orb-node': 'sandboxed-node'}.get(target, target)
     binary = pathlib.Path('.lake/build/bin') / target
+    if '--audit' in args and pathlib.Path('lean/OrbCore').is_dir():
+        package = {'orb-net-leaf-test': 'OrbNetLeaf', 'orb-client-test': 'OrbClient',
+                   'orb-core': 'OrbCore', 'orb-core-test': 'OrbCore', 'orb-spec-runner': 'OrbCore',
+                   'orb-airvpn-sidecar-test': 'OrbCore', 'orb-locald': 'OrbLocald',
+                   'orb-locald-test': 'OrbLocald', 'sandboxed-node': 'OrbNode',
+                   'orb-node-test': 'OrbNode'}.get(target, 'OrbBin')
+        binary = pathlib.Path('lean') / package / binary
     binary.parent.mkdir(parents=True, exist_ok=True)
     if target.endswith('-test') or target == 'orb-spec-runner':
         binary.write_text('#!/bin/sh\nexit 0\n')
@@ -528,16 +535,17 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         ):
             self.assertFalse((self.root / rel).exists(), f'{rel} should be cleared for downstream adoption')
 
-    def test_audit_materializes_imports_before_read_only_dependencies(self):
+    def test_release_workspace_exports_exactly_the_built_targets(self):
         self._enable_lakefiles()
-        result = self.build('--audit', '--only', 'orb-core')
+        output = self.root / 'outputs'
+        result = self.build('--audit', '--with-tests', GITHUB_OUTPUT=str(output))
         self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [(c['package'], c['args'][c['args'].index('build') + 1:])
-                  for c in self.calls() if c['tool'] == 'turbo-lean' and 'build' in c['args']]
-        for package in ('OrbBin', 'OrbNode', 'OrbCore'):
-            args = [a for p, a in builds if p == package]
-            self.assertEqual(args[0], ['--audit', 'LeanSys'])
-            self.assertEqual(args[1][0], '--audit')
+        builds = [c['args'] for c in self.calls() if c['tool'] == 'turbo-lean' and 'build' in c['args']]
+        self.assertEqual(len(builds), 1)
+        args = builds[0][builds[0].index('build') + 1:]
+        self.assertEqual(args[0], '--audit')
+        self.assertEqual(output.read_text().splitlines()[1:-1], args[1:])
+        self.assertCountEqual(args[1:], """Orb LeanMesh LeanSys OrbNetLeaf orb-net-leaf-test OrbBin fido-agent-proxy orb-privd orb-sudo lean-mesh-cli palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp orb-bin-test OrbNode orb-node orb-node-test OrbCore orb-core orb-core-test orb-spec-runner orb-airvpn-sidecar-test OrbLocald orb-locald orb-locald-test OrbClient orb-client-test""".split())
 
     def test_desktop_only_prebuilds_orb_spec_without_unrelated_deps(self):
         self._enable_lakefiles()
