@@ -22,6 +22,7 @@ import OrbDesktop.Core
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.Chrome
 import OrbDesktop.Screens
+import OrbDesktop.TranscriptReuse
 import OrbDesktop.WpeShell
 import OrbDesktop.BenchWebView
 /-!
@@ -51,6 +52,7 @@ structure DesktopCliConfig where
   gpuReadbackAllPrims : Option System.FilePath := none
   screenOpt : Option ScreenId := none
   benchIterations : Option Nat := none
+  benchTypingIterations : Option Nat := none
   benchLongIterations : Option Nat := none
   benchWsiIterations : Option Nat := none
   verifyRepaint : Bool := false
@@ -77,6 +79,8 @@ def parseDesktopArgs (args : List String) : DesktopCliConfig :=
       loop rest { cfg with screenOpt := ScreenId.parse? scrStr }
     | "--bench" :: nStr :: rest =>
       loop rest { cfg with benchIterations := some (max 1 (nStr.toNat?.getD 20)) }
+    | "--bench-typing" :: nStr :: rest =>
+      loop rest { cfg with benchTypingIterations := some (max 1 (nStr.toNat?.getD 20)) }
     | "--bench-long" :: nStr :: rest =>
       loop rest { cfg with benchLongIterations := some (max 1 (nStr.toNat?.getD 60)) }
     | "--bench-wsi" :: nStr :: rest =>
@@ -367,12 +371,22 @@ private structure TranscriptRenderCache where
   colW : SubPx := 0
   width : SubPx := 0
   turns : Std.HashMap (String × Nat) CachedTurnEntry := {}
-  turnKeys : Array (String × Nat) := #[]
   lineCache : Std.HashMap (Bool × String) (Option CachedRowEntry) := {}
   lineKeys : Array (Bool × String) := #[]
   streamPrefix : CachedStreamPrefix := {}
   plainStream : CachedPlainStream := {}
+  context : Option TranscriptRenderContext := none
+  assembled : Option (TranscriptReuseKey × CachedLiveTranscript) := none
   deriving Inhabited
+
+private structure TranscriptCacheStats where
+  reuseHits : Nat := 0
+  assemblies : Nat := 0
+  turnHits : Nat := 0
+  turnMisses : Nat := 0
+  deriving Repr, Inhabited
+
+private initialize transcriptCacheStatsRef : IO.Ref TranscriptCacheStats ← IO.mkRef {}
 
 initialize transcriptRenderCacheRef : IO.Ref TranscriptRenderCache ← IO.mkRef {}
 
@@ -470,12 +484,23 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
   let colW : SubPx := min (pxToSub 748) (transcriptW - pxToSub 48)
   let width : SubPx := transcriptTextWidth transcriptW
   let bodyH : SubPx := availH - chromeHeaderHeightSub - chromeComposerHeightSub
+  let ctx : TranscriptRenderContext := {
+    sessionId := rt.sessionId, atlasGen := ac.generation, theme, scale120 := sc, availW, availH
+    fonts := [rt.primaryFont.facePtr, rt.monoFont.facePtr, rt.boldFont.facePtr,
+      rt.mediumFont.facePtr, rt.semiboldFont.facePtr]
+    images := rt.vulkan.images.toList.map fun img => (img.width, img.height, img.generation) }
+  let key := transcriptReuseKey ctx st hoverRow
   let mut cache ← transcriptRenderCacheRef.get
-  if cache.sessionId != rt.sessionId || cache.atlasGen != ac.generation ||
-      cache.isDark != theme.isDark || cache.scale120 != sc ||
-      cache.colW != colW || cache.width != width then
+  if let some (prevKey, assembled) := cache.assembled then
+    if prevKey == key then
+      transcriptCacheStatsRef.modify fun s => { s with reuseHits := s.reuseHits + 1 }
+      return (ac, assembled)
+  transcriptCacheStatsRef.modify fun s => { s with assemblies := s.assemblies + 1 }
+  -- The lower caches also contain shaped glyph UVs. Clear them on any resource change,
+  -- including same-darkness theme edits and replaced font faces.
+  if cache.context != some ctx || cache.colW != colW || cache.width != width then
     cache := { sessionId := rt.sessionId, atlasGen := ac.generation,
-               isDark := theme.isDark, scale120 := sc, colW, width }
+               isDark := theme.isDark, scale120 := sc, colW, width, context := some ctx }
   let mut curAc := ac
   let mut allRows : Array CachedRowEntry := #[]
   -- 1. Optional history banner (depends on hover / loading state)
@@ -504,28 +529,32 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
     allRows := allRows.push {
       node := bannerShaped, height := transcriptHistoryBannerHeightSub,
       focusIds := collectWidgetFocusIds bannerShaped }
-  -- 2. Completed live turns (O(1) cache hit per unchanged turn)
+  -- 2. Retain the current working set: a bounded FIFO thrashes on sequential histories
+  -- longer than its capacity. Drop rows from previous missions/pages after this scan.
+  let mut turnHits := 0
+  let mut turnMisses := 0
+  let mut currentTurns : Std.HashMap (String × Nat) CachedTurnEntry := {}
   let mut band := liveDiagramBandBase
   for turn in st.liveTurns do
     let tKey := (turn, band)
     match cache.turns.get? tKey with
     | some entry =>
+      turnHits := turnHits + 1
+      currentTurns := currentTurns.insert tKey entry
       for r in entry.rows do allRows := allRows.push r
       band := entry.nextBand
     | none =>
+      turnMisses := turnMisses + 1
       let (rawRows, nextBand) := buildOneLiveTurn theme colW width band turn
       let (ac', shapedRows) ← shapeAndMeasureRows curAc rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc colW rawRows
       curAc := ac'
       let entry : CachedTurnEntry := { nextBand, rows := shapedRows }
-      let mut turns' := cache.turns.insert tKey entry
-      let mut keys' := cache.turnKeys.push tKey
-      if keys'.size > 512 then
-        if let some oldKey := keys'[0]? then
-          if oldKey != tKey then turns' := turns'.erase oldKey
-        keys' := keys'.extract 1 keys'.size
-      cache := { cache with turns := turns', turnKeys := keys' }
+      currentTurns := currentTurns.insert tKey entry
       for r in shapedRows do allRows := allRows.push r
       band := nextBand
+  cache := { cache with turns := currentTurns }
+  transcriptCacheStatsRef.modify fun s =>
+    { s with turnHits := s.turnHits + turnHits, turnMisses := s.turnMisses + turnMisses }
   -- 3. Growing streaming reply using `Orb.Stream.committedLen` + bounded line cache
   let currentText := streamedText st
   let streamActive := st.stream.renders > 1 && !currentText.isEmpty
@@ -623,7 +652,6 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
     let (ac', statusShaped) ← shapeWidgetTree curAc rt.primaryFont rt.monoFont rt.boldFont rt.mediumFont rt.semiboldFont sc statusRaw
     curAc := ac'
     allRows := allRows.push { node := statusShaped, height := pxToSub 21, focusIds := [] }
-  transcriptRenderCacheRef.set cache
   -- 5. Exact total height + viewport spacer virtualization (bit-exact visible coordinates & focus order)
   let gap := transcriptColumnGapSub
   let mut rowsH : SubPx := 0
@@ -665,7 +693,9 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
   if suffixCount > 0 then
     let spH := suffixRowsH + (suffixCount - 1) * gap
     outRows := outRows.push (buildVirtualizedSpacer colW spH suffixFocusIds)
-  return (curAc, { rows := outRows.toList, contentH })
+  let assembled : CachedLiveTranscript := { rows := outRows.toList, contentH }
+  transcriptRenderCacheRef.set { cache with assembled := some (key, assembled) }
+  return (curAc, assembled)
 
 /-- Render one frame of `DesktopState` via `OrbDesktop.buildDesktopScreen`, `Layout.layoutNode`,
 `Scene.buildSceneFromLayout`, and HarfBuzz/FreeType glyph shaping (`shapeDesktopRuns` + `Text.layoutTextRun`). -/
@@ -2129,6 +2159,121 @@ private def u7CacheParitySelfTest (cfg : Runtime.RuntimeConfig) : IO Unit := do
   finally
     Runtime.shutdownRuntime rtSeg0
 
+/-- Exercise the production cache and full renderer, with assembly reuse ablated in place.
+Counters assert work rather than treating a timing improvement as evidence of correctness. -/
+private def typingTranscriptSelfTest (cfg : Runtime.RuntimeConfig) (iters : Nat := 12) : IO Unit := do
+  let st : DesktopState := {
+    DesktopState.liveUnavailable cfg.darkTheme cfg.scale120 with
+    screen := .missionTranscript, openMission := some "typing-test", connectionBinding := "typing-test"
+    liveTurns := (List.range 1000).map fun i =>
+      if i % 100 == 0 then s!"Turn {i}\n```mermaid\nflowchart LR\n A --> B\n```"
+      else s!"Turn {i}: **completed** text with `code` and a distinct result."
+    historyHasMore := true, historyNextCursor := some 10
+    missionCards := [{ (default : MissionSummaryCard) with missionId := "typing-test", title := "Typing test", status := "active" }] }
+  let rt0 ← Runtime.initRuntime { cfg with headless := true, width := 1280, height := 800 } st
+  try
+    transcriptRenderCacheRef.set {}
+    transcriptCacheStatsRef.set {}
+    let mut rt := { rt0 with focus := st.initialFocusState, forceFullRepaint := false }
+    rt ← Runtime.stepFrameWithRegions rt desktopReducer renderDesktopView
+    let cold ← transcriptCacheStatsRef.get
+    unless cold.turnMisses == 1000 && (← transcriptRenderCacheRef.get).turns.size == 1000 do
+      throw (IO.userError s!"typing cache: cold working set incomplete: {repr cold}")
+    -- Atlas resets may repack UVs differently in the full renderer. Compare editor
+    -- geometry/clusters, not resource addresses; pixels above use each frame's atlas.
+    let observeRegions (rs : List Runtime.ScrollRegion) :=
+      rs.map fun (r : Runtime.ScrollRegion) =>
+        let lines := r.textLines.map fun (l : WrappedLine) => { l with glyphs := l.glyphs.map fun (g : PositionedGlyph) =>
+          { g with glyph := { g.glyph with atlasSrc := ⟨0, 0, 0, 0⟩, atlasPage := 0 } } }
+        (r.id, r.bounds, r.limitY, r.offsetY, r.hasScrollbar, lines)
+    let parity (label : String) (next : Runtime.RuntimeState DesktopState) : IO Unit := do
+      let ((acA, clearA, sceneA, hitsA, focusA), regionsA) ← renderDesktopView next
+      let ((acB, clearB, sceneB, hitsB, focusB), regionsB) ← renderDesktopView next.markFullDamage
+      let (w, h) := next.wayland.deviceBufferSize
+      let (fbA, _) := Vulkan.rasterizeScene w h clearA acA sceneA next.vulkan.images
+      let (fbB, _) := Vulkan.rasterizeScene w h clearB acB sceneB next.vulkan.images
+      unless fbA == fbB && hitsA == hitsB && focusA == focusB &&
+          observeRegions regionsA == observeRegions regionsB do
+        throw (IO.userError s!"typing cache parity: {label}; pixels={fbA == fbB}, hits={hitsA == hitsB}, focus={focusA == focusB}, scroll={observeRegions regionsA == observeRegions regionsB}")
+    -- Warm-hit parity must actually take the hit, including an IME update and focus paint.
+    let draft := { st.composer with text := "draft", cursorOffset := 2, imePreeditText := "候補" }
+    let edited := { rt with
+      app := { st with composer := draft, imeCursorHidden := true }
+      focus := { owner := some loadOlderTurnsId }, focusVisible := true }
+    parity "warm IME/focus" edited
+    unless (← transcriptCacheStatsRef.get).reuseHits == 1 do
+      throw (IO.userError "typing cache: warm IME/focus did not reuse rows")
+    -- Restore a warm cache after the independent full-render oracle.
+    let ((acWarm, _, _, _, _), _) ← renderDesktopView rt
+    rt := { rt with atlas := acWarm }
+    -- Warm the identical edit trace for both arms (including glyph subpixel phases).
+    for _ in List.range iters do
+      let (app, damage) := stepDesktopEvent cfg.scale120 rt.viewportDeviceRect rt.app (.text "x")
+      rt ← Runtime.stepFrameWithRegions { rt with app, damage } desktopReducer renderDesktopView
+    let viewTimeRef ← IO.mkRef (0 : Nat)
+    let timedView (next : Runtime.RuntimeState DesktopState) := do
+      let start ← IO.monoNanosNow
+      let result ← renderDesktopView next
+      viewTimeRef.set (((← IO.monoNanosNow) - start) / 1000)
+      return result
+    for ablate in [false, true] do
+      rt := { rt with app := st }
+      transcriptCacheStatsRef.set {}
+      let mut times : Array Nat := #[]
+      let mut frameTimes : Array Nat := #[]
+      for _ in List.range iters do
+        if ablate then transcriptRenderCacheRef.modify fun c => { c with assembled := none }
+        let (app, damage) := stepDesktopEvent cfg.scale120 rt.viewportDeviceRect rt.app (.text "x")
+        let next := { rt with app, damage, forceFullRepaint := false }
+        let start ← IO.monoNanosNow
+        rt ← Runtime.stepFrameWithRegions next desktopReducer timedView
+        frameTimes := frameTimes.push (((← IO.monoNanosNow) - start) / 1000)
+        times := times.push (← viewTimeRef.get)
+      let stats ← transcriptCacheStatsRef.get
+      unless stats.turnMisses == 0 &&
+          (if ablate then stats.assemblies == iters && stats.turnHits == 1000 * iters
+           else stats.reuseHits == iters && stats.assemblies == 0) do
+        throw (IO.userError s!"typing cache: unexpected work: {repr stats}")
+      let sorted := times.qsort (· < ·)
+      let frames := frameTimes.qsort (· < ·)
+      IO.println s!"\{\"typing_transcript\": true, \"ablate_assembly_reuse\": {ablate}, \"turns\": 1000, \"frame_p50_ms\": {fmtMs (frames[frames.size / 2]?.getD 0)}, \"frame_p95_ms\": {fmtMs (frames[min (frames.size - 1) (frames.size * 95 / 100)]?.getD 0)}, \"work_units\": {iters}, \"error_count\": 0, \"view_p50_ms\": {fmtMs (sorted[sorted.size / 2]?.getD 0)}, \"view_p95_ms\": {fmtMs (sorted[min (sorted.size - 1) (sorted.size * 95 / 100)]?.getD 0)}, \"reuse_hits\": {stats.reuseHits}, \"assemblies\": {stats.assemblies}, \"turn_hits\": {stats.turnHits}, \"turn_misses\": {stats.turnMisses}}"
+    -- Each state change must miss before independently matching full paint. The retained
+    -- turn working set is exercised by streaming/scroll changes above 512 turns.
+    let changes : List (String × DesktopState) := [
+      ("history loading", { st with historyLoading := true }),
+      ("history retry", { st with historyLoadError := true }),
+      ("history exhausted", { st with historyHasMore := false }),
+      ("older prepend", { st with liveTurns := "older turn" :: st.liveTurns, scroll := { pinned := false, topSub := pxToSub 100 } }),
+      ("stream delta", { st with stream := { shown := ["streaming **text**"], pending := [], renders := 2 } }),
+      ("turn boundary", { st with liveTurns := st.liveTurns ++ ["finished stream"] }),
+      ("scroll", { st with scroll := { pinned := false, topSub := pxToSub 200 } }),
+      ("side panel", { st with sidePanelOpen := true }),
+      ("split", { st with screen := .missionSplitDiff }),
+      ("mission", { st with openMission := some "other", liveTurns := ["other mission"] }),
+      ("status", { st with missionCards := [{ (default : MissionSummaryCard) with missionId := "typing-test", status := "completed" }] }) ]
+    let checkMiss (label : String) (next : Runtime.RuntimeState DesktopState) : IO Unit := do
+      let ((warmAc, _, _, _, _), _) ← renderDesktopView rt
+      let next := { next with atlas := if next.atlas.generation == rt.atlas.generation then warmAc else next.atlas }
+      transcriptCacheStatsRef.set {}
+      parity label next
+      unless (← transcriptCacheStatsRef.get).assemblies == 1 do
+        throw (IO.userError s!"typing cache: failed to invalidate {label}")
+    for (label, app) in changes do checkMiss label { rt with app }
+    checkMiss "hover" { rt with hoveredEntity := some loadOlderTurnsId }
+    checkMiss "session" { rt with sessionId := rt.sessionId + 1 }
+    checkMiss "atlas" { rt with atlas := rt.atlas.resetAll }
+    checkMiss "theme" { rt with app := { st with theme := { st.theme with palette := { st.theme.palette with textPrimary := 0xE0A080FF } } } }
+    checkMiss "font" { rt with boldFont := rt.monoFont }
+    checkMiss "image" { rt with vulkan := { rt.vulkan with images := #[{ width := 1, height := 1, rgba := ByteArray.empty, generation := 1 }] } }
+    -- Runtime geometry/scale invalidation is also covered by the context guards; use
+    -- native runtime dimensions here so fractional-scale layout reaches the real renderer.
+    checkMiss "height" { rt with wayland := { rt.wayland with pendingH := 720 } }
+    checkMiss "width" { rt with wayland := { rt.wayland with pendingW := 1100 } }
+    checkMiss "scale" { rt with wayland := { rt.wayland with scale120 := 150 } }
+  finally
+    transcriptRenderCacheRef.set {}
+    Runtime.shutdownRuntime rt0
+
 /-- `--self-test`: check live viewports, sidebar cache, window effects, WPE chrome, U7 cache parity, and quiescent rendering. -/
 def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt32 := do
   unless liveViewportRegression do
@@ -2160,6 +2305,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     return 1
   try
     u7CacheParitySelfTest cfg
+    typingTranscriptSelfTest cfg
   catch e =>
     IO.eprintln s!"orb-desktop self-test: U7 cache parity regression: {e}"
     return 1
@@ -2336,6 +2482,9 @@ def main (args : List String) : IO UInt32 := do
   let rcfg := dcfg.runtimeCfg
   if let some iters := dcfg.benchIterations then
     return (← runDesktopBench rcfg iters dcfg.verifyRepaint)
+  if let some typingIters := dcfg.benchTypingIterations then
+    typingTranscriptSelfTest rcfg typingIters
+    return 0
   if let some longIters := dcfg.benchLongIterations then
     return (← runLongTranscriptBench rcfg longIters dcfg.verifyRepaint)
   if let some wsiIters := dcfg.benchWsiIterations then

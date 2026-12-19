@@ -1,4 +1,5 @@
 import OrbDesktop.State
+import OrbDesktop.TranscriptReuse
 import OrbDesktop.WpeSidebar
 import LeanUI.Kernel
 import LeanUI.Text
@@ -15,6 +16,38 @@ namespace OrbDesktop.Spec
 
 open LeanUI
 open OrbDesktop
+
+/-- Composer/IME state cannot change the production transcript projection.
+Native full-repaint parity separately checks the IO/shaping boundary. -/
+theorem transcriptKey_composer (ctx : TranscriptRenderContext) (st : DesktopState)
+    (hover : Option WidgetId) (buf : Widgets.ComposerBuffer) (hidden : Bool) :
+    transcriptReuseKey ctx { st with composer := buf, imeCursorHidden := hidden } hover =
+      transcriptReuseKey ctx st hover := by rfl
+
+private def reuseFixture : DesktopState :=
+  { DesktopState.liveUnavailable with
+    screen := .missionTranscript, openMission := some "m"
+    liveTurns := ["recent turn"], historyHasMore := true }
+private def reuseContext : TranscriptRenderContext := { availW := pxToSub 1280, availH := pxToSub 800 }
+private def key (st : DesktopState) := transcriptReuseKey reuseContext st none
+
+#guard key { reuseFixture with composer := { text := "typed", imePreeditText := "候補" } } == key reuseFixture
+-- #2913: recent-first display followed by older history, banner and anchor updates.
+#guard key { reuseFixture with liveTurns := "older turn" :: reuseFixture.liveTurns } != key reuseFixture
+#guard key { reuseFixture with historyLoading := true } != key reuseFixture
+#guard key { reuseFixture with historyLoadError := true } != key reuseFixture
+#guard key { reuseFixture with historyHasMore := false } != key reuseFixture
+#guard key { reuseFixture with scroll := { pinned := false, topSub := pxToSub 42 } } != key reuseFixture
+#guard key { reuseFixture with openMission := some "other" } != key reuseFixture
+#guard key { reuseFixture with sidePanelOpen := true } != key reuseFixture
+#guard key { reuseFixture with screen := .missionSplitDiff } != key reuseFixture
+#guard key { reuseFixture with stream := { shown := ["delta"], pending := [], renders := 2 } } != key reuseFixture
+#guard transcriptReuseKey reuseContext reuseFixture (some loadOlderTurnsId) != key reuseFixture
+#guard ([{ reuseContext with sessionId := 1 }, { reuseContext with atlasGen := 1 },
+    { reuseContext with fonts := [1] }, { reuseContext with theme := orbLightTheme },
+    { reuseContext with scale120 := 150 }, { reuseContext with availW := pxToSub 1000 },
+    { reuseContext with availH := pxToSub 600 }, { reuseContext with images := [(1, 1, 1)] }]
+  : List TranscriptRenderContext).all fun ctx => transcriptReuseKey ctx reuseFixture none != key reuseFixture
 
 private def viewport : Rect := { x := 0, y := 0, w := 1470, h := 923 }
 private def initial : DesktopState := DesktopState.forScreen .missionTranscript true 120
