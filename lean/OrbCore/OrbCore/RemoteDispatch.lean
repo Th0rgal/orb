@@ -1077,7 +1077,7 @@ def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeH
     which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
     (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "")
-    (missionId : String := "") :
+    (missionId : String := "") (allowWaitingRoute : Bool := true) :
     IO (Option HydratedProvider) := do
   let (activeLoad, preferred?) ← snapshotAntigravityLoad hub? nowSec missionId
   let choice ← Orb.LaunchAdmission.chooseAccountWaterfill candidates
@@ -1089,8 +1089,26 @@ def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntime
     (fun hp => antigravityAccountUsable store hub? hp nowSec model)
     (fun hp => vpnBlocked hp.id)
   match choice with
-  | .ready hp | .routeWaiting hp => return some hp
+  | .ready hp => return some hp
+  | .routeWaiting hp => return if allowWaitingRoute then some hp else none
   | .noneUsable _ | .noAccount => return none
+
+private def reserveAntigravity (store : CoreStore) (hub? : Option ProviderRuntimeHub)
+    (coreWorkDir missionId model attempt : String) (nowSec : UInt64)
+    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool)
+    (allowWaitingRoute : Bool) : IO (Except Availability HydratedProvider) := do
+  if let some hub := hub? then
+    refreshStaleAntigravityUsage hub store coreWorkDir candidates nowSec
+  withAntigravityAdmission hub? do
+    let chosen? ← chooseAntigravityAccount? store hub? nowSec candidates vpnBlocked model missionId allowWaitingRoute
+    if let some hp := chosen? then
+      recordAntigravityTurnStart hub? missionId hp.id nowSec 1800 attempt
+      return .ok hp
+    let mut pool := Availability.unavailable
+    for hp in candidates do
+      if !hp.boundOauthFile.isEmpty then
+        pool := pool.either (← antigravityAvailability store hub? hp nowSec model)
+    return .error pool
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
@@ -1118,7 +1136,7 @@ def adminDirectAntigravityStaticTarget?
     (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
     (vpnBlocked : String → IO Bool := fun _ => pure false)
     (model : String := "") (missionId : String := "")
-    (onQuota : UInt64 → IO Unit := fun _ => pure ()) : IO (Option String) := do
+    (onQuota : UInt64 → IO Unit := fun _ => pure ()) (attempt : String := "") : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1161,20 +1179,12 @@ def adminDirectAntigravityStaticTarget?
     fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
-  if let some hub := hub? then
-    refreshStaleAntigravityUsage hub store coreWorkDir activeAdminAg nowSec
-  let choose : IO (Option String) := do
-    let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model missionId
-    if let some hp := chosen? then
-      recordAntigravityTurnStart hub? missionId hp.id nowSec
-      return some hp.boundOauthFile
-    let mut pool := Availability.unavailable
-    for hp in activeAdminAg do
-      if !hp.boundOauthFile.isEmpty then
-        pool := pool.either (← antigravityAvailability store hub? hp nowSec model)
-    if let .waitUntil due := pool then onQuota due
+  match ← reserveAntigravity store hub? coreWorkDir missionId model attempt nowSec activeAdminAg vpnBlocked true with
+  | .ok hp => return some hp.boundOauthFile
+  | .error (.waitUntil due) =>
+    onQuota due
     return some ""
-  withAntigravityAdmission hub? choose
+  | .error _ => return some ""
 
 /-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
     borrow, in priority order: enabled (also for them), and for a member only accounts they added,
@@ -1807,7 +1817,7 @@ def prepareRemoteHarnessCommand
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
           (model := spec.modelOverride) (missionId := spec.missionId)
-          (onQuota := fun due => waitUntil.set (some due))
+          (onQuota := fun due => waitUntil.set (some due)) (attempt := jobId)
     let mut loginSlot? : Option String := none
     let mut selectedId? := bound?
     let mut needsVpn := false
@@ -1853,8 +1863,18 @@ def prepareRemoteHarnessCommand
       let requested := group.getD nativeModel
       let candidates := offers.filter fun (id, models) =>
         bound?.all (· == id) && models.any (fun m => requested.isEmpty || m.1 == requested)
-      let some (account, models) := candidates[0]? | return .error (if bound?.isSome then
+      if candidates.isEmpty then return .error (if bound?.isSome then
         "antigravity_continuity_required" else "antigravity_account_model_unavailable")
+      let hydrated ← loadHydratedProviders store coreWorkDir
+      let eligible := hydrated.filter fun hp => hp.enabled && hp.providerType == "antigravity" &&
+        !(accountRoutingFile hydrated hp).isEmpty && candidates.any (fun c => c.1 == hp.id)
+      let chosen ← match ← reserveAntigravity store (some hub) coreWorkDir spec.missionId requested jobId
+          nowSec eligible (antigravityVpnBlocked store sup) false with
+        | .ok hp => pure hp
+        | .error (.waitUntil due) => return .error s!"antigravity_quota_wait:{due}"
+        | .error _ => return .error "antigravity_accounts_unavailable"
+      let some (account, models) := candidates.find? (fun c => c.1 == chosen.id)
+        | return .error "antigravity_account_model_unavailable"
       let some model := (models.find? (fun m => requested.isEmpty || m.1 == requested)).map Prod.fst
         | return .error "antigravity_account_model_unavailable"
       let .ok url := parseUrl apiBase | return .error "native_core_url_unavailable"
@@ -1868,7 +1888,7 @@ def prepareRemoteHarnessCommand
       let args := String.intercalate " " (options.toList.map shellSingleQuote)
       let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ "exec python3 -I -c " ++ shellSingleQuote worker ++ " " ++ args
       return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ #[
-        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer, antigravityAccountId? := some account }
+        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer, antigravityAccountId? := some account, antigravityOauthFile? := some chosen.boundOauthFile }
     let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup selectedId? apiBase with
       | .ok es => pure es
       | .error e => return .error e
@@ -4699,7 +4719,7 @@ partial def spawnRemoteJobPoller
                     | none =>
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
                 if backend == "antigravity" then
-                  clearAntigravityTurn sup.providerHub? missionId
+                  clearAntigravityTurn sup.providerHub? missionId jobId
                 let agyQuotaVerdict? ←
                   if backend == "antigravity" && hold?.isNone && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
@@ -4741,6 +4761,7 @@ partial def spawnRemoteJobPoller
                 | .error "event_generation_fenced" => discard <| closeRun
                 | .error _ =>
                   IO.eprintln "[orb-core] settlement write failed, run retained for recovery"
+    if backend == "antigravity" then clearAntigravityTurn sup.providerHub? missionId jobId
     releasePolledJob sup jobId
 
 /-- Submit an asynchronous harness turn to `OrbNode` (`POST /jobs`), persist `mission_runs` + `remote_node_jobs`,
@@ -4791,12 +4812,12 @@ partial def submitRemoteMissionTurn
       if spec.backend == "antigravity" then
         if let some due := quotaWakeEpoch? e then
           return ← parkUndeliveredTurn store spec due nowSec
-        clearAntigravityTurn sup.providerHub? spec.missionId
+        clearAntigravityTurn sup.providerHub? spec.missionId jobId
       return .error e
 
   -- Only definite refusals release the grant. An ambiguous POST can still be running.
   let rejected : IO Unit := do
-    if prep.antigravityAccountId?.isSome then clearAntigravityTurn sup.providerHub? spec.missionId
+    if prep.antigravityAccountId?.isSome then clearAntigravityTurn sup.providerHub? spec.missionId jobId
     if prep.envPairs.any (·.1 == "ORB_PLAN_LEASE") then
       OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir spec.missionId jobId
     if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken

@@ -2090,6 +2090,15 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       let readyAtReset ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
         store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none expectedDue.toUInt64 (model := "gemini-4-neon")
       check (readyAtReset == some "antigravity-ben.json") "the quota window is open at equality"
+      let slots ← OrbCore.ProviderUsageAndLogin.newProviderRuntimeHub
+      OrbCore.ProviderUsageAndLogin.recordAntigravityTurnStart (some slots) "m" "a" 10 1800 "first"
+      OrbCore.ProviderUsageAndLogin.recordAntigravityTurnStart (some slots) "m" "b" 11 1800 "second"
+      OrbCore.ProviderUsageAndLogin.clearAntigravityTurn (some slots) "m" "first"
+      let (during, _) ← OrbCore.ProviderUsageAndLogin.snapshotAntigravityLoad (some slots) 12
+      check (during "a" == 0 && during "b" == 1) "late cleanup must preserve the newer turn"
+      OrbCore.ProviderUsageAndLogin.clearAntigravityTurn (some slots) "m" "second"
+      let (afterRelease, _) ← OrbCore.ProviderUsageAndLogin.snapshotAntigravityLoad (some slots) 13
+      check (afterRelease "b" == 0) "matching cleanup releases the reservation"
       check ((OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "HTTP 502 Bad Gateway").isSome &&
           (OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "502 [orb:client_or_auth_error]").isNone)
         "transient gateway failure cannot override a permanent code"

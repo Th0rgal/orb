@@ -3645,6 +3645,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
         OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str errText)])) ts
     let reason := (transientVerdict?.map (·.2)).getD ""
+    clearAntigravityTurn st.providerHub? missionId s!"host:{finalSnap.generation}"
     unless ← settleHostTurn st missionId owner finalSnap nextStatus reason ts nowSec directCodex do return
     if let some tSink := st.telemetrySink? then
       let mRec? := some owner
@@ -3967,7 +3968,7 @@ def resolveLocalCoreHarnessSetup
             let cfgDir := System.FilePath.mk home / ".gemini" / "config"
             discard <| OrbBin.PosixExt.ensurePrivateDir0700 cfgDir
             discard <| OrbBin.PosixExt.writeAtomicPrivate0600 (cfgDir / "mcp_config.json") mcpDoc.toUTF8
-          recordAntigravityTurnStart st.providerHub? missionId hp.id nowSec 1800
+          recordAntigravityTurnStart st.providerHub? missionId hp.id nowSec 1800 s!"host:{generation}"
           return .ok { setup with env := setup.env.push ("HOME", home) }
   else
     return .ok { model := model? }
@@ -4092,6 +4093,7 @@ private def launchLocalCoreMissionTurn
     | none => pure (0 : UInt16)
   let mintedProxyTokRef ← IO.mkRef (none : Option String)
   let failLaunch : String → IO (Except String String) := fun err => do
+    clearAntigravityTurn st.providerHub? missionId s!"host:{nextGen}"
     -- Nothing was started: release the launch-generation slot, revoke any minted
     -- proxy token, mark the local `mission_runs` row terminal, and settle the mission out of `active`.
     if let some tok ← mintedProxyTokRef.get then
