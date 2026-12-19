@@ -56,5 +56,6 @@ jobs:
             shared/orb-spec/cabi/orb_kernel_leannative*
             orb/src/assets/orb_kernel.wasm
             wasm.json
+            diagnostic.ll
             android_dashboard/app/src/main/jni/liborb_kernel.so.sha256
             android_dashboard/app/src/main/jniLibs/*/liborb_kernel.so

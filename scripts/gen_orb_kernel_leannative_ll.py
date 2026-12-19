@@ -1276,6 +1276,7 @@ def generate_ir_files(
         ):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(lambda src: emit(src, arch_flag), sources))
+            (ROOT / "diagnostic.ll").write_text("\n".join(results))
             raw = scalar_probes(results, functions, arch_label)
             optimized = canonicalize_llvm_ir(append_cabi(raw, functions), arch_label)
             # LCNF pattern matches have impossible branches on values outside
