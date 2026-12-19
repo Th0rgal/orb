@@ -103,8 +103,38 @@ class OrbSideSystemTest {
         assertTrue(OrbSideSystem.isLocalNpuModel("lean-infer/qwen4-35b-a3b-linfer"))
         assertTrue(OrbSideSystem.isLocalNpuModel("linfer/qwen4-35b-a3b"))
         assertFalse(OrbSideSystem.isLocalNpuModel("openrouter/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("openrouter/bonsai-chat"))
         assertFalse(OrbSideSystem.isLocalNpuModel("qwen/qwen4-35b-a3b"))
         assertFalse(OrbSideSystem.isLocalNpuModel("gpt-5.4"))
+        assertTrue(OrbSideSystem.matchesLocalNpuQuery(""))
+        assertTrue(OrbSideSystem.matchesLocalNpuQuery("linfer"))
+        assertTrue(OrbSideSystem.matchesLocalNpuQuery("bonsai"))
+        assertTrue(OrbSideSystem.matchesLocalNpuQuery("qwen4"))
+        assertFalse(OrbSideSystem.matchesLocalNpuQuery("claude-opus"))
+
+        // OpenCode resolves bare local NPU aliases against the device's configured provider-prefixed models.
+        val legacyConfigured = listOf("orbrouter/builtin/smart", "bonsai-local/qwen4-35b-a3b-tri")
+        assertEquals(
+            "bonsai-local/qwen4-35b-a3b-tri",
+            OrbSideSystem.resolveLocalModel("opencode", "qwen4-35b-a3b-linfer", legacyConfigured)
+        )
+        val linferConfigured = listOf("bonsai-local/qwen4-35b-a3b-tri", "linfer/qwen4-35b-a3b-linfer")
+        assertEquals(
+            "linfer/qwen4-35b-a3b-linfer",
+            OrbSideSystem.resolveLocalModel("opencode", "qwen4-35b-a3b-linfer", linferConfigured)
+        )
+        assertEquals(
+            "orbrouter/builtin/smart",
+            OrbSideSystem.resolveLocalModel("opencode", "orbrouter/builtin/smart", linferConfigured)
+        )
+    }
+
+    @Test fun parseLocalLlmHealthRejectsNegativeTokPerSec() {
+        val status = OrbSideSystem.parseLocalLlmHealthJson(
+            """{"status":"ok","backend":"lean-infer","phase":"decoding","tok_s":-5.0}"""
+        )!!
+        assertEquals(0.0, status.tokPerSec, 0.001)
+        assertEquals("LINFER", status.formatTelemetryBadge())
     }
 
     @Test fun linferHealthParsesLeanInferFieldsAndOptionalTelemetry() {

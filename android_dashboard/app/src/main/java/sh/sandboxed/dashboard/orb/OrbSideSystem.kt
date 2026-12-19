@@ -121,7 +121,7 @@ object OrbSideSystem {
             rawState.lowercase(Locale.ROOT) in setOf("starting", "loading", "waking") -> "loading"
             else -> "idle"
         }
-        val tokS = (obj["tok_s"] as? Number)?.toDouble()?.takeUnless { it.isNaN() } ?: 0.0
+        val tokS = (obj["tok_s"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val backend = OrbJSON.str(obj, "backend") ?: "tri-v2-npu"
         val batt = (obj["batt_c"] as? Number)?.toInt()
         val tier = OrbJSON.str(obj, "thermal_tier")?.takeIf { it.isNotBlank() }
@@ -317,10 +317,11 @@ object OrbSideSystem {
             .put("prompt", prompt)
             .put("session_id", sessionId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("image_paths", JSONArray())
-        val effectiveModel = resolveLocalModel(
-            effectiveBackend,
-            model.ifBlank { mission.str("model_override", "model", "model_id").orEmpty() }
-        )
+        val rawModel = model.ifBlank { mission.str("model_override", "model", "model_id").orEmpty() }
+        val configuredModels = if (effectiveBackend.equals("opencode", ignoreCase = true) && isLocalNpuModel(rawModel)) {
+            discoverOpenCodeModels(session, binPath)
+        } else emptyList()
+        val effectiveModel = resolveLocalModel(effectiveBackend, rawModel, configuredModels)
         if (effectiveModel.isNotBlank()) requestObj.put("model", effectiveModel)
 
         val connObj = JSONObject()
@@ -395,7 +396,19 @@ object OrbSideSystem {
             m.startsWith("bonsai-local/") ||
             m.startsWith("lean-infer/") ||
             m.startsWith("linfer/") ||
-            m.contains("bonsai")
+            m.startsWith("ternary-bonsai-")
+    }
+
+    fun matchesLocalNpuQuery(query: String): Boolean {
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return true
+        return DEFAULT_LOCAL_NPU_LABEL.lowercase(Locale.ROOT).contains(q) ||
+            DEFAULT_LOCAL_NPU_SUBTITLE.lowercase(Locale.ROOT).contains(q) ||
+            LOCAL_NPU_MODEL_ALIASES.any { it.contains(q) } ||
+            "linfer".contains(q) ||
+            "lean-infer".contains(q) ||
+            "local npu".contains(q) ||
+            "bonsai".contains(q)
     }
 
     /**
@@ -403,15 +416,49 @@ object OrbSideSystem {
      * unconditionally prepend `orb/` to any non-empty model passed to `pi` (`--model orb/<m>`),
      * which fails for local NPU providers such as `bonsai-local/qwen4-35b-a3b-tri`.
      * Omitting the override lets `pi` use its configured local default from `~/.pi/agent/settings.json`.
+     * For `opencode`, when `availableModels` from `local_opencode_models` is supplied, resolve a
+     * local NPU alias against the device's configured provider-prefixed ID so devices whose
+     * `opencode.json` still registers a legacy alias (e.g. `bonsai-local/qwen4-35b-a3b-tri`) keep
+     * working offline.
      */
-    internal fun resolveLocalModel(backend: String, model: String): String {
+    internal fun resolveLocalModel(
+        backend: String,
+        model: String,
+        availableModels: List<String> = emptyList()
+    ): String {
         val trimmed = model.trim()
         if (trimmed.isEmpty()) return ""
         if (backend.equals("pi", ignoreCase = true) && isLocalNpuModel(trimmed)) {
             return ""
         }
+        if (backend.equals("opencode", ignoreCase = true) && isLocalNpuModel(trimmed) && availableModels.isNotEmpty()) {
+            val lower = trimmed.lowercase(Locale.ROOT)
+            val bare = lower.substringAfterLast('/')
+            availableModels.firstOrNull { it.trim().equals(trimmed, ignoreCase = true) }?.let { return it.trim() }
+            availableModels.firstOrNull { cand ->
+                val c = cand.trim().lowercase(Locale.ROOT)
+                c.endsWith("/$bare") && isLocalNpuModel(c)
+            }?.let { return it.trim() }
+            availableModels.firstOrNull { cand ->
+                val c = cand.trim().lowercase(Locale.ROOT)
+                isLocalNpuModel(c) || c.substringAfterLast('/') in LOCAL_NPU_MODEL_ALIASES
+            }?.let { return it.trim() }
+        }
         return trimmed
     }
+
+    private suspend fun discoverOpenCodeModels(session: LocaldSession, binPath: String): List<String> =
+        runCatching {
+            val arr = rpc(session, "local_opencode_models", JSONObject().put("path", binPath)) as? JSONArray
+                ?: return@runCatching emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.optJSONArray(i) ?: continue
+                    val id = pair.optString(0).trim()
+                    if (id.isNotEmpty()) add(id)
+                }
+            }
+        }.getOrDefault(emptyList())
 
     /** Both `pi` and `opencode` support the local Tri-Engine NPU; preserve them instead of switching harnesses. */
     internal fun resolveLocalNpuBackend(currentBackend: String): String =
@@ -447,7 +494,10 @@ object OrbSideSystem {
             .put("prompt", prompt)
             .put("session_id", JSONObject.NULL)
             .put("image_paths", JSONArray())
-        val resolvedModel = resolveLocalModel(effectiveBackend, model)
+        val configuredModels = if (effectiveBackend.equals("opencode", ignoreCase = true) && isLocalNpuModel(model)) {
+            discoverOpenCodeModels(session, binPath)
+        } else emptyList()
+        val resolvedModel = resolveLocalModel(effectiveBackend, model, configuredModels)
         if (resolvedModel.isNotBlank()) requestObj.put("model", resolvedModel)
         if (!permissionMode.isNullOrBlank() && effectiveBackend == "claudecode") {
             requestObj.put("permission_mode", permissionMode)

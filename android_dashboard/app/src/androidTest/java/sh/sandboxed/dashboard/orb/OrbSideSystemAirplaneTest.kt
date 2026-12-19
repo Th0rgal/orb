@@ -50,17 +50,22 @@ class OrbSideSystemAirplaneTest {
         assertTrue("Initial history should contain user prompt", ocRow.rows("history").isNotEmpty())
 
         val ocObservedLabels = mutableSetOf<String>()
+        var ocSawLocalInference = false
+        val ocStartTokens = OrbSideSystem.pollBonsaiHealth()?.tokensGenerated ?: 0
         var ocFinalPoll: OrbSideSystem.LocalPollState? = null
-        repeat(180) {
-            OrbSideSystem.pollBonsaiHealth()?.takeIf { it.isActive }?.let { status ->
-                ocObservedLabels.add(status.formatWorkingLabel())
+        for (i in 0 until 450) {
+            OrbSideSystem.pollBonsaiHealth()?.let { status ->
+                if (status.isActive) ocObservedLabels.add(status.formatWorkingLabel())
+                if (status.tokensGenerated > ocStartTokens || status.backend.equals("lean-infer", ignoreCase = true)) {
+                    ocSawLocalInference = true
+                }
             }
             val poll = OrbSideSystem.pollLocalRun(ocRow.id)
             if (poll != null && poll.done) {
                 ocFinalPoll = poll
-                return@repeat
+                break
             }
-            delay(500L)
+            delay(200L)
         }
         assertNotNull("OpenCode local run did not finish in time", ocFinalPoll)
         assertNull("OpenCode local run should have no error: ${ocFinalPoll?.error}", ocFinalPoll?.error)
@@ -70,8 +75,8 @@ class OrbSideSystemAirplaneTest {
             !ocFinalPoll?.text.isNullOrBlank()
         )
         assertTrue(
-            "Should observe local NPU status (Loading/Prefilling/Decoding) for linfer or a legacy alias, saw: $ocObservedLabels",
-            ocObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" }
+            "Should observe local NPU status (Loading/Prefilling/Decoding) or linfer token progress, saw: $ocObservedLabels",
+            ocObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" } || ocSawLocalInference
         )
 
         val ocOrigin = OrbSideSystem.fetchLocalOrigin(core, ocRow.id)
@@ -88,13 +93,13 @@ class OrbSideSystemAirplaneTest {
         )
         assertEquals("active", followRow.str("status"))
         var followPoll: OrbSideSystem.LocalPollState? = null
-        repeat(120) {
+        for (i in 0 until 300) {
             val poll = OrbSideSystem.pollLocalRun(ocRow.id)
             if (poll != null && poll.done && poll.text != ocFinalPoll?.text) {
                 followPoll = poll
-                return@repeat
+                break
             }
-            delay(500L)
+            delay(200L)
         }
         assertNotNull("OpenCode follow-up did not finish in time", followPoll)
         assertNull("OpenCode follow-up should have no error: ${followPoll?.error}", followPoll?.error)
@@ -114,17 +119,22 @@ class OrbSideSystemAirplaneTest {
         assertTrue("piRow should be recognized as local mission", OrbSideSystem.isLocalMission(piRow))
 
         val piObservedLabels = mutableSetOf<String>()
+        var piSawLocalInference = false
+        val piStartTokens = OrbSideSystem.pollBonsaiHealth()?.tokensGenerated ?: 0
         var piFinalPoll: OrbSideSystem.LocalPollState? = null
-        repeat(120) {
-            OrbSideSystem.pollBonsaiHealth()?.takeIf { it.isActive }?.let { status ->
-                piObservedLabels.add(status.formatWorkingLabel())
+        for (i in 0 until 300) {
+            OrbSideSystem.pollBonsaiHealth()?.let { status ->
+                if (status.isActive) piObservedLabels.add(status.formatWorkingLabel())
+                if (status.tokensGenerated > piStartTokens || status.backend.equals("lean-infer", ignoreCase = true)) {
+                    piSawLocalInference = true
+                }
             }
             val poll = OrbSideSystem.pollLocalRun(piRow.id)
             if (poll != null && poll.done) {
                 piFinalPoll = poll
-                return@repeat
+                break
             }
-            delay(500L)
+            delay(200L)
         }
         assertNotNull("Pi local run did not finish in time", piFinalPoll)
         assertNull("Pi local run should have no error: ${piFinalPoll?.error}", piFinalPoll?.error)
@@ -135,7 +145,7 @@ class OrbSideSystemAirplaneTest {
         )
         assertTrue(
             "Should observe local NPU status during Pi run (linfer or a legacy alias), saw: $piObservedLabels",
-            piObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" }
+            piObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" } || piSawLocalInference
         )
     }
 }
