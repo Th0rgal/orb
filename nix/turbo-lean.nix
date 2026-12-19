@@ -14,12 +14,13 @@
   lld,
   llvm,
   makeWrapper,
+  openssl,
   procps,
   zstd,
   # One pin for Nix and CI: `lean/turbo-lean-revision` (read by kernel-abi.yml)
   # and its Nix source hash in `lean/turbo-lean-hash`.
   turboLeanSrc ? fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "turbo-lean";
     rev = lib.trim (builtins.readFile ../lean/turbo-lean-revision);
     hash = lib.trim (builtins.readFile ../lean/turbo-lean-hash);
@@ -90,7 +91,7 @@ let
   ) (throw "lean-sys entry missing from turbo-lean lean/lake-manifest.json") leanManifest.packages;
 
   pinnedLeanSys = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
     hash = "sha256-ZR9yVxTaImW0z7NzlRPrNLlNiOZF77u6q76A7CBka70=";
@@ -120,6 +121,7 @@ let
     inherit version;
     src = turboLeanSrc;
 
+    buildInputs = [openssl];
     cargoLock = {
       lockFile = "${turboLeanSrc}/Cargo.lock";
     };
@@ -213,6 +215,7 @@ in
 stdenv.mkDerivation (finalAttrs: {
   pname = "turbo-lean";
   inherit version;
+  buildInputs = [openssl];
   dontUnpack = true;
   dontConfigure = true;
 

@@ -143,7 +143,7 @@ runs:
         receipt = json.loads(pathlib.Path(sys.argv[2]).read_text())
         expected_rev = sys.argv[3]
         actual_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
-        sys.exit(0 if receipt.get("repository") == "https://github.com/Th0rgal/turbo-lean" and receipt.get("profile") == "release" and receipt.get("revision") == expected_rev and receipt.get("binary_sha256") == actual_sha else 1)
+        sys.exit(0 if receipt.get("repository") == "https://github.com/lfglabs-dev/turbo-lean" and receipt.get("profile") == "release" and receipt.get("revision") == expected_rev and receipt.get("binary_sha256") == actual_sha else 1)
         PY
           then
             cache_valid=1
@@ -154,7 +154,7 @@ runs:
           source_dir="${RUNNER_TEMP:-/tmp}/turbo-lean-${revision}"
           rm -rf "$source_dir"
           git init -q "$source_dir"
-          git -C "$source_dir" fetch --depth 1 https://github.com/Th0rgal/turbo-lean.git "$revision"
+          git -C "$source_dir" fetch --depth 1 https://github.com/lfglabs-dev/turbo-lean.git "$revision"
           git -C "$source_dir" checkout -q FETCH_HEAD
           test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
           test -z "$(git -C "$source_dir" status --porcelain)"
@@ -185,7 +185,7 @@ runs:
         prov = pathlib.Path(sys.argv[2])
         revision = sys.argv[3]
         receipt = {
-            "repository": "https://github.com/Th0rgal/turbo-lean",
+            "repository": "https://github.com/lfglabs-dev/turbo-lean",
             "revision": revision,
             "profile": "release",
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

@@ -25,10 +25,10 @@
     (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
     desktopLakeManifest.packages;
   src = fetchFromGitHub {
-    owner = "Th0rgal";
+    owner = "lfglabs-dev";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-J1/oZKqJTpndxgUREAr3IBf+Nh/XBx8J5PCUodA60QI=";
+    hash = "sha256-ivkYs93in3viOQI4kRegQGokQHTC+0Bo4yxh1JKUYzY=";
   };
   host = stdenv.mkDerivation {
     pname = "orb-webview-host";

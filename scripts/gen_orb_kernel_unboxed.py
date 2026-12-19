@@ -17,7 +17,7 @@ Without --lean-c the script runs `turbo-lean build --project-dir lean` when
 `turbo-lean` is available on PATH (or `TURBO_LEAN_BIN`), falling back to direct
 `lean --setup` compilation of `lean/Orb/Kernel.lean` without invoking `lake`.
 Without --leansys-c it locates `lean-sys` via `LEAN_SYS_DIR`, `../lean-sys`,
-cargo's git cache, or a shallow fetch of `Th0rgal/lean-sys` at `LEANSYS_REV`.
+cargo's git cache, or a shallow fetch of `lfglabs-dev/lean-sys` at `LEANSYS_REV`.
 """
 import argparse
 import os
@@ -33,8 +33,8 @@ os.environ.update(TURBO_LEAN_TELEMETRY="off", LEAN_NATIVE_TELEMETRY="off")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "shared/orb-spec/cabi/orb_kernel_unboxed.c"
-LEANSYS_REPO = "https://github.com/Th0rgal/lean-sys.git"
-LEANSYS_REV = "7546f17aa37e689fd66e352daa2a6f460f48b0c4"
+LEANSYS_REPO = "https://github.com/lfglabs-dev/lean-sys.git"
+LEANSYS_REV = "549c0c611045a6c40126f69f6ddcdf8b4224186a"
 
 # Only scalar primitives with obvious C semantics are allowed; anything else
 # means the kernel started depending on the Lean runtime and must fail.
