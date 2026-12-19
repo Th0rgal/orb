@@ -2221,14 +2221,17 @@ private def typingTranscriptSelfTest (cfg : Runtime.RuntimeConfig) (iters : Nat 
       transcriptCacheStatsRef.set {}
       let mut times : Array Nat := #[]
       let mut frameTimes : Array Nat := #[]
+      let framesBefore := rt.framesRendered
       for _ in List.range iters do
         if ablate then transcriptRenderCacheRef.modify fun c => { c with assembled := none }
+        let start ← IO.monoNanosNow
         let (app, damage) := stepDesktopEvent cfg.scale120 rt.viewportDeviceRect rt.app (.text "x")
         let next := { rt with app, damage, forceFullRepaint := false }
-        let start ← IO.monoNanosNow
         rt ← Runtime.stepFrameWithRegions next desktopReducer timedView
         frameTimes := frameTimes.push (((← IO.monoNanosNow) - start) / 1000)
         times := times.push (← viewTimeRef.get)
+      unless rt.framesRendered - framesBefore == iters && rt.app.composer.text == String.ofList (List.replicate iters 'x') do
+        throw (IO.userError "typing cache: skipped frame or lost text edit")
       let stats ← transcriptCacheStatsRef.get
       unless stats.turnMisses == 0 &&
           (if ablate then stats.assemblies == iters && stats.turnHits == 1000 * iters
@@ -2236,7 +2239,10 @@ private def typingTranscriptSelfTest (cfg : Runtime.RuntimeConfig) (iters : Nat 
         throw (IO.userError s!"typing cache: unexpected work: {repr stats}")
       let sorted := times.qsort (· < ·)
       let frames := frameTimes.qsort (· < ·)
-      IO.println s!"\{\"typing_transcript\": true, \"ablate_assembly_reuse\": {ablate}, \"turns\": 1000, \"frame_p50_ms\": {fmtMs (frames[frames.size / 2]?.getD 0)}, \"frame_p95_ms\": {fmtMs (frames[min (frames.size - 1) (frames.size * 95 / 100)]?.getD 0)}, \"work_units\": {iters}, \"error_count\": 0, \"view_p50_ms\": {fmtMs (sorted[sorted.size / 2]?.getD 0)}, \"view_p95_ms\": {fmtMs (sorted[min (sorted.size - 1) (sorted.size * 95 / 100)]?.getD 0)}, \"reuse_hits\": {stats.reuseHits}, \"assemblies\": {stats.assemblies}, \"turn_hits\": {stats.turnHits}, \"turn_misses\": {stats.turnMisses}}"
+      let retainedTurns := (← transcriptRenderCacheRef.get).turns.size
+      let rawFrames := String.intercalate "," (frameTimes.toList.map toString)
+      let rawViews := String.intercalate "," (times.toList.map toString)
+      IO.println s!"\{\"timing_scope\": \"text_event_to_cpu_frame\", \"event_cpu_us\": [{rawFrames}], \"view_us\": [{rawViews}], \"cold_turn_misses\": {cold.turnMisses}, \"retained_turns\": {retainedTurns}, \"measured_frames\": {rt.framesRendered - framesBefore}, \"typing_transcript\": true, \"ablate_assembly_reuse\": {ablate}, \"turns\": 1000, \"frame_p50_ms\": {fmtMs (frames[frames.size / 2]?.getD 0)}, \"frame_p95_ms\": {fmtMs (frames[min (frames.size - 1) (frames.size * 95 / 100)]?.getD 0)}, \"work_units\": {iters}, \"error_count\": 0, \"view_p50_ms\": {fmtMs (sorted[sorted.size / 2]?.getD 0)}, \"view_p95_ms\": {fmtMs (sorted[min (sorted.size - 1) (sorted.size * 95 / 100)]?.getD 0)}, \"reuse_hits\": {stats.reuseHits}, \"assemblies\": {stats.assemblies}, \"turn_hits\": {stats.turnHits}, \"turn_misses\": {stats.turnMisses}}"
     -- Each state change must miss before independently matching full paint. The retained
     -- turn working set is exercised by streaming/scroll changes above 512 turns.
     let changes : List (String × DesktopState) := [

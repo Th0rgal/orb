@@ -39,7 +39,9 @@ Keep offscreen focus placeholders and exact-height spacers.
   evidence is the forced-full renderer and existing mechanical regression suites.
 
 Measurement protocol: headless native runtime, 1280x800, 1000 distinct completed
-turns, warm then repeated composer edits. Report actual assembly/turn hit/miss
+turns, warm then repeated composer edits. Timing starts before text-event reduction
+and ends after CPU framebuffer completion. Input queueing, compositor presentation
+and display scanout are excluded; this is not physical key-to-display latency. Report actual assembly/turn hit/miss
 counts, work units, errors, wall-clock distributions and process peak RSS. Ablate
 only assembled-row reuse, keeping the same current-turn working set, then run the
 same edits. Timings are local observations, not a device-wide frame-budget claim.
@@ -51,13 +53,26 @@ codegen, headless CPU renderer, scale120=120, 1280x800. Three fresh processes pe
 variant; each warms the same 20-event text trace and measures 20 events per arm.
 The 1000 distinct turns include markdown, code and ten Mermaid diagrams. Each
 process also runs the full-render differential invalidation suite. All processes
-exited 0. `work_units=20`, `error_count=0` for every measured arm.
+exited 0. `work_units=20`, `error_count=0` for every measured arm. The harness
+asserts 20 newly rendered frames and the complete 20-character composer edit result
+in each arm. Cold misses are 1000; retained entries are 1000 (candidate) or 512
+(FIFO). Every event has an unsorted raw sample, with separate view timings.
 
-| Variant | Frame p50, ms | Frame p95, ms | View p50, ms | Cache work per 20 edits |
+Reproduce the deterministic fixture from the repository root:
+
+```sh
+target/native/orb-desktop-native --bench-typing 20 > typing.jsonl
+```
+
+The fixture is built into the benchmark; it needs no Core or live mission feed.
+See [raw samples, process measurements and FIFO reconstruction patch](typing-transcript-bench/README.md).
+The two JSONL records are the candidate and assembled-reuse ablation arms.
+
+| Variant | Event → CPU frame p50, ms | p95, ms | View p50, ms | Cache work per 20 edits |
 | --- | --- | --- | --- | --- |
-| Original 512 FIFO loop, assembled reuse disabled | 20.52–20.76 | 42.06–43.88 | 20.28–20.52 | 20,000 misses, 0 hits |
-| Current working set, assembled reuse disabled | 0.87–1.15 | 1.18–1.40 | 0.68–0.90 | 20,000 hits, 0 misses |
-| Current working set + assembled reuse | 0.58 | 0.74–0.78 | 0.39 | 20 reuse hits, 0 assemblies/turn lookups |
+| Original 512 FIFO loop, assembled reuse disabled | 20.66–22.20 | 42.36–44.56 | 20.44–21.95 | 20,000 misses, 0 hits |
+| Current working set, assembled reuse disabled | 0.88–0.90 | 1.20–1.24 | 0.68–0.69 | 20,000 hits, 0 misses |
+| Current working set + assembled reuse | 0.58–0.59 | 0.75–0.78 | 0.39 | 20 reuse hits, 0 assemblies/turn lookups |
 
 The FIFO baseline is an instrumented reconstruction, not an unmodified master
 binary: the same current harness/renderer and guards, with the completed-turn
@@ -66,19 +81,19 @@ reuse disabled. Only cache-work assertions were adjusted to require 512 retained
 entries and 1000 misses per event. Its differential suite also passed. This
 isolates the two cache changes without shipping a second production path.
 
-`/usr/bin/time -v` measured whole-harness peak RSS of 95,496–95,900 KiB for the
-candidate versus 81,880–82,224 KiB for the FIFO reconstruction (about 13.4 MiB
-more). Whole-process elapsed time, including setup/warmup/parity, was 1.80–1.81 s
-versus 3.11–3.23 s. These are process peaks, not isolated retained-cache byte counts.
+`/usr/bin/time -v` measured whole-harness peak RSS of 95,600–95,712 KiB for the
+candidate versus 81,116–82,200 KiB for the FIFO reconstruction (about 14 MiB
+more at the mean process peak). Whole-process elapsed time, including setup/warmup/parity, was 1.84–1.97 s
+versus 3.15–3.29 s. These are process peaks, not isolated retained-cache byte counts.
 Storage scales with the last rendered loaded history; leaving a transcript may
 retain that working set until the next live transcript replaces it.
 
 Why not twice as fast again: with both cache changes, view construction still
 costs about 0.39 ms (exact key comparisons, chrome/composer shaping, layout and
-scene construction), and the rest of the CPU frame costs about 0.19 ms. The
+scene construction), and the rest of the CPU frame costs about 0.20 ms. The
 remaining key comparison is linear in loaded turns; these results are not a
 constant-time or universal 60 Hz claim. The separate 120-turn streaming benchmark
-had p95=31.14 ms, so this does not establish a general stream frame budget.
+had p95=35.35 ms, so this does not establish a general stream frame budget.
 
 The native self-test passed with `ORB_REQUIRE_WINDOW_EFFECTS_GPU=1` on lavapipe,
 including image/atlas upload and fallback checks. The new parity suite compares
