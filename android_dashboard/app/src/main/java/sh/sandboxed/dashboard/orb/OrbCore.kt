@@ -4747,7 +4747,7 @@ object OrbPresentation {
     @Volatile var isConnected: Boolean = false
         private set
     private val revisions = LinkedHashMap<String, Long>()
-    private val labels = LinkedHashMap<String, String>()
+    private val labels = androidx.compose.runtime.mutableStateMapOf<String, String>()
     @Synchronized fun activity(id: String): String? = labels["${OrbDisk.currentScope()}|$id"]
     private var rememberedScope = ""
     @Synchronized private fun ensureScope() {
@@ -4759,7 +4759,11 @@ object OrbPresentation {
     @Synchronized fun remember(id: String) {
         ensureScope()
         recent.remove(id); recent.add(id)
-        while (recent.size > 12) recent.remove(recent.first())
+        while (recent.size > 12) {
+            val evicted = recent.first()
+            recent.remove(evicted)
+            labels.remove("$rememberedScope|$evicted")
+        }
     }
     @Synchronized private fun changed(id: String?) {
         if (id == null) pending.addAll(recent) else if (id in recent) pending.add(id)

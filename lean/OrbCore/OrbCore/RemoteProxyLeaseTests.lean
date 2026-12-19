@@ -37,6 +37,10 @@ private def exercise (app : CoreAppState) (owner : String) : IO Unit := do
   observe 0
   check 299 true "transient poll failure"
   check 300 false "stale even before original expiry"
+  let work ← IO.ofExcept (← execParamQuery store.missionsDb
+    "SELECT last_progress_epoch FROM remote_node_jobs WHERE job_id='job';" #[])
+  unless (work[1]?.bind (·[0]?)) == some (toString (start + 299)) do
+    throw (IO.userError "only a valid job-bound proxy request counts as work")
   for elapsed in #[86400, 86589, 172800] do
     observe (elapsed - 1)
     check elapsed true "same cached bearer"

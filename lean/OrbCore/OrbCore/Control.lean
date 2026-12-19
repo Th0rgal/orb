@@ -1650,7 +1650,8 @@ def attachSseEventBridge (store : CoreStore) (hub : BroadcastHub) : IO (IO Unit)
         let effBtw? ← match hintBtw? with
           | some b => pure (some b)
           | none => lookupBtwParent? mid
-        let sanitized := renderSsePresentation mid kind none effBtw?
+        let activity? := if kind == "mission_activity" then jv.fieldStr? "label" else none
+        let sanitized := renderSsePresentation mid kind activity? effBtw?
         publishControlEvent (some hub) "mission_presentation" sanitized (some mid) none
     else
       let ssePayload := if evType == "text_delta" then stripInternalDeltaFromPayload payloadJson else payloadJson
@@ -12561,7 +12562,8 @@ def runSyncWebSocketSessionLoop
             if isAuth then
               let effBtw? : Option String := match hintBtw? with | some b => some b | none => dbBtw?
               let presMeta ← if kind == "mission_activity" then pure {} else lookupAuthorizedPresentationMeta mid kind payloadJson seq
-              discard <| sendWsText (renderSyncPresentationJson mid kind none effBtw? presMeta)
+              let activity? := if kind == "mission_activity" then jv.fieldStr? "label" else none
+              discard <| sendWsText (renderSyncPresentationJson mid kind activity? effBtw? presMeta)
         else if evType == "tool_call" || evType == "thinking" then
           let (isAuth, dbBtw?) ← authorizeAndGetMissionBtwParent? mid
           if isAuth then

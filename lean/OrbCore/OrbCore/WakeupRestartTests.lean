@@ -577,6 +577,47 @@ private def verifyBusyMissionDrain : IO Unit := do
   finally
     IO.FS.removeDirAll root
 
+/-- Replay the quiet parent, active child and an in-place delta alongside the
+    deadlocked shell in verifyBusyMissionDrain. Polling alone never buys time. -/
+private def verifySilentWorker : IO Unit := do
+  let root := s!"/tmp/orb-silent-worker-{← newUuidV4}"
+  let t : UInt64 := 1700100000
+  let iso := formatEpochIso8601Utc
+  let prev : JobActivitySample := { observed := t, cpuUsec? := some 1000000, transcript := 20 }
+  let sample : JobActivitySample := { prev with observed := t + 10, cpuUsec? := some 1250000 }
+  check ((sampledWork {} sample).isNone && (sampledWork prev sample).isSome)
+    "only a measured CPU delta at or above the threshold counts"
+  check ((sampledWork prev { sample with cpuUsec? := some 1249999 }).isNone &&
+    (sampledWork prev { sample with cpuUsec? := some 0 }).isNone &&
+    (sampledWork prev { sample with observed := t + 20 }).isNone) "noise, resets and late samples"
+  check ((sampledWork prev { sample with cpuUsec? := none, transcript := 21 }).isSome)
+    "a low-CPU subagent step advances work"
+  check (!remoteTurnSilent (t+14399) 3600 14400 t (t+14398) &&
+    remoteTurnSilent (t+14400) 3600 14400 t (t+14399)) "busy loop hits the hard deadline"
+  try
+    let .ok store ← openCoreStore root | throw (IO.userError "silent worker store")
+    try
+      let db := store.missionsDb
+      for mid in #["cpu", "child", "delta", "idle"] do
+        sql db "INSERT INTO missions(id,status,placement_job_id,run_generation) VALUES(?1,'active',?1,2);" #[mid]
+        sql db "INSERT INTO remote_node_jobs(job_id,mission_id,state,created_at,updated_at) VALUES(?1,?1,'running',?2,?3);"
+          #[mid,iso t,iso (t+3699)]
+        sql db ("INSERT INTO mission_events(mission_id,event_type,seq,sequence,created_at) " ++
+          "VALUES(?1,'text_delta',1,1,?2),(?1,'tool_result',2,2,?2);") #[mid,iso t]
+      sql db "UPDATE mission_events SET seq=3,sequence=3,created_at=?1 WHERE mission_id='delta' AND seq=1;" #[iso (t+3600)]
+      sql db "INSERT INTO remote_node_jobs(job_id,mission_id,state,created_at) VALUES('old','idle','running',?1);" #[iso t]
+      check (!(← noteRemoteJobWork store "idle" "old" (t+3600))) "an old job cannot refresh its replacement"
+      check (← noteRemoteJobWork store "cpu" "cpu" (t+3600) true) "persist measured CPU"
+      check (← noteRemoteJobWork store "child" "child" (t+3600)) "persist child progress"
+      let expired ← interruptHungRemoteTurns store none none none (t+3700) 3600
+      check (expired == #["idle"]) "only an idle job expires after one hour"
+      check ((← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id='old';") == "running")
+        "the exact stale placement is stopped, not its sibling"
+      let late ← interruptHungRemoteTurns store none none none (t+7200) 3600
+      check (late == #["child","cpu","delta"]) "a stale sample cannot keep a job alive"
+    finally closeCoreStore store
+  finally IO.FS.removeDirAll root
+
 private def verifyDecisionUpgrade : IO Unit := do
   let root := s!"/tmp/orb-decision-upgrade-{← newUuidV4}"
   let due : UInt64 := 1700003600
@@ -991,6 +1032,7 @@ def run : IO Unit := do
   verifyPlanRetrySlot
   verifyCompletedRetry
   verifyBusyMissionDrain
+  verifySilentWorker
   verifyCompanionFencing
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600

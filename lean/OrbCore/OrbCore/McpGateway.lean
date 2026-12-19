@@ -600,6 +600,13 @@ def dispatchMcpToolCall
   -- session. The persisted issuer remains authoritative for every tool/role.
   if !claims.isExternal && !directOperator && !claims.missionId.isEmpty then
     if let some uid ← scopedCallerUserId? store claims nowEpochSec then callerUserId := uid
+    -- Only a job-bound, still-valid remote session may renew its own clock.
+    if let .ok rows ← execParamQuery store.projectsDb
+        ("SELECT remote_job_id FROM mcp_sessions_v1 WHERE id=?1 AND mission_id=?2 AND revoked=0 " ++
+         "AND remote_job_id<>'' AND (hard_expires_at=0 OR hard_expires_at>CAST(?3 AS INTEGER));")
+        #[claims.sessionId, callerMid, toString nowEpochSec] then
+      if let some row := rows[1]? then
+        discard <| noteRemoteJobWork store callerMid (cell row 0) nowEpochSec
   -- A missionless coordinator session (an owner's local harness) has no mission to resolve:
   -- its identity is the live stored issuer. A rowless or revoked token stays anonymous.
   if !claims.isExternal && !directOperator && claims.missionId.isEmpty then

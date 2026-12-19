@@ -3462,6 +3462,30 @@ def runTests : IO UInt32 := do
     | .ok o => (o.stdout.trimAscii.toString.toNat?).getD 0
     | .error _ => 0
   let selfSample ← sampleProcLiveness selfPidN.toUInt64
+  let progressProc : LiveProc := {
+    pid := selfPidN.toUInt64
+    startTicks := selfSample.actualTicks
+    bootId := selfSample.bootId
+    startedEp := 1
+    timeoutSecs? := none
+    forced := false
+    sideLane := false
+    coordLane := false
+    artifacts := #[]
+    cwd := tmpRoot
+  }
+  check "job CPU counts only verified process groups or the job's own scope"
+    (scopeCpuUsec? "nr_periods 20\nusage_usec 1250000\n" == some 1250000 &&
+     (scopeCpuUsec? "user_usec 1").isNone && (← jobCpuUsec? progressProc).isSome &&
+     (← jobCpuUsec? { progressProc with startTicks := selfSample.actualTicks+1 }).isNone)
+  let brain := System.FilePath.mk tmpRoot / ".gemini" / "antigravity-cli" / "brain" / "33333333-3333-4333-8333-333333333333"
+  let logs := brain / ".system_generated" / "logs"
+  IO.FS.createDirAll logs
+  IO.FS.writeFile (logs / "transcript.jsonl") "{}"
+  let timestamp ← agyTranscriptTime (System.FilePath.mk tmpRoot) 1 (← OrbNode.Posix.nowEpoch)
+  check "transcript metadata is confined to this turn"
+    (timestamp > 0 && (← agyTranscriptTime (System.FilePath.mk tmpRoot) (timestamp+1) (timestamp+10)) == 0 &&
+     (← agyTranscriptTime (System.FilePath.mk tmpRoot) 0 (timestamp-1)) == 0)
   let .ok () ← l20d.upsertContainerLeader {
     workspaceId := "ws-sm20"
     machineName := "live-self"

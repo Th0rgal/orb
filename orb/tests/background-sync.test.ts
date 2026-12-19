@@ -35,6 +35,8 @@ import {
   loadTranscript,
   noteLiveMissionIds,
   noteMissionPresentationHint,
+  livePresentationActivity,
+  recordPresentationActivity,
   peekReadyTranscript,
   peekWarmMissionPatch,
   peekWarmMissionStatus,
@@ -1638,6 +1640,25 @@ describe("warm background sync & off-mode quickness", () => {
 
     detach1();
     detach2();
+  });
+
+  it("updates quiet live work without replacing the transcript or persisting a preview", () => {
+    const id = "m-worker-progress";
+    putTranscript(id, { items: [], stream: [], fromLog: true, cursor: 9 });
+    const release = retainTranscript(id);
+    const snapshot = peekReadyTranscript(id);
+    try {
+      recordPresentationActivity(id, "Background agent active", true);
+      recordPresentationActivity(id, "Older preview");
+      expect(livePresentationActivity(id)).toBe("Background agent active");
+      expect(peekReadyTranscript(id)).toBe(snapshot);
+      putTranscript(id, { items: [], stream: [], fromLog: true, cursor: 10 });
+      expect(livePresentationActivity(id)).toBe("");
+      recordPresentationActivity(id, "Background job using CPU", true);
+      noteMissionPresentationHint(id, "mission_status_changed");
+      expect(livePresentationActivity(id)).toBe("");
+    } finally { release(); }
+    expect(livePresentationActivity(id)).toBe("");
   });
 
   it("marks unfocused missions dirty on mission_activity hints, live warm-sub eviction, and pageCache snapshot eviction", async () => {

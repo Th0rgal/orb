@@ -1854,20 +1854,34 @@ def antigravityCliOptions (model : String) (effort? sessionId? : Option String)
     files, URLs and MCP tools), so every Orb turn installs this user-level `PreToolUse` hook: the
     call fails at once with a reason that names Orb's `schedule_wakeup`, and the turn ends normally.
     Claude Code's equivalent is `--disallowedTools CronCreate,CronDelete,CronList`. -/
-def antigravityNoScheduleHooksJson : String :=
-  let decision := renderCompact (.obj #[
-    ("decision", .str "deny"),
-    ("reason", .str ("Orb does not allow the schedule tool: its cron keeps this turn running " ++
-      "until Orb stops it. To continue later, call the sandboxed MCP tool schedule_wakeup instead."))])
-  renderCompact (.obj #[("orb-no-schedule", .obj #[("PreToolUse", .arr #[.obj #[
-    ("matcher", .str "^schedule$"),
-    ("hooks", .arr #[.obj #[("command", .str ("echo " ++ shellSingleQuote decision))]])]])])])
+private def antigravityHooksJson (remote : Bool) : String :=
+  let deny := fun (reason : String) => "echo " ++ shellSingleQuote (renderCompact (.obj #[
+    ("decision", .str "deny"), ("reason", .str reason)]))
+  let handler := fun (matcher command : String) => JVal.obj #[
+    ("matcher", .str matcher), ("hooks", .arr #[.obj #[("command", .str command)]])]
+  let schedule := handler "^schedule$" (deny ("Orb does not allow the schedule tool: its cron keeps this turn running " ++
+    "until Orb stops it. To continue later, call the sandboxed MCP tool schedule_wakeup instead."))
+  -- A maximum-sized local worker shares the parent's memory and stdout watchdog.
+  -- https://antigravity.google/docs/hooks/ specifies toolCall.args.Subagents and
+  -- fail-open command errors. Return explicit JSON even on malformed input.
+  let route := deny ("Use start_mission with notify_parent=true for each worker so Orb can track its progress " ++
+    "and give it a separate resource budget. Read-only research subagents may run locally.")
+  let research := "import json,sys; a=json.load(sys.stdin)['toolCall']['args']['Subagents']; " ++
+    "sys.exit(0 if isinstance(a,list) and a and all(x.get('TypeName')=='research' for x in a) else 1)"
+  let check := "if python3 -I -c " ++ shellSingleQuote research ++
+    " 2>/dev/null; then echo '{}'; else " ++ route ++ "; fi"
+  let handlers := if remote then
+      #[schedule, handler "^invoke_subagent$" check, handler "^run_workflow$" route]
+    else #[schedule]
+  renderCompact (.obj #[("orb-no-schedule", .obj #[("PreToolUse", .arr handlers)])])
 
-/-- Shell step that atomically writes `antigravityNoScheduleHooksJson` to
+def antigravityNoScheduleHooksJson : String := antigravityHooksJson false
+
+/-- Shell step that atomically writes the remote tool hooks to
     `$HOME/.gemini/config/hooks.json` (`0600`) before a remote `agy` turn. -/
 def antigravityNoScheduleHooksPrelude : String :=
   "(umask 077; mkdir -p \"$HOME/.gemini/config\" && " ++
-  "printf '%s\\n' " ++ shellSingleQuote antigravityNoScheduleHooksJson ++
+  "printf '%s\\n' " ++ shellSingleQuote (antigravityHooksJson true) ++
   " > \"$HOME/.gemini/config/.hooks.json.$$\" && " ++
   "mv -f \"$HOME/.gemini/config/.hooks.json.$$\" \"$HOME/.gemini/config/hooks.json\") || exit 1; "
 

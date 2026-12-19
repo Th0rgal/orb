@@ -789,7 +789,7 @@ def mintMissionScopedMcpEnv
     (sup : RemoteJobSupervisor)
     (missionId ownerUid project apiBaseUrl : String)
     (sideQuestion : Bool)
-    (nowSec : UInt64) : IO (Array (String × String)) := do
+    (nowSec : UInt64) (jobId : String := "") : IO (Array (String × String)) := do
   if apiBaseUrl.isEmpty then return #[]
   let sid ← newUuidV4
   let exp := nowSec + 86400
@@ -805,6 +805,10 @@ def mintMissionScopedMcpEnv
       ("INSERT INTO mcp_sessions_v1(id,owner,mission_id,expires_at,revoked,subject_kind,client_label,host_hint,project_scope,hard_expires_at) " ++
        "VALUES(?1,?2,?3,CAST(?4 AS INTEGER),0,'mission','remote_harness','orb_node',?5,CAST(?6 AS INTEGER));")
       #[sid, ownerUid, missionId, s!"{exp}", project, s!"{hardExp}"]
+  if !sideQuestion && !jobId.isEmpty then
+    discard <| execParamQuery store.projectsDb
+      "UPDATE mcp_sessions_v1 SET remote_job_id=?3 WHERE id=?1 AND mission_id=?2;"
+      #[sid, missionId, jobId]
   let claims : McpSessionClaims := {
     sessionId     := sid
     missionId     := missionId
@@ -1495,7 +1499,7 @@ def prepareRemoteHarnessCommand
   let wsPrefix := buildWorkspacePrefix coreWorkDir spec.workingDirectory tags
   let (apiBase, proxyBase) ← resolveRemoteCallbackUrls sup effNodeId
   if let some rawCmd := spec.rawCommandOverride?.filter (fun s => !s.trimAscii.toString.isEmpty) then
-    let mcpEnvs ← mintMissionScopedMcpEnv store sup spec.missionId spec.ownerUserId spec.project apiBase spec.sideQuestion nowSec
+    let mcpEnvs ← mintMissionScopedMcpEnv store sup spec.missionId spec.ownerUserId spec.project apiBase spec.sideQuestion nowSec jobId
     return .ok {
       command     := wsPrefix ++ rawCmd
       envPairs    := mcpEnvs.push ("NO_COLOR", "1")
@@ -1506,7 +1510,7 @@ def prepareRemoteHarnessCommand
   let harness ← match validateRemoteLaunchPlan spec.backend spec.prompt proxyBase with
     | .ok h => pure h
     | .error e => return .error e
-  let mcpEnvs ← mintMissionScopedMcpEnv store sup spec.missionId spec.ownerUserId spec.project apiBase spec.sideQuestion nowSec
+  let mcpEnvs ← mintMissionScopedMcpEnv store sup spec.missionId spec.ownerUserId spec.project apiBase spec.sideQuestion nowSec jobId
   let trimmedPrompt := spec.prompt.trimAscii.toString
   let isPlanPrompt :=
     trimmedPrompt == "/plan" || trimmedPrompt.startsWith "/plan " || trimmedPrompt.startsWith "/plan\n"
@@ -3879,6 +3883,22 @@ def observePolledProxy (store : CoreStore) (mid jid : String) (gen nowSec : UInt
         #[mid, jid, toString gen, toString nowSec] then return (resolved?, nextObservation)
   return (resolved?, nowSec + 60)
 
+structure JobActivitySample where
+  observed : UInt64 := 0
+  cpuUsec? : Option Nat := none
+  transcript : Nat := 0
+  deriving Inhabited
+
+/-- A poll, first sample, counter reset, or idle runtime timer is not a heartbeat.
+    The child file is compared on the node's clock, never used as Core time. -/
+def sampledWork (before after : JobActivitySample) : Option String := Id.run do
+  if before.observed == 0 || after.observed ≤ before.observed then return none
+  if after.transcript > before.transcript then return some "Background agent active"
+  if let (some old, some cur) := (before.cpuUsec?, after.cpuUsec?) then
+    if cur ≥ old + 25000 * (after.observed - before.observed).toNat then
+      return some "Background job using CPU"
+  return none
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -3954,6 +3974,9 @@ partial def spawnRemoteJobPoller
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
     let mut firstOutputDeadline? : Option UInt64 := none
     let mut nextProxyObservation : UInt64 := 0
+    let mut previousWork : JobActivitySample := {}
+    let mut lastOutput ← nowEpoch
+    let mut lastHint : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -4037,7 +4060,11 @@ partial def spawnRemoteJobPoller
           drainedMore := false
 
         -- Poll even after a stop to retain provider details and trailing logs.
-        let jobStatus ← callRemoteNodeHttpOpt relayHub? mc? effNodeId "GET" s!"/jobs/{jobId}" none #[] 12000
+        let pollTime ← nowEpoch
+        if streamingTick then lastOutput := pollTime
+        let sampleNow := ownsGen && !cancelSent && pollTime ≥ lastOutput + 60 && pollTime ≥ previousWork.observed + 10
+        let suffix := if !sampleNow then "" else if backend == "antigravity" then "?activity=agy" else "?activity=cpu"
+        let jobStatus ← callRemoteNodeHttpOpt relayHub? mc? effNodeId "GET" s!"/jobs/{jobId}{suffix}" none #[] 12000
         let nowSec ← nowEpoch
         let nowIso := formatEpochIso8601Utc nowSec
         let transientErr? : Option String :=
@@ -4178,6 +4205,19 @@ partial def spawnRemoteJobPoller
               let (route?, next) ← observePolledProxy store missionId jobId capturedGen nowSec jv proxyRoute? nextProxyObservation
               proxyRoute? := route?
               nextProxyObservation := next
+              if sampleNow && runningProxyReceipt missionId jobId jv then
+                let sample : JobActivitySample := {
+                  observed := nowSec
+                  cpuUsec? := jv.fieldNat? "cpu_usage_usec"
+                  transcript := (jv.fieldNat? "subagent_transcript_epoch").getD 0
+                }
+                if let some label := sampledWork previousWork sample then
+                  let cpuOnly := sample.transcript ≤ previousWork.transcript
+                  let accepted ← noteRemoteJobWork store missionId jobId nowSec cpuOnly
+                  if accepted && nowSec ≥ lastHint + 60 then
+                    emitMissionPresentationNotice store missionId "mission_activity" (activity? := some label)
+                    lastHint := nowSec
+                previousWork := sample
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
@@ -5681,9 +5721,32 @@ def continuationNodeBlock? (store : CoreStore) (node : String) : IO (Option Stri
   if hung then return some s!"node_hung:{node}"
   return none
 
+/-- A hot loop is not proof of progress indefinitely. The hard cap is measured
+    from the last non-CPU signal, never from a previous extension. -/
+def remoteTurnSilent (nowSec silence cpuCap lastWork lastCpu : UInt64) : Bool :=
+  lastWork != 0 && nowSec ≥ lastWork && nowSec - lastWork ≥ silence &&
+    ((nowSec ≥ lastCpu && nowSec - lastCpu ≥ silence) || nowSec - lastWork ≥ max silence cpuCap)
+
+/-- Two indexed seeks cover both current seq and the legacy sequence column.
+    A coalesced delta's ID can predate the tool that just returned. -/
+private def hungTurnSnapshotSql : String :=
+  "SELECT m.id, COALESCE(m.run_generation,1), j.created_at, " ++
+  "COALESCE(NULLIF(e.created_at,''),e.timestamp,''), COALESCE(e.event_type,''), " ++
+  "j.job_id,j.node_id,j.last_progress_epoch,j.last_cpu_epoch,e.id,e.seq,e.sequence " ++
+  "FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=COALESCE(" ++
+    "NULLIF(m.placement_job_id,''),(SELECT r.remote_job_id FROM mission_runs r WHERE r.mission_id=m.id " ++
+    "AND r.generation=m.run_generation AND r.execution_state='running' AND r.remote_job_id<>'' LIMIT 1)," ++
+    "(SELECT k.job_id FROM remote_node_jobs k WHERE k.mission_id=m.id AND k.state IN ('queued','running') " ++
+    "ORDER BY k.created_at DESC,k.rowid DESC LIMIT 1)) " ++
+  "LEFT JOIN mission_events e ON e.id=(SELECT x.id FROM mission_events x WHERE x.id IN (" ++
+    "(SELECT a.id FROM mission_events a WHERE a.mission_id=m.id AND a.seq>0 ORDER BY a.seq DESC,a.id DESC LIMIT 1)," ++
+    "(SELECT b.id FROM mission_events b WHERE b.mission_id=m.id ORDER BY b.sequence DESC,b.id DESC LIMIT 1)) " ++
+    "ORDER BY COALESCE(NULLIF(x.created_at,''),x.timestamp) DESC,x.id DESC LIMIT 1) " ++
+  "WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' AND j.state IN ('queued','running') "
+
 /-- A turn stuck in a tool call (e.g. a shell on a broken node) keeps its mission
     `active` and reported `healthy`, and an active mission never takes a wake-up.
-    When a turn's remote job has produced no transcript event for `silence` seconds,
+    When a turn's remote job has made no progress for `silence` seconds,
     the turn is hung: request cancellation of the job and mark the mission
     `interrupted` (`hung_run`) at the same generation, so its parent is notified and
     any due wake-up fires in the same scheduler tick. Returns the mission IDs it
@@ -5695,17 +5758,8 @@ def interruptHungRemoteTurns
     (broadcastHub? : Option BroadcastHub)
     (nowSec silence : UInt64) : IO (Array String) := do
   if nowSec ≤ silence then return #[]
-  let cutoff := nowSec - silence
-  let liveJob := "j.mission_id=m.id AND j.state NOT IN " ++
-    "('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain')"
-  let .ok rows ← execParamQuery store.missionsDb
-      ("SELECT m.id, COALESCE(m.run_generation,1), " ++
-       "COALESCE((SELECT j.created_at FROM remote_node_jobs j WHERE " ++ liveJob ++ " ORDER BY j.created_at DESC LIMIT 1),''), " ++
-       "COALESCE((SELECT COALESCE(NULLIF(e.created_at,''),e.timestamp) FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),''), " ++
-       "COALESCE((SELECT e.event_type FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),'') " ++
-       "FROM missions m WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' " ++
-       "AND EXISTS(SELECT 1 FROM remote_node_jobs j WHERE " ++ liveJob ++ ") ORDER BY m.id;")
-      #[] | return #[]
+  let cap := ((← IO.getEnv "ORB_MAX_CPU_ONLY_SILENCE_SECS").bind String.toNat?).getD 14400
+  let .ok rows ← execParamQuery store.missionsDb (hungTurnSnapshotSql ++ "ORDER BY m.id;") #[] | return #[]
   let nowIso := formatEpochIso8601Utc nowSec
   let mut interrupted : Array String := #[]
   for i in [1:rows.size] do
@@ -5716,20 +5770,30 @@ def interruptHungRemoteTurns
     -- A timestamp that cannot be read counts as alive: never stop a turn on a guess.
     let eventAt := (cell r 3).trimAscii.toString
     if !eventAt.isEmpty && (parseIso8601EpochU64? eventAt).isNone then continue
-    let lastSec := Nat.max ((parseIso8601EpochU64? (cell r 2)).getD 0).toNat
-      ((parseIso8601EpochU64? eventAt).getD 0).toNat
-    if lastSec == 0 || lastSec.toUInt64 > cutoff then continue
-    let silentMin := (nowSec.toNat - lastSec) / 60
+    let lastOutput := max ((parseIso8601EpochU64? (cell r 2)).getD 0) ((parseIso8601EpochU64? eventAt).getD 0)
+    let lastWork := max lastOutput (cellNat r 7).toUInt64
+    unless remoteTurnSilent nowSec silence cap.toUInt64 lastWork (cellNat r 8).toUInt64 do continue
+    let silentMin := (nowSec - lastWork) / 60
     let lastKind := (cell r 4).trimAscii.toString
-    discard <| cancelActiveRemoteJobForMission store mc? relayHub? mid
-      s!"Turn produced no output for {silentMin} min"
+    let job := cell r 5
+    let node := cell r 6
     let .ok settled ← withImmediateTx store.missionsDb do
+        -- A fresh event or a replacement job between scan and claim invalidates
+        -- the decision. No network request is made until the stop is durable.
+        let .ok current ← execParamQueryUnlocked store.missionsDb
+            (hungTurnSnapshotSql ++ "AND m.id=?1;") #[mid] | return .error "hung_run_snapshot_failed"
+        if current[1]? != some r then return .ok false
         let .ok upd ← execParamQueryUnlocked store.missionsDb
             ("UPDATE missions SET status='interrupted', terminal_reason='hung_run', " ++
              "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status='active' " ++
              "AND COALESCE(run_generation,1)=CAST(?3 AS INTEGER) RETURNING id;")
             #[mid, nowIso, gen] | return .error "hung_run_mission_write_failed"
         if upd.size ≤ 1 then return .ok false
+        let .ok stopped ← execParamQueryUnlocked store.missionsDb
+            ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 " ++
+             "WHERE job_id=?1 AND mission_id=?3 AND state IN ('queued','running') RETURNING job_id;")
+            #[job,nowIso,mid] | return .error "hung_run_stop_failed"
+        if stopped.size != 2 then return .error "hung_run_stop_lost"
         let .ok _ ← execParamQueryUnlocked store.missionsDb
             ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='hung_run', updated_at=?2 " ++
              "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
@@ -5738,6 +5802,12 @@ def interruptHungRemoteTurns
         return .ok true
       | continue
     if !settled then continue
+    discard <| execParamQuery store.projectsDb
+      ("UPDATE remote_jobs SET state='cancel_requested',updated_at=?2 WHERE job_id=?1 " ++
+       "AND mission_id=?3 AND state IN ('queued','running');") #[job,nowIso,mid]
+    if !node.isEmpty then
+      discard <| deliverRemoteStop store mc? relayHub? mid job node
+        s!"Turn made no progress for {silentMin} min" nowIso
     interrupted := interrupted.push mid
     IO.eprintln s!"[hung-run] mission={mid}: turn silent for {silentMin} min (last event: {lastKind}); interrupted"
     let lastNote := if lastKind == "tool_call" then " Its last event was a tool call that never returned."

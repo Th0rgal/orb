@@ -181,7 +181,11 @@ type WarmMissionSub = {
 const recentlyOpened = new Map<string, string>();
 const liveMissionIds = new Map<string, string>();
 const cachedScopes = new Set<string>();
-const active = new Map<string, { refs: number; snapshot?: TranscriptSnap }>();
+const active = new Map<string, {
+  refs: number;
+  snapshot?: TranscriptSnap;
+  activity: ReturnType<typeof createSignal<string>>;
+}>();
 const warmSubs = new Map<string, WarmMissionSub>();
 const detailGaps = new Map<string, number>();
 let detailGapGeneration = 0;
@@ -604,7 +608,10 @@ function saveSnapshot(
   const stamped: TranscriptSnap =
     snapshot.estimatedBytes === estBytes ? snapshot : { ...snapshot, estimatedBytes: estBytes };
   const entry = active.get(scope);
-  if (entry) entry.snapshot = stamped;
+  if (entry) {
+    if (entry.snapshot?.cursor !== stamped.cursor) entry.activity[1]("");
+    entry.snapshot = stamped;
+  }
   else cachePut(scope, stamped, estBytes);
   const liveId = liveMissionIds.get(scope);
   if (liveId && stamped.fromLog && !stamped.detailsPending) {
@@ -829,7 +836,7 @@ export function retainTranscript(id: string): () => void {
   let entry = active.get(scope);
   if (entry) entry.refs++;
   else {
-    entry = { refs: 1, snapshot: cachePeek<TranscriptSnap>(scope) };
+    entry = { refs: 1, snapshot: cachePeek<TranscriptSnap>(scope), activity: createSignal("") };
     cacheDelete(scope);
     active.set(scope, entry);
     if (!entry.snapshot) {
@@ -1199,8 +1206,9 @@ export function isMissionStreamCaughtUp(id: string): boolean {
   return Boolean(sub && sub.connVer === connectionVersionSafe() && sub.healthy && sub.caughtUp);
 }
 
-export function noteMissionPresentationHint(id: string, _kind: unknown): void {
+export function noteMissionPresentationHint(id: string, kind: unknown): void {
   const scope = key(id);
+  if (kind !== "mission_activity") active.get(scope)?.activity[1]("");
   const sub = warmSubs.get(scope);
   if (sub && sub.healthy && sub.caughtUp) return;
   dirtyMissions.add(scope);
@@ -2606,10 +2614,20 @@ export async function refreshPresentationPreview(id: string) {
  } finally { presentationLoads.delete(scope); }
 }
 
-export function recordPresentationActivity(id: string, label: unknown) {
+/** A live label belongs to the retained view, never to its durable transcript. */
+export function livePresentationActivity(id: string): string {
+  return active.get(key(id))?.activity[0]() ?? "";
+}
+
+export function recordPresentationActivity(id: string, label: unknown, live = false) {
  if(typeof label!=="string" || !label) return;
  const scope=key(id), prior=peekTranscript(id);
- if((!recentlyOpened.has(scope) && !cachedScopes.has(scope)) || !prior || active.has(scope)) return;
+ const retained=active.get(scope);
+ if(retained){
+  if(live)retained.activity[1](label.slice(0,160));
+  return;
+ }
+ if((!recentlyOpened.has(scope) && !cachedScopes.has(scope)) || !prior) return;
  saveSnapshot(scope,{...prior,activity:label.slice(0,160)},true,false,Boolean(prior.stagedPending));
 }
 
