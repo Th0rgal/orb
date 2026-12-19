@@ -899,15 +899,17 @@ def coreHostAntigravityAccount? (root missionId : String) : IO (Option String) :
   let id := raw.trimAscii.toString
   return if id.isEmpty then none else some id
 
-private def antigravityWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
+open Orb.LaunchAdmission (Availability)
+
+private def windowAvailability (w : JVal) (nowSec : UInt64) : Availability := Id.run do
   let rawPct := match w.field? "used_percent" with
     | some (.num raw) => raw.trimAscii.toString
     | some (.str raw) => raw.trimAscii.toString
     | _ => ""
-  unless rawPct == "100" || rawPct.startsWith "100." do return false
+  unless rawPct == "100" || rawPct.startsWith "100." do return .ready
   match (w.fieldUInt64? "reset_at").orElse (fun _ => (w.fieldStr? "resets_at").bind parseIso8601EpochU64?) with
-  | some r => nowSec == 0 || r > nowSec
-  | none => true
+  | some r => return if r > nowSec then .waitUntil r else .ready
+  | none => return .unavailable
 
 /-- Quota pool family of an Antigravity model ID (`"gemini-pro"`, `"gemini-flash"`, `"gemini"`,
     `"claude"`, `"gpt"`, `"image"`). Gemini Pro (`carbon`, `argon`, `agy-*`, `pro`) and Gemini
@@ -966,38 +968,36 @@ private def antigravityStarterPlanBlocksModel (payload : JVal) (model : String) 
     if m.isEmpty || m.contains "hydrogen" then false
     else true
 
-private def antigravityAccountExhaustedOrRejected?
+private def antigravityAvailability
     (store : CoreStore) (hub? : Option ProviderRuntimeHub)
-    (hp : HydratedProvider) (nowSec : UInt64) (model : String := "") : IO Bool := do
-  if let .ok rows ← execParamQuery store.missionsDb
-      "SELECT 1 FROM provider_auth_health WHERE account_key=?1 LIMIT 1;" #[hp.id] then
-    if rows.size > 1 then return true
-  let winBlocks (w : JVal) : Bool :=
-    antigravityWindowAppliesToModel w model && antigravityWindowExhaustedAt w nowSec
+    (hp : HydratedProvider) (nowSec : UInt64) (model : String) : IO Availability := do
+  let .ok rows ← execParamQuery store.missionsDb
+      "SELECT 1 FROM provider_auth_health WHERE account_key=?1 LIMIT 1;" #[hp.id]
+    | return .unavailable
+  if rows.size > 1 then return .unavailable
+  let observe := fun (state : Availability) (w : JVal) =>
+    if antigravityWindowAppliesToModel w model then state.both (windowAvailability w nowSec) else state
+  let mut result := Availability.ready
   if let some hub := hub? then
     let entries ← hub.mu.atomically (do return (← get).usageEntries)
     if let some entry := entries.find? (fun e => e.providerId == hp.id) then
       let st := entry.payload.fieldStr? "status"
-      if st == some "needs_reauth" || st == some "needs_verification" then return true
-      if antigravityStarterPlanBlocksModel entry.payload model then return true
-      if ((entry.payload.fieldArr? "antigravity_windows").getD #[]).any winBlocks then
-        return true
+      if st == some "needs_reauth" || st == some "needs_verification" ||
+          antigravityStarterPlanBlocksModel entry.payload model then return .unavailable
+      result := ((entry.payload.fieldArr? "antigravity_windows").getD #[]).foldl observe result
   if !hp.boundOauthFile.isEmpty then
     for dir in ← candidateCliProxyAuthDirs do
       let fp := System.FilePath.mk s!"{dir}/{hp.boundOauthFile}"
       if ← fp.pathExists then
-        if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
-          if let .ok jv := OrbBin.Json.parse raw then
-            if antigravityStarterPlanBlocksModel jv model then
-              return true
-            let fileExhausted := match jv.field? "sandboxed_gemini_windows" with
-              | some (.arr ws) => ws.any winBlocks
-              | some (.obj kvs) => kvs.any (fun (_, w) => winBlocks w)
-              | _ => false
-            if fileExhausted then
-              return true
+        let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) | return .unavailable
+        let .ok jv := OrbBin.Json.parse raw | return .unavailable
+        if antigravityStarterPlanBlocksModel jv model then return .unavailable
+        match jv.field? "sandboxed_gemini_windows" with
+        | some (.arr ws) => result := ws.foldl observe result
+        | some (.obj kvs) => result := kvs.foldl (fun acc kv => observe acc kv.2) result
+        | _ => pure ()
         break
-  return false
+  return result
 
 /-- Record a live Antigravity CLI `429 RESOURCE_EXHAUSTED` quota hit on the account that just ran,
     both in `ProviderRuntimeHub`'s in-memory usage cache and durably in the CLIProxyAPI auth file's
@@ -1075,14 +1075,14 @@ def antigravityVpnBlocked (store : CoreStore) (sup : RemoteJobSupervisor) (accou
 /-- An Antigravity account is neither out of quota (for `model`) nor rejected now. -/
 def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeHub) (hp : HydratedProvider)
     (nowSec : UInt64) (model : String := "") : IO Bool := do
-  return !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec model)
+  return (← antigravityAvailability store hub? hp nowSec model) == .ready
 
 /-- The Antigravity account to run a turn on, among `candidates` (enabled and allowed, in priority
     order; only accounts with a login of their own count). The first one that is neither out of
     quota nor rejected and whose VPN route is not waiting (`vpnBlocked`) wins. `vpnBlocked` is asked
     in priority order and only for usable accounts, because the check starts the tunnel. When none
     qualifies: the first usable account whose route is waiting, so the refusal names its route and
-    when it clears; else the first candidate. A waiting account never runs without its route: the
+    when it clears; else refuse the launch. A waiting account never runs without its route: the
     caller still resolves the route and fails closed. The rule is `Orb.LaunchAdmission.chooseAccount`,
     which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
@@ -1098,7 +1098,9 @@ def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntime
     (fun h => preferred? == some h.id)
     (fun hp => antigravityAccountUsable store hub? hp nowSec model)
     (fun hp => vpnBlocked hp.id)
-  return choice.account?
+  match choice with
+  | .ready hp | .routeWaiting hp => return some hp
+  | .noneUsable _ | .noAccount => return none
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
@@ -1125,7 +1127,8 @@ def adminDirectAntigravityStaticTarget?
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
     (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
     (vpnBlocked : String → IO Bool := fun _ => pure false)
-    (model : String := "") (missionId : String := "") : IO (Option String) := do
+    (model : String := "") (missionId : String := "")
+    (onQuota : UInt64 → IO Unit := fun _ => pure ()) : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1168,8 +1171,22 @@ def adminDirectAntigravityStaticTarget?
     fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
-  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model missionId
-  return some ((chosen?.map (·.boundOauthFile)).getD "")
+  if let some hub := hub? then
+    refreshStaleAntigravityUsage hub store coreWorkDir activeAdminAg nowSec
+  let choose : IO (Option String) := do
+    let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model missionId
+    if let some hp := chosen? then
+      recordAntigravityTurnStart hub? missionId hp.id nowSec
+      return some hp.boundOauthFile
+    let mut pool := Availability.unavailable
+    for hp in activeAdminAg do
+      if !hp.boundOauthFile.isEmpty then
+        pool := pool.either (← antigravityAvailability store hub? hp nowSec model)
+    if let .waitUntil due := pool then onQuota due
+    return some ""
+  match hub? with
+  | none => choose
+  | some hub => hub.antigravityAdmissionMu.atomically do liftM choose
 
 /-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
     borrow, in priority order: enabled (also for them), and for a member only accounts they added,
@@ -1327,6 +1344,7 @@ def committedRetryReasonUnlocked (store : CoreStore) (missionId : String) (turn 
     | "empty-turn-retry" => some "empty_turn_retry"
     | "transient-turn-retry" => some "transient_turn_retry"
     | "antigravity-quota-failover" => some "antigravity_quota_failover"
+    | "antigravity-quota-wait" => some "antigravity_quota_wait"
     | "google-ai-plan-failover" => some "google_ai_plan_failover"
     | _ => none
 
@@ -1729,7 +1747,7 @@ def prepareRemoteHarnessCommand
       | none => " -"
     let inner :=
       "\"$orb_codex_launcher\" exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check" ++
-      provArgs ++ codexMcpArgs ++ modelArg ++ effArg ++ tailArgs
+      " -c " ++ OrbBin.ClaudeControl.codexOutputBudget ++ provArgs ++ codexMcpArgs ++ modelArg ++ effArg ++ tailArgs
     let runCmd := if useWrapper then wrapWithRemoteMcp "codex" inner else inner
     let cmd :=
       OrbNode.AutoUpdate.codexLauncherPrelude ++ wsPrefix ++ skillPrelude ++ fd3Prelude ++
@@ -1793,6 +1811,7 @@ def prepareRemoteHarnessCommand
     let (_, staticNodes) ← loadStaticRemoteNodes
     let legacyAdmin := rollout == .unrestricted && spec.ownerUserId == bootstrapAdminId && !bootstrapAdminId.isEmpty && bound?.isNone &&
       !(← loadHydratedProviders store coreWorkDir).any (·.providerType == "antigravity")
+    let waitUntil ← IO.mkRef (none : Option UInt64)
     let adminDirectOauth? ←
       if legacyAdmin then pure none
       else
@@ -1800,15 +1819,18 @@ def prepareRemoteHarnessCommand
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
           (model := spec.modelOverride) (missionId := spec.missionId)
+          (onQuota := fun due => waitUntil.set (some due))
     let mut loginSlot? : Option String := none
     let mut selectedId? := bound?
     let mut needsVpn := false
     if let some oauthFile := adminDirectOauth? then
+      if oauthFile.isEmpty then
+        if let some due ← waitUntil.get then return .error s!"antigravity_quota_wait:{due}"
+        return .error "antigravity_accounts_unavailable"
       let some account := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
           hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile && !oauthFile.isEmpty)
         | return .error "antigravity_login_unavailable"
       selectedId? := some account.id
-      recordAntigravityTurnStart sup.providerHub? spec.missionId account.id nowSec 1800
       let slot := antigravityLoginSlot account.id
       if slot.isEmpty then return .error "antigravity_login_unavailable"
       match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb account.id with
@@ -2220,7 +2242,7 @@ private def wakeupRetryCount (err : String) : Nat :=
 -- job acceptance/rejection must commit together. A newer schedule wins over retry.
 private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
     (jobId : String) (accepted : Bool) (nextGen nowSec : UInt64)
-    (fenced : Bool := false) : IO (Except String Unit) := do
+    (fenced : Bool := false) (quotaDue? : Option UInt64 := none) : IO (Except String Unit) := do
   let query := execParamQueryUnlocked store.missionsDb
   let iso := formatEpochIso8601Utc nowSec
   let fence := "id=?1 AND request_id=?2 AND phase=2 AND dispatch_job_id=?3"
@@ -2250,6 +2272,12 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
       return (← query ("UPDATE mission_continuations SET phase=3, error='wakeup_delivery_uncertain', updated_at=?4 WHERE " ++ fence ++ ";")
         (args ++ #[iso])).map (fun _ => ())
     | .ok true => pure ()
+  if !accepted && canRetry && jobId.isEmpty then
+    if let some due := quotaDue? then
+      if due > nowSec then
+        return (← query ("UPDATE mission_continuations SET phase=1, due_epoch=CAST(?4 AS INTEGER), " ++
+          "error='',updated_at=?5 WHERE " ++ fence ++ ";")
+          (args ++ #[toString due, iso])).map (fun _ => ())
   if !accepted && canRetry && (recurring || tries + 1 < maxWakeupLaunchTries) then
     let delay := if recurring then 60 else Nat.min 900 (60 * 2 ^ (Nat.min tries 4))
     return (← query ("UPDATE mission_continuations SET phase=1, dispatch_job_id='', due_epoch=CAST(?4 AS INTEGER), error=?5, updated_at=?6 WHERE " ++ fence ++ ";")
@@ -2526,7 +2554,7 @@ def maxTransientTurnRetries : Nat := 2
     `Control.lean` and remote node jobs). It reads typed error codes, never phrases
     (`docs/specs/typed-errors.md`, `OrbCore.ErrorClass.classifyText?`): the `[orb:<code>]` tag the
     proxy and the harness drivers put in the error text, the error JSON's code fields, or else the
-    HTTP status (503/504/529 is `provider_unavailable`). Registered permanent codes
+    HTTP status (502/503/504/529 is `provider_unavailable`). Registered permanent codes
     (`no_provider_for_model`, `no_cyber_access_account`, …) are never retried. -/
 def classifyTransientTurnFailureText? (raw : String) : Option TransientTurnFailureReason :=
   match OrbCore.ErrorClass.classifyText? raw with
@@ -2559,7 +2587,8 @@ def settleTransientTurnFailure
     (errText? : Option String := none)
     (retryable : Bool := true) : IO (Option (String × String)) := do
   let mut reason? := errText?.bind classifyTransientTurnFailureText?
-  if reason?.isNone then
+  -- A current diagnostic (including auth, policy and budget refusals) supersedes stale errors.
+  if reason?.isNone && (errText?.getD "").trimAscii.isEmpty then
     if let .ok eRows ← execParamQuery store.missionsDb
         ("SELECT COALESCE(payload,'') FROM mission_events WHERE mission_id=?1 AND event_type='error' " ++
          "AND id > COALESCE((SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message'),0) " ++
@@ -2648,6 +2677,10 @@ def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
     some ((OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600)
   else none
 
+private def withinMissionDeadline (deadline : String) (due : UInt64) : Bool :=
+  deadline.isEmpty || deadline == "0" ||
+    (deadline.toUInt64?.orElse (fun _ => parseIso8601EpochU64? deadline)).any (due < ·)
+
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 8
 
@@ -2669,25 +2702,46 @@ def settleAntigravityQuotaFailover
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
   let .ok models ← execParamQuery store.missionsDb
-      ("SELECT COALESCE(m.model_override,'')" ++ retryTurnFromSql)
+      ("SELECT COALESCE(m.model_override,''),COALESCE(m.deadline,'')" ++ retryTurnFromSql)
       #[missionId, toString turn.generation, turn.owner, turn.job] | return none
   if models.size != 2 then return none
   let missionModel := (cell models[1]! 0).trimAscii.toString
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
     (model := if banned || needsVerification then "" else missionModel)
-  let hydrated ← loadHydratedProviders store coreWorkDir
-  let mut hasFallback := false
+  -- Keep account identity, tenant preferences and route constraints on retries.
+  let .ok binding ← nativeMissionAccount? store missionId | return none
+  let allowed ← planCandidates store coreWorkDir turn.owner
+  let hydrated := (← loadHydratedProviders store coreWorkDir).filter fun hp =>
+    allowed.contains hp.id && !hp.boundOauthFile.isEmpty && binding.all (· == hp.id)
+  if let some hub := hub? then
+    refreshStaleAntigravityUsage hub store coreWorkDir hydrated nowSec
+  let mut pool := Availability.unavailable
+  let genuineQuota := !banned && !needsVerification &&
+    !OrbBin.ClaudeControl.isAntigravityModelUnavailable errText &&
+    OrbBin.ClaudeControl.isAntigravityQuotaError errText
   for hp in hydrated do
-    if hp.providerType == "antigravity" && hp.enabled && !hp.boundOauthFile.isEmpty then
-      let sameFile := agyOauthFile?.any (fun f => !f.isEmpty && f == hp.boundOauthFile)
-      let sameId := agyAcctId?.any (fun a => !a.isEmpty && a == hp.id)
-      if !sameFile && !sameId then
-        if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec missionModel) then
-          hasFallback := true
-          break
-  unless hasFallback do
-    return none
+    let sameFile := agyOauthFile?.any (fun f => !f.isEmpty && f == hp.boundOauthFile)
+    let sameId := agyAcctId?.any (fun a => !a.isEmpty && a == hp.id)
+    let state ← antigravityAvailability store hub? hp nowSec missionModel
+    let eligibility := if sameFile || sameId then
+        if genuineQuota then state.both (.waitUntil resetAt) else Availability.unavailable
+      else state
+    pool := pool.either eligibility
+  if let .waitUntil due := pool then
+    unless genuineQuota && due > nowSec do return none
+    unless withinMissionDeadline (cell models[1]! 1) due do return none
+    let cid ← newUuidV4
+    let retry : TurnRetry := ⟨cid, "antigravity-quota-wait", "Waiting for Antigravity quota",
+      "Quota wait ended. Reconcile existing work and tool outcomes before continuing the same task.", due⟩
+    let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
+      (renderCompact (.obj #[
+        ("message", .str s!"Waiting for Antigravity quota until {formatEpochIso8601Utc due}."),
+        ("reason", .str "antigravity_quota_wait"), ("code", .str "antigravity_quota_wait"),
+        ("continuation_id", .str cid), ("backoff_seconds", .num s!"{due - nowSec}"),
+        ("retryable", .bool true)])) nowIso
+    return if armed then some ("awaiting_user", "antigravity_quota_wait") else none
+  unless pool == .ready do return none
   let prior := match ← execParamQuery store.missionsDb
       ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 " ++
        "AND source='antigravity-quota-failover' AND request_id<>('orb-retry:'||json_array(?2,?3,?4)) " ++
@@ -2954,6 +3008,13 @@ def parseNodeExitError? (err : String) : Option (Int × String) := do
   let code ← (((codeTok.replace "Some(" "").replace ")" "").replace "code " "").trimAscii.toString.toInt?
   pure (code, detail.trimAscii.toString)
 
+/-- Trust the process receipt, never a tool status inside the log. Old nodes can
+    supply only the bare exit error. An explicit code wins over an older error. -/
+def codexCrashReceipt (backend state : String) (receipt : JVal) : Bool :=
+  state == "failed" && OrbBin.ClaudeControl.isCodexCrash backend
+    ((receipt.fieldInt? "exit_code").orElse fun _ =>
+      ((receipt.fieldStr? "error").bind parseNodeExitError?).map Prod.fst)
+
 /-- The error a failed node job shows: a node's bare exit error becomes "pi exited with code 1"
     with what the harness last printed (`logErrorTail` of the job's log tail, scrubbed), or the
     node's own detail (scrubbed); any other node error is kept as it is. -/
@@ -2961,9 +3022,11 @@ def remoteExitError (backend nodeErr logTail : String) : String :=
   match parseNodeExitError? nodeErr with
   | none => nodeErr
   | some (code, detail) =>
-    let tail := if detail.isEmpty then OrbBin.ClaudeControl.logErrorTail logTail
-      else OrbBin.Redact.stderrTail detail 400
-    OrbBin.ClaudeControl.exitErrorText backend code tail
+    if OrbBin.ClaudeControl.isCodexCrash backend (some code) then OrbBin.ClaudeControl.codexCrashMessage
+    else
+      let tail := if detail.isEmpty then OrbBin.ClaudeControl.logErrorTail logTail
+        else OrbBin.Redact.stderrTail detail 400
+      OrbBin.ClaudeControl.exitErrorText backend code tail
 
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
@@ -4233,8 +4296,10 @@ partial def spawnRemoteJobPoller
               -- The job ledger above records the process receipt; the turn follows the harness outcome.
               let piLimit := backend == "pi" && acc.lastError? == some OrbBin.ClaudeControl.piOutputLimitError
               let turnState := if jState == "succeeded" && piLimit then "failed" else jState
+              let codexCrash := codexCrashReceipt backend turnState jv
               let termReason :=
-                if turnState == "succeeded" then "completed"
+                if codexCrash then OrbBin.ClaudeControl.codexCrashVerdict.2
+                else if turnState == "succeeded" then "completed"
                 else if turnState == "cancelled" then "cancelled"
                 else if turnState == "failed" && piLimit then "pi_output_limit"
                 else "remote_job_failed"
@@ -4299,7 +4364,10 @@ partial def spawnRemoteJobPoller
                 | .error _ =>
                   IO.eprintln "[orb-core] remote ownership check failed, run retained for recovery"
                   break
-              let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
+              -- The log may start mid-JSON. Never let a stale protocol error or a
+              -- fragment of a tool result override the process receipt.
+              if codexCrash then acc := { acc with lastError? := some OrbBin.ClaudeControl.codexCrashMessage }
+              let logTail := if codexCrash then "" else missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
@@ -4343,7 +4411,7 @@ partial def spawnRemoteJobPoller
                 else pure false
               let planProduced := !readOnlyRetry && (acc.sawTool || !acc.text.isEmpty || (← turnProducedOutput store missionId))
               let planVerdict? ←
-                if turnState == "succeeded" || turnState == "cancelled" then pure none
+                if codexCrash || turnState == "succeeded" || turnState == "cancelled" then pure none
                 else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome retryTurn
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
@@ -4370,8 +4438,9 @@ partial def spawnRemoteJobPoller
                     |>.orElse (fun _ => nodeErr?)
                     |>.getD (if !logTail.trimAscii.toString.isEmpty then (logTail.trimAscii.toString.take 600).toString
                              else s!"Remote job `{jobId}` {turnState} (exit_code={exitCode})")
-                recordTurnDiagnostic store broadcastHub? missionId retryTurn
-                  (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
+                let diagnostic := if codexCrash then OrbBin.ClaudeControl.codexCrashPayload
+                  else turnErrorPayload backend errMsg agyAcctId?
+                recordTurnDiagnostic store broadcastHub? missionId retryTurn (renderCompact diagnostic) nowIso
               if let some why := planVerdict?.bind (·.2) then
                 recordTurnDiagnostic store broadcastHub? missionId retryTurn
                   (renderCompact (.obj #[("message", .str why), ("code", .str "google_ai_plan_unavailable")])) nowIso
@@ -4544,7 +4613,10 @@ partial def spawnRemoteJobPoller
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec retryTurn transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
-                  if let some (planStatus, _) := planVerdict? then
+                  -- No exit receipt can prove the last command had no effects.
+                  -- Do not consult a previous transient error for this crash.
+                  if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
+                  else if let some (planStatus, _) := planVerdict? then
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
@@ -4576,6 +4648,94 @@ partial def spawnRemoteJobPoller
                 | .error _ =>
                   IO.eprintln "[orb-core] settlement write failed, run retained for recovery"
     releasePolledJob sup jobId
+
+private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec) :
+    IO (Except String Nat) := do
+  let query := execParamQueryUnlocked store.missionsDb
+  -- Fence ordinary turns against launching a competing second job while any
+  -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
+  -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
+  -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
+  let .ok active ← query
+    ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
+     "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+     "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
+    #[spec.missionId] | return .error "remote_inflight_read_failed"
+  let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
+  let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
+  let .ok mRows ← query
+    ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
+     "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
+     "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
+     "FROM missions m WHERE m.id=?1 LIMIT 1;")
+    #[spec.missionId] | return .error "remote_mission_read_failed"
+  if mRows.size ≤ 1 then
+    return .error "mission_not_found"
+  let mStatus := (cell mRows[1]! 0).trimAscii.toString
+  let mGen := cellNat mRows[1]! 1
+  let placementJobId := (cell mRows[1]! 2).trimAscii.toString
+  let liveRuns := cellNat mRows[1]! 3
+  let totalJobs := cellNat mRows[1]! 4
+  -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
+  -- which insert `status='active'` before their first job/run) or poller/pump
+  -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
+  let isFreshInitialLaunch :=
+    spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
+    totalJobs == 0 && placementJobId.isEmpty
+  let isCleanFollowupHandoff :=
+    spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
+  let effStatus :=
+    if isFreshInitialLaunch || isCleanFollowupHandoff then "awaiting_user" else mStatus
+  let reqGen := spec.expectedGeneration?.getD mGen
+  if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
+    if !activeJobId.isEmpty then
+      if activeJobState == "submitting" || activeJobState == "uncertain" then
+        return .error s!"existing_uncertain_job:{activeJobId}"
+      else
+        return .error s!"existing_active_job:{activeJobId}"
+    else if mGen != reqGen then
+      return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
+    else
+      return .error s!"existing_active_job:mission_{mStatus}"
+  return .ok mGen
+
+private def quotaWakeEpoch? (err : String) : Option UInt64 := do
+  let ["antigravity_quota_wait", raw] := err.splitOn ":" | none
+  raw.toUInt64?
+
+/-- A preflight refusal precedes job submission, so the exact undelivered
+instruction can be held. Never synthesize a replacement for a claimed wakeup,
+goal, side question or handoff. They already have separate delivery owners. -/
+def parkUndeliveredTurn (store : CoreStore) (spec : RemoteTurnSpec)
+    (due now : UInt64) : IO (Except String String) := do
+  if spec.backend != "antigravity" || spec.sideQuestion || spec.rawCommandOverride?.isSome ||
+      spec.goalDispatch?.isSome || spec.wakeupClaim?.isSome || spec.allowFollowupHandoff ||
+      spec.prompt.trimAscii.isEmpty || due <= now then return .error s!"antigravity_quota_wait:{due}"
+  let cid ← newUuidV4
+  let iso := formatEpochIso8601Utc now
+  withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let generation ← match ← admitOrdinaryTurnUnlocked store spec with
+      | .ok g => pure g
+      | .error e => return .error e
+    let .ok rows ← query
+        ("UPDATE missions SET status='awaiting_user',terminal_reason='antigravity_quota_wait'," ++
+         "state_revision=state_revision+1,updated_at=?2 WHERE id=?1 AND COALESCE(owner_user_id,'')=?3 " ++
+         "AND backend='antigravity' AND COALESCE(model_override,'')=?4 " ++
+         "AND NOT EXISTS (SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (1,2) " ++
+         "AND source='antigravity-quota-wait' AND run_generation=CAST(?5 AS INTEGER)) RETURNING COALESCE(deadline,'');")
+        #[spec.missionId, iso, spec.ownerUserId, spec.modelOverride, toString generation]
+      | return .error "quota_wait_write_failed"
+    if rows.size != 2 then return .error "quota_wait_fenced"
+    unless withinMissionDeadline (cell rows[1]! 0) due do return .error "quota_wait_past_deadline"
+    let .ok _ ← query
+        ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt," ++
+         "request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+         "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'time','Waiting for Antigravity quota'," ++
+         "?5,'quota-wait:'||?1,'','antigravity-quota-wait','','',1,?6,?6);")
+        #[cid, spec.missionId, toString generation, toString due, spec.prompt, iso]
+      | return .error "quota_wait_insert_failed"
+    return .ok cid
 
 /-- Submit an asynchronous harness turn to `OrbNode` (`POST /jobs`), persist `mission_runs` + `remote_node_jobs`,
     transition `missions.status = 'active'`, and launch the live streaming poller. -/
@@ -4621,10 +4781,16 @@ partial def submitRemoteMissionTurn
   let jobId ← newUuidV4
   let prep ← match ← prepareRemoteHarnessCommand store mc? relayHub? sup coreWorkDir effTarget jobId spec nowSec with
     | .ok p => pure p
-    | .error e => return .error e
+    | .error e =>
+      if spec.backend == "antigravity" then
+        if let some due := quotaWakeEpoch? e then
+          return ← parkUndeliveredTurn store spec due nowSec
+        clearAntigravityTurn sup.providerHub? spec.missionId
+      return .error e
 
   -- Only definite refusals release the grant. An ambiguous POST can still be running.
   let rejected : IO Unit := do
+    if prep.antigravityAccountId?.isSome then clearAntigravityTurn sup.providerHub? spec.missionId
     if prep.envPairs.any (·.1 == "ORB_PLAN_LEASE") then
       OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir spec.missionId jobId
     if !prep.proxyToken.isEmpty then revokeSingleMissionProxyToken store prep.proxyToken
@@ -4749,51 +4915,7 @@ partial def submitRemoteMissionTurn
         | .ok false => return .error "wakeup_claim_fenced"
         | .ok true => pure ()
       else
-        -- Fence ordinary turns against launching a competing second job while any
-        -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
-        -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
-        -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
-        let .ok active ← query
-          ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
-           "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
-           "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
-          #[spec.missionId] | return .error "remote_inflight_read_failed"
-        let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
-        let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
-        let .ok mRows ← query
-          ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
-           "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
-           "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
-           "FROM missions m WHERE m.id=?1 LIMIT 1;")
-          #[spec.missionId] | return .error "remote_mission_read_failed"
-        if mRows.size ≤ 1 then
-          return .error "mission_not_found"
-        let mStatus := (cell mRows[1]! 0).trimAscii.toString
-        let mGen := cellNat mRows[1]! 1
-        let placementJobId := (cell mRows[1]! 2).trimAscii.toString
-        let liveRuns := cellNat mRows[1]! 3
-        let totalJobs := cellNat mRows[1]! 4
-        -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
-        -- which insert `status='active'` before their first job/run) or poller/pump
-        -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
-        let isFreshInitialLaunch :=
-          spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
-          totalJobs == 0 && placementJobId.isEmpty
-        let isCleanFollowupHandoff :=
-          spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
-        let effStatus :=
-          if isFreshInitialLaunch || isCleanFollowupHandoff then "awaiting_user" else mStatus
-        let reqGen := spec.expectedGeneration?.getD mGen
-        if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
-          if !activeJobId.isEmpty then
-            if activeJobState == "submitting" || activeJobState == "uncertain" then
-              return .error s!"existing_uncertain_job:{activeJobId}"
-            else
-              return .error s!"existing_active_job:{activeJobId}"
-          else if mGen != reqGen then
-            return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
-          else
-            return .error s!"existing_active_job:mission_{mStatus}"
+        if let .error e ← admitOrdinaryTurnUnlocked store spec then return .error e
       query
         ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
          "VALUES(?1,?2,?3,'submitting',COALESCE((SELECT json_set(?4,'$.completed_goal_generation',run_generation, " ++
@@ -5943,7 +6065,7 @@ def tickContinuationScheduler
      "AND NOT (COALESCE(m.status,'') IN ('active','pending','waiting_background','paused','blocked','waiting_rate_limit') AND COALESCE(m.run_generation,1)=COALESCE(c.run_generation,1)) " ++
      "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
      "AND j.state IN ('submitting','uncertain') AND " ++ fencedSubmissionSql "j.payload_json" ++ ") AND (" ++
-     "  (c.trigger_kind IN ('time','decision_answer','decision_timeout') AND c.due_epoch <= CAST(? AS INTEGER)) OR " ++
+     "  (c.trigger_kind IN ('time','decision_answer','decision_timeout','dependency_ready') AND c.due_epoch <= CAST(? AS INTEGER)) OR " ++
      "  (c.trigger_kind IN ('durable_job_terminal','job') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
@@ -6231,7 +6353,7 @@ def tickContinuationScheduler
                 if !fencedRemote then
                   -- A transient failure of a re-armable wake-up is retried quietly (checked after
                   -- the claim settles below); everything else is shown at once.
-                  if reason != "remote_goal" && OrbCore.NodeLoginSync.transientDispatchError dispErr then
+                  if reason != "remote_goal" && ((quotaWakeEpoch? dispErr).isSome || OrbCore.NodeLoginSync.transientDispatchError dispErr) then
                     transientErr? := some dispErr
                   else
                     emitMissionEventAndBroadcast store broadcastHub? mid "error"
@@ -6280,7 +6402,7 @@ def tickContinuationScheduler
               discard <| withImmediateTx store.missionsDb do
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
-                settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
+                settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec (quotaDue? := transientErr?.bind quotaWakeEpoch?)
               if let some dispErr := transientErr? then
                 let rearmed : Bool ← match ← execParamQuery store.missionsDb
                     "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with

@@ -2065,6 +2065,42 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       check (carbonAfter == some "antigravity-ben.json")
         s!"a Neon park must leave Carbon's pool on the first account, got {reprStr carbonAfter}"
 
+      -- A later reset on the failing account must not mask another login's earlier reset.
+      execute "INSERT INTO missions(id,status,title,backend,model_override,run_generation,created_at,updated_at) VALUES('m-agy-wait','active','Wait','antigravity','gemini-4-neon',1,'2026-12-19T20:55:17Z','2026-12-19T20:55:17Z');"
+      execute "INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) VALUES('local-m-agy-wait-1','m-agy-wait',1,'running','local-core');"
+      let waitVerdict ← OrbCore.RemoteDispatch.settleAntigravityQuotaFailover
+        store none none workRoot "m-agy-wait" "2026-12-19T20:56:23Z" 1000 ⟨1, "", ""⟩
+        (some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 100h0m0s).")
+        (some "ag-admin") (some "antigravity-admin.json")
+      check (waitVerdict == some ("awaiting_user", "antigravity_quota_wait"))
+        s!"all exhausted must wait, got {reprStr waitVerdict}"
+      let waitRows ← execParamQuery db "SELECT due_epoch FROM mission_continuations WHERE mission_id='m-agy-wait' AND phase=1 AND source='antigravity-quota-wait';" #[]
+      let expectedDue : Nat := 1000 + 96 * 3600 + 23 * 60 + 35
+      check (waitRows.toOption.any fun rows => rows.size == 2 && rows[1]![0]! == toString expectedDue)
+        "wake at the earlier Neon reset"
+      let refused ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-neon")
+      check (refused == some "") "do not run on the first exhausted login"
+      let readyAtReset ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none expectedDue.toUInt64 (model := "gemini-4-neon")
+      check (readyAtReset == some "antigravity-ben.json") "the quota window is open at equality"
+      check ((OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "HTTP 502 Bad Gateway").isSome &&
+          (OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "502 [orb:client_or_auth_error]").isNone)
+        "transient gateway failure cannot override a permanent code"
+
+      execute "INSERT INTO missions(id,status,backend,model_override,run_generation,deadline) VALUES('m-agy-before','awaiting_user','antigravity','gemini-4-neon',7,'1970-01-01T00:25:00Z');"
+      let held : OrbCore.RemoteDispatch.RemoteTurnSpec := {
+        missionId := "m-agy-before", targetNodeId := "ashur", backend := "antigravity",
+        modelOverride := "gemini-4-neon", prompt := "held instruction", expectedGeneration? := some 7 }
+      let tooLate ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1500 1000
+      check (match tooLate with | .error "quota_wait_past_deadline" => true | _ => false) "the deadline wins at equality"
+      let armed ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
+      let again ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
+      check (armed.isOk && !again.isOk) "only one preflight wait owns an instruction"
+      let heldRows ← execParamQuery db "SELECT prompt,due_epoch FROM mission_continuations WHERE mission_id='m-agy-before' AND phase=1;" #[]
+      check (heldRows.toOption.any fun rows => rows.size == 2 && rows[1]! == #["held instruction", "1400"])
+        "a preflight wait must preserve the undelivered instruction"
+
       -- 5c. Cross-harness migration (`session_id = NULL` on a mission with prior assistant turns)
       --     carries over mission board + recent conversation history without altering brand-new missions.
       execute "INSERT INTO missions(id,status,title,backend,created_at,updated_at) VALUES('m-handoff','awaiting_user','Pareto','antigravity','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z');"

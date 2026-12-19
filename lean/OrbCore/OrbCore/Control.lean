@@ -1434,12 +1434,6 @@ private def selectRoutingChainForBody (chains : Array RoutingChain) (body : Byte
       chains.find? (fun c => c.id == "default" || c.id == "builtin/smart")) |>.getD
       (chains[0]?.getD { id := "default", name := "default", targets := #[] })
 
-private def scopeRankOf? : String → Option UInt8
-  | "ops_read"       => some 0
-  | "service_deploy" => some 1
-  | "root_exec" | "host_admin" => some 2
-  | _                => none
-
 private def normalizeTargetHost (h : String) : String :=
   let low := h.trimAscii.toString.toLower
   if low == "local" || low == "localhost" || low == "local-node" || low == "self" then "self"
@@ -3604,8 +3598,9 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else pure none
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := finalSnap.blocksPlanReplay || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
+    let codexCrash := OrbBin.ClaudeControl.isCodexCrash finalSnap.harness finalSnap.exitCode?
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
+      if isErr && !codexCrash then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str why)])) ts
@@ -3625,7 +3620,8 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
           st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
       else pure none
     let transientVerdict? ←
-      if let some (planStatus, _) := planVerdict? then
+      if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
+      else if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
       else if let some v := agyQuotaVerdict? then pure (some v)
       else if isErr then
@@ -5223,9 +5219,9 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
             if let .ok jr2 ← execParamQuery st.store.projectsDb
                 "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
               if jr2.size > 1 then triggerDue := true
-      let isDue := triggerDue && isIdle && cGen == mGen
+      let isDue := trigKind != "github_pending" && triggerDue && isIdle && cGen == mGen
       let dueAtJv : JVal :=
-        if trigKind == "job" || trigKind == "durable_job_terminal" || trigKind == "child_mission_terminal" || dueEp == 0 then .null
+        if trigKind == "job" || trigKind == "durable_job_terminal" || trigKind == "child_mission_terminal" || trigKind == "github_pending" || dueEp == 0 then .null
         else .str (formatEpochIso8601Utc dueEp)
       let trigUi :=
         if trigKind == "durable_job_terminal" then "job"
@@ -6145,7 +6141,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | do
         discard <| appendPrivilegeAuditLog st.store "" missionId targetHost auditExecHost cmdText false s!"{nowEpochSec}"
         return .ok (mkJson 403 "{\"allow_exec\":false,\"allowed\":false,\"error\":\"unknown_lease\"}")
-    let some sRank := scopeRankOf? lease.scope
+    let some sRank := OrbBin.PrivdShared.parseGrantScope? lease.scope
       | do
         discard <| appendPrivilegeAuditLog st.store lease.grantId missionId targetHost auditExecHost cmdText false s!"{nowEpochSec}"
         return .ok (mkJson 403 "{\"allow_exec\":false,\"allowed\":false,\"error\":\"unknown_privilege_scope\"}")
@@ -6156,10 +6152,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let normLeaseHost := normalizeTargetHost lease.targetHost
     let normReqTarget := normalizeTargetHost targetHost
     let normExecHost  := normalizeTargetHost execHost
-    let targetMatches : Bool :=
-      normLeaseHost == "all" ||
-      normLeaseHost == normReqTarget ||
-      (normReqTarget == "self" && (normExecHost.isEmpty || normExecHost == "self" || normLeaseHost == normExecHost))
+    let targetMatches := OrbCore.SecretAndApproval.grantTargetMatches normLeaseHost normReqTarget normExecHost
     let execMatches : Bool :=
       normReqTarget == "self" ||
       normLeaseHost == "all" ||
@@ -8123,7 +8116,7 @@ private def dispatchMissionActions
               }
               match ← submitRemoteMissionTurn st.store st.managedStore? st.relayHub? st.broadcastHub? sup st.cfg.workingDir spec nowEpochSec with
               | .ok _ =>
-                effStatus := "active"
+                effStatus := ((← getMission? st.store out.missionId).map (·.status)).getD "active"
                 effStateRev := 2
               | .error dispErr =>
                 if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
@@ -8841,7 +8834,7 @@ private def dispatchMissionActions
               }
               match ← submitRemoteMissionTurn st.store st.managedStore? st.relayHub? st.broadcastHub? sup st.cfg.workingDir spec nowEpochSec with
               | .ok _ =>
-                initStatus ← if remoteGoal then pure (((← getMission? st.store mid).map (·.status)).getD "active") else pure "active"
+                initStatus := ((← getMission? st.store mid).map (·.status)).getD "active"
               | .error dispErr =>
                 if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" ||
                     (remoteGoal && dispErr == "remote_goal_dispatch_fenced") then
@@ -13054,6 +13047,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
       OrbBin.PosixExt.installTermTrap
     IO.eprintln s!"[sandboxed-sh] listening on http://{bindHost}:{boundPort} (dev_mode={cfg.devMode})"
     if maxRequests?.isNone then
+      OrbCore.MissionDependencies.start store
       startCloudSupervisorLoop cloudHub store (some broadcastHub) cfg.port
       -- Dedicated single-owner telemetry flusher independent of the HTTP accept loop (`RUN-12`).
       discard <| IO.asTask (prio := .dedicated) do

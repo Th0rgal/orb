@@ -1499,11 +1499,12 @@ def mcpRevokePrivilegedAccess (st : CoreStore) (dataRoot : String) (idOrGrantId 
     discard <| writeDataJsonObj dataRoot "privilege_access.json" (doc.setField "requests" (.arr nextReqs))
   return revokedOut?
 
-private def privScopeRankOf? : String → Option UInt8
-  | "ops_read"       => some 0
-  | "service_deploy" => some 1
-  | "root_exec" | "host_admin" => some 2
-  | _                => none
+/-- The approved target must match even when a client omits the
+execution host. "self" never implies another machine. The node identity
+and mission ownership checks are additional, independent fences. -/
+def grantTargetMatches (lease requested executing : String) : Bool :=
+  lease == "all" || lease == requested ||
+    (requested == "self" && !executing.isEmpty && lease == executing)
 
 private def privHash64Fnv1a (s : String) : UInt64 := Id.run do
   let mut h : UInt64 := 14695981039346656037
@@ -1650,7 +1651,7 @@ def mcpExecutePrivilegedCommand
     | do
       discard <| appendPrivilegeAuditLog st "" missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
       return .error ("unknown_lease", "Privilege lease token was not found")
-  let some sRank := privScopeRankOf? lease.scope
+  let some sRank := OrbBin.PrivdShared.parseGrantScope? lease.scope
     | do
       discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
       return .error ("unknown_privilege_scope", s!"Lease scope `{lease.scope}` does not permit host command execution")
@@ -1659,9 +1660,7 @@ def mcpExecutePrivilegedCommand
     | .ok (.arr us) => us.filterMap JVal.asStr?
     | _ => #[]
   let normLeaseHost := canonicalPrivilegeTargetHost lease.targetHost
-  let targetMatches : Bool :=
-    normLeaseHost == "all" || normLeaseHost == normTarget ||
-    (normTarget == "self" && (normLeaseHost == "self" || normLeaseHost == execHost))
+  let targetMatches := grantTargetMatches normLeaseHost normTarget execHost
   let execMatches : Bool :=
     normTarget == "self" || normLeaseHost == "all" || execHost == normTarget || execHost == normLeaseHost
   let ownerMatches : Bool :=

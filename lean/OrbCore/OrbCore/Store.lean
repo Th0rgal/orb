@@ -488,6 +488,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE missions ADD COLUMN repo TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE missions ADD COLUMN placement_job_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE missions ADD COLUMN scheduled_remote_job_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE missions ADD COLUMN deadline TEXT;",
   "ALTER TABLE missions ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE missions ADD COLUMN resume_intent INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_log_offsets ADD COLUMN terminal_code TEXT NOT NULL DEFAULT '';",
@@ -2508,7 +2509,7 @@ def normalizeContinuationIso8601 (raw : String) (fallbackEpoch : UInt64 := 0) : 
 /-- Format continuation `next_at` JSON field value (`null` when job-triggered or `due == 0`,
     otherwise JSON-escaped ISO-8601 UTC `YYYY-MM-DDTHH:MM:SSZ`). -/
 def renderContinuationNextAtJson (triggerKind : String) (dueEpoch : UInt64) : String :=
-  if triggerKind == "job" || triggerKind == "durable_job_terminal" || triggerKind == "child_mission_terminal" || dueEpoch == 0 then "null"
+  if triggerKind == "job" || triggerKind == "durable_job_terminal" || triggerKind == "child_mission_terminal" || triggerKind == "github_pending" || dueEpoch == 0 then "null"
   else jsonEscape (formatEpochIso8601Utc dueEpoch)
 
 /-- Map stored continuation `trigger_kind` to the client UI wire contract (`"time" | "job" | "delivery"`). -/
@@ -2534,7 +2535,7 @@ def isDeadContinuationOwnerStatus (status : String) : Bool :=
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
 def runRetrySources : List String :=
-  ["empty-turn-retry", "transient-turn-retry", "antigravity-quota-failover", "google-ai-plan-failover"]
+  ["empty-turn-retry", "transient-turn-retry", "antigravity-quota-failover", "antigravity-quota-wait", "google-ai-plan-failover"]
 
 def runRetrySourcesSql : String :=
   String.intercalate "," (runRetrySources.map fun source => s!"'{source}'")
@@ -2563,9 +2564,9 @@ def retireOwnerTerminalContinuationsUnlocked
   return r.map (fun _ => ())
 
 /-- Target statuses that settle a `child_mission_terminal` continuation: the watched child
-    ended its turn (`awaiting_user`, `interrupted`, `completed`) or is dead. -/
+    blocked on input, ended its turn or is dead. -/
 def settledChildContinuationTargetStatusesSql : String :=
-  "'awaiting_user','interrupted','completed','succeeded'," ++ deadContinuationOwnerStatusesSql
+  "'blocked','awaiting_user','interrupted','completed','succeeded'," ++ deadContinuationOwnerStatusesSql
 
 /-- SQL predicate: the child watched by the `child_mission_terminal` continuation at `alias`
     has settled (ended its turn or is dead) or no longer exists. -/

@@ -200,6 +200,8 @@ structure ProviderRuntimeHub where
   mu : Std.Mutex ProviderHubState
   vibeLogins : Std.Mutex (Array VibeLogin)
   legacyClearFence : Std.Mutex LegacyClearFenceState
+  /-- Serialize load snapshot and reservation, never usage HTTP. -/
+  antigravityAdmissionMu : Std.Mutex Unit
   /-- Serializes legacy Core-owned Anthropic OAuth refreshes (`PROV10`). -/
   anthropicRefreshMu : Std.Mutex Unit
   /-- Per-account generation-fenced `AuthSidecar` rotation handles (`PROV10`). -/
@@ -223,10 +225,11 @@ structure ProviderRuntimeHub where
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)
   let legacyClearFence ← Std.Mutex.new ({} : LegacyClearFenceState)
+  let antigravityAdmissionMu ← Std.Mutex.new ()
   let anthropicRefreshMu ← Std.Mutex.new ()
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   let vibeLogins ← Std.Mutex.new (#[] : Array VibeLogin)
-  return { mu, vibeLogins, legacyClearFence, anthropicRefreshMu, anthropicRotations }
+  return { mu, vibeLogins, legacyClearFence, antigravityAdmissionMu, anthropicRefreshMu, anthropicRotations }
 
 /-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
     client turns auto-expire) and update the mission's sticky account affinity. -/
@@ -3853,6 +3856,21 @@ def refreshProviderUsageOnEnable (hub : ProviderRuntimeHub) (store : CoreStore) 
   if let some hp := hps.find? (·.id == providerId) then
     if hp.enabled && (hp.hasApiKey || hp.hasOAuth) && !usageProbeOnDemandOnly hp then
       refreshProviderUsageAsync hub store workingDir hp
+
+/-- Join the existing observation-only probe for stale accounts. Never hold
+the admission mutex or the hub state lock while waiting for the vendor. -/
+def refreshStaleAntigravityUsage (hub : ProviderRuntimeHub) (store : CoreStore)
+    (workingDir : String) (accounts : Array HydratedProvider) (now : UInt64) : IO Unit := do
+  if ← isHermeticTestMode then return
+  let entries ← hub.mu.atomically do return (← get).usageEntries
+  let mut tasks := #[]
+  for hp in accounts do
+    if hp.providerType == "antigravity" && hp.enabled && !hp.boundOauthFile.isEmpty &&
+        !entries.any (fun e => e.providerId == hp.id &&
+          now < max e.fetchedSec e.lastAttemptSec + usageRefreshAfterSecs) then
+      tasks := tasks.push (← ensureUsageRefreshTask hub store workingDir hp)
+  for task in tasks do
+    discard <| IO.wait task
 
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,

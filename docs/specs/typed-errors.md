@@ -37,7 +37,7 @@ field is lost when the SDK prints only the message. So the code also rides in th
 `ErrorClass.classifyText?` reads, in order: `[orb:<code>]` tags; the error JSON's code fields
 (`error.code`, `error` string, `error.type`, top-level `code`, a bare JSON string); and the HTTP
 status at the head of the text (bare, or after `API Error:` / `unexpected status`). The first
-registered code decides. With no registered code, status 503, 504 or 529 means
+registered code decides. With no registered code, status 502, 503, 504 or 529 means
 `provider_unavailable` (a new-api gateway's "No available channel", Anthropic overloaded).
 Anything else is not transient.
 
