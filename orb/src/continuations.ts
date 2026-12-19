@@ -11,8 +11,12 @@ export interface Continuation {
 }
 export interface ContinuationSummary { count: number; items: Continuation[] }
 
+export function isQuotaWait(item: Continuation): boolean {
+  return item.state === "scheduled" && item.trigger === "time" && (item.reason === "Waiting for Antigravity quota" || item.source === "antigravity-quota-wait");
+}
+
 export function continuationLabel(summary: ContinuationSummary): string {
-  const item = summary.items.find(item => item.state === "error") ?? summary.items[0];
+  const item = summary.items.find(item => item.state === "error") ?? summary.items.find(isQuotaWait) ?? summary.items[0];
   if (!item) return "Scheduled wake-up";
   if (item.state === "error") return "Wake-up delivery needs attention";
   if (item.state === "pending_sync") return "Wake-up waiting to sync";
@@ -26,6 +30,7 @@ export function continuationLabel(summary: ContinuationSummary): string {
     return next ? `Scheduled: ${item.recurrence} — next at ${next}` : `Scheduled: ${item.recurrence}`;
   }
   const time = valid?.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  if (isQuotaWait(item)) return time ? `Waiting for Antigravity quota · retry scheduled for ${time}` : "Waiting for Antigravity quota · retry scheduled";
   return time ? `Wake-up scheduled for ${time}` : "Scheduled wake-up";
 }
 

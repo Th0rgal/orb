@@ -2065,6 +2065,61 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       check (carbonAfter == some "antigravity-ben.json")
         s!"a Neon park must leave Carbon's pool on the first account, got {reprStr carbonAfter}"
 
+      check (OrbCore.ErrorClass.interventionReason? "503 [orb:budget_exhausted]" == some "provider_budget_exhausted" &&
+          OrbCore.ErrorClass.interventionReason? "This content was flagged for possible cybersecurity risk." == some "remote_provider_policy" &&
+          OrbCore.ErrorClass.interventionReason? "this session was not authenticated with one of your authorized hardware keys" == some "remote_auth_required" &&
+          (OrbCore.ErrorClass.interventionReason? "HTTP 503").isNone)
+        "manual holds take precedence over transient errors"
+
+      -- A later reset on the failing account must not mask another login's earlier reset.
+      execute "INSERT INTO missions(id,status,title,backend,model_override,run_generation,created_at,updated_at) VALUES('m-agy-wait','active','Wait','antigravity','gemini-4-neon',1,'2026-12-19T20:55:17Z','2026-12-19T20:55:17Z');"
+      execute "INSERT INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id) VALUES('local-m-agy-wait-1','m-agy-wait',1,'running','local-core');"
+      let waitVerdict ← OrbCore.RemoteDispatch.settleAntigravityQuotaFailover
+        store none none workRoot "m-agy-wait" "2026-12-19T20:56:23Z" 1000 ⟨1, "", ""⟩
+        (some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 100h0m0s).")
+        (some "ag-admin") (some "antigravity-admin.json")
+      check (waitVerdict == some ("awaiting_user", "antigravity_quota_wait"))
+        s!"all exhausted must wait, got {reprStr waitVerdict}"
+      let waitRows ← execParamQuery db "SELECT due_epoch FROM mission_continuations WHERE mission_id='m-agy-wait' AND phase=1 AND source='antigravity-quota-wait';" #[]
+      let expectedDue : Nat := 1000 + 96 * 3600 + 23 * 60 + 35
+      check (waitRows.toOption.any fun rows => rows.size == 2 && rows[1]![0]! == toString expectedDue)
+        "wake at the earlier Neon reset"
+      let refused ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-neon")
+      check (refused == some "") "do not run on the first exhausted login"
+      let readyAtReset ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none expectedDue.toUInt64 (model := "gemini-4-neon")
+      check (readyAtReset == some "antigravity-ben.json") "the quota window is open at equality"
+      let slots ← OrbCore.ProviderUsageAndLogin.newProviderRuntimeHub
+      OrbCore.ProviderUsageAndLogin.recordAntigravityTurnStart (some slots) "m" "a" 10 1800 "first"
+      OrbCore.ProviderUsageAndLogin.recordAntigravityTurnStart (some slots) "m" "b" 11 1800 "second"
+      OrbCore.ProviderUsageAndLogin.clearAntigravityTurn (some slots) "m" "first"
+      let (during, _) ← OrbCore.ProviderUsageAndLogin.snapshotAntigravityLoad (some slots) 12
+      check (during "a" == 0 && during "b" == 1) "late cleanup must preserve the newer turn"
+      OrbCore.ProviderUsageAndLogin.clearAntigravityTurn (some slots) "m" "second"
+      let (afterRelease, _) ← OrbCore.ProviderUsageAndLogin.snapshotAntigravityLoad (some slots) 13
+      check (afterRelease "b" == 0) "matching cleanup releases the reservation"
+      check ((OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "HTTP 502 Bad Gateway").isSome &&
+          (OrbCore.RemoteDispatch.classifyTransientTurnFailureText? "502 [orb:client_or_auth_error]").isNone)
+        "transient gateway failure cannot override a permanent code"
+
+      execute "INSERT INTO missions(id,status,backend,model_override,run_generation,deadline) VALUES('m-agy-before','awaiting_user','antigravity','gemini-4-neon',7,'1970-01-01T00:25:00Z');"
+      let held : OrbCore.RemoteDispatch.RemoteTurnSpec := {
+        missionId := "m-agy-before", targetNodeId := "ashur", backend := "antigravity",
+        modelOverride := "gemini-4-neon", prompt := "held instruction", expectedGeneration? := some 7 }
+      let tooLate ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1500 1000
+      check (match tooLate with | .error "quota_wait_past_deadline" => true | _ => false) "the deadline wins at equality"
+      let armed ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
+      let again ← OrbCore.RemoteDispatch.parkUndeliveredTurn store held 1400 1000
+      check (armed.isOk && !again.isOk) "only one preflight wait owns an instruction"
+      let heldRows ← execParamQuery db "SELECT prompt,due_epoch FROM mission_continuations WHERE mission_id='m-agy-before' AND phase=1;" #[]
+      check (heldRows.toOption.any fun rows => rows.size == 2 && rows[1]! == #["held instruction", "1400"])
+        "a preflight wait must preserve the undelivered instruction"
+
+      let settled ← execParamQuery db
+        ("SELECT 1 FROM (SELECT 'm-agy-before' AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ ";") #[]
+      check (settled.toOption.any fun rows => rows.size ≤ 1) "quota-parked children cannot spend a parent watch"
+
       -- 5c. Cross-harness migration (`session_id = NULL` on a mission with prior assistant turns)
       --     carries over mission board + recent conversation history without altering brand-new missions.
       execute "INSERT INTO missions(id,status,title,backend,created_at,updated_at) VALUES('m-handoff','awaiting_user','Pareto','antigravity','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z');"
@@ -2780,6 +2835,24 @@ def run : IO Unit := do
         cellOf db "SELECT COALESCE(group_concat(reason || '/' || phase, ','),'') FROM (SELECT reason,phase FROM mission_continuations WHERE mission_id=?1 ORDER BY rowid);" #[mid]
       let emptyErrors := fun (mid : String) =>
         cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='error' AND payload LIKE '%empty_turn%';" #[mid]
+
+      -- A stale provider hint and an unconfirmed tool call must never cause
+      -- the command to be repeated after an actual Codex process crash.
+      do
+        let mid := "m-codex-crash-101"
+        newMission mid "[]"
+        reserveHostFixture db mid
+        discard <| execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
+        discard <| appendMissionEvent store mid "tool_call" "{\"tool_call_id\":\"pending\"}" "t1"
+        let callbacks := buildCoreHarnessCallbacks app mid (some 1)
+        callbacks.onStructuredEvent "error" OrbBin.ClaudeControl.codexCrashPayload
+        callbacks.onTurnFinished {
+          runId := mid, generation := 1, harness := "codex", cwd := root, done := true
+          exitCode? := some 101, error? := some "[orb:stream_incomplete] stale", sessionId? := some "session-101"
+        }
+        check ((← retries mid).isEmpty && (← cellOf db
+          "SELECT status||':'||terminal_reason||':'||session_id FROM missions WHERE id=?1;" #[mid]) ==
+          "blocked:codex_exit_101:session-101") "Codex process crash preserves manual resume without replay"
 
       -- Force a crash between the body and the terminal. Retrying the
       -- settlement must reuse the committed body and never publish twice.

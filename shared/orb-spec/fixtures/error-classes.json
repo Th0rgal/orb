@@ -3,6 +3,7 @@
   "source": "lean/Orb/ErrorCode.lean (registry), lean/OrbCore/OrbCore/ErrorClass.lean (parser)",
   "tag_format": "[orb:<code>]",
   "transient_statuses": {
+    "502": "provider_unavailable",
     "503": "provider_unavailable",
     "504": "provider_unavailable",
     "529": "provider_unavailable"
@@ -33,6 +34,11 @@
     "cyber_access_store_unavailable": "permanent"
   },
   "text_cases": [
+    {
+      "name": "bare gateway failure",
+      "text": "HTTP 502 Bad Gateway",
+      "expected": "transient:provider_unavailable"
+    },
     {
       "name": "new-api 503 no channel (status only)",
       "text": "503 No available channel for model gemini-4-neon under group default",

@@ -36,6 +36,23 @@ class OrbNotificationModelTest {
         failedChildren = emptyList(), ownText = ownText
     )
 
+    @Test fun recoveryNoticesUseTheScheduledDeadlineAndTypedCause() {
+        val wait = mapOf("state" to "scheduled", "trigger" to "time", "reason" to "Waiting for Antigravity quota", "next_at" to "2030-10-30T13:30:00Z")
+        fun quota(vararg rows: Map<String, String>) = OrbMissionRecovery.quota(mission("a", "awaiting_wakeup",
+            mapOf("continuation" to mapOf("items" to rows.toList()))))
+        assertTrue(quota(wait)!!.contains("2030"))
+        assertNull(quota(wait, mapOf("state" to "error")))
+        assertNull(quota(wait + ("state" to "queued")))
+        val waiting = item("a", "awaiting_user", OrbInboxKind.Finished, "Completed",
+            missionExtra = mapOf("continuation" to mapOf("items" to listOf(wait))))
+        val overview = OrbNotificationModel.plan(listOf(waiting), emptyList()).overview
+        assertEquals("1 waiting for quota", overview.title)
+        assertTrue(overview.entries.single().detail.contains("2030"))
+        val crash = item("b", "interrupted", OrbInboxKind.NeedsInput, "Interrupted",
+            missionExtra = mapOf("terminal_reason" to "codex_exit_101", "error" to "raw output"))
+        assertEquals("Codex stopped unexpectedly. Review the last actions before resuming.", OrbNotificationModel.failureCause(crash))
+    }
+
     private fun question(callId: String, prompt: String) = OrbInboxPendingInteraction(
         callId = callId, toolName = "AskUserQuestion", kind = "question", prompt = prompt, commandPreview = null,
         options = listOf(OrbInboxInteractionOption("Yes", true, emptyMap()), OrbInboxInteractionOption("No", false, emptyMap()))

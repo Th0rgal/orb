@@ -1434,12 +1434,6 @@ private def selectRoutingChainForBody (chains : Array RoutingChain) (body : Byte
       chains.find? (fun c => c.id == "default" || c.id == "builtin/smart")) |>.getD
       (chains[0]?.getD { id := "default", name := "default", targets := #[] })
 
-private def scopeRankOf? : String → Option UInt8
-  | "ops_read"       => some 0
-  | "service_deploy" => some 1
-  | "root_exec" | "host_admin" => some 2
-  | _                => none
-
 private def normalizeTargetHost (h : String) : String :=
   let low := h.trimAscii.toString.toLower
   if low == "local" || low == "localhost" || low == "local-node" || low == "self" then "self"
@@ -2250,87 +2244,91 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
     match ← resolve "antigravity" a.id with
     | .ok (some port) => return port == 0
     | _ => return true
-  -- Prefer an account whose short-lived access token still has >= 40m left before falling back to any usable account.
-  let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? now mid
-  let routeRes ← do
-    match ← Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 2400) vpnBlocked activeLoad preferred? with
-    | .ok r => pure (.ok r)
-    | .error _ => Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 0) vpnBlocked activeLoad preferred?
-  match routeRes with
-  | .error "antigravity_vpn_required" =>
-    return (refuse 409 "antigravity_vpn_required"
-      ("None of your Antigravity accounts has a VPN route, and missions on your computer use only " ++
-       "VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login."))
-  | .error "antigravity_accounts_unavailable" =>
-    let anyExpiredOnDisk ← accounts.anyM fun a => do
-      if !a.vpn then return false
-      match hydrated.find? (fun (h : HydratedProvider) => h.id == a.id) with
-      | some hp =>
-        match ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile with
-        | some p =>
-          let expSec := ((p.fieldNat? "expires_at").getD 0) / 1000
-          return decide (expSec > 0 && expSec < now.toNat)
+  if let some hub := st.providerHub? then
+    let eligible := hydrated.filter fun hp => accounts.any fun a => a.id == hp.id && a.enabled && a.vpn
+    refreshStaleAntigravityUsage hub st.store st.cfg.workingDir eligible now
+  withAntigravityAdmission st.providerHub? do
+    -- Prefer an account whose short-lived access token still has >= 40m left before falling back to any usable account.
+    let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? now mid
+    let routeRes ← do
+      match ← Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 2400) vpnBlocked activeLoad preferred? with
+      | .ok r => pure (.ok r)
+      | .error _ => Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 0) vpnBlocked activeLoad preferred?
+    match routeRes with
+    | .error "antigravity_vpn_required" =>
+      return (refuse 409 "antigravity_vpn_required"
+        ("None of your Antigravity accounts has a VPN route, and missions on your computer use only " ++
+         "VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login."))
+    | .error "antigravity_accounts_unavailable" =>
+      let anyExpiredOnDisk ← accounts.anyM fun a => do
+        if !a.vpn then return false
+        match hydrated.find? (fun (h : HydratedProvider) => h.id == a.id) with
+        | some hp =>
+          match ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile with
+          | some p =>
+            let expSec := ((p.fieldNat? "expires_at").getD 0) / 1000
+            return decide (expSec > 0 && expSec < now.toNat)
+          | none => return false
         | none => return false
-      | none => return false
-    if anyExpiredOnDisk then
-      return (refuse 503 "antigravity_login_expired"
-        ("Antigravity OAuth tokens on Orb Core are expired and not refreshing. " ++
-         "Check CLIProxyAPI service/file permissions on Core, or use Local login."))
-    -- `accounts` holds every provider's accounts; the refusal is about Antigravity's alone.
-    let agAccounts := accounts.filter (·.provider == "antigravity")
-    let vpnCount := (agAccounts.filter (·.vpn)).size
-    let directCount := (agAccounts.filter (!·.vpn)).size
-    let msg :=
-      if directCount > 0 then
-        s!"All {vpnCount} VPN-routed Antigravity account(s) Orb Core can lend are out of quota, waiting for Google verification, or signed out ({directCount} other account(s) are on Direct mode without a VPN route and cannot be lent to local computers). Attach a VPN to another account in Inference, verify/wait for a quota reset, or use Local login."
-      else
-        "Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, or signed out. Try again after a quota resets, or use Local login."
-    return (refuse 409 "antigravity_accounts_unavailable" msg)
-  | .error "antigravity_vpn_route_waiting" =>
-    return (refuse 409 "antigravity_vpn_route_waiting"
-      "The VPN route of every usable Antigravity account is unavailable right now. Try again in a minute.")
-  | .error _ =>
-    return (refuse 409 "no_antigravity_account"
-      "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
-  | .ok route =>
-    let chosen := match route with
-      | .account id => id
-      | _ => ""
-    let some hp := hydrated.find? (fun (h : HydratedProvider) => h.id == chosen)
-      | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
-    -- As for a fleet node: the account's own login (`readAdminAntigravitySyncPayload?`, what a
-    -- node's account slot receives) and its VPN exit through Core's account relay over the mesh
-    -- (`antigravityVpnProxyEnvPairs`). The exit was allocated by the choice above.
-    let some payload ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
-      | return (refuse 409 "antigravity_login_unavailable"
-          "Orb Core could not read this Antigravity account's login. Reconnect it in Inference, or use Local login.")
-    -- Only the short-lived access token leaves Core (the CLI accepts a login without a refresh
-    -- token, checked with agy 1.5.13 on 2 Dec 2026). `orb-locald` seamlessly renews expired
-    -- tokens mid-turn (`[orb:token_expired]`), so only refuse tokens within 2 minutes of expiry
-    -- instead of 15 minutes (which created a dead zone before CLIProxyAPI's refresh threshold).
-    let expiresAtSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
-    if expiresAtSec < now.toNat + 120 then
-      return (refuse 503 "antigravity_login_expiring"
-        "This Antigravity account's access is being renewed. Try again in a few minutes.")
-    let login := JVal.obj #[("access_token", .str ((payload.fieldStr? "access_token").getD "")),
-      ("expires_at", .nat (expiresAtSec * 1000))]
-    let some proxyUrl := (st.remoteSup?.bind (·.vpnMeshRelayUrl?)).bind (fun build => build "antigravity" hp.id)
-      | return (refuse 503 "antigravity_vpn_relay_unconfigured"
-          "Orb Core's account VPN relay is not configured, so it cannot lend an Antigravity account to your computer.")
-    let host := ((lookupHeaderCI req.headers "host").getD "").trimAscii.toString
-    let proxyEnv := OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs proxyUrl
-      (if host.isEmpty then "" else s!"https://{host}")
-    let label :=
-      if isAdmin || providerAddedBy hp caller.userId then
-        (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
-      else "Shared Antigravity account"
-    let mcpTok ← mintMissionExecutorMcpToken st mission.ownerUserId mid mission.project now
-    recordAntigravityTurnStart st.providerHub? mid hp.id now 1800
-    return (201, renderCompact (.obj #[
-      ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
-      ("model", .str model), ("login", login),
-      ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v))),
-      ("mcp_token", .str mcpTok)]))
+      if anyExpiredOnDisk then
+        return (refuse 503 "antigravity_login_expired"
+          ("Antigravity OAuth tokens on Orb Core are expired and not refreshing. " ++
+           "Check CLIProxyAPI service/file permissions on Core, or use Local login."))
+      -- `accounts` holds every provider's accounts; the refusal is about Antigravity's alone.
+      let agAccounts := accounts.filter (·.provider == "antigravity")
+      let vpnCount := (agAccounts.filter (·.vpn)).size
+      let directCount := (agAccounts.filter (!·.vpn)).size
+      let msg :=
+        if directCount > 0 then
+          s!"All {vpnCount} VPN-routed Antigravity account(s) Orb Core can lend are out of quota, waiting for Google verification, or signed out ({directCount} other account(s) are on Direct mode without a VPN route and cannot be lent to local computers). Attach a VPN to another account in Inference, verify/wait for a quota reset, or use Local login."
+        else
+          "Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, or signed out. Try again after a quota resets, or use Local login."
+      return (refuse 409 "antigravity_accounts_unavailable" msg)
+    | .error "antigravity_vpn_route_waiting" =>
+      return (refuse 409 "antigravity_vpn_route_waiting"
+        "The VPN route of every usable Antigravity account is unavailable right now. Try again in a minute.")
+    | .error _ =>
+      return (refuse 409 "no_antigravity_account"
+        "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
+    | .ok route =>
+      let chosen := match route with
+        | .account id => id
+        | _ => ""
+      let some hp := hydrated.find? (fun (h : HydratedProvider) => h.id == chosen)
+        | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
+      -- As for a fleet node: the account's own login (`readAdminAntigravitySyncPayload?`, what a
+      -- node's account slot receives) and its VPN exit through Core's account relay over the mesh
+      -- (`antigravityVpnProxyEnvPairs`). The exit was allocated by the choice above.
+      let some payload ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
+        | return (refuse 409 "antigravity_login_unavailable"
+            "Orb Core could not read this Antigravity account's login. Reconnect it in Inference, or use Local login.")
+      -- Only the short-lived access token leaves Core (the CLI accepts a login without a refresh
+      -- token, checked with agy 1.5.13 on 2 Dec 2026). `orb-locald` seamlessly renews expired
+      -- tokens mid-turn (`[orb:token_expired]`), so only refuse tokens within 2 minutes of expiry
+      -- instead of 15 minutes (which created a dead zone before CLIProxyAPI's refresh threshold).
+      let expiresAtSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
+      if expiresAtSec < now.toNat + 120 then
+        return (refuse 503 "antigravity_login_expiring"
+          "This Antigravity account's access is being renewed. Try again in a few minutes.")
+      let login := JVal.obj #[("access_token", .str ((payload.fieldStr? "access_token").getD "")),
+        ("expires_at", .nat (expiresAtSec * 1000))]
+      let some proxyUrl := (st.remoteSup?.bind (·.vpnMeshRelayUrl?)).bind (fun build => build "antigravity" hp.id)
+        | return (refuse 503 "antigravity_vpn_relay_unconfigured"
+            "Orb Core's account VPN relay is not configured, so it cannot lend an Antigravity account to your computer.")
+      let host := ((lookupHeaderCI req.headers "host").getD "").trimAscii.toString
+      let proxyEnv := OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs proxyUrl
+        (if host.isEmpty then "" else s!"https://{host}")
+      let label :=
+        if isAdmin || providerAddedBy hp caller.userId then
+          (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
+        else "Shared Antigravity account"
+      let mcpTok ← mintMissionExecutorMcpToken st mission.ownerUserId mid mission.project now
+      recordAntigravityTurnStart st.providerHub? mid hp.id now 1800
+      return (201, renderCompact (.obj #[
+        ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
+        ("model", .str model), ("login", login),
+        ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v))),
+        ("mcp_token", .str mcpTok)]))
 
 /-- `POST /api/control/missions/:id/google-ai-plan-grant` (`{"harness", "model"}`): a Google AI
     Ultra plan sign-in for one OpenCode or Pi turn of the caller's own mission on their computer
@@ -3604,15 +3602,17 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else pure none
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := finalSnap.blocksPlanReplay || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
+    let codexCrash := OrbBin.ClaudeControl.isCodexCrash finalSnap.harness finalSnap.exitCode?
+    let hold? := if isErr then finalSnap.error?.bind OrbCore.ErrorClass.interventionReason? else none
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
+      if isErr && !codexCrash && hold?.isNone then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn retryTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str why)])) ts
     -- An Antigravity turn out of quota (or refused on its account) parks that account and
     -- reruns on the next one, as a node turn does (`RemoteDispatch.settleAntigravityQuotaFailover`).
     let agyQuotaVerdict? ←
-      if isErr && owner.backend == "antigravity" then do
+      if isErr && hold?.isNone && owner.backend == "antigravity" then do
         let bound? := match ← nativeMissionAccount? st.store missionId with
           | .ok b => b
           | .error _ => none
@@ -3621,11 +3621,15 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
           | none => OrbCore.RemoteDispatch.coreHostAntigravityAccount? st.store.rootDir missionId
         let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
         let oauth? := acct?.bind fun a => (hydrated.find? (·.id == a)).map (·.boundOauthFile)
-        OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
-          st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
+        if acct?.isNone then pure none
+        else
+          OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
+            st.cfg.workingDir missionId ts nowSec retryTurn finalSnap.error? acct? oauth?
       else pure none
     let transientVerdict? ←
-      if let some (planStatus, _) := planVerdict? then
+      if codexCrash then pure (some OrbBin.ClaudeControl.codexCrashVerdict)
+      else if let some reason := hold? then pure (some ("blocked", reason))
+      else if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
       else if let some v := agyQuotaVerdict? then pure (some v)
       else if isErr then
@@ -3639,10 +3643,11 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else if isSideQ then "completed"
       else "awaiting_user"
     -- A failed turn must say why: record the harness's own error text.
-    if isErr && transientVerdict?.isNone then
+    if isErr && (transientVerdict?.isNone || hold?.isSome) then
       if let some errText := finalSnap.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) then
         OrbCore.RemoteDispatch.recordTurnDiagnostic st.store st.broadcastHub? missionId retryTurn (renderCompact (.obj #[("content", .str errText)])) ts
     let reason := (transientVerdict?.map (·.2)).getD ""
+    clearAntigravityTurn st.providerHub? missionId s!"host:{finalSnap.generation}"
     unless ← settleHostTurn st missionId owner finalSnap nextStatus reason ts nowSec directCodex do return
     if let some tSink := st.telemetrySink? then
       let mRec? := some owner
@@ -3926,42 +3931,47 @@ def resolveLocalCoreHarnessSetup
         match ← AccountVpnRoutes.read st.store.missionsDb a.id with
         | .ok (some pref) => return (← allocate a.id pref).toOption.isNone
         | _ => return false
-      let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? nowSec missionId
-      let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked activeLoad preferred? with
+      if let some hub := st.providerHub? then
+        let eligible := agAccounts.filter fun hp => accounts.any fun a => a.id == hp.id && a.enabled
+        if accounts.any (fun a => a.provider == "antigravity" && a.vpn) then
+          refreshStaleAntigravityUsage hub st.store st.cfg.workingDir eligible nowSec
+      return ← withAntigravityAdmission st.providerHub? do
+        let (activeLoad, preferred?) ← snapshotAntigravityLoad st.providerHub? nowSec missionId
+        let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked activeLoad preferred? with
+          | .error e => return .error e
+          | .ok (.account id) => pure id
+          | .ok _ => return .ok { model := model? }
+        let some hp := agAccounts.find? (·.id == chosenId)
+          | return .error "antigravity_vpn_requires_account_binding"
+        let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
+          | .ok r => pure r
+          | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+        let routed ← match route with
+          | some pref => allocateSocks hp.id pref
+          | none => pure (.ok { model := model? })
+        let .ok setup := routed | return routed
+        match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile hp.id with
         | .error e => return .error e
-        | .ok (.account id) => pure id
-        | .ok _ => return .ok { model := model? }
-      let some hp := agAccounts.find? (·.id == chosenId)
-        | return .error "antigravity_vpn_requires_account_binding"
-      recordAntigravityTurnStart st.providerHub? missionId hp.id nowSec 1800
-      let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
-        | .ok r => pure r
-        | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-      let routed ← match route with
-        | some pref => allocateSocks hp.id pref
-        | none => pure (.ok { model := model? })
-      let .ok setup := routed | return routed
-      match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile hp.id with
-      | .error e => return .error e
-      | .ok home =>
-        if boundPort > 0 then
-          let proj := ((← getMission? st.store missionId).map (·.project)).getD ""
-          let host := if st.cfg.host == "0.0.0.0" || st.cfg.host.isEmpty then "127.0.0.1" else st.cfg.host
-          let apiBase := s!"http://{host}:{boundPort}"
-          let mcpTok ← mintMissionExecutorMcpToken st ownerUserId missionId proj nowSec
-          let mcpDoc := renderCompact (.obj #[
-            ("mcpServers", .obj #[
-              ("sandboxed", .obj #[
-                ("serverUrl", .str s!"{apiBase}/api/mcp/rpc"),
-                ("headers", .obj #[("Authorization", .str s!"Bearer {mcpTok}")]),
-                ("disabled", .bool false)
+        | .ok home =>
+          if boundPort > 0 then
+            let proj := ((← getMission? st.store missionId).map (·.project)).getD ""
+            let host := if st.cfg.host == "0.0.0.0" || st.cfg.host.isEmpty then "127.0.0.1" else st.cfg.host
+            let apiBase := s!"http://{host}:{boundPort}"
+            let mcpTok ← mintMissionExecutorMcpToken st ownerUserId missionId proj nowSec
+            let mcpDoc := renderCompact (.obj #[
+              ("mcpServers", .obj #[
+                ("sandboxed", .obj #[
+                  ("serverUrl", .str s!"{apiBase}/api/mcp/rpc"),
+                  ("headers", .obj #[("Authorization", .str s!"Bearer {mcpTok}")]),
+                  ("disabled", .bool false)
+                ])
               ])
-            ])
-          ]) ++ "\n"
-          let cfgDir := System.FilePath.mk home / ".gemini" / "config"
-          discard <| OrbBin.PosixExt.ensurePrivateDir0700 cfgDir
-          discard <| OrbBin.PosixExt.writeAtomicPrivate0600 (cfgDir / "mcp_config.json") mcpDoc.toUTF8
-        return .ok { setup with env := setup.env.push ("HOME", home) }
+            ]) ++ "\n"
+            let cfgDir := System.FilePath.mk home / ".gemini" / "config"
+            discard <| OrbBin.PosixExt.ensurePrivateDir0700 cfgDir
+            discard <| OrbBin.PosixExt.writeAtomicPrivate0600 (cfgDir / "mcp_config.json") mcpDoc.toUTF8
+          recordAntigravityTurnStart st.providerHub? missionId hp.id nowSec 1800 s!"host:{generation}"
+          return .ok { setup with env := setup.env.push ("HOME", home) }
   else
     return .ok { model := model? }
 
@@ -4085,6 +4095,7 @@ private def launchLocalCoreMissionTurn
     | none => pure (0 : UInt16)
   let mintedProxyTokRef ← IO.mkRef (none : Option String)
   let failLaunch : String → IO (Except String String) := fun err => do
+    clearAntigravityTurn st.providerHub? missionId s!"host:{nextGen}"
     -- Nothing was started: release the launch-generation slot, revoke any minted
     -- proxy token, mark the local `mission_runs` row terminal, and settle the mission out of `active`.
     if let some tok ← mintedProxyTokRef.get then
@@ -5180,9 +5191,10 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
     "SELECT c.id, c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
     "COALESCE(c.trigger_kind,'time'), COALESCE(c.reason,''), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
     "COALESCE(m.status,'awaiting_user'), COALESCE(m.run_generation,1), COALESCE(m.backend,''), " ++
-    "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,'') " ++
+    "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,''),COALESCE(c.error,'') " ++
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
     "WHERE c.phase=1 AND COALESCE(m.placement_kind,'')='client' " ++
+    "AND " ++ OrbCore.Store.githubWatchAllowedSql ++ " " ++
     (if scopeAll then "" else "AND m.owner_user_id=?1 ") ++
     "ORDER BY CASE WHEN c.trigger_kind IN ('child_mission_terminal','durable_job_terminal','job') THEN 0 ELSE 1 END ASC, c.due_epoch ASC, c.id ASC LIMIT 256;"
   let qRes ← execParamQuery st.store.missionsDb sql (if scopeAll then #[] else #[caller.userId])
@@ -5210,7 +5222,7 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
       let sessionId := (cell r 15).trimAscii.toString
       let isIdle := mStatus == "awaiting_user" || mStatus == "completed" || mStatus == "interrupted"
       let mut triggerDue : Bool := decide (dueEp ≤ nowEpochSec)
-      if !triggerDue && !jobId.isEmpty then
+      if !triggerDue && !jobId.isEmpty && !(cell r 16).startsWith "launch_retry:" then
         if trigKind == "child_mission_terminal" || trigKind == "child_mission" then
           if let .ok chRes ← execParamQuery st.store.missionsDb
               ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then
@@ -5223,9 +5235,9 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
             if let .ok jr2 ← execParamQuery st.store.projectsDb
                 "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
               if jr2.size > 1 then triggerDue := true
-      let isDue := triggerDue && isIdle && cGen == mGen
+      let isDue := trigKind != "github_pending" && triggerDue && isIdle && cGen == mGen
       let dueAtJv : JVal :=
-        if trigKind == "job" || trigKind == "durable_job_terminal" || trigKind == "child_mission_terminal" || dueEp == 0 then .null
+        if trigKind == "job" || trigKind == "durable_job_terminal" || trigKind == "child_mission_terminal" || trigKind == "github_pending" || dueEp == 0 then .null
         else .str (formatEpochIso8601Utc dueEp)
       let trigUi :=
         if trigKind == "durable_job_terminal" then "job"
@@ -6145,7 +6157,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | do
         discard <| appendPrivilegeAuditLog st.store "" missionId targetHost auditExecHost cmdText false s!"{nowEpochSec}"
         return .ok (mkJson 403 "{\"allow_exec\":false,\"allowed\":false,\"error\":\"unknown_lease\"}")
-    let some sRank := scopeRankOf? lease.scope
+    let some sRank := OrbBin.PrivdShared.parseGrantScope? lease.scope
       | do
         discard <| appendPrivilegeAuditLog st.store lease.grantId missionId targetHost auditExecHost cmdText false s!"{nowEpochSec}"
         return .ok (mkJson 403 "{\"allow_exec\":false,\"allowed\":false,\"error\":\"unknown_privilege_scope\"}")
@@ -6153,13 +6165,10 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       match OrbBin.Json.parse lease.allowedUnitsJson with
       | .ok (.arr us) => us.filterMap JVal.asStr?
       | _ => #[]
-    let normLeaseHost := normalizeTargetHost lease.targetHost
-    let normReqTarget := normalizeTargetHost targetHost
-    let normExecHost  := normalizeTargetHost execHost
-    let targetMatches : Bool :=
-      normLeaseHost == "all" ||
-      normLeaseHost == normReqTarget ||
-      (normReqTarget == "self" && (normExecHost.isEmpty || normExecHost == "self" || normLeaseHost == normExecHost))
+    let normLeaseHost := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost lease.targetHost
+    let normReqTarget := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost targetHost
+    let normExecHost  := OrbCore.SecretAndApproval.canonicalPrivilegeTargetHost execHost
+    let targetMatches := OrbCore.SecretAndApproval.grantTargetMatches normLeaseHost normReqTarget normExecHost
     let execMatches : Bool :=
       normReqTarget == "self" ||
       normLeaseHost == "all" ||
@@ -8123,7 +8132,7 @@ private def dispatchMissionActions
               }
               match ← submitRemoteMissionTurn st.store st.managedStore? st.relayHub? st.broadcastHub? sup st.cfg.workingDir spec nowEpochSec with
               | .ok _ =>
-                effStatus := "active"
+                effStatus := ((← getMission? st.store out.missionId).map (·.status)).getD "active"
                 effStateRev := 2
               | .error dispErr =>
                 if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
@@ -8841,7 +8850,7 @@ private def dispatchMissionActions
               }
               match ← submitRemoteMissionTurn st.store st.managedStore? st.relayHub? st.broadcastHub? sup st.cfg.workingDir spec nowEpochSec with
               | .ok _ =>
-                initStatus ← if remoteGoal then pure (((← getMission? st.store mid).map (·.status)).getD "active") else pure "active"
+                initStatus := ((← getMission? st.store mid).map (·.status)).getD "active"
               | .error dispErr =>
                 if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" ||
                     (remoteGoal && dispErr == "remote_goal_dispatch_fenced") then
@@ -10958,7 +10967,7 @@ private def dispatchResumeAndSettings
             observeControlUserPrompt tSink (caller.isLegacyUnscoped || caller.role == "admin") actorUid? actorUname? mid rawPrompt nowEpochSec
           let permMode := (bodyJv.fieldStr? "permission_mode").getD "supervised"
           discard <| maybeSpawnWarmHarnessTurn st caller m.placementKind mid m.backend m.workingDirectory deliv m.modelOverride m.modelEffort permMode "" true
-      return .ok (mkJson 200 s!"\{\"id\":{jsonEscape mid},\"status\":\"active\"{deliveredField}}")
+      return .ok (mkJson 200 s!"\{\"id\":{jsonEscape mid},\"status\":{jsonEscape (((← getMission? st.store mid).map (·.status)).getD "active")}{deliveredField}}")
 
   -- Delivered skill catalog (`GET /api/library/skill-delivery`)
   if req.method == "GET" && cleanPath == "/api/library/skill-delivery" then
@@ -13054,6 +13063,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
       OrbBin.PosixExt.installTermTrap
     IO.eprintln s!"[sandboxed-sh] listening on http://{bindHost}:{boundPort} (dev_mode={cfg.devMode})"
     if maxRequests?.isNone then
+      OrbCore.MissionDependencies.start store
       startCloudSupervisorLoop cloudHub store (some broadcastHub) cfg.port
       -- Dedicated single-owner telemetry flusher independent of the HTTP accept loop (`RUN-12`).
       discard <| IO.asTask (prio := .dedicated) do

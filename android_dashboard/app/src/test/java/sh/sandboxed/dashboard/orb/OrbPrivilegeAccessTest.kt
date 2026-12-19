@@ -9,6 +9,11 @@ import org.junit.Test
 
 /** Privileged access labels match desktop and iOS via shared/orb-spec. */
 class OrbPrivilegeAccessTest {
+    @Test fun allRestrictedServicesAreVisible() {
+        val grant = mapOf("scope" to "service_deploy", "allowed_unit" to "a", "allowed_units" to listOf("a", "b", "a"))
+        assertEquals("restart and deploy a, b only", OrbPrivilegeAccess.unlocks(grant))
+    }
+
     @Test fun labelsMatchSharedFixture() {
         val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/privilege-access.json")["cases"])
         assertTrue(cases.isNotEmpty())

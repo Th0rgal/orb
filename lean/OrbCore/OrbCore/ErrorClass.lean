@@ -59,6 +59,22 @@ def jsonPart? (raw afterStatus : String) : Option JVal :=
     let t := afterStatus.trimAscii.toString
     if t.startsWith "\"" then (parse t).toOption else none
 
+/-- Explicit denials take precedence over a stale transport error. The
+two native messages have no structured code. They can only stop a turn,
+never authorize a retry or a change of identity. -/
+def interventionReason? (raw : String) : Option String := Id.run do
+  let (_, rest) := statusSplit raw
+  let codes := taggedCodes raw ++ ((jsonPart? raw rest).map jsonCodes).getD []
+  if codes.contains "no_cyber_access_account" || codes.contains "content_policy_violation" ||
+      raw.contains "This content was flagged for possible cybersecurity risk." then
+    return some "remote_provider_policy"
+  if codes.contains "authentication_error" || codes.contains "invalid_api_key" ||
+      raw.contains "this session was not authenticated with one of your authorized hardware keys" then
+    return some "remote_auth_required"
+  if codes.contains "out_of_credit" || codes.contains "budget_exhausted" then
+    return some "provider_budget_exhausted"
+  return none
+
 /-- The class of a harness's error text, or `none` when it carries no code or status we know. -/
 def classifyText? (raw : String) : Option ErrorClass :=
   if raw.trimAscii.toString.isEmpty then none

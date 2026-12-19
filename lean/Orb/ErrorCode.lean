@@ -68,9 +68,9 @@ def classOf? (code : String) : Option ErrorClass :=
   (registry.find? (·.1 == code)).map (·.2)
 
 /-- HTTP statuses that mean "the provider could not serve right now" when no code says more:
-    503 (e.g. new-api gateways' "No available channel"), 504, and 529 (Anthropic overloaded). -/
+    502 (bad gateway), 503 (e.g. new-api gateways' "No available channel"), 504, and 529 (Anthropic overloaded). -/
 def transientStatus? (status : Nat) : Option Transient :=
-  if status == 503 || status == 504 || status == 529 then some .providerUnavailable else none
+  if status == 502 || status == 503 || status == 504 || status == 529 then some .providerUnavailable else none
 
 /-- Classify from the parts of a harness error: a known code decides; otherwise the status. -/
 def classify (status? : Option Nat) (codes : List String) : Option ErrorClass :=

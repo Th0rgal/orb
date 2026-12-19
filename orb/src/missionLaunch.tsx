@@ -3,6 +3,7 @@ import { isAutoManagedTarget, missionNode, nodeLabel } from "./machines/nodes";
 import { REMOTE_PROXY_HARNESSES } from "./harnesses";
 import { canForceSlot, hasFailureTerminalReason, isQueued, missionActivity, missionPresentation, queueWaitLabel, remoteJobFailed } from "./missionStatus";
 import type { DraftImage } from "./imageAttachments";
+import { isQuotaWait } from "./continuations";
 import { remoteContinuation } from "./remoteContinuation";
 import { missionClientLabel } from "./thisDevice";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
@@ -318,9 +319,11 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
       : "The provider connection was interrupted.";
     return { label: "Recovery scheduled", moving: false, detail: `${cause} Resumes automatically at ${time} (attempt ${recovery.attempt}/${recovery.max_attempts}).` };
   }
-  if (["failed","interrupted","cancelled","canceled","not_feasible"].includes(status)) {
+  if (["failed","interrupted","cancelled","canceled","not_feasible","blocked"].includes(status)) {
     const reason = mission?.terminal_reason ?? mission?.remote_job?.terminal_reason ?? mission?.execution?.terminal_reason;
     const classified: Record<string, {label: string; detail: string}> = {
+      provider_budget_exhausted: {label: "Budget exhausted", detail: "Review the spending limit before resuming."},
+      codex_exit_101: {label: "Interrupted", detail: "Codex stopped unexpectedly. Review the last actions before resuming."},
       remote_grok_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_provider_policy: {label: "Blocked by provider", detail: "The provider blocked this response. Review the request before resuming."},
@@ -329,6 +332,7 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
       remote_quota: {label: "Usage limit reached", detail: "The provider limit was reached. Check its reset time before resuming."},
     };
     if (reason && classified[reason]) return {...classified[reason], moving: false, failed: true};
+    if (status === "blocked") return {label:"Waiting for input",moving:false,detail:"The mission is not currently running."};
     return { label: status === "interrupted" ? "Interrupted" : status.startsWith("cancel") ? "Cancelled" : "Failed", moving: false, failed: true,
       detail: status === "interrupted" && ["service_restart", "server_shutdown"].includes(reason ?? "")
         ? isClientPlacement(mission)
@@ -342,6 +346,14 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
   }
   const run = missionActivity(mission);
   if (mission && (run.reason === "awaiting_wakeup" || run.reason === "background")) {
+    if (run.reason === "awaiting_wakeup" && mission.continuation && run.label) {
+      const wake = missionPresentation(mission);
+      if (wake.tone === "attention") return { label: wake.label, moving: false, detail: "Open the wake-up to review delivery." };
+      if (mission.continuation.items.some(isQuotaWait)) {
+        const quota = (mission.terminal_reason ?? mission.execution?.terminal_reason) === "antigravity_quota_wait";
+        return { label: quota ? "Retry scheduled" : "Wake-up scheduled", moving: false, detail: run.label };
+      }
+    }
     const children = mission.live_children_count ?? 0;
     const hasWakeup =
       mission.status === "awaiting_wakeup" ||

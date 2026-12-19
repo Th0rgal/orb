@@ -17,6 +17,7 @@ on:
       - 'scripts/turbo_lean.sh'
       - 'scripts/ensure_lean_sys.sh'
       - 'scripts/ensure_lean_ui.py'
+      - 'scripts/ensure_lean_sys.sh'
       - 'orb/package.json'
   push:
     branches: [master, main]
@@ -33,6 +34,7 @@ on:
       - 'scripts/turbo_lean.sh'
       - 'scripts/ensure_lean_sys.sh'
       - 'scripts/ensure_lean_ui.py'
+      - 'scripts/ensure_lean_sys.sh'
       - 'orb/package.json'
   workflow_dispatch:
 

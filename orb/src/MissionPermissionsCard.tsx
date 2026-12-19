@@ -7,11 +7,13 @@ import { SettingsCard, SettingsRow } from "./SettingsCard";
 import { pollWhileVisible } from "./poll";
 import { useNow } from "./time";
 import {
+  activeGrantDetail,
   approvePrivilegeAccess,
   denyPrivilegeAccess,
   emptyPrivilegeSnapshot,
   getPrivilegeAccess,
   grantMissionPrivilegeAccess,
+  hostLabel,
   lifetimeLabel,
   livePrivilegeGrant,
   requestTitle,
@@ -27,14 +29,6 @@ const DURATIONS = [
   { label: "8 hours", minutes: 480 },
   { label: "24 hours", minutes: 1440 },
 ] as const;
-
-function remaining(raw: string | null | undefined, now: number): string {
-  const ms = raw ? Date.parse(raw) - now : NaN;
-  if (!Number.isFinite(ms) || ms <= 0) return "expired";
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  return h > 0 ? `${h} h ${m} min left` : `${m} min left`;
-}
 
 /** Per-mission hardware-signed privileged leases: grant critical access to one mission without unlocking the whole project. */
 export function MissionPermissionsCard(p: { missionId: string }) {
@@ -104,7 +98,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
         {(r) => (
           <SettingsRow
             title={requestTitle(r)}
-            desc={`${scopeUnlocks(r)} · ${remaining(r.expires_at, now())}`}
+            desc={activeGrantDetail(r, now())}
           >
             <button type="button" class="s-btn" disabled={busy() !== null} onClick={() => void run(r.id, () => revokePrivilegeAccess(r.id))}>
               {busy() === r.id ? "Revoking…" : "Revoke"}
@@ -115,7 +109,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
 
       <SettingsRow
         title="Pre-authorize this mission"
-        desc="Sign once to let this mission run matching critical operations unattended until expiry."
+        desc={`Allows ${scopeUnlocks({scope: scope()})} on ${hostLabel(targetHost().trim()) || "the selected host"} for ${ttlMinutes() / 60} h without further prompts. Revoke here to stop future use.`}
       >
         <form
           style={{ display: "flex", "flex-wrap": "wrap", gap: "6px", "align-items": "center" }}

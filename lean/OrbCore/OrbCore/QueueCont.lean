@@ -40,7 +40,7 @@ def continuationsSchemaSql : String :=
   "trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', " ++
   "prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', " ++
   "job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', scheduler_generation INTEGER, scheduler_prompt_after INTEGER, " ++
-  "decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', " ++
+  "decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', dependency_owner TEXT NOT NULL DEFAULT '', " ++
   "source TEXT NOT NULL DEFAULT '', " ++
   "error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', " ++
   "stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', " ++
@@ -62,6 +62,7 @@ def queueContAdditiveAlters : Array String := #[
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
+  "ALTER TABLE mission_continuations ADD COLUMN dependency_owner TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE remote_message_queue ADD COLUMN phase INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_message_queue ADD COLUMN claimed_generation INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_message_queue ADD COLUMN claim_boot_epoch INTEGER NOT NULL DEFAULT 0;",
@@ -588,6 +589,7 @@ structure ContinuationDraft where
   dueEpoch     : UInt64
   recurrence   : String := ""
   stopAfterFirst : Bool := true
+  dependencyOwner : String := ""
   deriving Repr
 
 def registerContinuation
@@ -610,11 +612,24 @@ def registerContinuation
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
         return .error "stale_run_generation"
+    if d.source == "dependency" then
+      -- Recheck the caller and the direct child under the write lock. A
+      -- concurrent transfer or reparent must not create a cross-tenant watch.
+      let .ok scope ← execParamQueryUnlocked st.missionsDb
+        ("SELECT 1 FROM missions m WHERE m.id=?1 AND m.owner_user_id=?2 AND " ++
+         "((?3='child_mission_terminal' AND EXISTS(SELECT 1 FROM missions ch WHERE ch.id=?4 " ++
+         "AND ch.parent_mission_id=m.id AND ch.owner_user_id=m.owner_user_id)) OR " ++
+         "(?3='github_pending' AND ?2<>'' AND EXISTS(SELECT 1 FROM users u WHERE u.id=?2 AND u.role='admin' AND u.disabled=0) " ++
+         "AND NOT EXISTS(SELECT 1 FROM mission_shares s WHERE s.mission_id=m.id)));")
+        #[d.missionId, d.dependencyOwner, effTrigger, d.jobId] | return .error "dependency_unavailable"
+      if scope.size != 2 then return .error "dependency_unavailable"
     let existing ← execParamQueryUnlocked st.missionsDb
-      "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND request_id=?2;"
+      "SELECT id,phase,run_generation,dependency_owner FROM mission_continuations WHERE mission_id=?1 AND request_id=?2;"
       #[d.missionId, d.requestId]
     let .ok ers := existing | return .error "continuation_select_failed"
     if ers.size > 1 then
+      if d.source == "dependency" && cell (ers[1]!) 3 != d.dependencyOwner then
+        return .error "dependency_unavailable"
       let prevId := cell (ers[1]!) 0
       let prevPhase := cellNat (ers[1]!) 1 |>.toUInt8
       let prevGen := cellNat (ers[1]!) 2 |>.toUInt64
@@ -657,8 +672,10 @@ def registerContinuation
         return .ok prevId
     else if !d.jobId.isEmpty then
       let prior ← execParamQueryUnlocked st.missionsDb
-        "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 AND trigger_kind IN ('job','durable_job_terminal','child_mission_terminal') ORDER BY id ASC;"
-        #[d.missionId, d.jobId]
+        ("SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 " ++
+         "AND (trigger_kind=?3 OR (?3='github_pending' AND trigger_kind='dependency_ready') " ++
+         "OR (?3='durable_job_terminal' AND trigger_kind='job')) ORDER BY id ASC;")
+        #[d.missionId, d.jobId, effTrigger]
       let .ok prs := prior | return .error "continuation_job_prior_failed"
       if prs.size > 1 then
         let row := prs[1]!
@@ -681,8 +698,8 @@ def registerContinuation
           let .ok rcrs := rch | return .error "continuation_changes_failed"
           if changesOf rcrs == 0 then return .error "continuation_replace_rejected"
         let upd ← execParamQueryUnlocked st.missionsDb
-          "UPDATE mission_continuations SET run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',scheduler_generation=NULL,scheduler_prompt_after=NULL,recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),trigger_kind=?11,updated_at=?8 WHERE id=?1 AND phase=1;"
-          #[prevId, s!"{runGen}", s!"{d.dueEpoch}", d.prompt, d.reason, d.source, d.requestId, isoNow, d.recurrence, if d.stopAfterFirst then "1" else "0", effTrigger]
+          "UPDATE mission_continuations SET run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',scheduler_generation=NULL,scheduler_prompt_after=NULL,recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),trigger_kind=?11,dependency_owner=?12,updated_at=?8 WHERE id=?1 AND phase=1;"
+          #[prevId, s!"{runGen}", s!"{d.dueEpoch}", d.prompt, d.reason, d.source, d.requestId, isoNow, d.recurrence, if d.stopAfterFirst then "1" else "0", effTrigger, d.dependencyOwner]
         if let .error e := upd then return .error e
         let ch ← execParamQueryUnlocked st.missionsDb "SELECT changes();" #[]
         let .ok crs := ch | return .error "continuation_changes_failed"
@@ -694,10 +711,10 @@ def registerContinuation
       if runGen == 0 then return .error "stale_run_generation"
       return .error "continuation_arm_rejected"
     let ins ← execParamQueryUnlocked st.missionsDb
-      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-       "VALUES(?1,?2,?3,1,?4,?5,?6,?7,?8,?9,?10,'',?11,?12,?13,?13);")
+      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at,dependency_owner) " ++
+       "VALUES(?1,?2,?3,1,?4,?5,?6,?7,?8,?9,?10,'',?11,?12,?13,?13,?14);")
       #[d.id, d.missionId, s!"{runGen}", s!"{d.dueEpoch}", effTrigger, d.reason, d.prompt, d.requestId,
-        d.jobId, d.source, d.recurrence, if d.stopAfterFirst then "1" else "0", isoNow]
+        d.jobId, d.source, d.recurrence, if d.stopAfterFirst then "1" else "0", isoNow, d.dependencyOwner]
     match ins with
     | .error e => return .error e
     | .ok _ => return .ok d.id
@@ -1057,7 +1074,8 @@ def actOnContinuationUnlocked
     IO (Except String ContinuationActOutcome) := do
     let isoNow := normalizeContinuationIso8601 nowAt nowEpoch
     let rows ← execParamQueryUnlocked st.missionsDb
-      "SELECT c.phase,c.run_generation,c.due_epoch,c.mission_id,m.status,COALESCE(m.run_generation,1),c.request_id,c.trigger_kind FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1;"
+      ("SELECT c.phase,c.run_generation,c.due_epoch,c.mission_id,m.status,COALESCE(m.run_generation,1),c.request_id,c.trigger_kind," ++
+       githubWatchAllowedSql ++ " FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1;")
       #[contId]
     let .ok rs := rows | return .error "continuation_select_failed"
     if rs.size ≤ 1 then return .error "continuation_not_found"
@@ -1104,6 +1122,12 @@ def actOnContinuationUnlocked
       return .ok (.ok mid)
     else if action == "resume" then
       let trigger := cell row 7
+      if phase == 1 && cellNat row 8 != 1 then
+        let .ok _ ← execParamQueryUnlocked st.missionsDb
+          "UPDATE mission_continuations SET phase=4,error='dependency_revoked',updated_at=?2 WHERE id=?1 AND phase=1;"
+          #[contId, isoNow] | return .error "dependency_revoke_failed"
+        return .ok .superseded
+      if trigger == "github_pending" then return .error "dependency_pending"
       if trigger == "decision_pending" || (trigger.startsWith "decision_" && expectedSnapshot?.isNone) then
         return .error "decision_choice_required"
       if status == "acknowledged" then return .error "continuation_resume_rejected"

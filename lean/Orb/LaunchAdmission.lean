@@ -15,6 +15,45 @@ Refusal codes are stable: clients and tests match on them.
 -/
 namespace Orb.LaunchAdmission
 
+/-- An observation is usable now, unavailable until a known epoch, or
+unavailable with no safe time-based retry (for example a revoked login). -/
+inductive Availability where
+  | ready
+  | waitUntil (epoch : UInt64)
+  | unavailable
+  deriving BEq, Repr, DecidableEq
+
+namespace Availability
+
+/-- All relevant windows of a single login must permit dispatch. -/
+def both : Availability → Availability → Availability
+  | .unavailable, _ | _, .unavailable => .unavailable
+  | .ready, b => b
+  | a, .ready => a
+  | .waitUntil a, .waitUntil b => .waitUntil (max a b)
+
+/-- Any one of the eligible logins suffices. -/
+def either : Availability → Availability → Availability
+  | .ready, _ | _, .ready => .ready
+  | .unavailable, b => b
+  | a, .unavailable => a
+  | .waitUntil a, .waitUntil b => .waitUntil (min a b)
+
+def permits (now : UInt64) : Availability → Prop
+  | .ready => True
+  | .unavailable => False
+  | .waitUntil epoch => epoch ≤ now
+
+theorem permits_both (now : UInt64) (a b : Availability) :
+    permits now (both a b) ↔ permits now a ∧ permits now b := by
+  cases a <;> cases b <;> simp [both, permits, Std.max_le_iff]
+
+theorem permits_either (now : UInt64) (a b : Availability) :
+    permits now (either a b) ↔ permits now a ∨ permits now b := by
+  cases a <;> cases b <;> simp [either, permits, Std.min_le]
+
+end Availability
+
 /-- Where the harness process runs. -/
 inductive Placement where
   /-- On the Core host (`launchLocalCoreMissionTurn`). -/
@@ -255,9 +294,10 @@ def antigravityHostRoute {m : Type → Type} [Monad m] (accounts : Array Account
   if !ag.any (·.vpn) then return .ok .ownLogin
   let choice ← chooseAccountWaterfill (ag.filter (·.enabled)) (·.hasLogin) (·.reserveOnly)
     (·.softCap) (fun a => activeLoad a.id) (fun a => preferred? == some a.id) usable blocked
-  match choice.account? with
-  | some a => return .ok (.account a.id)
-  | none => return .error "antigravity_vpn_requires_account_binding"
+  match choice with
+  | .ready a | .routeWaiting a => return .ok (.account a.id)
+  | .noneUsable _ => return .error "antigravity_accounts_unavailable"
+  | .noAccount => return .error "antigravity_vpn_requires_account_binding"
 
 /-- Antigravity on Core accounts for a mission on this computer (a per-turn grant,
     `docs/ANTIGRAVITY.md`). Only VPN-routed accounts qualify: the call then leaves through that

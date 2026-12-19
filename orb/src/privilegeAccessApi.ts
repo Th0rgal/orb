@@ -21,6 +21,7 @@ export interface PrivilegeRequest {
   target_host: string;
   scope: PrivilegeScope;
   allowed_unit?: string | null;
+  allowed_units?: string[];
   reason: string;
   session_scoped: boolean;
   ttl_minutes: number;
@@ -102,7 +103,7 @@ export const emptyPrivilegeSnapshot = (): PrivilegeSnapshot => ({
   bunker_incidents: [],
 });
 
-type RawPrivilegeRequest = Partial<PrivilegeRequest> & {
+type RawPrivilegeRequest = Partial<Omit<PrivilegeRequest, "allowed_units">> & {
   status?: string;
   mission_id?: string | null;
   allowed_units?: unknown;
@@ -172,6 +173,7 @@ export function normalizePrivilegeRequest(
     target_host: String(raw.target_host || "self"),
     scope,
     allowed_unit: allowedUnit,
+    allowed_units: units,
     reason: String(raw.reason ?? ""),
     session_scoped: typeof raw.session_scoped === "boolean" ? raw.session_scoped : true,
     ttl_minutes: Number(raw.ttl_minutes) || 30,
@@ -222,8 +224,19 @@ const SCOPE_UNLOCKS: Record<PrivilegeScope, string> = {
   host_admin: "administrative changes as root, subject to command restrictions",
 };
 export const scopeLabel = (s: PrivilegeScope) => SCOPE_LABEL[s] ?? s;
-export const scopeUnlocks = (r: Pick<PrivilegeRequest, "scope" | "allowed_unit">) =>
-  r.scope === "service_deploy" && r.allowed_unit ? `restart and deploy ${r.allowed_unit} only` : SCOPE_UNLOCKS[r.scope] ?? "";
+export function scopeUnlocks(r: Pick<PrivilegeRequest, "scope" | "allowed_unit" | "allowed_units">) {
+  const units = [...new Set(r.allowed_units?.map(unit => unit.trim()).filter(Boolean))].join(", ") || r.allowed_unit?.trim();
+  return r.scope === "service_deploy" && units ? `restart and deploy ${units} only` : SCOPE_UNLOCKS[r.scope] ?? "";
+}
+
+export function activeGrantDetail(r: PrivilegeRequest, now: number): string {
+  const expiry = Date.parse(r.expires_at ?? "");
+  if (!(expiry > now)) return "Expired";
+  const minutes = Math.ceil((expiry - now) / 60_000);
+  const remaining = minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`;
+  const at = new Date(expiry).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `${scopeUnlocks(r)} · expires ${at} (${remaining} left)${r.session_scoped ? " or at session end" : ""}. Revoke to stop future use.`;
+}
 export const hostLabel = (h: string) => (h === "self" ? "its own node" : h);
 export const requestTitle = (r: Pick<PrivilegeRequest, "scope" | "target_host">) => `${scopeLabel(r.scope)} on ${hostLabel(r.target_host)}`;
 export const requesterLabel = (
@@ -242,7 +255,7 @@ const isMissingRoute = (e: unknown): boolean =>
 export const approvePrivilegeAccess = (r: PrivilegeRequest) => {
   const id = encodeURIComponent(r.id);
   const body = { ttl_minutes: r.ttl_minutes, session_scoped: r.session_scoped };
-  const summary = `grant ${scopeLabel(r.scope)} on ${hostLabel(r.target_host)} to ${requesterLabel(r)}`;
+  const summary = `grant ${scopeLabel(r.scope)} on ${hostLabel(r.target_host)} to ${requesterLabel(r)} ${lifetimeLabel(r)} · ${scopeUnlocks(r)}`;
   return answered(
     r.id,
     signedApi<PrivilegeRequest>("POST", `/api/privilege-access/${id}/approve`, body, summary).catch((e) =>

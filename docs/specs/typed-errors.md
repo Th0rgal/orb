@@ -37,7 +37,7 @@ field is lost when the SDK prints only the message. So the code also rides in th
 `ErrorClass.classifyText?` reads, in order: `[orb:<code>]` tags; the error JSON's code fields
 (`error.code`, `error` string, `error.type`, top-level `code`, a bare JSON string); and the HTTP
 status at the head of the text (bare, or after `API Error:` / `unexpected status`). The first
-registered code decides. With no registered code, status 503, 504 or 529 means
+registered code decides. With no registered code, status 502, 503, 504 or 529 means
 `provider_unavailable` (a new-api gateway's "No available channel", Anthropic overloaded).
 Anything else is not transient.
 
@@ -54,3 +54,30 @@ they differ), with a `text_cases` vector. A refusal that retrying cannot fix is 
 Replaces the substring classifier from #1880/#2358, which matched `stream_incomplete`,
 `overloaded`, `no available channel` and similar phrases anywhere in the text (Pi on Infistar,
 30 Nov 2026).
+
+## Codex process exits during large tool reads
+
+On 19 December 2026 a Codex process exited with status 101 after a large
+file read. The final 64 KiB of a log can start inside a JSON string containing
+tool data. That fragment is neither an error message nor evidence that a
+command did or did not run.
+
+- Keep at most 4096 tokens per tool output in managed Codex history using
+  [tool_output_token_limit](https://learn.chatgpt.com/docs/config-file/config-reference).
+  This bounds retained context. It cannot bound the subprocess's own memory.
+  Preserve the job log and its authenticated offset-based pages.
+- A failed Codex process with receipt 101, including a legacy node's bare
+  exit receipt, interrupts the turn with reason `codex_exit_101`. Prefer the
+  receipt to protocol errors, stderr and truncated log fragments. The
+  transcript remains available for review. Cancellation still wins.
+- Never infer replay safety from a quiet or incomplete transcript. Even a
+  fully drained job log cannot establish whether a command produced effects
+  just before the process died. Skip automatic retries and require review
+  before manual resume. A command *inside* Codex returning 101 is not a
+  process receipt. Other harnesses keep their existing failure policy.
+
+Manual holds use blocked so that a timer cannot wake the mission before
+review. Core recognizes explicit provider policy, hardware authentication
+and budget denials before transient classification. Native denial messages
+without a code are stop-only evidence. They never authorize account rotation.
+Exit 101 uses the same scheduler hold while preserving the original session.
