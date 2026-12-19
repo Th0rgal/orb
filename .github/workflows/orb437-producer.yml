@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: lfglabs-dev/lean-sys
-          ref: 7546f17aa37e689fd66e352daa2a6f460f48b0c4
+          ref: 549c0c611045a6c40126f69f6ddcdf8b4224186a
           path: sys
           persist-credentials: false
       - uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
@@ -43,7 +43,7 @@ jobs:
           CLI: ${{ steps.cli.outputs.binary }}
           LEAN_NUM_THREADS: '2'
         run: |
-          "$CLI" --no-daemon build --jobs 2 --max-memory-mb 6000 lean-native --project-dir .
+          "$CLI" --no-daemon build --max-memory-mb 6000 lean-native --project-dir . --trust-domain untrusted
           git status --short
       - name: Verify LLVM and Android
         run: |
