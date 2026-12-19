@@ -3219,7 +3219,7 @@ fun OrbConversationPage(
                         val workingLabel = when {
                             handoffActive -> "Sending…"
                             slotWait != null -> slotWait.label
-                            events.isEmpty() -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
+                            turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
                             else -> null
                         }
                         androidx.compose.runtime.CompositionLocalProvider(

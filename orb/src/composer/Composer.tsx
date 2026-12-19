@@ -17,7 +17,8 @@ import { backgroundUploads, cancelBackgroundUpload, encoded, formatFileSize, HAR
 import { readComposerDraft, saveComposerDraft } from "../composerDrafts";
 import { BATCH_MAX_BYTES, BATCH_MAX_FILES, BATCH_WARN_BYTES, BATCH_WARN_FILES, batchTotals, createFolderUpload, extractUriListEntries, localFolderPath, folderPathFromResults, sourcesFromDataTransfer, splitSources, type FolderUpload } from "../uploadBatch";
 const FolderUploadChip = lazy(() => import("./FolderUploadChip").then(m => ({ default: m.FolderUploadChip })));
-import { readImagePaste, IMAGE_COUNT, type DraftImage } from "../imageAttachments";
+import { readImagePaste, nextImageReference, IMAGE_COUNT, type DraftImage } from "../imageAttachments";
+import { FileReferenceContext } from "../fileReferenceContext";
 import { ConfirmDialog } from "../Dialog";
 import { ErrorToast, StatusToast } from "../toast";
 import { isAutoManagedTarget } from "../machines/nodes";
@@ -30,7 +31,7 @@ import { localAccountSource, setLocalAccountSource, type LocalAccountSource } fr
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
 const Lightbox = lazy(() => import("../Lightbox").then(m => ({ default: m.Lightbox })));
-import { batch, For, Show, Suspense, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount } from "solid-js";
+import { batch, For, Show, Suspense, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack, useContext } from "solid-js";
 import type { JSX } from "solid-js";
 import * as Ic from "../icons";
 import { defaultEffortLabel, effortLabel, harnessSupportsEffort, normalizeEffort, supportedEfforts } from "../effort";
@@ -53,7 +54,11 @@ import { harnessChoices, setHarnessPick, effectivePick, refreshHarnessChoices, r
 
 const MODELS = ["Orb Lorem 4.6 High Fast", "Ipsum 5 Max", "Dolor 4.5 Sonnet", "Auto"];
 
-export const draftLightbox = (images: DraftImage[]) => images.map((image, index) => ({ src: image.dataUrl, label: image.reference ? `Image #${image.reference}` : `Image ${index + 1}` }));
+export const draftLightbox = (images: DraftImage[], resolvedUrls?: Record<string, string | null>) =>
+  images.map((image, index) => ({
+    src: image.dataUrl || (image.uploadedPath ? resolvedUrls?.[image.uploadedPath] ?? null : null),
+    label: image.reference ? `Image #${image.reference}` : `Image ${index + 1}`,
+  }));
 
 function OptimisticMessage(p: {draft:{text:string; images:DraftImage[]}}) {
   const [viewing,setViewing]=createSignal<number|null>(null);
@@ -74,14 +79,14 @@ const draftSignature = (d: {
   mode?: ComposerMode | null;
   uploads?: Array<{ path: string }>;
 }) =>
-  `${d.mode ?? ""}\0${d.text}\0${d.images.map(img => `${img.reference ?? ""}:${img.dataUrl.length}`).join(",")}\0${(d.uploads ?? []).map(u => u.path).join(",")}`;
+  `${d.mode ?? ""}\0${d.text}\0${d.images.map(img => `${img.reference ?? ""}:${img.uploadedPath ?? img.dataUrl.length}`).join(",")}\0${(d.uploads ?? []).map(u => u.path).join(",")}`;
 const EMPTY_DRAFT_SIG = draftSignature({ text: "", images: [], mode: null, uploads: [] });
 const latestDraftSigByScope = new Map<string, string>();
 type AcceptedClearListener = (scope: string, version: number, sigA: string, sigB: string) => void;
 const acceptedClearListeners = new Set<AcceptedClearListener>();
 
 export function Composer(p: {
-  revision?: { text: string; append?: boolean };
+  revision?: { text: string; append?: boolean; images?: DraftImage[] };
   onBtw?: (question: string, images?: DraftImage[], files?: UploadedFile[]) => boolean | Promise<boolean>;
   sideQuestion?: boolean;
   onOpenBtw?: () => void;
@@ -111,7 +116,7 @@ export function Composer(p: {
   harnessIds?: string[];
   /** Follow-up: the mission's harness. New agent uses the picker. */
   backend?: string;
-  onDraft?: (text: string, hasAttachments: boolean) => void;
+  onDraft?: (text: string, hasAttachments: boolean, images?: DraftImage[]) => void;
   onSendBusy?: (busy:boolean)=>void;
   onPending?: (draft: {text:string; images:DraftImage[]; stored?:()=>Promise<boolean>; retry?:()=>void; replaces?:DetachedSend["id"]} | null, id?: ReturnType<typeof crypto.randomUUID>) => void;
   onDetachedFailure?: (id: DetachedSend["id"], text: string, images: DraftImage[], retry: () => void, error?: string) => void | "retained";
@@ -379,6 +384,41 @@ export function Composer(p: {
     catch (error) { setUploadError(error instanceof Error ? error.message : String(error)); }
   };
   const [images, setImages] = createSignal<DraftImage[]>([]);
+  const fileResolver = useContext(FileReferenceContext);
+  const [resolvedImageUrls, setResolvedImageUrls] = createSignal<Record<string, string | null>>({});
+  const imageUrl = (image: DraftImage) => image.dataUrl || (image.uploadedPath ? resolvedImageUrls()[image.uploadedPath] ?? "" : "");
+  const ownedBlobUrls = new Set<string>();
+  const clearResolvedImageUrls = () => {
+    for (const url of ownedBlobUrls) URL.revokeObjectURL(url);
+    ownedBlobUrls.clear();
+    setResolvedImageUrls({});
+  };
+  onCleanup(clearResolvedImageUrls);
+  createEffect(() => {
+    const scope = p.scope;
+    const version = connectionVersion();
+    const pendingPaths = images()
+      .filter(image => image.uploadedPath && !image.dataUrl)
+      .map(image => image.uploadedPath!);
+    if (!pendingPaths.length || !fileResolver?.loadImage) return;
+    const known = untrack(resolvedImageUrls);
+    const missing = [...new Set(pendingPaths)].filter(path => !(path in known));
+    if (!missing.length) return;
+    let cancelled = false;
+    for (const path of missing) {
+      void Promise.resolve(fileResolver.loadImage(path))
+        .then(value => {
+          if (cancelled || disposed || scope !== p.scope || version !== connectionVersion()) {
+            if (value?.startsWith("blob:")) URL.revokeObjectURL(value);
+            return;
+          }
+          if (value?.startsWith("blob:")) ownedBlobUrls.add(value);
+          setResolvedImageUrls(prev => (prev[path] === (value ?? null) ? prev : { ...prev, [path]: value ?? null }));
+        })
+        .catch(swallow("composer.loadImage"));
+    }
+    onCleanup(() => { cancelled = true; });
+  });
   // Direct uploads (cloud agents) show each file as a removable chip; the
   // draft's token stays the source of truth, as for mentions.
   const fileChips = createMemo(() => { uploadTick(); return [...uploaded]; });
@@ -568,7 +608,7 @@ export function Composer(p: {
     const original = text(), start = ta.selectionStart, end = ta.selectionEnd;
     setReadingImages(true);
     try {
-      const first = Math.max(0, ...images().map(image => image.reference ?? 0)) + 1;
+      const first = nextImageReference(images(), original);
       const next = await readImagePaste(html, plain, files, first);
       if (disposed || scope !== p.scope) return;
       if (images().length + next.images.length > IMAGE_COUNT) throw new Error(`Attach up to ${IMAGE_COUNT} images at a time.`);
@@ -585,7 +625,7 @@ export function Composer(p: {
     } catch (e) { if (scope === p.scope) setImageError(e instanceof Error ? e.message : String(e)); }
     finally { setReadingImages(false); }
   };
-  createEffect(on(() => p.scope, () => { setImages([]); setImageError(null); }, {defer:true}));
+  createEffect(on(() => p.scope, () => { setImages([]); clearResolvedImageUrls(); setImageError(null); }, {defer:true}));
   // Local voice input (macOS): dictated text lands at the caret, never sends.
   const [voiceActive, setVoiceActive] = createSignal(false);
   ensureVoiceProbe();
@@ -988,11 +1028,25 @@ export function Composer(p: {
     syncThumb();
   };
 
-  createEffect(() => { const revision = p.revision; if (revision) { setMode(null); setText(current => { const next = revision.append && current ? `${current}\n\n${revision.text}` : revision.text; ta.value = next; return next; }); queueMicrotask(() => { resize(true); ta?.focus(); }); } });
+  createEffect(() => {
+    const revision = p.revision;
+    if (revision) {
+      setMode(null);
+      if (revision.images !== undefined) {
+        setImages(revision.append ? current => [...current, ...revision.images!] : revision.images);
+      }
+      setText(current => {
+        const next = revision.append && current ? `${current}\n\n${revision.text}` : revision.text;
+        ta.value = next;
+        return next;
+      });
+      queueMicrotask(() => { resize(true); ta?.focus(); });
+    }
+  });
   const draftOf = (visible: string, m = mode()) => modePrompt(m, visible);
   // Report every change, including restored drafts and revisions, not only typing.
   createEffect(on([text, mode, images, fileChips], ([visible, m, attachedImages, files]) =>
-    p.onDraft?.(draftOf(visible, m), attachedImages.length > 0 || files.length > 0)));
+    p.onDraft?.(draftOf(visible, m), attachedImages.length > 0 || files.length > 0, attachedImages)));
   const write = (visible: string) => {
     if (ta && ta.value !== visible) ta.value = visible;
     setText(visible);
@@ -1719,7 +1773,16 @@ export function Composer(p: {
         <button type="button" class="mode-chip-x" tabIndex={-1} title="Stop editing" aria-label="Stop editing the queued message" onClick={e => { e.preventDefault(); e.stopPropagation(); editing().onCancel(); }}><Ic.CloseIcon size={10} /></button>
       </span>}</Show>
       <div class="composer-field">
-        <Show when={images().length}><div class="composer-images"><For each={images()}>{image => <div class="composer-image"><img src={image.dataUrl} alt={image.reference ? `Image #${image.reference}` : "Attached image"} title="Open preview" onClick={e => { e.stopPropagation(); setViewing(images().indexOf(image)); }} /><Show when={image.reference}><span class="composer-image-reference">#{image.reference}</span></Show><button class="icon-btn" aria-label="Remove image" title="Remove image" onClick={e => { e.stopPropagation(); setImages(current => current.filter(item => item.id !== image.id)); if (image.reference) { const value = text().replaceAll(`[Image #${image.reference}]`, ""); setText(value); ta.value = value; resize(); } }}><Ic.CloseIcon size={12}/></button></div>}</For></div></Show><Show when={viewing() !== null && images().length}><Suspense><Lightbox items={draftLightbox(images())} index={viewing()!} onClose={() => setViewing(null)} /></Suspense></Show>
+        <Show when={images().length}><div class="composer-images"><For each={images()}>{image => {
+          const src = () => imageUrl(image);
+          return <div class="composer-image">
+            <Show when={src()} fallback={<div class="composer-image-placeholder" aria-label={image.reference ? `Image #${image.reference}` : "Attached image"} title={image.name}><Ic.FileIcon size={20}/></div>}>
+              {url => <img src={url()} alt={image.reference ? `Image #${image.reference}` : "Attached image"} title="Open preview" onClick={e => { e.stopPropagation(); setViewing(images().indexOf(image)); }} />}
+            </Show>
+            <Show when={image.reference}><span class="composer-image-reference">#{image.reference}</span></Show>
+            <button class="icon-btn" aria-label="Remove image" title="Remove image" onClick={e => { e.stopPropagation(); setImages(current => current.filter(item => item.id !== image.id)); if (image.reference) { const value = text().replaceAll(`[Image #${image.reference}]`, ""); setText(value); ta.value = value; resize(); } }}><Ic.CloseIcon size={12}/></button>
+          </div>;
+        }}</For></div></Show><Show when={viewing() !== null && images().length}><Suspense><Lightbox items={draftLightbox(images(), resolvedImageUrls())} index={viewing()!} onClose={() => setViewing(null)} /></Suspense></Show>
         <Show when={p.directFileUpload && fileChips().length}><div class="attach-pills" aria-label="Attached files"><For each={fileChips()}>{file => <button type="button" class="pill on" title={`Remove ${file.source.name}`} aria-label={`Remove ${file.source.name}`} onClick={e => { e.stopPropagation(); removeUploadedFile(file); }}><Ic.FileIcon size={12}/> {file.source.name} <Ic.CloseIcon size={12}/></button>}</For></div></Show>
         <ErrorToast error={imageError()} title="Couldn’t add the image" onDismiss={() => setImageError(null)} />
         <textarea readOnly={sendingLocked()}

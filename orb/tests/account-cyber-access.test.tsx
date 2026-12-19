@@ -93,3 +93,22 @@ it("offers no reserve on an unmarked account, nor to a member", () => {
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.getByText(/never fall back to it\.$/)).toBeTruthy();
 });
+
+it("offers hardware key sign-in for Daybreak accounts and shows last sign-in date", () => {
+  const onSignIn = vi.fn();
+  const hwOn: AccountCyberAccess = { ...on, hardware_key_authenticated_at: "2026-12-19T10:00:00Z" };
+  const view = render(() => (
+    <AccountCyberAccessSetting account="a" value={hwOn} canManage onChanged={() => {}} onHardwareKeySignIn={onSignIn} />
+  ));
+  expect(screen.getByText("Hardware key sign-in")).toBeTruthy();
+  expect(screen.getByText(/Last completed the Daybreak sign-in flow on 2026-12-19\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sign in with hardware key" }));
+  expect(onSignIn).toHaveBeenCalledOnce();
+  view.unmount();
+
+  const cvpOn: AccountCyberAccess = { access: "cvp", available: "cvp", source: "operator", updated_at: "2026-12-01T00:00:00Z" };
+  render(() => (
+    <AccountCyberAccessSetting account="c" value={cvpOn} canManage onChanged={() => {}} onHardwareKeySignIn={onSignIn} />
+  ));
+  expect(screen.queryByRole("button", { name: "Sign in with hardware key" })).toBeNull();
+});

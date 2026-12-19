@@ -91,6 +91,9 @@ class OrbApprovalQueueTest {
     /** "Approve N" covers the normal items only; "Approve all" covers everything, critical first, and says how many are critical. */
     @Test fun twoButtonsNormalOnlyAndAllWithCriticalFirst() {
         val root = OrbApprovalQueue.legacyItem("privilege", mapOf("id" to "p1", "state" to "pending", "scope" to "root_exec", "target_host" to "self", "requester_mission_id" to "m1"))
+        val admin = OrbApprovalQueue.legacyItem("privilege", mapOf("id" to "a", "scope" to "host_admin", "target_host" to "umbrel"))
+        assertTrue(OrbApprovalQueue.normalBatch(listOf(admin)).isEmpty())
+        assertEquals("Root on umbrel", OrbApprovalQueue.title(admin))
         val read = OrbApprovalQueue.legacyItem("privilege", mapOf("id" to "p2", "state" to "pending", "scope" to "ops_read", "target_host" to "ashur", "requester_mission_id" to "m1"))
         assertEquals(listOf("p2"), OrbApprovalQueue.normalBatch(listOf(read, root)).map { it["id"] })
         assertEquals(listOf("p1", "p2"), OrbApprovalQueue.allBatch(listOf(read, root)).map { it["id"] })

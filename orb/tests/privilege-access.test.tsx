@@ -26,7 +26,7 @@ describe('privilege access',()=>{
  it('describes what a grant unlocks and for how long',()=>{
   expect(scopeUnlocks(req())).toContain('production');
   expect(scopeUnlocks(req({allowed_unit:'orb-core.service'}))).toBe('restart and deploy orb-core.service only');
-  expect(scopeUnlocks(req({scope:'root_exec'}))).toBe('any command as root');
+  expect(scopeUnlocks(req({scope:'root_exec'}))).toBe('administrative changes as root, subject to command restrictions');
   expect(lifetimeLabel(req())).toBe('for this session (max 4 h)');
   expect(lifetimeLabel(req({session_scoped:false,ttl_minutes:30}))).toBe('for 30 min');
  });

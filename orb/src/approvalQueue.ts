@@ -42,7 +42,7 @@ export interface ApprovalItem {
 
 /** Risk of a kind's tier, as Core assigns it (approvals.json `risk`). */
 export function riskOf(kind: ApprovalKind, tier: string, request: Record<string, unknown> = {}): ApprovalRisk {
-  if (kind === "privilege") return tier === "root_exec" ? "critical" : tier === "service_deploy" ? "elevated" : "routine";
+  if (kind === "privilege") return (tier === "root_exec" || tier === "host_admin") ? "critical" : tier === "service_deploy" ? "elevated" : "routine";
   if (kind === "mission_access") return "elevated";
   if (tier === "delete" || tier === "move") return "critical";
   return tier === "write" || request.all_projects === true ? "elevated" : "routine";

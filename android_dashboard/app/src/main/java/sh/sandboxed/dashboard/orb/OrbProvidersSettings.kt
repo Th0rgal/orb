@@ -700,6 +700,7 @@ fun OrbProvidersSettingsPage(
 
     var showConnectSubscriptionMenu by remember { mutableStateOf(false) }
     var oauthProviderType by remember { mutableStateOf<String?>(null) }
+    var oauthHardwareKey by remember { mutableStateOf(false) }
     var oauthReauthProvider by remember { mutableStateOf<OrbRow?>(null) }
     var oauthAuthUrl by remember { mutableStateOf<String?>(null) }
     var oauthUserCode by remember { mutableStateOf<String?>(null) }
@@ -858,6 +859,7 @@ fun OrbProvidersSettingsPage(
 
     fun finishOauth(pType: String, message: String? = null) {
         oauthProviderType = null
+        oauthHardwareKey = false
         oauthReauthProvider = null
         oauthSessionId = null
         oauthChecking = false
@@ -900,15 +902,22 @@ fun OrbProvidersSettingsPage(
         oauthSessionId?.let { cancelLoginSession(oauthProviderType, it) }
         oauthSessionId = null
         oauthProviderType = null
+        oauthHardwareKey = false
         oauthReauthProvider = null
         oauthChecking = false
     }
 
-    fun startOauthFlow(providerType: String, existingProvider: OrbRow? = null) {
+    fun startOauthFlow(
+        providerType: String,
+        existingProvider: OrbRow? = null,
+        hardwareKey: Boolean = false,
+        markDaybreak: Boolean = false
+    ) {
         if (oauthProviderType != null) cancelOauthFlow()
         val attempt = ++oauthAttempt
         oauthChecking = false
         oauthProviderType = providerType
+        oauthHardwareKey = hardwareKey && providerType == "openai"
         oauthReauthProvider = existingProvider
         oauthAuthUrl = null
         oauthUserCode = null
@@ -923,6 +932,10 @@ fun OrbProvidersSettingsPage(
                 val resp = if (proxy) {
                     val body = mutableMapOf<String, Any?>("provider" to providerType)
                     existingProvider?.id?.let { body["provider_id"] = it }
+                    if (hardwareKey && providerType == "openai") {
+                        body["hardware_key"] = true
+                        if (markDaybreak && isAdmin) body["mark_daybreak"] = true
+                    }
                     val path = providerLoginPath(providerType)
                     core.request(path = path, method = "POST", body = body)
                 } else {
@@ -1707,6 +1720,11 @@ fun OrbProvidersSettingsPage(
                                                             softWrap = false
                                                         )
                                                     }
+                                                    if (providerType == "openai") {
+                                                        OrbProviderPill("Hardware key sign-in") {
+                                                            startOauthFlow("openai", provider, hardwareKey = true)
+                                                        }
+                                                    }
                                                 }
                                                 Box(
                                                     modifier = Modifier
@@ -2109,11 +2127,18 @@ fun OrbProvidersSettingsPage(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Connect ${oauthProviderType?.uppercase()}",
+                                    text = if (oauthHardwareKey) "Sign in with hardware key (Daybreak)" else "Connect ${oauthProviderType?.uppercase()}",
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                                if (oauthHardwareKey) {
+                                    Text(
+                                        text = "Use your authorized YubiKey when OpenAI prompts for MFA. If the browser skips MFA, open the link in a private tab.",
+                                        color = OrbStyle.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
                                 oauthStatusMessage?.let { msg ->
                                     Text(text = msg, color = OrbStyle.textSecondary, fontSize = 12.sp)
                                 }

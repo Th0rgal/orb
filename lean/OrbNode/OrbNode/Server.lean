@@ -688,6 +688,73 @@ def antigravityAuthPutResponse (ma : ManagedAuthConfig) (req : HttpRequest) : IO
     IO.eprintln s!"[managed-auth] antigravity login write failed: {msg}"
     return fail 500 "write_failed" "The Antigravity login could not be written on this node"
 
+/-- cgroup v2 accounts for the complete job, including children that already exited. -/
+def scopeCpuUsec? (raw : String) : Option Nat := do
+  let row ← (raw.splitOn "\n").find? (·.startsWith "usage_usec ")
+  (row.drop 11).trimAscii.toString.toNat?
+
+/-- A bounded fallback for direct process-group launches. Linux exposes user and system
+    ticks (including waited children) in stat fields 14–17, at USER_HZ=100 on our hosts. -/
+private def treeCpuUsec? (lp : LiveProc) : IO (Option Nat) := do
+  let mut stack := #[lp.pid]
+  let mut total := 0
+  for _ in [:128] do
+    let some pid := stack.back? | break
+    stack := stack.pop
+    let dir := s!"/proc/{pid}"
+    let .ok raw ← (IO.FS.readFile s!"{dir}/stat").toBaseIO | continue
+    let fields := (((raw.splitOn ") ").getLast?.getD "").splitOn " ").toArray
+    if pid != lp.pid && fields[2]? != some (toString lp.pid) then continue
+    for i in [11:15] do
+      total := total + ((fields[i]?.bind String.toNat?).getD 0)
+    if let .ok kids ← (IO.FS.readFile s!"{dir}/task/{pid}/children").toBaseIO then
+      for kid in kids.splitOn " " do
+        if let some k := kid.toNat? then stack := stack.push k.toUInt64
+  return some (total * 10000)
+
+/-- Read only this scope's CPU; a shared node or service cgroup would count sibling jobs. -/
+def jobCpuUsec? (lp : LiveProc) : IO (Option Nat) := do
+  if lp.pid ≤ 1 || lp.startTicks == 0 || lp.bootId.isEmpty then return none
+  let mut usage : Option Nat := none
+  if let some scope := lp.systemdScope? then
+    if let .ok group ← (IO.FS.readFile s!"/proc/{lp.pid}/cgroup").toBaseIO then
+      for row in group.splitOn "\n" do
+        if row.startsWith "0::/" && row.endsWith ("/" ++ scope.unit) && !row.contains "/../" then
+          let path := "/sys/fs/cgroup" ++ (row.drop 3).toString ++ "/cpu.stat"
+          if let .ok stat ← (IO.FS.readFile path).toBaseIO then usage := scopeCpuUsec? stat
+  if usage.isNone then usage ← treeCpuUsec? lp
+  let check ← sampleProcLiveness lp.pid
+  if check.actualTicks != lp.startTicks || check.bootId != lp.bootId || check.isZombie != 0 then return none
+  return usage
+
+/-- Only metadata, never transcript contents. Skip links, stale files from previous
+    turns and impossible future timestamps. Work is bounded even in an old mission. -/
+def agyTranscriptTime (home : System.FilePath) (started now : UInt64) : IO UInt64 := do
+  let rel := ".gemini/antigravity-cli/brain"
+  let .ok root ← confinedCheckpointPath home rel | return 0
+  let .ok entries ← root.readDir |>.toBaseIO | return 0
+  let mut newest : UInt64 := 0
+  for entry in entries.extract 0 128 do
+    if (parseUuidCanonical? entry.fileName).isNone then continue
+    let .ok fp ← confinedCheckpointPath root (entry.fileName ++ "/.system_generated/logs/transcript.jsonl") | continue
+    let .ok md ← fp.metadata |>.toBaseIO | continue
+    let t := md.modified.sec.toNat.toUInt64
+    if t ≥ started && t ≤ now && t > newest then newest := t
+  return newest
+
+private def sampledJobStatus (rec : JobRecord) (lp? : Option LiveProc) (activity? : Option String)
+    (workDir : String) : IO JVal := do
+  let status := rec.toStatusJson (← readLogTail64K rec.logPath?)
+  let some lp := lp? | return status
+  if activity?.isNone || rec.state != .running || !lp.execUnixUser.isEmpty then return status
+  let mut sample := status
+  if let some cpu ← jobCpuUsec? lp then
+    sample := sample.setField "cpu_usage_usec" (JVal.uint64 cpu.toUInt64)
+  if activity? == some "agy" then
+    let t ← agyTranscriptTime (System.FilePath.mk workDir / rec.missionId) lp.startedEp (← OrbNode.Posix.nowEpoch)
+    sample := sample.setField "subagent_transcript_epoch" (JVal.uint64 t)
+  return sample
+
 /-- Core route dispatcher over `NodeRuntime` returning `(updatedRuntime, response, pendingLaunches, steerWatchers)`
     so `handleRequestConcurrent` runs blocking checkout preparation and tool-steer watchers outside `Std.Mutex`. -/
 def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
@@ -882,8 +949,8 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
     let key := (parseUuidCanonical? jid).getD jid
     let some rec := rt.ledger.jobs.get? key
       | return (rt, textResp 404 "job not found", preLaunches, #[])
-    let tail? ← readLogTail64K rec.logPath?
-    return (rt, jsonResp 200 (rec.toStatusJson tail?), preLaunches, #[])
+    let status ← sampledJobStatus rec (rt.liveProcs.get? key) (req.query? "activity") rt.cfg.workDir
+    return (rt, jsonResp 200 status, preLaunches, #[])
   | "GET", ["jobs", jid, "log"] =>
     let key := (parseUuidCanonical? jid).getD jid
     let some rec := rt.ledger.jobs.get? key
@@ -1751,14 +1818,13 @@ def handleRequestConcurrent
         return (Except.error (textResp 401 "invalid node token"), preL)
       let some rec := rt.ledger.jobs.get? key
         | return (Except.error (textResp 404 "job not found"), preL)
-      return (Except.ok rec, preL)
+      return (Except.ok (rec, rt.liveProcs.get? key, rt.cfg.workDir), preL)
     if !preLaunches.isEmpty then
       spawnAsyncLaunches mtx preLaunches
     match lookupRes with
     | .error errResp => return errResp
-    | .ok rec =>
-      let tail? ← readLogTail64K rec.logPath?
-      return jsonResp 200 (rec.toStatusJson tail?)
+    | .ok (rec, lp?, workDir) =>
+      return jsonResp 200 (← sampledJobStatus rec lp? (req.query? "activity") workDir)
   else if req.method == "GET" && segs == ["software"] then
     let (authOk, stateDir) ← mtx.atomically do
       let rt ← get

@@ -2,11 +2,57 @@ import { isAutoManagedTarget, missionAssignedNode } from "./machines/nodes";
 import { rememberImagePreview, imagePreviewScope } from "./imagePreviews";
 import { api, getApiUrl, connectionVersion, type Mission } from "./api";
 import { writeLocalFiles } from "./localAgents";
+import { messageImages } from "./messageImages";
 
-export interface DraftImage { id: string; name: string; type: string; dataUrl: string; reference?: number; }
+export interface DraftImage {
+  id: string;
+  name: string;
+  type: string;
+  dataUrl: string;
+  reference?: number;
+  /** Already staged on disk or Core (e.g. when editing a queued message); reused on save without re-uploading. */
+  uploadedPath?: string;
+}
 export const IMAGE_LIMIT = 10 * 1024 * 1024;
 export const IMAGE_COUNT = 8;
 const extensions: Record<string,string> = { "image/png":"png", "image/jpeg":"jpg", "image/webp":"webp", "image/gif":"gif" };
+const mimeByExt: Record<string,string> = { png:"image/png", jpg:"image/jpeg", jpeg:"image/jpeg", webp:"image/webp", gif:"image/gif" };
+
+export function nextImageReference(images: Pick<DraftImage, "reference">[], text = ""): number {
+  let max = 0;
+  for (const image of images) {
+    if (typeof image.reference === "number" && Number.isFinite(image.reference) && image.reference > max) {
+      max = image.reference;
+    }
+  }
+  for (const match of text.matchAll(/\[Image #(\d+)\]/gi)) {
+    const n = Number(match[1]);
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return max + 1;
+}
+
+export function extractDraftImages(rawText: string): { text: string; images: DraftImage[] } {
+  const parsed = messageImages(rawText);
+  if (!parsed.paths.length) return { text: rawText, images: [] };
+  const images: DraftImage[] = parsed.paths.map((path, index) => {
+    const inline = /^data:(image\/(?:png|jpeg|webp|gif));base64,/i.exec(path);
+    const ext = path.split(".").at(-1)?.toLowerCase() ?? "";
+    const name = inline
+      ? `image-${index + 1}.${extensions[inline[1].toLowerCase()] ?? "png"}`
+      : (path.split("/").pop() || `image-${index + 1}.png`);
+    return {
+      id: `uploaded:${parsed.references[index]}:${path}`,
+      name,
+      type: inline ? inline[1].toLowerCase() : (mimeByExt[ext] ?? "image/png"),
+      dataUrl: inline ? path : "",
+      reference: parsed.references[index],
+      uploadedPath: inline ? undefined : path,
+    };
+  });
+  return { text: parsed.text, images };
+}
+
 export async function readImage(file: File): Promise<DraftImage> {
   if (!extensions[file.type]) throw new Error("Use a PNG, JPEG, WebP or GIF image.");
   if (file.size > IMAGE_LIMIT) throw new Error("Images can be up to 10 MB each.");
@@ -25,19 +71,30 @@ export function imagePrompt(text: string, paths: string[], images: Pick<DraftIma
 export async function stageLocalImages(root: string, images: DraftImage[]): Promise<string[]> {
   if (!images.length) return [];
   const scope = imagePreviewScope(getApiUrl(), connectionVersion(), "local");
-  const files = images.map(image => ({rel: `.paloma/images/${image.name}`, content:image.dataUrl.split(",")[1], encoding:"base64" as const}));
-  await writeLocalFiles(root, files);
-  return files.map((file,index) => {
+  const pendingIndices: number[] = [];
+  const files: Array<{ rel: string; content: string; encoding: "base64" }> = [];
+  for (let i = 0; i < images.length; i++) {
+    const image = images[i];
+    if (image.uploadedPath) continue;
+    pendingIndices.push(i);
+    files.push({ rel: `.paloma/images/${image.name}`, content: image.dataUrl.split(",")[1], encoding: "base64" });
+  }
+  if (files.length) await writeLocalFiles(root, files);
+  const paths = images.map(image => image.uploadedPath ?? "");
+  files.forEach((file, idx) => {
+    const originalIndex = pendingIndices[idx];
     const path = `${root}/${file.rel}`;
-    rememberImagePreview(scope, path, images[index].dataUrl);
-    return path;
+    rememberImagePreview(scope, path, images[originalIndex].dataUrl);
+    paths[originalIndex] = path;
   });
+  return paths;
 }
 export async function stageRemoteImages(images: DraftImage[], mission?: Mission | null, destination?: string): Promise<string[]> {
   const node = destination ?? missionAssignedNode(mission) ?? "core";
   const version = connectionVersion();
   const scope = imagePreviewScope(getApiUrl(), version, node);
   return Promise.all(images.map(async image => {
+    if (image.uploadedPath) return image.uploadedPath;
     if (node !== "core") {
       const uploadNode = isAutoManagedTarget(node) ? "core" : node;
       const result = await api<{path:string}>("/api/uploads", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({node_id:uploadNode,name:image.name,data_base64:image.dataUrl.split(",")[1]})});

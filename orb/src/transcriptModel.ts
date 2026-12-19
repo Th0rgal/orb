@@ -39,11 +39,25 @@ const supersededTransient = new WeakSet<StreamItem>();
 const EMPTY_TRANSCRIPT_SLICE: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
 const TRANSCRIPT_EVENT_ENCODER = new TextEncoder();
 
-const normErr = (s: string) => s.trim().replace(/[`'"]/g, "'").replace(/[.!]+$/, "").replace(/\s+/g, " ").toLowerCase();
+const normErr = (s: string) =>
+  s
+    .trim()
+    .replace(/\\u201[89]/gi, "'")
+    .replace(/[\u2018\u2019`'"\u201C\u201D]/g, "'")
+    .replace(/[.!]+$/, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+const isRawTechnicalError = (s: string) => {
+  const t = s.trim();
+  return t.length > 260 || /(?:^\s*[{[]|\\n|\n|Traceback|Internal error|statvfs:)/.test(t);
+};
+const isDaybreakHardwareKeyText = (s: string) =>
+  /approved for daybreak(?:\s+(?:blue|red))?[\s\S]*?hardware key|not authenticated with (?:one of )?your authorized hardware keys?|re-authenticate with your hardware key/i.test(s);
 export function similarErrorText(a: string, b: string): boolean {
   const na = normErr(a), nb = normErr(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
+  if (isDaybreakHardwareKeyText(a) && isDaybreakHardwareKeyText(b)) return true;
   const [shorter, longer] = na.length <= nb.length ? [na, nb] : [nb, na];
   return shorter.length >= 12 && longer.includes(shorter);
 }
@@ -603,9 +617,15 @@ export class TranscriptReducer {
         this.close();
         const prev = this.items[this.items.length - 1];
         if (!ttlKey && message.trim() && prev?.kind === "error" && similarErrorText(prev.text, message)) {
-          const longer = !prev.terminal && message.trim().length > prev.text.trim().length;
-          if (longer || (accountAction && !prev.accountAction)) {
-            this.put(this.items.length - 1, { ...prev, ...(longer ? { text: message } : {}), ...(accountAction && !prev.accountAction ? { accountAction } : {}) });
+          const prevClean = !isRawTechnicalError(prev.text);
+          const nextTechnical = isRawTechnicalError(message);
+          // Prefer a concise human-readable error over a raw JSON/stderr wrapper of the same failure.
+          const replaceText = !prev.terminal && (
+            (prevClean && !nextTechnical && message.trim().length > prev.text.trim().length) ||
+            (!prevClean && !nextTechnical)
+          );
+          if (replaceText || (accountAction && !prev.accountAction)) {
+            this.put(this.items.length - 1, { ...prev, ...(replaceText ? { text: message } : {}), ...(accountAction && !prev.accountAction ? { accountAction } : {}) });
           }
           return;
         }
@@ -641,8 +661,17 @@ export class TranscriptReducer {
           this.close();
           this.hoistTrailingThoughts();
         }
-        const summary = str(statusSummary(d) ?? d.content).trim();
-        if ((isFailedStatus(status) || status === "interrupted") && summary) {
+        const metaObj = d.metadata as Record<string, unknown> | undefined;
+        const answerOutcome = metaObj?.answer_outcome ?? d.answer_outcome;
+        const hasMetaError = typeof metaObj?.error === "string" && !!metaObj.error.trim();
+        // `settleRemoteAnswer` on older Core builds wrote partial assistant prose into `content`
+        // with `metadata.answer_outcome = "failed"` (never an error string); ignore that prose so
+        // it never creates a second "Mission failed" card after the real error event.
+        const rawSummary = answerOutcome === "failed" && !hasMetaError
+          ? ""
+          : str(statusSummary(d) ?? d.content).trim();
+        const summary = rawSummary;
+        if (isFailedStatus(status) || status === "interrupted") {
           const lastUser = this.lastUser;
           // The harness already reported the concrete failure; the status summary
           // ("Remote node 'x' finished") would only add a second, vaguer card.
@@ -651,10 +680,14 @@ export class TranscriptReducer {
           const terminal = this.items[terminalIndex];
           // Later lifecycle evidence can invalidate an earlier recovery promise.
           // Do not hide it merely because a partial response created an error row.
-          if(terminal?.kind==="error" && status==="interrupted") {
+          if(terminal?.kind==="error" && status==="interrupted" && summary) {
             this.put(terminalIndex,{...terminal,title:"Mission interrupted",text:summary==="Cancelled by user"?"The execution was interrupted before completion. Resume to continue from the saved conversation.":summary});
           }
-          const genericSummary = summary === "Model error" || summary === "Task execution failed unexpectedly" || /^Remote node ['"].+['"] finished$/i.test(summary);
+          const matchesTurnAssistantText = !!summary && this.items.slice(lastUser + 1).some(row => row.kind === "text" && similarErrorText(row.text, summary));
+          const genericSummary = !summary || summary === "Model error" || summary === "Task execution failed unexpectedly" ||
+            /^Remote node ['"].+['"] finished$/i.test(summary) ||
+            /^Remote \w+ job [0-9a-f-]{36}\b.*finished with state ['"]failed['"]/i.test(summary) ||
+            matchesTurnAssistantText;
           let priorErrorIndex = -1;
           if (terminalIndex < 0) {
             for (let i = this.items.length - 1; i > lastUser; i--) {
@@ -665,7 +698,7 @@ export class TranscriptReducer {
           if (priorErrorIndex >= 0) {
             const prior = this.items[priorErrorIndex] as Extract<StreamItem, { kind: "error" }>;
             this.put(priorErrorIndex, { ...prior, terminal: true });
-          } else {
+          } else if (summary && !matchesTurnAssistantText) {
             const alreadyShown = terminalIndex >= 0 || this.items.slice(lastUser + 1).some(item => item.kind === "error" && similarErrorText(item.text, summary));
             if (!alreadyShown) {
               this.items.push({ kind: "error", key: this.key("error"), text: summary, terminal: true });

@@ -502,19 +502,22 @@ def verifyDesktopEdges (view : Runtime.RuntimeState DesktopState → IO Runtime.
     let label ac := shape ac rt.primaryFont 120 (Theme.bodyText st.theme)
     let mut ac : Text.GlyphAtlasCache := {}
     let shapeCap := ac.shapedRuns.cap
-    for i in [:(max Text.maxResolvedRuns shapeCap + 2)] do ac := (← label ac s!"label{i}").1
+    for i in [:(max (2 * Text.maxResolvedRuns) shapeCap + 2)] do ac := (← label ac s!"label{i}").1
     let boundary := String.ofList (List.replicate (Text.maxShapeCacheBytes / 2) 'é') -- exactly maxShapeCacheBytes UTF-8 bytes
     ac := (← label ac boundary).1
     let shaped := (ac.shapedRuns.entries.map (·.2.1.text)).toArray
-    let resolved := ac.resolved.map (·.text)
-    unless shaped.size == shapeCap && resolved.size == Text.maxResolvedRuns && ac.resolvedMap.size == Text.maxResolvedRuns &&
-        shaped[0]? == some boundary && resolved.back? == some boundary &&
-        !shaped.contains "label0" && !resolved.contains "label0" do
+    let resolvedKeys (a : Text.GlyphAtlasCache) :=
+      (a.resolvedMap.toList ++ a.resolvedPrevMap.toList).map (·.1)
+    let resolved := resolvedKeys ac
+    unless shaped.size == shapeCap && ac.resolvedMap.size ≤ Text.maxResolvedRuns &&
+        ac.resolvedPrevMap.size ≤ Text.maxResolvedRuns && ac.resolvedPrevMap.size > 0 &&
+        shaped[0]? == some boundary && resolved.any (fun k => k.text == boundary && k.fontId == rt.primaryFont.fontId && k.producer == 1) &&
+        !shaped.contains "label0" && !resolved.any (fun k => k.text == "label0") do
       throw <| IO.userError "shape caches: expected bounded short-label retention"
     for text in [boundary ++ "x", String.ofList (List.replicate 4096 'w')] do
       let (next, runs) ← label ac text
       unless runs.any (fun r => !r.glyphs.isEmpty) && (next.shapedRuns.entries.map (·.2.1.text)).toArray == shaped &&
-          next.resolved.map (·.text) == resolved && next.resolvedMap.size == Text.maxResolvedRuns do
+          resolvedKeys next == resolved do
         throw <| IO.userError s!"shape caches: oversized {text.utf8ByteSize}-byte input not shaped or retained keys changed"
       ac := next
     -- Verify stepFrameWithRegions refreshes activeScrollbarDrag geometry when limitY grows mid-drag

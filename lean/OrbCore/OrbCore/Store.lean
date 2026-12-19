@@ -277,7 +277,7 @@ def missionsSchemaSql : String :=
   "CREATE INDEX IF NOT EXISTS remote_message_pending ON remote_message_queue(state,sequence);" ++
   "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '', reserve_only INTEGER NOT NULL DEFAULT 0, mistral_subscription INTEGER, mistral_usage_session TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_vpn_routes (account_id TEXT PRIMARY KEY, country TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1 CHECK(generation > 0), preferred_server TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '', reserved INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '', reserved INTEGER NOT NULL DEFAULT 0, hardware_key_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS provider_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, provider_id TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);" ++
@@ -411,6 +411,8 @@ def normalizeLegacyInfistarProvider (rawType rawName rawBaseUrl : String) : Stri
     (pType, bTrim)
 
 def missionsAdditiveAlters : Array String := #[
+  "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
+  "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
   "ALTER TABLE mission_continuations ADD COLUMN scheduler_generation INTEGER;",
   "ALTER TABLE mission_continuations ADD COLUMN scheduler_prompt_after INTEGER;",
@@ -555,6 +557,7 @@ def missionsAdditiveAlters : Array String := #[
   "CREATE TABLE IF NOT EXISTS provider_auth_health (account_key TEXT PRIMARY KEY, code TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL DEFAULT '');",
   -- An account kept for requests that need its Daybreak/CVP access (`docs/specs/subscription-cyber-access.md`).
   "ALTER TABLE account_cyber_access ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0;",
+  "ALTER TABLE account_cyber_access ADD COLUMN hardware_key_at TEXT NOT NULL DEFAULT '';",
   "CREATE INDEX IF NOT EXISTS idx_mission_search_docs_mission ON mission_search_docs(mission_id);",
   "CREATE INDEX IF NOT EXISTS idx_mission_runs_mission ON mission_runs(mission_id);",
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);"
@@ -1523,6 +1526,7 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
         "UPDATE project_tracks SET desired_condition = COALESCE(desired_state, '') WHERE COALESCE(desired_condition,'') = '' AND COALESCE(desired_state,'') <> '';",
         "UPDATE project_tracks SET status = CASE WHEN lifecycle = 'cancelled' THEN 'cancelled' ELSE 'open' END WHERE COALESCE(status,'') = '';",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_tracks_pslug_track ON project_tracks(project_slug, track);",
+        "ALTER TABLE mcp_sessions_v1 ADD COLUMN remote_job_id TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE mcp_sessions_v1 ADD COLUMN project_scoped INTEGER NOT NULL DEFAULT 0;",
         "UPDATE mcp_sessions_v1 SET project_scoped = 1 WHERE project_scope IS NOT NULL AND project_scope <> '' AND project_scoped = 0;",
         "ALTER TABLE context_entries ADD COLUMN source TEXT NOT NULL DEFAULT '';",
@@ -1939,12 +1943,15 @@ def emitMissionPresentationNotice
     (missionId kind : String)
     (ownerHint? : Option String := none)
     (sharedUids : Array String := #[])
-    (btwParentId? : Option String := none) : IO Unit := do
+    (btwParentId? : Option String := none)
+    (activity? : Option String := none) : IO Unit := do
   if missionId.isEmpty then return
   match st.eventListenersRef?, st.eventDispatchState? with
   | some ref, some dMu =>
     if !(← ref.get).isEmpty then
       let mut fields : Array String := #[s!"\"kind\":{jsonEscape kind}"]
+      if let some lbl := activity? then
+        fields := fields.push ("\"label\":" ++ jsonEscape lbl)
       if let some ou := ownerHint? then
         if !ou.isEmpty then
           fields := fields.push s!"\"owner_uid\":{jsonEscape ou}"
@@ -5409,13 +5416,27 @@ def observeRemoteProxySql : String :=
   " ON CONFLICT(token_sha256) DO UPDATE SET observed_epoch=excluded.observed_epoch " ++
   "WHERE job_id=excluded.job_id AND generation=excluded.generation AND observed_epoch<excluded.observed_epoch;"
 
+/-- Work belongs to one immutable job, never to the mission's next generation.
+    Heartbeats use updated_at and cannot refresh either of these clocks. -/
+def noteRemoteJobWork (st : CoreStore) (mid jid : String) (now : UInt64)
+    (cpuOnly : Bool := false) : IO Bool := do
+  if mid.isEmpty || jid.isEmpty then return false
+  let col := if cpuOnly then "last_cpu_epoch" else "last_progress_epoch"
+  let .ok rows ← execParamQuery st.missionsDb
+    ("UPDATE remote_node_jobs SET " ++ col ++ "=CAST(?3 AS INTEGER) " ++
+     "WHERE job_id=?2 AND mission_id=?1 AND state='running' AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
+     "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?1 AND m.status='active' " ++
+     "AND m.placement_job_id=?2) RETURNING job_id;")
+    #[mid, jid, toString now] | return false
+  return rows.size == 2
+
 private def resolveScopedProxyToken?
     (st : CoreStore) (tokenPrefix rawTok : String) (nowEpoch : UInt64) : IO (Option (String × String)) := do
   let clean := rawTok.trimAscii.toString
   if !clean.startsWith tokenPrefix then return none
   let tokSha := bytesToHexLower (sha256Bytes clean.toUTF8)
   let .ok rows ← execParamQuery st.missionsDb
-    ("SELECT t.mission_id,t.owner_user_id FROM mission_proxy_tokens t " ++
+    ("SELECT t.mission_id,t.owner_user_id,COALESCE(l.job_id,'') FROM mission_proxy_tokens t " ++
      "LEFT JOIN remote_proxy_leases l USING(token_sha256) " ++
      "WHERE t.token_sha256=?1 AND t.mission_id<>'' AND t.revoked=0 AND CASE WHEN l.job_id IS NULL " ++
      "THEN CAST(?2 AS INTEGER)<t.expires_at_epoch ELSE " ++
@@ -5424,6 +5445,8 @@ private def resolveScopedProxyToken?
      "SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.job_id=l.job_id " ++
      "WHERE m.id=t.mission_id AND m.run_generation=l.generation AND " ++ liveProxyRunSql ++ ") END;")
     #[tokSha, toString nowEpoch] | return none
+  if let some row := rows[1]? then
+    discard <| noteRemoteJobWork st (row[0]?.getD "") (row[2]?.getD "") nowEpoch
   return do
     let row ← rows[1]?
     return (← row[0]?, ← row[1]?)

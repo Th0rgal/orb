@@ -218,7 +218,7 @@ object OrbApprovalQueue {
 
     /** Risk of a kind's tier, as Core assigns it (approvals.json `risk`). */
     fun riskOf(kind: String, tier: String, request: Map<String, Any?> = emptyMap()): String = when (kind) {
-        "privilege" -> when (tier) { "root_exec" -> "critical"; "service_deploy" -> "elevated"; else -> "routine" }
+        "privilege" -> when (tier) { "root_exec", "host_admin" -> "critical"; "service_deploy" -> "elevated"; else -> "routine" }
         "mission_access" -> "elevated"
         else -> when {
             tier == "delete" || tier == "move" -> "critical"

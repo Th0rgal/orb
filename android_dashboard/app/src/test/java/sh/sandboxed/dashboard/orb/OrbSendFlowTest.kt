@@ -108,6 +108,9 @@ class OrbSendFlowTest {
         assertTrue(OrbCyberAccess.compatibility(OrbCyberMode.Standard, "openai/gpt-5.6-cyber") != null)
         assertTrue(OrbCyberAccess.compatibility(OrbCyberMode.Automatic, "gpt-daybreak-blue-latest")!!.contains("retired"))
         assertTrue(OrbCyberAccess.error(OrbError("access_program_not_enabled")).contains("model was not changed"))
+        val hwErr = "You’re approved for Daybreak Blue, but this response cannot be shown as this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key and try your request again."
+        assertTrue(OrbCyberAccess.isHardwareKeyError(hwErr))
+        assertTrue(OrbCyberAccess.error(OrbError(hwErr)).contains("YubiKey"))
     }
 
     private fun ids(q: OrbFollowUpQueue) = q.rows.map { it.id }

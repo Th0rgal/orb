@@ -138,7 +138,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
-    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
+    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"test", "orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
 
     def test_native_cache_writers_and_readers_are_disjoint(self):
@@ -314,7 +314,6 @@ class RunnerSelectionTest(unittest.TestCase):
                     # ceilings. The module-cache publish keeps a label of its own: lean.ci
                     # authorizes cache writes by the job it booted a runner for.
                     lean_label = {
-                        "test": "lean-auto-max8c-max20g-ubuntu-2604",
                         "publish-module-cache": "lean-auto-max2c-max6g-ubuntu-2604",
                         "harness-contract": "lean-auto-max2c-max14g-ubuntu-2604",
                         "policy-lint": "lean-auto-max2c-max7g-ubuntu-2604",
@@ -1294,6 +1293,7 @@ class MergeCandidateTest(unittest.TestCase):
     def test_triage_does_not_merge_before_review(self):
         triage = (ROOT / ".github/workflows/triage.yml").read_text()
         self.assertIn("enable-auto-merge: false", triage)
+        self.assertRegex(triage, r"uses: lfglabs-dev/turbo-lean/\.github/workflows/pr-triage\.yml@[0-9a-f]{40}\s")
 
     def test_ci_ok_depends_on_selected_workflows_and_every_shard(self):
         directory = ROOT / ".github/workflows"

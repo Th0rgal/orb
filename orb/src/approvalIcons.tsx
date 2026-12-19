@@ -19,11 +19,22 @@ export function PencilIcon() {
 }
 
 export function FingerprintIcon(p: { size?: number }) {
-  const size = p.size ?? 16;
-  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3.2 10.6A5.5 5.5 0 0 1 13.5 8c0 1.4-.2 2.8-.6 4.1" />
-    <path d="M5.1 12.6A7.5 7.5 0 0 0 5.8 8a2.2 2.2 0 0 1 4.4 0c0 1.9-.3 3.6-1 5.2" />
-    <path d="M8 8c0 2.2-.5 4.2-1.4 5.8" />
-    <path d="M2.6 6.8A5.5 5.5 0 0 1 4.8 3.6" />
-  </svg>;
+  return (
+    <svg
+      width={p.size ?? 16}
+      height={p.size ?? 16}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 12c0 3.1-.5 6-1.5 8.6" />
+      <path d="M7.6 19.3c.8-2.1 1.2-4.6 1.2-7.3a3.2 3.2 0 0 1 6.4 0c0 2.9-.4 5.6-1.2 8" />
+      <path d="M4.7 16.6c.6-1.4.9-3 .9-4.6a6.4 6.4 0 0 1 12.8 0c0 2.3-.3 4.5-.9 6.5" />
+      <path d="M2.6 13.7a9.7 9.7 0 0 1-.2-1.7 9.6 9.6 0 0 1 19.2 0c0 1.1-.1 2.2-.3 3.2" />
+    </svg>
+  );
 }

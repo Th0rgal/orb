@@ -58,7 +58,7 @@ def run : IO Unit := do
   let adminJwt := mintSessionTokenV2 cfg.jwtSecret adminId "admin" 1 (nowSec + 3600)
 
   let sup : RemoteJobSupervisor ← OrbCore.RemoteDispatch.newRemoteJobSupervisor cfg.jwtSecret false
-  let mcpEnvs ← mintMissionScopedMcpEnv store sup testMid adminId "" "https://orbcore.thomas.md" false nowSec
+  let mcpEnvs ← mintMissionScopedMcpEnv store sup testMid adminId "" "https://orbcore.thomas.md" false nowSec "job-activity"
   let scopedTok := (mcpEnvs.find? (fun (k, _) => k == "SANDBOXED_MCP_TOKEN")).map Prod.snd |>.getD ""
   assertTrue "minted scoped mcp1.* token" (scopedTok.startsWith "mcp1.")
 
@@ -124,6 +124,10 @@ def run : IO Unit := do
       let .ok jv := OrbBin.Json.parseBytes r.body | throw (IO.userError s!"parse {name}")
       return (r.status, jv.fieldOrNull "result")
 
+    discard <| execParamQuery store.missionsDb
+      "UPDATE missions SET placement_job_id='job-activity' WHERE id=?1;" #[testMid]
+    discard <| execParamQuery store.missionsDb
+      "INSERT INTO remote_node_jobs(job_id,mission_id,state) VALUES('job-activity',?1,'running');" #[testMid]
     let (stCaps, resCaps) ← callRpc execHdrs 3 "get_capabilities" (.obj #[])
     assertTrue "tools/call get_capabilities succeeds with executor identity"
       (stCaps == 200 && resCaps.fieldBool? "isError" == some false &&
@@ -133,6 +137,13 @@ def run : IO Unit := do
     assertTrue "tools/call get_mission returns self mission without error"
       (stMis == 200 && resMis.fieldBool? "isError" == some false &&
        (resMis.field? "structuredContent").bind (·.fieldStr? "id") == some testMid)
+
+    let .ok clocks ← execParamQuery store.missionsDb
+      "SELECT last_progress_epoch FROM remote_node_jobs WHERE job_id='job-activity';" #[]
+      | throw (IO.userError "MCP job progress query failed")
+    assertTrue "authenticated MCP work advances its own job" (clocks[1]? == some #[toString nowSec])
+    discard <| execParamQuery store.missionsDb "DELETE FROM remote_node_jobs WHERE job_id='job-activity';" #[]
+    discard <| execParamQuery store.missionsDb "UPDATE missions SET placement_job_id='' WHERE id=?1;" #[testMid]
 
     let (stBud, resBud) ← callRpc execHdrs 5 "get_budget" (.obj #[("mission_id", .str testMid)])
     assertTrue "tools/call get_budget returns budget payload without error"
@@ -326,6 +337,25 @@ def run : IO Unit := do
         (hooksOut.exitCode == 0 && handler?.bind (·.fieldStr? "matcher") == some "^schedule$" &&
          decision?.bind (·.fieldStr? "decision") == some "deny" &&
          ((decision?.bind (·.fieldStr? "reason")).getD "").contains "schedule_wakeup")
+
+      let preTools := ((hooksJv.field? "orb-no-schedule").bind (·.fieldArr? "PreToolUse")).getD #[]
+      let checkHook := fun (name body : String) (denied : Bool) => do
+        let some h := preTools.find? (fun hook => hook.fieldStr? "matcher" == some ("^" ++ name ++ "$"))
+          | throw (IO.userError s!"missing agy hook for {name}")
+        let some cmd := ((h.fieldArr? "hooks").bind (·[0]?)).bind (·.fieldStr? "command")
+          | throw (IO.userError "missing agy hook command")
+        let out ← IO.Process.output { cmd := "sh", args := #["-c", "printf %s \"$1\" | { " ++ cmd ++ "; }", "sh", body] }
+        let .ok doc := OrbBin.Json.parse out.stdout.trimAscii.toString | throw (IO.userError "invalid agy decision")
+        assertTrue s!"agy {name} denial={denied}" (out.exitCode == 0 &&
+          (if denied then doc.fieldStr? "decision" == some "deny" && (doc.fieldStr? "reason").any (·.contains "start_mission")
+           else doc.fieldStr? "decision" == none))
+      let calls := fun (kinds : Array String) => renderCompact (.obj #[("toolCall", .obj #[("args", .obj #[
+        ("Subagents", .arr (kinds.map fun k => .obj #[("TypeName", .str k)]))])])])
+      checkHook "invoke_subagent" (calls #["research"]) false
+      checkHook "invoke_subagent" (calls #["self"]) true
+      checkHook "invoke_subagent" (calls #["research","self"]) true
+      checkHook "invoke_subagent" "{" true
+      checkHook "run_workflow" "{}" true
 
       let fakeHome := s!"{root}/ag-home"
       IO.FS.createDirAll fakeHome

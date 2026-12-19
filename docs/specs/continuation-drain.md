@@ -24,10 +24,28 @@ Two coordinator missions (`24baa92d…`, `947ca1fd…`) stopped for hours:
 
 **R1: A hung remote turn is stopped, not left `active` and `healthy`.** A turn is
 hung when its mission is `active`, owns a live remote job, and has recorded no
-transcript event for the silence budget. Without any event, the job's start time
-counts as its last activity. Whether a wake-up is waiting does not matter.
+transcript event or job-specific progress for the silence budget. The initial
+clock starts at job creation. An in-place delta can advance the sequence of an
+older row, so compare the newest current and legacy sequence timestamps.
+Whether a wake-up is waiting does not matter.
 
-When this happens, the scheduler persists `cancel_requested` for the job and asks
+On 19 December 2026 a parent was silent for an hour while its Antigravity
+workers were still compiling. A successful poll alone proves nothing. Track
+authenticated calls from the job's own MCP session and live inference lease,
+and advances in the mission's Antigravity transcript times. Sample job CPU
+during quiet periods. At least 250 ms of CPU per 10 s buys one more silence
+window, but CPU alone can never extend a turn beyond four hours since its last
+non-CPU progress (ORB_MAX_CPU_ONLY_SILENCE_SECS, at least the silence budget).
+A first observation, idle timers, repeated measurements, or counter resets do
+not renew that window. Activity labels are transient and never count as work.
+Recheck generation, job identity and evidence before committing a stop. A
+replaced job must never be cancelled on behalf of its predecessor.
+
+For remote Antigravity turns, route writable delegation and workflows through
+Orb child missions so the parent can track progress. Only research subagents
+may use native delegation.
+
+When the turn is hung, the scheduler persists `cancel_requested` for the job and asks
 the node to cancel it. In one transaction it also:
 
 - moves the mission to `interrupted` with `terminal_reason = hung_run`, at the

@@ -10,7 +10,7 @@ import { actorLabel } from "./missionAccessApi";
  * and decides every command against the grant); grants expire, end with the
  * mission session, and can be revoked.
  */
-export type PrivilegeScope = "ops_read" | "service_deploy" | "root_exec";
+export type PrivilegeScope = "ops_read" | "service_deploy" | "root_exec" | "host_admin";
 
 export interface PrivilegeRequest {
   id: string;
@@ -213,11 +213,13 @@ const SCOPE_LABEL: Record<PrivilegeScope, string> = {
   ops_read: "Read-only ops",
   service_deploy: "Service deploy",
   root_exec: "Root",
+  host_admin: "Root",
 };
 const SCOPE_UNLOCKS: Record<PrivilegeScope, string> = {
   ops_read: "logs, status and disk checks as root; no changes",
   service_deploy: "restart and deploy services, including production",
-  root_exec: "any command as root",
+  root_exec: "administrative changes as root, subject to command restrictions",
+  host_admin: "administrative changes as root, subject to command restrictions",
 };
 export const scopeLabel = (s: PrivilegeScope) => SCOPE_LABEL[s] ?? s;
 export const scopeUnlocks = (r: Pick<PrivilegeRequest, "scope" | "allowed_unit">) =>

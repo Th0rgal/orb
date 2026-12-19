@@ -13,6 +13,8 @@ export interface AccountCyberAccess {
   updated_at?: string | null;
   /** Ordinary missions never use this account, not even as the last resort. */
   reserved?: boolean;
+  /** Completion time of the Daybreak flow. The provider does not attest the MFA method here. */
+  hardware_key_authenticated_at?: string | null;
 }
 
 export interface AccountCyberAccessView {

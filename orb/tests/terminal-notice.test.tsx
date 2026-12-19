@@ -106,6 +106,38 @@ it("surfaces stored mission_status_changed failure summaries instead of generic 
 });
 
 
+it("shows one Daybreak hardware-key card instead of turning failed-turn assistant prose into a second Mission failed card", () => {
+  const daybreakMsg = "You’re approved for Daybreak Blue, but this response cannot be shown as this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key and try your request again.";
+  const longProse = "Completed all 353 checks across the repository and prepared the final report. ".repeat(6);
+  const events = [
+    storedToStream({ id: 1, sequence: 1, event_id: "u-1", event_type: "user_message", timestamp: "", content: "/goal audit", metadata: {} })!,
+    storedToStream({ id: 2, sequence: 2, event_id: "e-2", event_type: "error", timestamp: "", content: daybreakMsg, metadata: {} })!,
+    storedToStream({ id: 3, sequence: 3, event_id: "s-3", event_type: "mission_status_changed", timestamp: "", content: longProse, metadata: { status: "failed", reason: "remote_job_failed", answer_outcome: "failed" } })!,
+  ];
+  const items = buildTranscript(events);
+  const errors = visibleTranscript(items).filter(item => item.kind === "error");
+  expect(errors).toHaveLength(1);
+  expect(errors[0].kind === "error" && errors[0].text).toBe(daybreakMsg);
+  const { container } = render(() => <Transcript items={items} />);
+  const cards = container.querySelectorAll(".error-notice");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].textContent).toContain("Daybreak Blue requires hardware key sign-in");
+  expect(cards[0].textContent).not.toContain("The request could not be completed");
+});
+
+it("deduplicates curly vs escaped Daybreak errors without overwriting the clean message with a technical wrapper", () => {
+  const clean = "You’re approved for Daybreak Blue, but this response cannot be shown as this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key and try your request again.";
+  const wrapped = `{"type":"turn.failed","error":{"message":"You\\u2019re approved for Daybreak Blue, but this response cannot be shown as this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key and try your request again."}}`;
+  const items = buildTranscript([
+    { type: "user_message", data: { id: "u-1", content: "Run check" } },
+    { type: "error", data: { message: clean } },
+    { type: "error", data: { message: wrapped } },
+  ]);
+  const errors = visibleTranscript(items).filter(item => item.kind === "error");
+  expect(errors).toHaveLength(1);
+  expect(errors[0].kind === "error" && errors[0].text).toBe(clean);
+});
+
 it("shows one card when a harness failure is followed by the node's generic status summary", () => {
   const events = [
     storedToStream({ id: 1, sequence: 1, event_id: "u-1", event_type: "user_message", timestamp: "", content: "Go", metadata: {} })!,

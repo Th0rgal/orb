@@ -64,6 +64,10 @@ describe('approval queue',()=>{
  });
  it('"Approve N" covers the normal items only; "Approve all" covers everything, critical first',()=>{
   const root=legacyItem('privilege',{id:'p1',state:'pending',scope:'root_exec',target_host:'self',requester_mission_id:'m1',reason:'x',ttl_minutes:60,session_scoped:true,created_at:''} as any);
+  const admin=legacyItem("privilege",{...root.request,scope:"host_admin",target_host:"umbrel"} as any);
+  expect(normalBatch([admin])).toEqual([]);
+  expect(itemTitle(admin)).toBe("Root on umbrel");
+  expect(itemDetail(admin)).toContain("subject to command restrictions");
   const read=legacyItem('privilege',{id:'p2',state:'pending',scope:'ops_read',target_host:'ashur',requester_mission_id:'m1',reason:'x',ttl_minutes:60,session_scoped:true,created_at:''} as any);
   expect(normalBatch([read,root]).map(i=>i.id)).toEqual(['p2']);
   expect(allBatch([read,root]).map(i=>i.id)).toEqual(['p1','p2']);

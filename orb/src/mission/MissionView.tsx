@@ -31,8 +31,9 @@ const preloadMachineDestinations = (id: string) => { void import("../ChangeMachi
 import { adoptTransferredWorkspace } from "../machineTransfer";
 const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
-import { isGooglePlanSignInFailure } from "../ErrorNotice";
+import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
+const DaybreakHardwareKeyRecovery = lazy(() => import("../DaybreakHardwareKeyRecovery").then(m => ({ default: m.DaybreakHardwareKeyRecovery })));
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
@@ -74,6 +75,7 @@ import {
   putTranscriptItems,
   refreshTranscript,
   retainTranscript,
+  livePresentationActivity,
   transcriptVersion,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
@@ -533,19 +535,19 @@ export function MissionDock(p: {
   }));
   return (
     <div class="under">
-      <div class="fork-anchor">
+      <div class="fork-anchor under-loc-anchor">
         <Show
           when={!participant()}
           fallback={
             <span class="under-loc">
               <Show when={p.destination !== "Core" && p.destination !== "This computer" && !isClientPlacement(p.mission)} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
-              {p.destination}
+              <span class="under-label">{p.destination}</span>
             </span>
           }
         >
           <button class="under-loc fork-trigger" title="Change machine…" aria-label="Change machine" aria-haspopup="menu" aria-expanded={machineOpen()} disabled={!p.mission} onPointerEnter={() => p.mission && preloadMachineDestinations(p.mission.id)} onFocus={() => p.mission && preloadMachineDestinations(p.mission.id)} onClick={() => { setForkOpen(false); setMachineOpen(!machineOpen()); }}>
             <Show when={p.destination !== "Core" && p.destination !== "This computer" && !isClientPlacement(p.mission)} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
-            {p.destination} <Ic.ChevronDown size={10} />
+            <span class="under-label">{p.destination}</span> <Ic.ChevronDown size={10} />
           </button>
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
@@ -565,14 +567,14 @@ export function MissionDock(p: {
       }</Show>
       <Show when={harnessName()}>
         <span class="under-sep" aria-hidden="true">·</span>
-        <div class="fork-anchor">
-          <Show when={!participant()} fallback={<span class="under-harness">{harnessName()}</span>}>
-            <button class="under-harness fork-trigger" title="Transfer to another agent" aria-label="Transfer to another agent" onClick={() => { setTransferTarget(undefined); setForkOpen(true); }}>{harnessName()} <Ic.ChevronDown size={10} /></button>
+        <div class="fork-anchor under-harness-anchor">
+          <Show when={!participant()} fallback={<span class="under-harness"><span class="under-label">{harnessName()}</span></span>}>
+            <button class="under-harness fork-trigger" title="Transfer to another agent" aria-label="Transfer to another agent" onClick={() => { setTransferTarget(undefined); setForkOpen(true); }}><span class="under-label">{harnessName()}</span> <Ic.ChevronDown size={10} /></button>
             <Show when={forkOpen() && p.mission}>{m => <Suspense><ForkMission mission={m()} choices={harnessChoices(catalogMachine()).filter(c => !transferTarget() || c.backend.id === transferTarget())} onOpen={() => refreshDestinationCatalog(catalogMachine())} destination={p.destination} onClose={() => setForkOpen(false)} onFork={forked => { setForkOpen(false); p.onFork?.(forked); }} /></Suspense>}</Show>
           </Show>
         </div>
         <span class="under-sep" aria-hidden="true">·</span>
-        <div class="under-model-wrap">
+        <div class="under-model-wrap under-selected-model">
           <Show
             when={canChangeModel()}
             fallback={
@@ -1078,7 +1080,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     pendingSideAsk = undefined;
     pendingSideOpen = false;
   });
-  const [sideRevision,setSideRevision] = createSignal<{text:string;append:boolean}>();
+  const [sideRevision,setSideRevision] = createSignal<{text:string;append:boolean;images?:DraftImage[]}>();
   const queuedEdit = createQueuedEdit({setRevision:setSideRevision,onError:message=>setSendError(message)});
   const editingQueued = queuedEdit.editing;
   const sendQueueFromComposer = () => {
@@ -1110,15 +1112,24 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const recoveryActions = (text: string, key?: string) => {
     const backend = () => mission()?.backend;
     const target = () => backend() === "opencode" ? "pi" : "opencode";
-    return <Show when={isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
+    const googlePlan = () => isGooglePlanSignInFailure(text) && !participant() && !busy() && !working() &&
       (!key || (hasMissionFailure() && latestTurnError() === key)) &&
       !(clientPlaced() && localBinding(p.id)?.accountSource === "local") &&
-      (backend() === "opencode" || backend() === "pi")}>
-      <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
-        onChangeModel={pickers()?.canChangeModel() ? pickers()!.changeModel : undefined}
-        onSwitch={pickers()?.canSwitch(target()) ? () => pickers()?.switchTo(target()) : undefined}
-      /></Suspense>
-    </Show>;
+      (backend() === "opencode" || backend() === "pi");
+    const daybreakHardwareKey = () => isDaybreakHardwareKeyError(text) && !participant() && !busy() && !working() &&
+      (!key || latestTurnError() === key) &&
+      !(clientPlaced() && localBinding(p.id)?.accountSource === "local");
+    return <>
+      <Show when={googlePlan()}>
+        <Suspense><GooglePlanRecovery harness={backend() as "opencode" | "pi"}
+          onChangeModel={pickers()?.canChangeModel() ? pickers()!.changeModel : undefined}
+          onSwitch={pickers()?.canSwitch(target()) ? () => pickers()?.switchTo(target()) : undefined}
+        /></Suspense>
+      </Show>
+      <Show when={daybreakHardwareKey()}>
+        <Suspense><DaybreakHardwareKeyRecovery /></Suspense>
+      </Show>
+    </>;
   };
   const [followAttach, setFollowAttach] = createSignal<AttachChip[]>([]);
   // Near the top, or too short to scroll at all (a page of folded tool rows or
@@ -2522,7 +2533,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
               <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
-            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
+            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(p.id && !clientPlaced() && livePresentationActivity(p.id)) || (awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
             <Show when={(awaiting() && items().length > 0) || (syncing() && !working() && (() => { const list = nonQueuedViewItems(); const last = list[list.length - 1]; return last?.kind === "user" && !last.queued; })())}><ActivitySkeleton /></Show>
             <Show when={showTurnRecap()}>
               <Suspense><TurnRecap mission={mission() ?? undefined} items={viewItems()} busy={busy()} onDraft={text=>setSideRevision({text,append:false})} /></Suspense>
@@ -2657,33 +2668,29 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 // Edit in place: the row updates now and keeps its id and place;
                 // the chip clears at once and a refusal reverts with a toast.
                 const queue=remoteQueue;
-                if(images.length){
-                  const saved=await queue.replaceEdited(
-                    id,
-                    ()=>sendMsg(text,images,followAttach()),
-                    async after=>{
-                      const project=mission()?.project;
-                      const attachItems=project?await loadAttachItems(project).catch(()=>[]):[];
-                      for(const r of after){
-                        const cleanText=messagePresentation(r.content).text;
-                        const chips=project?mentionedChips(cleanText,attachItems):[];
-                        await sendMsg(cleanText,[],chips,crypto.randomUUID());
-                      }
-                    },
-                  );
-                  if(saved)queuedEdit.finish(false);
-                  return saved;
-                }
                 const version=connectionVersion(), target=p.id;
+                let stagedText=text;
+                if(images.length){
+                  try{
+                    const paths=await stageRemoteImages(images,mission());
+                    if(staleMission()||p.id!==target||version!==connectionVersion())return false;
+                    stagedText=imagePrompt(text,paths,images);
+                  }catch(e){
+                    if(!staleMission()&&p.id===target&&version===connectionVersion()){
+                      setSendError(e instanceof Error?e.message:String(e));
+                    }
+                    return false;
+                  }
+                }
                 const revertFinish=queuedEdit.finish(false);
-                const result=await queue.editInPlace(id,text);
+                const result=await queue.editInPlace(id,stagedText);
                 if(staleMission()||p.id!==target||version!==connectionVersion())return false;
                 if(result==="failed"){
-                  revertFinish(text);
+                  revertFinish(text,images);
                   return false;
                 }
                 if(result!=="unsupported")return true;
-                revertFinish(text);
+                revertFinish(text,images);
                 const saved=await queue.replaceEdited(
                   id,
                   ()=>sendMsg(text,images,followAttach()),
@@ -2702,7 +2709,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               }
               return queuedEdit.saveLocal(edit=>sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,edit));
             }}
-            onDraft={queuedEdit.trackDraft}
+            onDraft={(text,_hasAttach,images)=>queuedEdit.trackDraft(text,images)}
             onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
             onEmptySubmit={sendQueueFromComposer}
             onEditFirstQueued={editFirstQueued}

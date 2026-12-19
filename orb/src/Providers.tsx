@@ -372,8 +372,9 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   );
   const sharedOrgs = createMemo(() => sharedAnthropicOrganizations(usage()));
   const [keyEditor, setKeyEditor] = createSignal<AIProvider | "new" | null>(null);
-  const [reauth, setReauth] = createSignal<AIProvider | null>(null);
+  const [reauth, setReauth] = createSignal<{ provider: AIProvider; hardwareKey?: boolean; markDaybreak?: boolean } | null>(null);
   const [adding, setAdding] = createSignal(false);
+  const [addHardwareKey, setAddHardwareKey] = createSignal(false);
   const [loginOptions, setLoginOptions] = createSignal<{available: boolean; providers: {id: string; name: string}[]; reason?: string} | undefined>(
     cachePeek<{available: boolean; providers: {id: string; name: string}[]; reason?: string}>("providers:login-options"),
   );
@@ -575,16 +576,22 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   const confirmAddSubscription = () => {
     const kind = availableLoginProviders().find(x => x.id === addType());
     if (!kind) return;
+    const useHardwareKey = kind.id === "openai" && addHardwareKey();
     setAdding(false);
+    setAddHardwareKey(false);
     setReauth({
-      id: "",
-      provider_type: kind.id,
-      provider_type_name: kind.name,
-      name: kind.name,
-      enabled: true,
-      uses_oauth: true,
-      credential_owner: kind.id === "mistral" ? "sandboxed_sh" : "cli_proxy",
-      status: { type: "needs_auth" },
+      provider: {
+        id: "",
+        provider_type: kind.id,
+        provider_type_name: kind.name,
+        name: kind.name,
+        enabled: true,
+        uses_oauth: true,
+        credential_owner: kind.id === "mistral" ? "sandboxed_sh" : "cli_proxy",
+        status: { type: "needs_auth" },
+      },
+      hardwareKey: useHardwareKey,
+      markDaybreak: useHardwareKey && isAdminUser(),
     });
   };
 
@@ -613,11 +620,11 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
       <section class="s-sec">
         <div class="section-row">
           <h3>Subscriptions</h3>
-          <button class="s-btn sm quiet" disabled={!loginOptions()?.available || availableLoginProviders().length === 0} onClick={() => { setAddType(availableLoginProviders()[0]?.id ?? ""); setAdding(true); }}><Ic.PlusIcon size={12}/> Add subscription account</button>
+          <button class="s-btn sm quiet" disabled={!loginOptions()?.available || availableLoginProviders().length === 0} onClick={() => { setAddType(availableLoginProviders()[0]?.id ?? ""); setAddHardwareKey(false); setAdding(true); }}><Ic.PlusIcon size={12}/> Add subscription account</button>
         </div>
         <Show when={loginOptions()?.reason}><p class="s-row-desc">{loginOptions()?.reason}</p></Show>
         <div class="s-card">
-          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} onCyberAccessChanged={p.onRefresh} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />} />
+          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth({ provider: a }) : undefined} onHardwareKeySignIn={canManageProvider(a) && a.provider_type === "openai" ? () => setReauth({ provider: a, hardwareKey: true }) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} onCyberAccessChanged={p.onRefresh} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />} />
           <Show when={oauth().length === 0}>
             <div class="s-row"><div class="s-row-desc">No subscription accounts connected.</div></div>
           </Show>
@@ -629,7 +636,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
           <h3>Model connections</h3>
           <p class="s-row-desc p-section-description">Model access through connected credentials, separate from subscription accounts.</p>
           <div class="s-card">
-            <For each={modelConnections()}>{a => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} usage={usage()[a.id]} health={p.health?.[a.id]} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}</For>
+            <For each={modelConnections()}>{a => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} usage={usage()[a.id]} health={p.health?.[a.id]} onReconnect={canManageProvider(a) ? () => setReauth({ provider: a }) : undefined} onEditKey={() => setKeyEditor(a)} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}</For>
           </div>
         </section>
       </Show>
@@ -645,7 +652,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         </div>
         <div class="s-card">
           <For each={keys()}>
-            {(a) => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(keys, a)} usage={usage()[a.id]} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}
+            {(a) => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(keys, a)} usage={usage()[a.id]} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth({ provider: a }) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onClearCooldown={isAdminUser() ? async () => { await clearCooldown(a.id); p.onRefresh(); } : undefined} />}
           </For>
           <Show when={keys().length === 0}>
             <div class="s-row"><div class="s-row-desc">No API keys configured.</div></div>
@@ -730,6 +737,20 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
               }}
             </For>
           </div>
+          <Show when={addType() === "openai"}>
+            <div class="p-acc-settings">
+              <SettingsRow
+                title="Use hardware key (YubiKey) for Daybreak"
+                desc="Starts a fresh OpenAI login so your authorized hardware key authenticates the session for Daybreak."
+              >
+                <Toggle
+                  label="Use hardware key (YubiKey) for Daybreak"
+                  on={addHardwareKey()}
+                  onClick={() => setAddHardwareKey(v => !v)}
+                />
+              </SettingsRow>
+            </div>
+          </Show>
         </Dialog>
       </Show>
       <Show when={removing()}>{account => <ConfirmDialog title={`Remove ${account().name}?`} description={!isKey(account()) ? "This deletes the subscription login and any independent API key saved on this provider. Running work may need another account." : "This deletes the provider and its saved API key. Running work may need another account."} action="Remove provider and credentials" destructive busy={removeBusy()} error={removeError()} onConfirm={() => void remove()} onClose={() => setRemoving(null)}/>}</Show>
@@ -747,12 +768,14 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
       )}</Show>
       <Show when={keyEditor()} keyed>{target => <ApiKeyDialog provider={target === "new" ? undefined : target} onClose={() => setKeyEditor(null)} onDone={() => { setKeyEditor(null); p.onRefresh(); }}/>}</Show>
       <Show when={reauth()}>
-        {(a) => (
+        {(target) => (
           <ReAuthDialog
-            provider={a()}
+            provider={target().provider}
+            hardwareKey={target().hardwareKey}
+            markDaybreak={target().markDaybreak}
             onClose={() => setReauth(null)}
             onDone={() => {
-              const id = a().id;
+              const id = target().provider.id;
               setReauth(null);
               setUsage(previous => { const next = { ...previous }; delete next[id]; return next; });
               p.onRefresh();
@@ -986,14 +1009,27 @@ function UsageSummary(p: { usage?: ProviderUsage; extra?: JSX.Element }) {
   );
 }
 
-function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: () => void }) {
+export const DAYBREAK_HARDWARE_KEY_NOTICE =
+  "Insert and touch your authorized YubiKey when OpenAI prompts for MFA. If your browser skips the hardware key prompt, open the link in a private window or sign out of ChatGPT first.";
+
+export function ReAuthDialog(p: {
+  provider: AIProvider;
+  hardwareKey?: boolean;
+  markDaybreak?: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   // CLIProxy (and Mistral) sign-ins complete on the server, which the dialog
   // polls; the others finish only when the pasted redirect is submitted.
   const polledLogin = cliProxyReconnectable(p.provider) || p.provider.provider_type === "mistral";
+  const hardwareKey = () => Boolean(p.hardwareKey && p.provider.provider_type === "openai");
   const driver: OAuthLoginDriver = polledLogin
     ? {
-        start: () => startSubscriptionLogin(p.provider.provider_type, p.provider.id || undefined)
-          .then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow, instructions: s.instructions })),
+        start: () => startSubscriptionLogin(
+          p.provider.provider_type,
+          p.provider.id || undefined,
+          hardwareKey() ? { hardwareKey: true, markDaybreak: p.markDaybreak } : undefined,
+        ).then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow, instructions: s.instructions })),
         submit: (s, url) => submitCliProxyLoginCallback(s.id, url),
         poll: s => getSubscriptionLogin(s.id),
         cancel: s => cancelSubscriptionLogin(s.id).then(() => undefined),
@@ -1010,13 +1046,24 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
           return guidance ? { message: guidance, final: true } : { message: providerWriteError(e, e instanceof Error ? e.message : String(e)) };
         },
       };
+  const title = () => {
+    if (hardwareKey()) {
+      return p.provider.id
+        ? `Sign in with hardware key · ${p.provider.account_email || p.provider.name}`
+        : `Connect ${p.provider.name} with hardware key`;
+    }
+    return `${p.provider.id ? "Reconnect" : "Connect"} ${p.provider.name}`;
+  };
   return (
     <OAuthLoginDialog
-      title={`${p.provider.id ? "Reconnect" : "Connect"} ${p.provider.name}`}
+      title={title()}
       driver={driver}
       accountEmail={p.provider.account_email ?? undefined}
+      notice={hardwareKey() ? DAYBREAK_HARDWARE_KEY_NOTICE : undefined}
       pasteLabel={s => polledLogin && s.flow !== "code" ? "Redirect URL (http://localhost:…)" : "Authorization code or redirect URL"}
-      pastePlaceholder={s => polledLogin && s.flow !== "code" ? "http://localhost:54545/callback?code=…&state=…" : "Paste the code or full redirect URL"}
+      pastePlaceholder={s => polledLogin && s.flow !== "code"
+        ? (hardwareKey() ? "http://localhost:1455/auth/callback?code=…&state=…" : "http://localhost:54545/callback?code=…&state=…")
+        : "Paste the code or full redirect URL"}
       onClose={p.onClose}
       onDone={p.onDone}
     />
@@ -1235,7 +1282,7 @@ function formatCooldownSecs(secs: number): string {
 }
 
 /** Email that truncates in the middle of the local part, keeping "@domain" readable. */
-function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void; onClearCooldown?: () => Promise<void> }) {
+function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onHardwareKeySignIn?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void; onClearCooldown?: () => Promise<void> }) {
   const a = p.a;
   const cyberAccess = () => accountCyberAccessView(p.a.cyber_access);
   const globallyDisabled = () => a.globally_enabled === false || (a.globally_enabled === undefined && a.enabled === false);
@@ -1340,7 +1387,12 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
           ]
         : []),
       ...(manages() && status() !== "needs_verification" && canReconnect()
-        ? [{ kind: "item" as const, label: needsAuth() ? "Reconnect" : "Re-authenticate", icon: Ic.RefreshIcon, onClick: p.onReconnect! }]
+        ? [
+            { kind: "item" as const, label: needsAuth() ? "Reconnect" : "Re-authenticate", icon: Ic.RefreshIcon, onClick: p.onReconnect! },
+            ...(p.onHardwareKeySignIn && a.provider_type === "openai"
+              ? [{ kind: "item" as const, label: "Sign in with hardware key", icon: Ic.KeyIcon, onClick: p.onHardwareKeySignIn }]
+              : []),
+          ]
         : []),
       ...(p.onClearCooldown && hasCooldown()
         ? [{ kind: "item" as const, label: "Clear cooldown", icon: Ic.CheckIcon, onClick: () => void doClearCooldown() }]
@@ -1471,7 +1523,13 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
                 <ReserveOnlySetting account={a.id} value={!!p.a.reserve_only} onChanged={() => p.onCyberAccessChanged?.()} />
               </Show>
               <Show when={p.a.cyber_access}>{value =>
-                <AccountCyberAccessSetting account={a.id} value={value()} canManage={isAdminUser()} onChanged={() => p.onCyberAccessChanged?.()} />
+                <AccountCyberAccessSetting
+                  account={a.id}
+                  value={value()}
+                  canManage={isAdminUser()}
+                  onChanged={() => p.onCyberAccessChanged?.()}
+                  onHardwareKeySignIn={manages() && canReconnect() && a.provider_type === "openai" ? p.onHardwareKeySignIn : undefined}
+                />
               }</Show>
             </div>
           </Suspense>
