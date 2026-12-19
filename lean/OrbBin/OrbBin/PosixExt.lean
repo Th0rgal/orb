@@ -402,9 +402,23 @@ inductive TimedRead where
   | fatal (msg : String)
   | bytes (chunk : ByteArray)
 
+/-- Retry interrupted polls against a single monotonic deadline. A zero budget
+still allows one nonblocking poll. The clock and poll are injectable for testing. -/
+def pollUntil (now : IO Nat) (poll : UInt32 → IO (LeanSys.Posix.SysResult Unit))
+    (timeoutMs : UInt32) : IO (LeanSys.Posix.SysResult Unit) := do
+  let deadline := (← now) + timeoutMs.toNat
+  let mut remaining := timeoutMs
+  repeat
+    match ← poll remaining with
+    | .error .eintr =>
+      let left := deadline - (← now)
+      if left == 0 then return .error .eagain
+      remaining := left.toUInt32
+    | result => return result
+
 /-- Wait up to `timeoutMs` for `fd` readability, then read up to `maxLen` bytes. -/
 def readSocketTimed (fd : LeanSys.Posix.Fd) (maxLen : Nat) (timeoutMs : UInt32) : IO TimedRead := do
-  match (← LeanSys.Posix.pollReadable fd timeoutMs) with
+  match (← pollUntil IO.monoMsNow (fun ms => LeanSys.Posix.pollReadable fd ms) timeoutMs) with
   | .error .eagain => return .timeout
   | .error e => return .fatal e.toString
   | .ok () =>

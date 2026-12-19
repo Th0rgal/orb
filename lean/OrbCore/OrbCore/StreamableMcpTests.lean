@@ -334,7 +334,9 @@ def run : IO Unit := do
         let out ← IO.Process.output {
           cmd := "sh"
           args := #["-c", prelude ++ "true"]
-          env := #[("HOME", some fakeHome), ("SANDBOXED_MCP_TOKEN", some tok)]
+          -- Select the HTTP fixture even on a worker configured for the stdio bridge.
+          env := #[("HOME", some fakeHome), ("SANDBOXED_MCP_TOKEN", some tok),
+            ("SANDBOXED_MCP_API_URL", none)]
         }
         assertTrue "antigravity HTTP MCP prelude succeeds repeatedly without lock contention" (out.exitCode == 0)
       let cfgRaw ← IO.FS.readFile s!"{fakeHome}/.gemini/config/mcp_config.json"

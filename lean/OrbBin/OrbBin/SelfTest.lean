@@ -1454,8 +1454,30 @@ private def checkRetiredGroupIdentity : IO Unit := do
     discard <| waitpidBlock other.pid
   assertTrue "delayed Stop preserves the process that reused a reaped PGID" stillRunning
 
+private def testInterruptedPoll : IO Unit := do
+  let t ← IO.mkRef 100
+  let calls ← IO.mkRef (#[] : Array UInt32)
+  let poll := fun ms => do
+    calls.modify (·.push ms)
+    t.modify (· + 4)
+    pure (.error .eintr : LeanSys.Posix.SysResult Unit)
+  let result ← pollUntil t.get poll 10
+  assertTrue "EINTR expires" (matchesTimeout result)
+  assertEq "EINTR retains deadline" (← calls.get) #[10, 6, 2]
+  let ok ← pollUntil t.get (fun ms => if ms == 10 then poll ms else pure (.ok ())) 10
+  assertTrue "EINTR then readable" (!isErr ok)
+  let immediate ← pollUntil t.get (fun _ => pure (.ok ())) 0
+  assertTrue "zero timeout still polls" (!isErr immediate)
+  let bad ← pollUntil t.get (fun _ => pure (.error .ebadf)) 10
+  assertTrue "fatal poll error preserved" (match bad with | .error .ebadf => true | _ => false)
+where
+  matchesTimeout : LeanSys.Posix.SysResult Unit → Bool
+    | .error .eagain => true
+    | _ => false
+
 set_option maxRecDepth 2048 in
 def runAllTests : IO UInt32 := do
+  testInterruptedPoll
   checkRetiredGroupIdentity
   runCodexMessageBoundaryTests
   let prompt := "--model is part of this prompt\nwith 'quotes' and a trailing newline\n"
