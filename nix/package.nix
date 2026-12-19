@@ -119,7 +119,7 @@
     owner = "lfglabs-dev";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-ivkYs93in3viOQI4kRegQGokQHTC+0Bo4yxh1JKUYzY=";
+    hash = "sha256-LzouAL6iWbLw3zVVeWAnEvtG5RgbC4n5RxISk/3Hlrg=";
   };
 
   resolvedTurboLean =

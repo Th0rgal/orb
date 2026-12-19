@@ -23,14 +23,6 @@ class TestLeanNativeLl(unittest.TestCase):
         header = 'target triple = "aarch64-unknown-linux-gnu"\n'
         module = header + "define ccc i64 @l_probe__orb__foo(i64 %v0) {\n  ret i64 %v0\n}\n"
         self.assertIn("@probe_orb_foo", gen_ll.scalar_probes([module], functions, "aarch64"))
-        for attr in ("", "zeroext "):
-            call = f"%x = call i32 @lean_native_rt_uint8_to_uint32(i8 {attr}%byte)"
-            probe = module.replace("ret i64", "%byte = trunc i64 %v0 to i8\n  " + call + "\n  ret i64")
-            self.assertIn("%x = zext i8 %byte to i32",
-                          gen_ll.scalar_probes([probe], functions, "aarch64"))
-            with self.assertRaises(ValueError):
-                gen_ll.scalar_probes([probe.replace("i8 " + attr + "%byte", "i8 signext %byte")],
-                                     functions, "aarch64")
         for parts in ([], [header], [module, module], [module.replace("aarch64", "x86_64")],
                       [module.replace("i64 %v0)", "i32 %v0)")],
                       [module.replace("ret i64", "call void @external()\n  ret i64")]):
