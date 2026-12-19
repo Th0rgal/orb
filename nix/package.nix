@@ -42,17 +42,11 @@
 }: let
   orbPackageJson = lib.importJSON ../orb/package.json;
   coreLakeManifest = lib.importJSON ../lean/OrbCore/lake-manifest.json;
-  desktopLakeManifest = lib.importJSON ../lean/OrbDesktop/lake-manifest.json;
   leanSysPkg =
     lib.findFirst
     (p: p.name == "«lean-sys»" || p.name == "lean-sys")
     (throw "lean-sys entry missing from lean/OrbCore/lake-manifest.json")
     coreLakeManifest.packages;
-  leanUiPkg =
-    lib.findFirst
-    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
-    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
-    desktopLakeManifest.packages;
 
   leanVersion = "4.37.1";
   leanArchiveSpec =
@@ -115,12 +109,7 @@
     hash = "sha256-oRsnAFlyxALqnSnxS2HmIGfAbyqDWne+4eEUBd5xolY=";
   };
 
-  pinnedLeanUi = fetchFromGitHub {
-    owner = "lfglabs-dev";
-    repo = "lean-ui";
-    inherit (leanUiPkg) rev;
-    hash = "sha256-LzouAL6iWbLw3zVVeWAnEvtG5RgbC4n5RxISk/3Hlrg=";
-  };
+  pinnedLeanUi = import ./lean-ui-source.nix {inherit lib fetchFromGitHub;};
 
   resolvedTurboLean =
     if turbo-lean != null
