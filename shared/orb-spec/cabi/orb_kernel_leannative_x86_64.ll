@@ -16,19 +16,19 @@ entry:
 b0.i:                                             ; preds = %entry
   %t11.not.i = icmp eq i8 %a4, 0
   %t15.not.i = icmp eq i8 %a5, 1
-  %spec.select.i = select i1 %t11.not.i, i1 true, i1 %t15.not.i
+  %spec.select = select i1 %t11.not.i, i1 true, i1 %t15.not.i
   br label %probe_orb_verify_writer_reuse.exit
 
 b10.i:                                            ; preds = %entry
-  %t22.i = icmp eq i8 %a1, 1
-  %t27.i = icmp eq i8 %a2, 1
-  %or.cond.not.i = select i1 %t22.i, i1 %t27.i, i1 false
+  %t22.not.i = icmp eq i8 %a1, 1
+  %t27.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t22.not.i, i1 %t27.not.i, i1 false
   %t32.not.i = icmp eq i8 %a3, 0
-  %spec.select6.i = select i1 %or.cond.not.i, i1 %t32.not.i, i1 false
+  %spec.select1 = select i1 %or.cond.i, i1 %t32.not.i, i1 false
   br label %probe_orb_verify_writer_reuse.exit
 
-probe_orb_verify_writer_reuse.exit:               ; preds = %b0.i, %b10.i
-  %common.ret.op.shrunk.i = phi i1 [ %spec.select.i, %b0.i ], [ %spec.select6.i, %b10.i ]
+probe_orb_verify_writer_reuse.exit:               ; preds = %b10.i, %b0.i
+  %common.ret.op.shrunk.i = phi i1 [ %spec.select, %b0.i ], [ %spec.select1, %b10.i ]
   %res = zext i1 %common.ret.op.shrunk.i to i8
   ret i8 %res
 }
@@ -36,16 +36,16 @@ probe_orb_verify_writer_reuse.exit:               ; preds = %b0.i, %b10.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_verify_lease_mode(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp ne i8 %a0, 0
-  %t9.i = icmp ne i8 %a1, 1
-  %or.cond.i = select i1 %t5.i, i1 %t9.i, i1 false
-  br i1 %or.cond.i, label %b2.i, label %probe_orb_verify_lease_mode.exit
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t9.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 true, i1 %t9.not.i
+  br i1 %or.cond.i, label %probe_orb_verify_lease_mode.exit, label %b2.i
 
 b2.i:                                             ; preds = %entry
-  %t12.i = icmp ne i8 %a0, 1
-  %t16.i = icmp ne i8 %a2, 1
-  %or.cond4.i = select i1 %t12.i, i1 %t16.i, i1 false
-  br i1 %or.cond4.i, label %b6.i, label %probe_orb_verify_lease_mode.exit
+  %t12.not.i = icmp eq i8 %a0, 1
+  %t16.not.i = icmp eq i8 %a2, 1
+  %or.cond4.i = select i1 %t12.not.i, i1 true, i1 %t16.not.i
+  br i1 %or.cond4.i, label %probe_orb_verify_lease_mode.exit, label %b6.i
 
 b6.i:                                             ; preds = %b2.i
   %t20.not.i = icmp ne i8 %a3, 1
@@ -60,13 +60,13 @@ probe_orb_verify_lease_mode.exit:                 ; preds = %entry, %b2.i, %b6.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_verify_track_hold(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i8 %a0, 1
-  %t9.i = icmp eq i8 %a1, 1
-  %or.cond.not4.i = select i1 %t5.i, i1 true, i1 %t9.i
-  %t13.i = icmp eq i8 %a2, 1
-  %or.cond3.not.i = select i1 %or.cond.not4.i, i1 true, i1 %t13.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t9.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 true, i1 %t9.not.i
+  %t13.not.i = icmp eq i8 %a2, 1
+  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t13.not.i
   %t17.not.i = icmp eq i8 %a3, 1
-  %narrow.i = select i1 %or.cond3.not.i, i1 true, i1 %t17.not.i
+  %narrow.i = select i1 %or.cond3.i, i1 true, i1 %t17.not.i
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -74,11 +74,11 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_verify_repo_disjoint(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %t4.i = icmp eq i8 %a0, 1
-  %t9.i = icmp eq i8 %a1, 1
-  %or.cond.not.i = select i1 %t4.i, i1 %t9.i, i1 false
+  %t4.not.i = icmp eq i8 %a0, 1
+  %t9.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t4.not.i, i1 %t9.not.i, i1 false
   %t14.not.i = icmp eq i8 %a2, 0
-  %narrow.i = select i1 %or.cond.not.i, i1 %t14.not.i, i1 false
+  %narrow.i = select i1 %or.cond.i, i1 %t14.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -90,31 +90,31 @@ entry:
   br i1 %t12.not.i, label %b2.i, label %b16.i
 
 b2.i:                                             ; preds = %entry
-  %t20.i = icmp ne i8 %a1, 1
-  %t25.i = icmp ne i8 %a2, 1
-  %or.cond.i = select i1 %t20.i, i1 true, i1 %t25.i
-  %t30.i = icmp ne i8 %a3, 0
-  %or.cond4.i = select i1 %or.cond.i, i1 true, i1 %t30.i
-  br i1 %or.cond4.i, label %jp1.i, label %probe_orb_verify_remote_outbox.exit
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t25.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t20.not.i, i1 %t25.not.i, i1 false
+  %t30.not.i = icmp eq i8 %a3, 0
+  %or.cond10.i = select i1 %or.cond.i, i1 %t30.not.i, i1 false
+  br i1 %or.cond10.i, label %probe_orb_verify_remote_outbox.exit, label %jp1.i
 
 b16.i:                                            ; preds = %entry
   %t37.not.i = icmp eq i8 %a7, 0
   %t40.not.i = icmp eq i8 %a8, 1
-  %spec.select.i = select i1 %t37.not.i, i1 true, i1 %t40.not.i
+  %spec.select = select i1 %t37.not.i, i1 true, i1 %t40.not.i
   br label %probe_orb_verify_remote_outbox.exit
 
 jp1.i:                                            ; preds = %b2.i
-  %t46.i = icmp eq i8 %a1, 0
-  %t50.i = icmp eq i8 %a4, 0
-  %or.cond9.not15.i = select i1 %t46.i, i1 %t50.i, i1 false
-  %t54.i = icmp eq i8 %a5, 1
-  %or.cond11.not14.i = select i1 %or.cond9.not15.i, i1 %t54.i, i1 false
-  %t58.i = icmp eq i8 %a6, 0
-  %or.cond13.not.i = select i1 %or.cond11.not14.i, i1 %t58.i, i1 false
+  %t46.not.i = icmp eq i8 %a1, 0
+  %t50.not.i = icmp eq i8 %a4, 0
+  %or.cond11.i = select i1 %t46.not.i, i1 %t50.not.i, i1 false
+  %t54.not.i = icmp eq i8 %a5, 1
+  %or.cond12.i = select i1 %or.cond11.i, i1 %t54.not.i, i1 false
+  %t58.not.i = icmp eq i8 %a6, 0
+  %or.cond13.i = select i1 %or.cond12.i, i1 %t58.not.i, i1 false
   br label %probe_orb_verify_remote_outbox.exit
 
-probe_orb_verify_remote_outbox.exit:              ; preds = %b2.i, %b16.i, %jp1.i
-  %common.ret.op.shrunk.i = phi i1 [ true, %b2.i ], [ %or.cond13.not.i, %jp1.i ], [ %spec.select.i, %b16.i ]
+probe_orb_verify_remote_outbox.exit:              ; preds = %b16.i, %b2.i, %jp1.i
+  %common.ret.op.shrunk.i = phi i1 [ true, %b2.i ], [ %or.cond13.i, %jp1.i ], [ %spec.select, %b16.i ]
   %res = zext i1 %common.ret.op.shrunk.i to i8
   ret i8 %res
 }
@@ -122,17 +122,18 @@ probe_orb_verify_remote_outbox.exit:              ; preds = %b2.i, %b16.i, %jp1.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_verify_job_transition(i8 zeroext %a0, i8 zeroext %a1) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
   %t4.i = icmp ne i8 %a0, 0
-  %0 = add nsw i64 %ext1, -6
-  %1 = icmp ult i64 %0, -5
-  %or.cond3.i = select i1 %t4.i, i1 true, i1 %1
+  %t8.not.i = icmp eq i8 %a1, 0
+  %or.cond.i = select i1 %t4.i, i1 true, i1 %t8.not.i
+  %t12.i = icmp ugt i8 %a1, 5
+  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t12.i
   br i1 %or.cond3.i, label %jp1.i, label %probe_orb_verify_job_transition.exit
 
 jp1.i:                                            ; preds = %entry
   %t16.i = icmp ne i8 %a0, 1
-  %2 = icmp ult i64 %0, -4
-  %or.cond8.i = select i1 %t16.i, i1 true, i1 %2
+  %t20.i = icmp ult i8 %a1, 2
+  %or.cond6.i = select i1 %t16.i, i1 true, i1 %t20.i
+  %or.cond8.i = select i1 %or.cond6.i, i1 true, i1 %t12.i
   br i1 %or.cond8.i, label %jp0.i, label %probe_orb_verify_job_transition.exit
 
 jp0.i:                                            ; preds = %jp1.i
@@ -141,11 +142,11 @@ jp0.i:                                            ; preds = %jp1.i
 
 b26.i:                                            ; preds = %jp0.i
   %t32.not.i = icmp eq i8 %a1, 4
-  %3 = zext i1 %t32.not.i to i8
+  %0 = zext i1 %t32.not.i to i8
   br label %probe_orb_verify_job_transition.exit
 
 probe_orb_verify_job_transition.exit:             ; preds = %entry, %jp1.i, %jp0.i, %b26.i
-  %common.ret.op.i = phi i8 [ 0, %jp0.i ], [ %3, %b26.i ], [ 1, %entry ], [ 1, %jp1.i ]
+  %common.ret.op.i = phi i8 [ 0, %jp0.i ], [ %0, %b26.i ], [ 1, %entry ], [ 1, %jp1.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -154,7 +155,7 @@ define dso_local zeroext i8 @orb_verify_bundle_budget(i8 zeroext %a0, i64 %a1, i
 entry:
   %t6.not.i = icmp eq i8 %a0, 1
   %spec.select.i = select i1 %t6.not.i, i64 %a3, i64 %a2
-  %t10.not.i = icmp ule i64 %a1, %spec.select.i
+  %t10.not.i = icmp uge i64 %spec.select.i, %a1
   %t14.not.i = icmp ule i64 %a1, %a4
   %narrow.i = select i1 %t10.not.i, i1 %t14.not.i, i1 false
   %res = zext i1 %narrow.i to i8
@@ -172,10 +173,10 @@ b2.i:                                             ; preds = %entry
   br i1 %t12.not.i, label %jp0.i, label %b4.i
 
 b4.i:                                             ; preds = %b2.i
-  %t16.i = icmp ne i8 %a2, 1
-  %t21.i = icmp ne i8 %a3, 1
-  %or.cond.i = select i1 %t16.i, i1 true, i1 %t21.i
-  br i1 %or.cond.i, label %probe_orb_verify_token_rotation.exit, label %jp0.i
+  %t16.not.i = icmp eq i8 %a2, 1
+  %t21.not.i = icmp eq i8 %a3, 1
+  %or.cond.i = select i1 %t16.not.i, i1 %t21.not.i, i1 false
+  br i1 %or.cond.i, label %jp0.i, label %probe_orb_verify_token_rotation.exit
 
 jp0.i:                                            ; preds = %b4.i, %b2.i
   %t26.not.i = icmp eq i8 %a4, 1
@@ -190,20 +191,20 @@ probe_orb_verify_token_rotation.exit:             ; preds = %entry, %b4.i, %jp0.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_verify_approval(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %t8.i = icmp ne i8 %a0, 1
-  %t13.i = icmp ne i8 %a1, 1
-  %or.cond.i = select i1 %t8.i, i1 true, i1 %t13.i
-  %t18.i = icmp ne i8 %a2, 1
-  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t18.i
-  %t23.i = icmp ne i8 %a3, 1
-  %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t23.i
-  %t28.i = icmp ne i8 %a4, 1
-  %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t28.i
-  br i1 %or.cond7.i, label %probe_orb_verify_approval.exit, label %b18.i
+  %t8.not.i = icmp eq i8 %a0, 1
+  %t13.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t8.not.i, i1 %t13.not.i, i1 false
+  %t18.not.i = icmp eq i8 %a2, 1
+  %or.cond6.i = select i1 %or.cond.i, i1 %t18.not.i, i1 false
+  %t23.not.i = icmp eq i8 %a3, 1
+  %or.cond7.i = select i1 %or.cond6.i, i1 %t23.not.i, i1 false
+  %t28.not.i = icmp eq i8 %a4, 1
+  %or.cond8.i = select i1 %or.cond7.i, i1 %t28.not.i, i1 false
+  br i1 %or.cond8.i, label %b18.i, label %probe_orb_verify_approval.exit
 
 b18.i:                                            ; preds = %entry
-  %t33.i = icmp ugt i8 %a5, 1
-  br i1 %t33.i, label %b20.i, label %probe_orb_verify_approval.exit
+  %t33.not.i = icmp ult i8 %a5, 2
+  br i1 %t33.not.i, label %probe_orb_verify_approval.exit, label %b20.i
 
 b20.i:                                            ; preds = %b18.i
   %t37.not.i = icmp eq i8 %a6, 1
@@ -220,14 +221,14 @@ define dso_local zeroext i8 @orb_verify_log_window(i64 %a0, i64 %a1, i64 %a2, i6
 entry:
   %t6.not.i = icmp ule i64 %a0, %a4
   %t10.not.i = icmp ule i64 %a1, %a2
-  %or.cond.not7.i = select i1 %t6.not.i, i1 %t10.not.i, i1 false
+  %or.cond.not.i = select i1 %t6.not.i, i1 %t10.not.i, i1 false
   %t14.not.i = icmp ule i64 %a2, %a3
-  %or.cond3.not6.i = select i1 %or.cond.not7.i, i1 %t14.not.i, i1 false
+  %or.cond3.i = select i1 %or.cond.not.i, i1 %t14.not.i, i1 false
   %t18.not.i = icmp ule i64 %a5, %a1
-  %or.cond5.not.i = select i1 %or.cond3.not6.i, i1 %t18.not.i, i1 false
+  %or.cond5.i = select i1 %or.cond3.i, i1 %t18.not.i, i1 false
   %v18_22.i = sub i64 %a4, %a0
-  %t23.not.i = icmp ule i64 %a5, %v18_22.i
-  %narrow.i = select i1 %or.cond5.not.i, i1 %t23.not.i, i1 false
+  %t23.not.i = icmp uge i64 %v18_22.i, %a5
+  %narrow.i = select i1 %or.cond5.i, i1 %t23.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -346,9 +347,10 @@ entry:
   br i1 %t11.not.i, label %probe_orb_mission_step.exit, label %b0.i
 
 b0.i:                                             ; preds = %entry
-  %a1.off = add i8 %a1, -1
-  %switch = icmp ult i8 %a1.off, 2
-  br i1 %switch, label %probe_orb_mission_step.exit, label %b4.i
+  switch i8 %a1, label %b4.i [
+    i8 1, label %probe_orb_mission_step.exit
+    i8 2, label %common.ret.fold.split.i
+  ]
 
 b4.i:                                             ; preds = %b0.i
   %t22.not.i = icmp eq i8 %a2, 1
@@ -362,9 +364,12 @@ b8.i:                                             ; preds = %b6.i
   %spec.select.i = tail call i32 @llvm.umax.i32(i32 %a6, i32 1)
   %t44.not.i = icmp eq i8 %a4, 1
   %v50_47.i = add i32 %a5, 1
-  %t49.not.i1 = icmp ult i32 %v50_47.i, %spec.select.i
-  %t49.not.i = select i1 %t44.not.i, i1 true, i1 %t49.not.i1
+  %t499.i = icmp ult i32 %v50_47.i, %spec.select.i
+  %t49.not.i = select i1 %t44.not.i, i1 true, i1 %t499.i
   br i1 %t49.not.i, label %b28.i, label %probe_orb_mission_step.exit
+
+common.ret.fold.split.i:                          ; preds = %b0.i
+  br label %probe_orb_mission_step.exit
 
 b28.i:                                            ; preds = %b8.i
   %t52.not.i = icmp eq i32 %a9, 1
@@ -376,40 +381,39 @@ b32.i:                                            ; preds = %b28.i
   %0 = select i1 %t57.not.i, i8 6, i8 7
   br label %probe_orb_mission_step.exit
 
-probe_orb_mission_step.exit:                      ; preds = %b0.i, %entry, %b4.i, %b6.i, %b8.i, %b28.i, %b32.i
-  %common.ret.op.i = phi i8 [ 4, %b6.i ], [ 3, %b4.i ], [ 0, %entry ], [ 7, %b28.i ], [ 5, %b8.i ], [ %0, %b32.i ], [ %a1, %b0.i ]
+probe_orb_mission_step.exit:                      ; preds = %entry, %b0.i, %b4.i, %b6.i, %b8.i, %common.ret.fold.split.i, %b28.i, %b32.i
+  %common.ret.op.i = phi i8 [ 4, %b6.i ], [ 3, %b4.i ], [ %a1, %b0.i ], [ 0, %entry ], [ 7, %b28.i ], [ 5, %b8.i ], [ %0, %b32.i ], [ 2, %common.ret.fold.split.i ]
   ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_reconcile_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9, i8 zeroext %a10, i8 zeroext %a11, i8 zeroext %a12) local_unnamed_addr #0 {
 entry:
-  %t14.i = icmp ne i8 %a1, 1
-  %t18.i = icmp ne i8 %a2, 1
-  %or.cond.i = select i1 %t14.i, i1 %t18.i, i1 false
-  %t22.i = icmp ne i8 %a4, 1
-  %or.cond7.i = select i1 %or.cond.i, i1 %t22.i, i1 false
-  %t26.i = icmp ne i8 %a5, 1
-  %or.cond9.i = select i1 %or.cond7.i, i1 %t26.i, i1 false
-  %t30.i = icmp ne i8 %a6, 1
-  %or.cond11.i = select i1 %or.cond9.i, i1 %t30.i, i1 false
-  br i1 %or.cond11.i, label %b8.i, label %probe_orb_reconcile_step.exit
+  %t14.not.i = icmp eq i8 %a1, 1
+  %t18.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t14.not.i, i1 true, i1 %t18.not.i
+  %t22.not.i = icmp eq i8 %a4, 1
+  %or.cond16.i = select i1 %or.cond.i, i1 true, i1 %t22.not.i
+  %t26.not.i = icmp eq i8 %a5, 1
+  %or.cond17.i = select i1 %or.cond16.i, i1 true, i1 %t26.not.i
+  %t30.not.i = icmp eq i8 %a6, 1
+  %or.cond18.i = select i1 %or.cond17.i, i1 true, i1 %t30.not.i
+  br i1 %or.cond18.i, label %probe_orb_reconcile_step.exit, label %b8.i
 
 b8.i:                                             ; preds = %entry
-  switch i8 %a0, label %b12.i [
+  switch i8 %a0, label %probe_orb_reconcile_step.exit [
     i8 0, label %b40.i
     i8 1, label %b30.i
+    i8 2, label %b16.i
   ]
 
-b12.i:                                            ; preds = %b8.i
-  %t40.i = icmp ne i8 %a0, 2
-  %t45.i = icmp ne i8 %a10, 1
-  %or.cond16.i = select i1 %t40.i, i1 true, i1 %t45.i
-  %t50.i = icmp ne i8 %a11, 1
-  %or.cond18.i = select i1 %or.cond16.i, i1 true, i1 %t50.i
-  br i1 %or.cond18.i, label %probe_orb_reconcile_step.exit, label %b24.i
+b16.i:                                            ; preds = %b8.i
+  %t45.not.i = icmp eq i8 %a10, 1
+  %t50.not.i = icmp eq i8 %a11, 1
+  %or.cond19.i = select i1 %t45.not.i, i1 %t50.not.i, i1 false
+  br i1 %or.cond19.i, label %b24.i, label %probe_orb_reconcile_step.exit
 
-b24.i:                                            ; preds = %b12.i
+b24.i:                                            ; preds = %b16.i
   %t55.not.i = icmp eq i8 %a12, 0
   %switch.select.i = select i1 %t55.not.i, i8 3, i8 0
   br label %probe_orb_reconcile_step.exit
@@ -432,20 +436,20 @@ b44.i:                                            ; preds = %b40.i
   %switch.select4.i = zext i1 %t77.not.i to i8
   br label %probe_orb_reconcile_step.exit
 
-probe_orb_reconcile_step.exit:                    ; preds = %entry, %b12.i, %b24.i, %b30.i, %b34.i, %b40.i, %b44.i
-  %common.ret.op.i = phi i8 [ 0, %b12.i ], [ 0, %b30.i ], [ 0, %b40.i ], [ 0, %entry ], [ %switch.select.i, %b24.i ], [ %switch.select2.i, %b34.i ], [ %switch.select4.i, %b44.i ]
+probe_orb_reconcile_step.exit:                    ; preds = %entry, %b8.i, %b16.i, %b24.i, %b30.i, %b34.i, %b40.i, %b44.i
+  %common.ret.op.i = phi i8 [ 0, %b16.i ], [ 0, %b30.i ], [ 0, %b40.i ], [ 0, %entry ], [ %switch.select.i, %b24.i ], [ %switch.select2.i, %b34.i ], [ %switch.select4.i, %b44.i ], [ 0, %b8.i ]
   ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_queue_step(i8 zeroext %a0, i8 zeroext %a1) local_unnamed_addr #0 {
 entry:
-  %t3.i = icmp ne i8 %a0, 0
-  %t8.i = icmp ne i8 %a1, 1
-  %or.cond.i = select i1 %t3.i, i1 true, i1 %t8.i
+  %t3.not.i = icmp eq i8 %a0, 0
+  %t8.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t3.not.i, i1 %t8.not.i, i1 false
   %t12.not.i = icmp eq i8 %a0, 2
   %0 = select i1 %t12.not.i, i32 65537, i32 1
-  %res = select i1 %or.cond.i, i32 %0, i32 256
+  %res = select i1 %or.cond.i, i32 256, i32 %0
   ret i32 %res
 }
 
@@ -466,27 +470,29 @@ b2.i:                                             ; preds = %b0.i
 b6.i:                                             ; preds = %b2.i
   %t29.not.i = icmp eq i8 %a6, 1
   %t33.not.i = icmp eq i8 %a7, 1
-  %spec.select.i = select i1 %t29.not.i, i1 true, i1 %t33.not.i
+  %spec.select = select i1 %t29.not.i, i1 true, i1 %t33.not.i
   br label %probe_orb_vm_step.exit
 
 b18.i:                                            ; preds = %entry
-  %t42.not.i = icmp ule i8 %a1, %a2
-  %t48.i = icmp ult i32 %a8, %a9
-  %or.cond.not20.i = select i1 %t42.not.i, i1 %t48.i, i1 false
-  %t52.not.i = icmp ule i64 %a13, %a14
-  %or.cond9.not19.i = select i1 %or.cond.not20.i, i1 %t52.not.i, i1 false
+  %t42.not.i = icmp ugt i8 %a1, %a2
+  %t48.i = icmp uge i32 %a8, %a9
+  %or.cond.i = select i1 %t42.not.i, i1 true, i1 %t48.i
+  %t52.not.i = icmp ugt i64 %a13, %a14
+  %or.cond9.i = select i1 %or.cond.i, i1 true, i1 %t52.not.i
+  br i1 %or.cond9.i, label %probe_orb_vm_step.exit, label %b30.i
+
+b30.i:                                            ; preds = %b18.i
   %t57.i = icmp ugt i32 %a10, 4
-  %or.cond11.not18.i = select i1 %or.cond9.not19.i, i1 %t57.i, i1 false
   %t62.not.i = icmp ule i32 %a10, %a11
-  %or.cond13.not17.i = select i1 %or.cond11.not18.i, i1 %t62.not.i, i1 false
+  %or.cond12.i.not = select i1 %t57.i, i1 %t62.not.i, i1 false
   %t67.i = icmp ult i32 %a12, 91
-  %or.cond15.not.i = select i1 %or.cond13.not17.i, i1 %t67.i, i1 false
+  %or.cond14.i = select i1 %or.cond12.i.not, i1 %t67.i, i1 false
   %t72.not.i = icmp eq i8 %a3, 0
-  %spec.select16.i = select i1 %or.cond15.not.i, i1 %t72.not.i, i1 false
+  %spec.select1 = select i1 %or.cond14.i, i1 %t72.not.i, i1 false
   br label %probe_orb_vm_step.exit
 
-probe_orb_vm_step.exit:                           ; preds = %b0.i, %b2.i, %b6.i, %b18.i
-  %common.ret.op.shrunk.i = phi i1 [ false, %b2.i ], [ true, %b0.i ], [ %spec.select.i, %b6.i ], [ %spec.select16.i, %b18.i ]
+probe_orb_vm_step.exit:                           ; preds = %b30.i, %b6.i, %b0.i, %b2.i, %b18.i
+  %common.ret.op.shrunk.i = phi i1 [ false, %b2.i ], [ true, %b0.i ], [ false, %b18.i ], [ %spec.select, %b6.i ], [ %spec.select1, %b30.i ]
   %res = zext i1 %common.ret.op.shrunk.i to i8
   ret i8 %res
 }
@@ -502,10 +508,10 @@ b2.i:                                             ; preds = %entry
   br i1 %t15.not.i, label %probe_orb_access_step.exit, label %b10.i
 
 b10.i:                                            ; preds = %b2.i
-  %t21.i = icmp ne i8 %a3, 1
-  %t25.i = icmp ne i8 %a4, 1
-  %or.cond.i = select i1 %t21.i, i1 true, i1 %t25.i
-  br i1 %or.cond.i, label %probe_orb_access_step.exit, label %b18.i
+  %t21.not.i = icmp eq i8 %a3, 1
+  %t25.not.i = icmp eq i8 %a4, 1
+  %or.cond.i = select i1 %t21.not.i, i1 %t25.not.i, i1 false
+  br i1 %or.cond.i, label %b18.i, label %probe_orb_access_step.exit
 
 b18.i:                                            ; preds = %b10.i
   %t29.not.i = icmp eq i8 %a2, 1
@@ -529,10 +535,10 @@ b2.i:                                             ; preds = %entry
   br i1 %t15.not.i, label %probe_orb_access_step.exit, label %b10.i
 
 b10.i:                                            ; preds = %b2.i
-  %t21.i = icmp ne i8 %a3, 1
-  %t25.i = icmp ne i8 %a4, 1
-  %or.cond.i = select i1 %t21.i, i1 true, i1 %t25.i
-  br i1 %or.cond.i, label %probe_orb_access_step.exit, label %b18.i
+  %t21.not.i = icmp eq i8 %a3, 1
+  %t25.not.i = icmp eq i8 %a4, 1
+  %or.cond.i = select i1 %t21.not.i, i1 %t25.not.i, i1 false
+  br i1 %or.cond.i, label %b18.i, label %probe_orb_access_step.exit
 
 b18.i:                                            ; preds = %b10.i
   %t29.not.i = icmp eq i8 %a2, 1
@@ -548,26 +554,27 @@ probe_orb_access_step.exit:                       ; preds = %entry, %b2.i, %b10.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_workfold_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  switch i8 %a0, label %b2.i [
+  switch i8 %a0, label %probe_orb_workfold_step.exit.fold.split [
     i8 3, label %probe_orb_workfold_step.exit
     i8 1, label %b28.i
+    i8 2, label %b6.i
   ]
 
-b2.i:                                             ; preds = %entry
-  %t14.i = icmp ne i8 %a0, 2
-  %t19.i = icmp ne i8 %a1, 0
-  %or.cond.i = select i1 %t14.i, i1 true, i1 %t19.i
-  %t24.i = icmp ne i8 %a2, 1
-  %or.cond7.i = select i1 %or.cond.i, i1 true, i1 %t24.i
-  %t29.i = icmp ne i8 %a3, 1
-  %or.cond9.i = select i1 %or.cond7.i, i1 true, i1 %t29.i
-  br i1 %or.cond9.i, label %probe_orb_workfold_step.exit, label %b18.i
+b6.i:                                             ; preds = %entry
+  %t19.not.i = icmp eq i8 %a1, 0
+  %t24.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t19.not.i, i1 %t24.not.i, i1 false
+  %t29.not.i = icmp eq i8 %a3, 1
+  %or.cond10.i = select i1 %or.cond.i, i1 %t29.not.i, i1 false
+  br i1 %or.cond10.i, label %b18.i, label %probe_orb_workfold_step.exit
 
-b18.i:                                            ; preds = %b2.i
+b18.i:                                            ; preds = %b6.i
   %t33.not.i = icmp eq i8 %a5, 1
-  %t37.i = icmp eq i8 %a4, 1
-  %switch.select2.i = zext i1 %t37.i to i32
-  %spec.select.i = select i1 %t33.not.i, i32 257, i32 %switch.select2.i
+  br i1 %t33.not.i, label %probe_orb_workfold_step.exit, label %b20.i
+
+b20.i:                                            ; preds = %b18.i
+  %t37.not.i = icmp eq i8 %a4, 1
+  %spec.select.i = zext i1 %t37.not.i to i32
   br label %probe_orb_workfold_step.exit
 
 b28.i:                                            ; preds = %entry
@@ -575,8 +582,11 @@ b28.i:                                            ; preds = %entry
   %switch.select.i = select i1 %t43.not.i, i32 257, i32 1
   br label %probe_orb_workfold_step.exit
 
-probe_orb_workfold_step.exit:                     ; preds = %entry, %b2.i, %b18.i, %b28.i
-  %common.ret.op.i = phi i32 [ 0, %b2.i ], [ 257, %entry ], [ %switch.select.i, %b28.i ], [ %spec.select.i, %b18.i ]
+probe_orb_workfold_step.exit.fold.split:          ; preds = %entry
+  br label %probe_orb_workfold_step.exit
+
+probe_orb_workfold_step.exit:                     ; preds = %entry, %probe_orb_workfold_step.exit.fold.split, %b6.i, %b18.i, %b20.i, %b28.i
+  %common.ret.op.i = phi i32 [ 0, %b6.i ], [ 257, %entry ], [ %switch.select.i, %b28.i ], [ 257, %b18.i ], [ %spec.select.i, %b20.i ], [ 0, %probe_orb_workfold_step.exit.fold.split ]
   ret i32 %common.ret.op.i
 }
 
@@ -603,21 +613,21 @@ probe_orb_taskcard_step.exit:                     ; preds = %entry, %b0.i, %b2.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_sidebar_visibility(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
+  %t28.not.i = icmp eq i8 %a3, 1
+  %t32.not.i = icmp eq i8 %a4, 0
+  %or.cond.i = select i1 %t28.not.i, i1 %t32.not.i, i1 false
+  %t36.not.i = icmp eq i8 %a5, 0
+  %0 = select i1 %or.cond.i, i1 %t36.not.i, i1 false
+  %jphi0_8.i = select i1 %0, i32 65536, i32 0
+  %t20.not.i = icmp eq i8 %a2, 1
   %t11.not.i = icmp eq i8 %a0, 1
   %t15.not.i = icmp eq i8 %a1, 1
   %narrow.i = select i1 %t11.not.i, i1 true, i1 %t15.not.i
-  %jphi4_33.i = zext i1 %narrow.i to i32
-  %t20.not.i = icmp eq i8 %a2, 1
   %spec.select.i = select i1 %narrow.i, i32 0, i32 256
   %jphi2_22.i = select i1 %t20.not.i, i32 %spec.select.i, i32 0
-  %t28.i = icmp ne i8 %a3, 1
-  %t32.i = icmp ne i8 %a4, 0
-  %or.cond.i = select i1 %t28.i, i1 true, i1 %t32.i
-  %t36.not.i = icmp eq i8 %a5, 0
-  %spec.select5.i = select i1 %t36.not.i, i32 65536, i32 0
-  %jphi0_8.i = select i1 %or.cond.i, i32 0, i32 %spec.select5.i
-  %0 = or disjoint i32 %jphi2_22.i, %jphi4_33.i
-  %v10_41.i = or disjoint i32 %0, %jphi0_8.i
+  %jphi4_33.i = zext i1 %narrow.i to i32
+  %1 = or disjoint i32 %jphi2_22.i, %jphi4_33.i
+  %v10_41.i = or disjoint i32 %1, %jphi0_8.i
   ret i32 %v10_41.i
 }
 
@@ -630,10 +640,10 @@ entry:
   ]
 
 b2.i:                                             ; preds = %entry
-  %t13.i = icmp ne i8 %a1, 1
-  %t18.i = icmp ne i8 %a2, 0
-  %or.cond.i = select i1 %t13.i, i1 true, i1 %t18.i
-  br i1 %or.cond.i, label %probe_orb_admission_step.exit, label %b10.i
+  %t13.not.i = icmp eq i8 %a1, 1
+  %t18.not.i = icmp eq i8 %a2, 0
+  %or.cond.i = select i1 %t13.not.i, i1 %t18.not.i, i1 false
+  br i1 %or.cond.i, label %b10.i, label %probe_orb_admission_step.exit
 
 common.ret.fold.split.i:                          ; preds = %entry
   br label %probe_orb_admission_step.exit
@@ -657,8 +667,8 @@ entry:
   %t12.i = icmp ult i32 %a2, 2
   %v26_16.i = add i32 %a2, -1
   %0 = tail call i32 @llvm.umin.i32(i32 %v26_16.i, i32 20)
-  %narrow = select i1 %t12.i, i32 0, i32 %0
-  %t22.i = zext nneg i32 %narrow to i64
+  %spec.select10.i = select i1 %t12.i, i32 0, i32 %0
+  %t22.i = zext nneg i32 %spec.select10.i to i64
   %t261.i = lshr i64 %spec.select8.i, %t22.i
   %t28.not.i = icmp ult i64 %t261.i, %spec.select.i
   %v13_312.i = shl i64 %spec.select.i, %t22.i
@@ -670,7 +680,7 @@ entry:
 define dso_local i64 @orb_cost_cents_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7) local_unnamed_addr #0 {
 entry:
   %spec.select.i = tail call i64 @llvm.usub.sat.i64(i64 %a0, i64 %a2)
-  %v9_13.i = mul i64 %a4, %spec.select.i
+  %v9_13.i = mul i64 %spec.select.i, %a4
   %v10_14.i = mul i64 %a5, %a1
   %v12_16.i = mul i64 %a6, %a2
   %v14_18.i = mul i64 %a7, %a3
@@ -695,15 +705,17 @@ b0.i:                                             ; preds = %entry
   br i1 %or.cond.i, label %b4.i, label %probe_orb_stream_loop_step.exit
 
 b4.i:                                             ; preds = %b0.i
-  %t20.i = icmp eq i32 %a3, 0
+  %t20.not.i = icmp eq i32 %a3, 0
+  br i1 %t20.not.i, label %probe_orb_stream_loop_step.exit, label %b6.i
+
+b6.i:                                             ; preds = %b4.i
   %t24.i = icmp ult i32 %a4, 2
-  %or.cond5.not10.i = select i1 %t20.i, i1 true, i1 %t24.i
   %v27_28.i = mul i32 %a4, %a3
   %t29.not.i = icmp ugt i32 %v27_28.i, %a2
-  %or.cond9.i = select i1 %or.cond5.not10.i, i1 true, i1 %t29.not.i
-  br i1 %or.cond9.i, label %probe_orb_stream_loop_step.exit, label %b10.i
+  %or.cond8.i = select i1 %t24.i, i1 true, i1 %t29.not.i
+  br i1 %or.cond8.i, label %probe_orb_stream_loop_step.exit, label %b10.i
 
-b10.i:                                            ; preds = %b4.i
+b10.i:                                            ; preds = %b6.i
   %t33.not.i = icmp eq i8 %a1, 1
   br i1 %t33.not.i, label %probe_orb_stream_loop_step.exit, label %b12.i
 
@@ -712,12 +724,12 @@ b12.i:                                            ; preds = %b10.i
   br i1 %t37.not.i, label %probe_orb_stream_loop_step.exit, label %b16.i
 
 b16.i:                                            ; preds = %b12.i
-  %t42.i = icmp ugt i32 %a6, 1
-  %0 = zext i1 %t42.i to i8
+  %t42.not.i = icmp ugt i32 %a6, 1
+  %0 = zext i1 %t42.not.i to i8
   br label %probe_orb_stream_loop_step.exit
 
-probe_orb_stream_loop_step.exit:                  ; preds = %entry, %b0.i, %b4.i, %b10.i, %b12.i, %b16.i
-  %common.ret.op.i = phi i8 [ 0, %b12.i ], [ 2, %b10.i ], [ 0, %b4.i ], [ 2, %b0.i ], [ 2, %entry ], [ %0, %b16.i ]
+probe_orb_stream_loop_step.exit:                  ; preds = %entry, %b0.i, %b4.i, %b6.i, %b10.i, %b12.i, %b16.i
+  %common.ret.op.i = phi i8 [ 0, %b12.i ], [ 2, %b10.i ], [ 0, %b6.i ], [ 0, %b4.i ], [ 2, %b0.i ], [ 2, %entry ], [ %0, %b16.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -828,7 +840,7 @@ define dso_local i32 @orb_turn_summary_step(i8 zeroext %a0, i8 zeroext %a1, i8 z
 entry:
   switch i8 %a0, label %jp3.fold.split10.i [
     i8 2, label %jp3.i
-    i8 3, label %jp3.i
+    i8 3, label %jp3.fold.split.i
     i8 1, label %b6.i
   ]
 
@@ -837,11 +849,14 @@ b6.i:                                             ; preds = %entry
   %switch.select.i = zext i1 %t18.not.i to i8
   br label %jp3.i
 
+jp3.fold.split.i:                                 ; preds = %entry
+  br label %jp3.i
+
 jp3.fold.split10.i:                               ; preds = %entry
   br label %jp3.i
 
-jp3.i:                                            ; preds = %entry, %jp3.fold.split10.i, %b6.i, %entry
-  %jphi3_40.i = phi i8 [ %a0, %entry ], [ %switch.select.i, %b6.i ], [ 0, %jp3.fold.split10.i ], [ %a0, %entry ]
+jp3.i:                                            ; preds = %jp3.fold.split10.i, %jp3.fold.split.i, %b6.i, %entry
+  %jphi3_40.i = phi i8 [ %a0, %entry ], [ %switch.select.i, %b6.i ], [ 3, %jp3.fold.split.i ], [ 0, %jp3.fold.split10.i ]
   %t32.not.i = icmp eq i8 %a1, 0
   br i1 %t32.not.i, label %probe_orb_turn_summary_step.exit, label %b24.i
 
@@ -870,8 +885,7 @@ probe_orb_turn_summary_step.exit:                 ; preds = %jp3.i, %b24.i, %b26
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_usage_limit_status(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %a3.fr = freeze i8 %a3
-  %ext3 = zext nneg i8 %a3.fr to i64
+  %ext3 = zext i8 %a3 to i64
   %v5_5.fr.i = freeze i64 %a5
   switch i8 %a0, label %common.ret.fold.split.i [
     i8 0, label %probe_orb_usage_limit_status.exit
@@ -897,13 +911,14 @@ b14.i:                                            ; preds = %b6.i
 
 b24.i:                                            ; preds = %entry
   %ext1 = zext i8 %a1 to i64
-  %1 = add nsw i64 %ext1, -5
-  %or.cond8.i = icmp ult i64 %1, -4
-  %t60.i = shl nuw nsw i64 %ext1, 8
-  %2 = or disjoint i64 %t60.i, 1
+  %1 = add i8 %a1, -5
+  %or.cond8.i = icmp ult i8 %1, -4
+  %v99_58.i = shl nuw nsw i64 %ext1, 8
+  %2 = or disjoint i64 %v99_58.i, 1
   %jphi7_87.i = select i1 %or.cond8.i, i64 1, i64 %2
-  %t82.not.i = icmp eq i8 %a1, 1
-  br i1 %t82.not.i, label %jp6.i, label %b52.i
+  %3 = add i8 %a1, -3
+  %or.cond23.i = icmp ult i8 %3, -2
+  br i1 %or.cond23.i, label %jp4.thread.i, label %jp4.i
 
 b36.i:                                            ; preds = %b14.i
   %spec.select.v.i = select i1 %t41.i, i64 86400, i64 3600
@@ -912,8 +927,8 @@ b36.i:                                            ; preds = %b14.i
 
 b42.i:                                            ; preds = %b14.i
   %t28.lhs.trunc.i = trunc i64 %v5_5.fr.i to i16
-  %t2831.i = udiv i16 %t28.lhs.trunc.i, 60
-  %t28.zext.i = zext nneg i16 %t2831.i to i64
+  %t2832.i = udiv i16 %t28.lhs.trunc.i, 60
+  %t28.zext.i = zext nneg i16 %t2832.i to i64
   %t68.i = icmp ult i64 %v5_5.fr.i, 60
   %spec.select11.i = select i1 %t68.i, i64 1, i64 %t28.zext.i
   br label %jp1.i
@@ -925,29 +940,22 @@ jp1.i:                                            ; preds = %b42.i, %b36.i
   %v14_81.i = or disjoint i64 %t80.i, %jphi3_54.i
   br label %probe_orb_usage_limit_status.exit
 
-b52.i:                                            ; preds = %b24.i
-  %t85.i = icmp ne i8 %a1, 2
-  %t100.i = icmp ne i8 %a2, 1
-  %or.cond18.i = select i1 %t85.i, i1 true, i1 %t100.i
-  br i1 %or.cond18.i, label %jp4.thread.i, label %jp4.i
-
-jp4.i:                                            ; preds = %jp6.i, %b52.i
-  %t104.i = icmp ult i8 %a3.fr, 101
-  %spec.select21.i = select i1 %t104.i, i64 65536, i64 0
-  %t95.i = shl nuw nsw i64 %ext3, 24
-  %spec.select30.i = select i1 %t104.i, i64 %t95.i, i64 0
+jp4.i:                                            ; preds = %b24.i
+  %t100.i = icmp eq i8 %a2, 1
+  %t104.i = icmp ult i8 %a3, 101
+  %or.cond18.not.i = select i1 %t100.i, i1 %t104.i, i1 false
+  %cond.fr.i = freeze i1 %or.cond18.not.i
+  %spec.select20.i = select i1 %cond.fr.i, i64 65536, i64 0
+  %v75_93.i = shl nuw nsw i64 %ext3, 24
+  %spec.select31.i = select i1 %cond.fr.i, i64 %v75_93.i, i64 0
   br label %jp4.thread.i
 
-jp4.thread.i:                                     ; preds = %jp6.i, %jp4.i, %b52.i
-  %jphi4_7129.i = phi i64 [ 0, %b52.i ], [ 0, %jp6.i ], [ %spec.select21.i, %jp4.i ]
-  %3 = phi i64 [ 0, %b52.i ], [ 0, %jp6.i ], [ %spec.select30.i, %jp4.i ]
-  %v25_98.i = or disjoint i64 %jphi4_7129.i, %jphi7_87.i
-  %v26_99.i = or i64 %v25_98.i, %3
+jp4.thread.i:                                     ; preds = %jp4.i, %b24.i
+  %jphi4_7130.i = phi i64 [ 0, %b24.i ], [ %spec.select20.i, %jp4.i ]
+  %4 = phi i64 [ 0, %b24.i ], [ %spec.select31.i, %jp4.i ]
+  %v25_98.i = or disjoint i64 %jphi4_7130.i, %jphi7_87.i
+  %v26_99.i = or i64 %v25_98.i, %4
   br label %probe_orb_usage_limit_status.exit
-
-jp6.i:                                            ; preds = %b24.i
-  %t100.old.not.i = icmp eq i8 %a2, 1
-  br i1 %t100.old.not.i, label %jp4.i, label %jp4.thread.i
 
 probe_orb_usage_limit_status.exit:                ; preds = %entry, %common.ret.fold.split.i, %b6.i, %jp1.i, %jp4.thread.i
   %common.ret.op.i = phi i64 [ %v14_81.i, %jp1.i ], [ %v26_99.i, %jp4.thread.i ], [ 2, %b6.i ], [ 0, %entry ], [ 3, %common.ret.fold.split.i ]
@@ -1023,8 +1031,8 @@ entry:
   br i1 %t7.i, label %b0.i, label %b2.i
 
 b0.i:                                             ; preds = %entry
-  %t13.i = shl nuw i64 %ext1, 32
-  %v28_14.i = or disjoint i64 %t13.i, %ext0
+  %v25_11.i = shl nuw i64 %ext1, 32
+  %v28_14.i = or disjoint i64 %v25_11.i, %ext0
   br label %probe_orb_transcript_patch_step.exit
 
 b2.i:                                             ; preds = %entry
@@ -1035,7 +1043,7 @@ b2.i:                                             ; preds = %entry
 
 b6.i:                                             ; preds = %b2.i
   %v36_23.i = xor i32 %a3, -1
-  %t24.not.i = icmp ugt i32 %a0, %v36_23.i
+  %t24.not.i = icmp ult i32 %v36_23.i, %a0
   %v39_28.i = add nuw nsw i64 %ext3, %ext0
   %spec.select.i = select i1 %t24.not.i, i64 4294967295, i64 %v39_28.i
   br label %jp1.i
@@ -1045,7 +1053,7 @@ b12.i:                                            ; preds = %b2.i
   %spec.select5.i = select i1 %t30.not.i, i64 %ext0, i64 %ext3
   br label %jp1.i
 
-jp1.i:                                            ; preds = %b12.i, %b6.i, %b2.i
+jp1.i:                                            ; preds = %b2.i, %b12.i, %b6.i
   %jphi1_12.i = phi i64 [ 0, %b2.i ], [ %spec.select.i, %b6.i ], [ %spec.select5.i, %b12.i ]
   %v13_35.i = and i64 %jphi1_12.i, 4294967295
   %t36.not.i = icmp eq i32 %a1, -1
@@ -1063,14 +1071,13 @@ probe_orb_transcript_patch_step.exit:             ; preds = %b0.i, %jp1.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_attribution_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
   %t8.i = icmp ugt i8 %a0, 6
   %spec.select.i = select i1 %t8.i, i8 0, i8 %a0
   %t12.not.i = icmp eq i8 %a1, 0
   br i1 %t12.not.i, label %jp0.i, label %b4.i
 
 b4.i:                                             ; preds = %entry
-  switch i8 %a0, label %b16.i [
+  switch i8 %spec.select.i, label %b16.i [
     i8 5, label %b44.i
     i8 1, label %b34.i
     i8 2, label %b24.i
@@ -1080,7 +1087,7 @@ b4.i:                                             ; preds = %entry
   ]
 
 b16.i:                                            ; preds = %b4.i
-  %v44_34.i = zext nneg i8 %spec.select.i to i32
+  %v44_34.i = zext i8 %spec.select.i to i32
   br label %probe_orb_attribution_step.exit
 
 b18.i:                                            ; preds = %b4.i
@@ -1124,8 +1131,8 @@ b42.i:                                            ; preds = %b34.i
   br i1 %t72.i, label %jp0.i, label %b60.i
 
 b44.i:                                            ; preds = %b4.i
-  %0 = add nsw i64 %ext1, -3
-  %or.cond.i = icmp ult i64 %0, -2
+  %0 = add i8 %a1, -3
+  %or.cond.i = icmp ult i8 %0, -2
   br i1 %or.cond.i, label %jp2.i, label %jp0.i
 
 jp0.i:                                            ; preds = %jp2.i, %b44.i, %b42.i, %b40.i, %b32.i, %b30.i, %b22.i, %b20.i, %b18.i, %entry
@@ -1139,7 +1146,7 @@ jp2.i:                                            ; preds = %b44.i
   br i1 %t81.i, label %jp0.i, label %b60.i
 
 b60.i:                                            ; preds = %jp2.i, %b42.i, %b40.i, %b32.i, %b30.i, %b22.i, %b20.i, %b18.i
-  %v18_95.i = zext nneg i8 %a0 to i32
+  %v18_95.i = zext nneg i8 %spec.select.i to i32
   br label %probe_orb_attribution_step.exit
 
 probe_orb_attribution_step.exit:                  ; preds = %b16.i, %b24.i, %b34.i, %jp0.i, %b60.i
@@ -1200,32 +1207,34 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_privilege_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i64 %a7, i64 %a8, i64 %a9) local_unnamed_addr #0 {
 entry:
-  %t11.i = icmp ne i8 %a1, 0
-  %t15.i = icmp ne i8 %a6, 1
-  %or.cond.not13.not15.i = select i1 %t11.i, i1 %t15.i, i1 false
-  %t19.i = icmp eq i8 %a5, 0
-  %or.cond3.not14.i = select i1 %or.cond.not13.not15.i, i1 %t19.i, i1 false
-  %t23.not.i = icmp ugt i64 %a8, %a7
-  %or.cond5.i = select i1 %or.cond3.not14.i, i1 %t23.not.i, i1 false
-  %t26.not.i = icmp ugt i64 %a9, %a7
-  %or.cond7.i = select i1 %or.cond5.i, i1 %t26.not.i, i1 false
-  br i1 %or.cond7.i, label %b10.i, label %probe_orb_privilege_step.exit
+  %t11.not.i = icmp eq i8 %a1, 0
+  %t15.not.i = icmp eq i8 %a6, 1
+  %or.cond9.i = select i1 %t11.not.i, i1 true, i1 %t15.not.i
+  br i1 %or.cond9.i, label %probe_orb_privilege_step.exit, label %b2.i
 
-b10.i:                                            ; preds = %entry
-  %t30.i = icmp ne i8 %a0, 1
-  %t35.i = icmp ne i8 %a2, 1
-  %or.cond10.i = select i1 %t30.i, i1 true, i1 %t35.i
+b2.i:                                             ; preds = %entry
+  %t19.i = icmp eq i8 %a5, 0
+  %t23.not.i = icmp ugt i64 %a8, %a7
+  %or.cond.i = select i1 %t19.i, i1 %t23.not.i, i1 false
+  %t26.not.i = icmp ugt i64 %a9, %a7
+  %or.cond5.i = select i1 %or.cond.i, i1 %t26.not.i, i1 false
+  br i1 %or.cond5.i, label %b10.i, label %probe_orb_privilege_step.exit
+
+b10.i:                                            ; preds = %b2.i
+  %t30.not.i = icmp ne i8 %a0, 1
+  %t35.not.i = icmp ne i8 %a2, 1
+  %or.cond10.i.not1 = select i1 %t30.not.i, i1 true, i1 %t35.not.i
   %t41.not.i = icmp ugt i8 %a3, %a4
-  %or.cond12.i = select i1 %or.cond10.i, i1 true, i1 %t41.not.i
-  br i1 %or.cond12.i, label %probe_orb_privilege_step.exit, label %b22.i
+  %or.cond = select i1 %or.cond10.i.not1, i1 true, i1 %t41.not.i
+  br i1 %or.cond, label %probe_orb_privilege_step.exit, label %b22.i
 
 b22.i:                                            ; preds = %b10.i
   %t45.i = icmp ugt i8 %a3, 1
   %0 = select i1 %t45.i, i32 1, i32 257
   br label %probe_orb_privilege_step.exit
 
-probe_orb_privilege_step.exit:                    ; preds = %entry, %b10.i, %b22.i
-  %common.ret.op.i = phi i32 [ 0, %b10.i ], [ 65536, %entry ], [ %0, %b22.i ]
+probe_orb_privilege_step.exit:                    ; preds = %entry, %b2.i, %b10.i, %b22.i
+  %common.ret.op.i = phi i32 [ 65536, %b2.i ], [ 0, %b10.i ], [ 65536, %entry ], [ %0, %b22.i ]
   ret i32 %common.ret.op.i
 }
 
@@ -1276,41 +1285,31 @@ probe_orb_bunker_step.exit:                       ; preds = %entry, %b8.i, %b26.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_deploy_gate_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %t11.i = icmp ne i8 %a1, 1
-  %t16.i = icmp ne i8 %a2, 0
-  %or.cond.i = select i1 %t11.i, i1 true, i1 %t16.i
-  %t21.i = icmp ne i8 %a3, 1
-  %or.cond5.i = select i1 %or.cond.i, i1 true, i1 %t21.i
-  br i1 %or.cond5.i, label %jp0.i, label %b10.i
+  %t11.not.i = icmp eq i8 %a1, 1
+  %t16.not.i = icmp eq i8 %a2, 0
+  %or.cond.i = select i1 %t11.not.i, i1 %t16.not.i, i1 false
+  %t21.not.i = icmp eq i8 %a3, 1
+  %or.cond9.i = select i1 %or.cond.i, i1 %t21.not.i, i1 false
+  br i1 %or.cond9.i, label %b10.i, label %probe_orb_deploy_gate_step.exit
 
 b10.i:                                            ; preds = %entry
-  %t27.i = icmp ne i32 %a7, 0
-  %t31.i = icmp ne i8 %a4, 1
-  %or.cond8.i = select i1 %t27.i, i1 %t31.i, i1 false
-  br i1 %or.cond8.i, label %jp0.i, label %jp1.i
+  %t27.not.i = icmp eq i32 %a7, 0
+  %t31.not.i = icmp eq i8 %a4, 1
+  %or.cond10.i = select i1 %t27.not.i, i1 true, i1 %t31.not.i
+  br i1 %or.cond10.i, label %jp0.i, label %probe_orb_deploy_gate_step.exit
 
-jp0.i:                                            ; preds = %jp1.i, %b10.i, %entry
-  %jphi0_12.i = phi i8 [ %v33_49.i, %jp1.i ], [ 0, %entry ], [ 0, %b10.i ]
-  %t36.not.i = icmp eq i8 %a0, 1
-  br i1 %t36.not.i, label %b26.i, label %probe_orb_deploy_gate_step.exit
-
-b26.i:                                            ; preds = %jp0.i
-  %trunc.i = trunc i8 %jphi0_12.i to i1
-  br i1 %trunc.i, label %b30.i, label %probe_orb_deploy_gate_step.exit
-
-b30.i:                                            ; preds = %b26.i
+jp0.i:                                            ; preds = %b10.i
+  %t48.i = icmp eq i8 %a6, 0
+  %t36.not.i.not = icmp eq i8 %a0, 1
   %t44.not.i = icmp eq i8 %a5, 1
-  %0 = zext i1 %t44.not.i to i8
+  %jphi0_12.mux.i = select i1 %t48.i, i1 %t44.not.i, i1 false
+  %spec.select = select i1 %t36.not.i.not, i1 %jphi0_12.mux.i, i1 %t48.i
+  %0 = zext i1 %spec.select to i8
   br label %probe_orb_deploy_gate_step.exit
 
-jp1.i:                                            ; preds = %b10.i
-  %t48.i = icmp eq i8 %a6, 0
-  %v33_49.i = zext i1 %t48.i to i8
-  br label %jp0.i
-
-probe_orb_deploy_gate_step.exit:                  ; preds = %jp0.i, %b26.i, %b30.i
-  %common.ret.op.i = phi i8 [ 0, %b26.i ], [ %0, %b30.i ], [ %jphi0_12.i, %jp0.i ]
-  ret i8 %common.ret.op.i
+probe_orb_deploy_gate_step.exit:                  ; preds = %jp0.i, %entry, %b10.i
+  %common.ret.op.shrunk.i = phi i8 [ 0, %entry ], [ 0, %b10.i ], [ %0, %jp0.i ]
+  ret i8 %common.ret.op.shrunk.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -1324,7 +1323,7 @@ entry:
 define dso_local i64 @orb_scroll_clamp_top(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
   %spec.select.i = tail call i64 @llvm.usub.sat.i64(i64 %a0, i64 %a1)
-  %spec.select2.i = tail call i64 @llvm.umin.i64(i64 %a2, i64 %spec.select.i)
+  %spec.select2.i = tail call i64 @llvm.umin.i64(i64 %spec.select.i, i64 %a2)
   ret i64 %spec.select2.i
 }
 
@@ -1341,7 +1340,7 @@ define dso_local i64 @orb_scroll_layout_step(i8 zeroext %a0, i64 %a1, i64 %a2, i
 entry:
   %t5.not.i = icmp eq i8 %a0, 1
   %spec.select3.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
-  %spec.select5.i = tail call i64 @llvm.umin.i64(i64 %a3, i64 %spec.select3.i)
+  %spec.select5.i = tail call i64 @llvm.umin.i64(i64 %spec.select3.i, i64 %a3)
   %common.ret.op.i = select i1 %t5.not.i, i64 %spec.select3.i, i64 %spec.select5.i
   ret i64 %common.ret.op.i
 }
@@ -1368,7 +1367,7 @@ define dso_local i64 @orb_scroll_correct(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %
 entry:
   %t5.not.i = icmp eq i8 %a0, 1
   %spec.select3.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
-  %spec.select5.i = tail call i64 @llvm.umin.i64(i64 %a3, i64 %spec.select3.i)
+  %spec.select5.i = tail call i64 @llvm.umin.i64(i64 %spec.select3.i, i64 %a3)
   %common.ret.op.i = select i1 %t5.not.i, i64 %spec.select3.i, i64 %spec.select5.i
   ret i64 %common.ret.op.i
 }
@@ -1387,7 +1386,7 @@ entry:
 b10.i:                                            ; preds = %entry
   %spec.select.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
   %v15_37.i = tail call i64 @llvm.usub.sat.i64(i64 %spec.select.i, i64 %a3)
-  %t38.not.i = icmp ult i64 %a4, %v15_37.i
+  %t38.not.i = icmp ugt i64 %v15_37.i, %a4
   %0 = zext i1 %t38.not.i to i8
   br label %probe_orb_scroll_shows_jump.exit
 
@@ -1412,7 +1411,7 @@ b4.i:                                             ; preds = %entry
 
 b6.i:                                             ; preds = %b4.i
   %v30_17.i = xor i32 %a2, -1
-  %t18.not.i = icmp ugt i32 %a1, %v30_17.i
+  %t18.not.i = icmp ult i32 %v30_17.i, %a1
   %v33_22.i = add nuw nsw i64 %ext2, %ext1
   %0 = and i64 %v33_22.i, 4294967295
   %1 = or disjoint i64 %0, -9223372036854775808
@@ -1422,7 +1421,7 @@ b6.i:                                             ; preds = %b4.i
 b14.i:                                            ; preds = %entry
   %ext3 = zext i32 %a3 to i64
   %v37_27.i = xor i32 %a3, -1
-  %t28.not.i = icmp ugt i32 %a2, %v37_27.i
+  %t28.not.i = icmp ult i32 %v37_27.i, %a2
   %v40_32.i = add nuw nsw i64 %ext3, %ext2
   %2 = shl i64 %v40_32.i, 32
   %3 = and i64 %2, 9223372032559808512
@@ -1430,8 +1429,8 @@ b14.i:                                            ; preds = %entry
   %v17_40.i = or disjoint i64 %jphi1_10.i, %ext1
   br label %probe_orb_stream_coalescer_step.exit
 
-probe_orb_stream_coalescer_step.exit:             ; preds = %entry, %b4.i, %b6.i, %b14.i
-  %common.ret.op.i = phi i64 [ %jphi0_4.i, %b6.i ], [ %v17_40.i, %b14.i ], [ %ext1, %b4.i ], [ 0, %entry ]
+probe_orb_stream_coalescer_step.exit:             ; preds = %b4.i, %entry, %b6.i, %b14.i
+  %common.ret.op.i = phi i64 [ %jphi0_4.i, %b6.i ], [ %v17_40.i, %b14.i ], [ 0, %entry ], [ %ext1, %b4.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -1439,16 +1438,16 @@ probe_orb_stream_coalescer_step.exit:             ; preds = %entry, %b4.i, %b6.i
 define dso_local i64 @orb_stream_fence_step(i8 zeroext %a0, i32 %a1, i8 zeroext %a2, i32 %a3) local_unnamed_addr #0 {
 entry:
   %t8.not.i = icmp eq i8 %a0, 0
-  %t65.i = icmp ult i32 %a3, 3
   br i1 %t8.not.i, label %b38.i, label %b24.i
 
 b24.i:                                            ; preds = %entry
-  %ext0 = zext i8 %a0 to i64
   %ext1 = zext i32 %a1 to i64
+  %ext0 = zext i8 %a0 to i64
   %t11.i = icmp ne i8 %a2, %a0
   %t15.not.i = icmp ugt i32 %a1, %a3
-  %0 = or i1 %t15.not.i, %t65.i
-  %or.cond4.i = select i1 %t11.i, i1 true, i1 %0
+  %or.cond.i = select i1 %t11.i, i1 true, i1 %t15.not.i
+  %t19.i = icmp ult i32 %a3, 3
+  %or.cond4.i = select i1 %or.cond.i, i1 true, i1 %t19.i
   %spec.select.i = select i1 %or.cond4.i, i64 %ext0, i64 0
   %spec.select22.i = select i1 %or.cond4.i, i64 %ext1, i64 0
   br label %probe_orb_stream_fence_step.exit
@@ -1456,8 +1455,9 @@ b24.i:                                            ; preds = %entry
 b38.i:                                            ; preds = %entry
   %ext3 = zext i32 %a3 to i64
   %ext2 = zext i8 %a2 to i64
-  %1 = add nsw i64 %ext2, -3
-  %or.cond7.i = icmp ult i64 %1, -2
+  %0 = add i8 %a2, -3
+  %or.cond7.i = icmp ult i8 %0, -2
+  %t65.i = icmp ult i32 %a3, 3
   %or.cond20.i = select i1 %or.cond7.i, i1 true, i1 %t65.i
   %spec.select21.i = select i1 %or.cond20.i, i64 0, i64 %ext2
   %spec.select23.i = select i1 %or.cond20.i, i64 0, i64 %ext3
@@ -1466,8 +1466,8 @@ b38.i:                                            ; preds = %entry
 probe_orb_stream_fence_step.exit:                 ; preds = %b24.i, %b38.i
   %jphi2_2025.i = phi i64 [ %spec.select.i, %b24.i ], [ %spec.select21.i, %b38.i ]
   %jphi0_5.i = phi i64 [ %spec.select22.i, %b24.i ], [ %spec.select23.i, %b38.i ]
-  %t59.i = shl nuw i64 %jphi0_5.i, 32
-  %v10_60.i = add nuw nsw i64 %t59.i, %jphi2_2025.i
+  %v7_57.i = shl nuw i64 %jphi0_5.i, 32
+  %v10_60.i = add nuw nsw i64 %v7_57.i, %jphi2_2025.i
   ret i64 %v10_60.i
 }
 
@@ -1476,45 +1476,45 @@ define dso_local i64 @orb_stream_commit_step(i8 zeroext %a0, i8 zeroext %a1, i32
 entry:
   %ext7 = zext i32 %a7 to i64
   %ext8 = zext i32 %a8 to i64
-  %v10_10.i = zext i8 %a1 to i32
-  %.not.i = icmp ne i8 %a4, 1
-  %0 = icmp ne i8 %a0, 1
-  %1 = xor i1 %0, %.not.i
-  %v40_37.i = zext i1 %1 to i64
+  %0 = icmp ne i8 %a4, 1
+  %1 = icmp ne i8 %a0, 1
+  %2 = xor i1 %1, %0
+  %v40_37.i = zext i1 %2 to i64
   %v42_38.not.i = sub i32 2, %a6
-  %2 = or i32 %v42_38.not.i, %a6
-  %v48_45.neg.i = ashr i32 %2, 31
-  %3 = add i8 %a5, -1
-  %v62_601.i = icmp ult i8 %3, 2
-  %v63_61.neg.i = select i1 %v62_601.i, i32 %v48_45.neg.i, i32 0
-  %4 = zext i8 %a5 to i32
-  %v66_64.i = and i32 %v63_61.neg.i, %4
-  %5 = icmp ne i8 %a5, %a1
+  %3 = or i32 %v42_38.not.i, %a6
+  %v48_45.neg.i = ashr i32 %3, 31
+  %4 = add i8 %a5, -1
+  %v62_603.i = icmp ult i8 %4, 2
+  %v63_61.neg.i = select i1 %v62_603.i, i32 %v48_45.neg.i, i32 0
+  %5 = zext i8 %a5 to i32
+  %v66_64.i = and i32 %v63_61.neg.i, %5
+  %6 = icmp ne i8 %a5, %a1
   %v73_72.i = sub i32 %a6, %a2
   %v74_73.i = xor i32 %a6, %a2
   %v75_74.i = xor i32 %v73_72.i, %a2
   %v76_75.i = or i32 %v75_74.i, %v74_73.i
   %v77_76.i = xor i32 %v76_75.i, %a6
   %isnotneg.i = icmp slt i32 %v77_76.i, 0
-  %v80_803.not.i = or i1 %5, %isnotneg.i
-  %isnotneg5.i = icmp sgt i32 %2, -1
-  %narrow.i = select i1 %v80_803.not.i, i1 true, i1 %isnotneg5.i
-  %v85_85.i = select i1 %narrow.i, i32 %v10_10.i, i32 0
-  %.not7.i = icmp eq i8 %a1, 0
-  %v94_95.i = select i1 %.not7.i, i32 %v66_64.i, i32 %v85_85.i
+  %v80_804.not.i = or i1 %6, %isnotneg.i
+  %isnotneg6.i = icmp sgt i32 %3, -1
+  %7 = zext i8 %a1 to i32
+  %narrow.i = select i1 %v80_804.not.i, i1 true, i1 %isnotneg6.i
+  %v85_85.i = select i1 %narrow.i, i32 %7, i32 0
+  %8 = icmp eq i8 %a1, 0
+  %v94_95.i = select i1 %8, i32 %v66_64.i, i32 %v85_85.i
+  %9 = icmp eq i32 %a7, -1
   %v108_107.i = add nuw nsw i64 %ext7, 1
-  %6 = icmp eq i32 %a7, -1
-  %v112_111.i = select i1 %6, i64 4294967295, i64 %v108_107.i
-  %7 = icmp eq i8 %a3, 1
-  %8 = xor i1 %1, true
-  %v123_1248.i = and i1 %7, %8
-  %9 = icmp eq i32 %v94_95.i, 0
-  %v128_1309.i = and i1 %v123_1248.i, %9
+  %v112_111.i = select i1 %9, i64 4294967295, i64 %v108_107.i
+  %10 = icmp eq i8 %a3, 1
+  %11 = xor i1 %2, true
+  %v123_1248.i = and i1 %10, %11
+  %12 = icmp eq i32 %v94_95.i, 0
+  %v128_1309.i = and i1 %v123_1248.i, %12
   %v133_135.i = select i1 %v128_1309.i, i64 %v112_111.i, i64 %ext8
-  %.not10.i = icmp eq i32 %v94_95.i, 1
-  %10 = icmp eq i32 %v94_95.i, 2
-  %v148_149.i = select i1 %10, i64 512, i64 0
-  %v150_151.i = select i1 %.not10.i, i64 256, i64 0
+  %.not.i = icmp eq i32 %v94_95.i, 1
+  %13 = icmp eq i32 %v94_95.i, 2
+  %v148_149.i = select i1 %13, i64 512, i64 0
+  %v150_151.i = select i1 %.not.i, i64 256, i64 0
   %t157.i = select i1 %v128_1309.i, i64 65536, i64 0
   %v159_160.i = shl i64 %v133_135.i, 32
   %v153_154.i = or disjoint i64 %v148_149.i, %v40_37.i
@@ -1711,31 +1711,29 @@ probe_orb_mission_flags.exit:                     ; preds = %b4.i, %b82.i, %b88.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_mission_inbox_section(i8 zeroext %a0) local_unnamed_addr #0 {
 entry:
-  %a0.fr = freeze i8 %a0
-  %t5.i = icmp ugt i8 %a0.fr, 10
+  %t5.i = icmp ugt i8 %a0, 10
   br i1 %t5.i, label %b2.i, label %probe_orb_mission_inbox_section.exit
 
 b2.i:                                             ; preds = %entry
-  %t14.i = icmp ugt i8 %a0.fr, 21
+  %t14.i = icmp ugt i8 %a0, 21
   br i1 %t14.i, label %b8.i, label %probe_orb_mission_inbox_section.exit
 
 b8.i:                                             ; preds = %b2.i
-  %t17.i = icmp ugt i8 %a0.fr, 23
+  %t17.i = icmp ugt i8 %a0, 23
   br i1 %t17.i, label %b10.i, label %b48.i
 
 b10.i:                                            ; preds = %b8.i
-  %t23.i = icmp ugt i8 %a0.fr, 26
-  %spec.select.i = select i1 %t23.i, i8 3, i8 2
+  %t23.i = icmp ugt i8 %a0, 26
+  %spec.select51.i = select i1 %t23.i, i8 3, i8 2
   br label %probe_orb_mission_inbox_section.exit
 
 b48.i:                                            ; preds = %b8.i
-  %0 = and i8 %a0.fr, 29
-  %.not.i = icmp eq i8 %0, 20
-  %spec.select51.i = select i1 %.not.i, i8 2, i8 3
+  %cond.i = icmp eq i8 %a0, 22
+  %spec.select.i = select i1 %cond.i, i8 2, i8 3
   br label %probe_orb_mission_inbox_section.exit
 
 probe_orb_mission_inbox_section.exit:             ; preds = %entry, %b2.i, %b10.i, %b48.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 1, %b2.i ], [ %spec.select.i, %b10.i ], [ %spec.select51.i, %b48.i ]
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 1, %b2.i ], [ %spec.select.i, %b48.i ], [ %spec.select51.i, %b10.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -1746,34 +1744,43 @@ entry:
   br i1 %t6.not.i, label %b2.i, label %probe_orb_connection_issue_classify.exit
 
 b2.i:                                             ; preds = %entry
-  %t14.not.i = icmp ne i8 %a1, 0
-  %switch.select.i = select i1 %t14.not.i, i32 0, i32 256
-  %t20.not.i = icmp ne i8 %a2, 1
-  %0 = select i1 %t14.not.i, i1 true, i1 %t20.not.i
-  %jphi2_38.i = select i1 %0, i32 0, i32 16777216
+  %t14.not.i = icmp eq i8 %a1, 0
+  %switch.select.i = select i1 %t14.not.i, i32 256, i32 0
+  br i1 %t14.not.i, label %jp2.i, label %jp2.thread.i
+
+jp2.i:                                            ; preds = %b2.i
+  %t20.not.not.i = icmp eq i8 %a2, 1
+  %spec.select3.i = select i1 %t20.not.not.i, i32 16777216, i32 0
   %t24.not.i = icmp eq i8 %a4, 1
   br i1 %t24.not.i, label %b26.i, label %b16.i
 
-b16.i:                                            ; preds = %b2.i
-  %t29.i = icmp ne i8 %a3, 1
-  %or.cond.i = select i1 %0, i1 true, i1 %t29.i
-  br i1 %or.cond.i, label %jp1.i, label %jp0.i
+jp2.thread.i:                                     ; preds = %b2.i
+  %t2412.not.i = icmp eq i8 %a4, 1
+  br i1 %t2412.not.i, label %b26.i, label %jp1.i
 
-b26.i:                                            ; preds = %b2.i
-  %v46_34.i = or disjoint i32 %jphi2_38.i, %switch.select.i
+b16.i:                                            ; preds = %jp2.i
+  %t29.not.i = icmp eq i8 %a3, 1
+  %or.cond.i = select i1 %t20.not.not.i, i1 %t29.not.i, i1 false
+  br i1 %or.cond.i, label %jp0.i, label %jp1.i
+
+b26.i:                                            ; preds = %jp2.thread.i, %jp2.i
+  %jphi2_3815.i = phi i32 [ 0, %jp2.thread.i ], [ %spec.select3.i, %jp2.i ]
+  %v46_34.i = or disjoint i32 %switch.select.i, %jphi2_3815.i
   %v49_36.i = or disjoint i32 %v46_34.i, 268435457
   br label %probe_orb_connection_issue_classify.exit
 
 jp0.i:                                            ; preds = %b28.i, %jp1.i, %b16.i
-  %jphi0_5.i = phi i32 [ 0, %jp1.i ], [ 65536, %b16.i ], [ 0, %b28.i ]
-  %jphi0_8.i = phi i32 [ 805306368, %jp1.i ], [ 536870912, %b16.i ], [ %spec.select9.i, %b28.i ]
-  %1 = or disjoint i32 %jphi0_5.i, %jphi0_8.i
-  %2 = or disjoint i32 %1, %switch.select.i
-  %v12_40.i = or disjoint i32 %2, %jphi2_38.i
-  %v15_43.i = or disjoint i32 %v12_40.i, 1
+  %jphi2_381620.i = phi i32 [ %jphi2_381621.i, %jp1.i ], [ %jphi2_381621.i, %b28.i ], [ %spec.select3.i, %b16.i ]
+  %jphi0_5.i = phi i32 [ 0, %jp1.i ], [ 0, %b28.i ], [ 65536, %b16.i ]
+  %jphi0_8.i = phi i32 [ 805306368, %jp1.i ], [ %spec.select9.i, %b28.i ], [ 536870912, %b16.i ]
+  %0 = or i32 %jphi2_381620.i, %jphi0_5.i
+  %1 = or i32 %0, %jphi0_8.i
+  %v12_40.i = or i32 %1, %switch.select.i
+  %v15_43.i = or i32 %v12_40.i, 1
   br label %probe_orb_connection_issue_classify.exit
 
-jp1.i:                                            ; preds = %b16.i
+jp1.i:                                            ; preds = %b16.i, %jp2.thread.i
+  %jphi2_381621.i = phi i32 [ %spec.select3.i, %b16.i ], [ 0, %jp2.thread.i ]
   %t45.not.i = icmp eq i8 %a2, 1
   br i1 %t45.not.i, label %jp0.i, label %b28.i
 
@@ -1881,10 +1888,10 @@ b12.i:                                            ; preds = %b10.i
   br i1 %t28.not.i, label %probe_orb_turn_outcome_step.exit, label %b14.i
 
 b14.i:                                            ; preds = %b12.i
-  %t31.i = icmp ne i8 %a1, 0
-  %t36.i = icmp ne i8 %a5, 1
-  %or.cond12.i = select i1 %t31.i, i1 true, i1 %t36.i
-  br i1 %or.cond12.i, label %jp2.i, label %probe_orb_turn_outcome_step.exit
+  %t31.not.i = icmp eq i8 %a1, 0
+  %t36.not.i = icmp eq i8 %a5, 1
+  %or.cond14.i = select i1 %t31.not.i, i1 %t36.not.i, i1 false
+  br i1 %or.cond14.i, label %probe_orb_turn_outcome_step.exit, label %jp2.i
 
 b26.i:                                            ; preds = %b10.i
   %t42.not.i = icmp eq i8 %a0, 1
@@ -1910,13 +1917,13 @@ probe_orb_turn_outcome_step.exit:                 ; preds = %entry, %b4.i, %b12.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_numeric_cell_scan(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i8 %a0, 1
-  %t10.i = icmp eq i8 %a1, 1
-  %or.cond.not4.i = select i1 %t5.i, i1 %t10.i, i1 false
-  %t15.i = icmp eq i8 %a2, 1
-  %or.cond3.not.i = select i1 %or.cond.not4.i, i1 %t15.i, i1 false
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t10.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 %t10.not.i, i1 false
+  %t15.not.i = icmp eq i8 %a2, 1
+  %or.cond3.i = select i1 %or.cond.i, i1 %t15.not.i, i1 false
   %t20.not.i = icmp eq i8 %a3, 1
-  %narrow.i = select i1 %or.cond3.not.i, i1 %t20.not.i, i1 false
+  %narrow.i = select i1 %or.cond3.i, i1 %t20.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -1924,18 +1931,18 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_file_ref_line_span(i32 %a0, i32 %a1, i32 %a2) local_unnamed_addr #0 {
 entry:
+  %0 = freeze i32 %a1
   %ext0 = zext i32 %a0 to i64
-  %a1.fr = freeze i32 %a1
-  %ext1 = zext i32 %a1.fr to i64
-  %0 = add nsw i64 %ext0, -1
-  %or.cond.not.i = icmp ult i64 %0, %ext1
-  br i1 %or.cond.not.i, label %b6.i, label %probe_orb_file_ref_line_span.exit
+  %ext1 = zext i32 %0 to i64
+  %1 = add i32 %a0, -1
+  %or.cond.not = icmp ult i32 %1, %0
+  br i1 %or.cond.not, label %b6.i, label %probe_orb_file_ref_line_span.exit
 
 b6.i:                                             ; preds = %entry
   %t14.i = icmp ne i32 %a2, 0
-  %t17.not.i = icmp ugt i32 %a1.fr, %a2
-  %or.cond4.i = and i1 %t14.i, %t17.not.i
-  br i1 %or.cond4.i, label %probe_orb_file_ref_line_span.exit, label %jp0.i
+  %t17.not.i = icmp ugt i32 %0, %a2
+  %or.cond.i = and i1 %t14.i, %t17.not.i
+  br i1 %or.cond.i, label %probe_orb_file_ref_line_span.exit, label %jp0.i
 
 jp0.i:                                            ; preds = %b6.i
   %v9_22.i = sub nsw i64 %ext1, %ext0
@@ -1953,15 +1960,15 @@ define dso_local i32 @orb_machine_action_admitted(i8 zeroext %a0, i8 zeroext %a1
 entry:
   %t5.not.i = icmp ne i8 %a1, 0
   %t10.i = icmp ne i8 %a2, 0
-  %spec.select.not.i = select i1 %t5.not.i, i1 true, i1 %t10.i
+  %jphi5_41.not.i = select i1 %t5.not.i, i1 true, i1 %t10.i
   %t12.i = icmp ult i8 %a0, 4
   %spec.select9.i = zext i1 %t12.i to i32
   %t16.i = icmp ugt i8 %a0, 2
-  %0 = select i1 %t16.i, i1 true, i1 %spec.select.not.i
+  %0 = select i1 %t16.i, i1 true, i1 %jphi5_41.not.i
   %jphi2_21.i = select i1 %0, i32 0, i32 256
   %jphi2_22.i = select i1 %t16.i, i32 0, i32 65536
   %t22.not.i = icmp eq i8 %a0, 6
-  %spec.select7.i = select i1 %spec.select.not.i, i32 0, i32 33554432
+  %spec.select7.i = select i1 %jphi5_41.not.i, i32 0, i32 33554432
   %jphi0_6.i = select i1 %t22.not.i, i32 16777216, i32 0
   %jphi0_7.i = select i1 %t22.not.i, i32 %spec.select7.i, i32 0
   %v8_28.i = or disjoint i32 %jphi2_22.i, %spec.select9.i
@@ -1974,7 +1981,6 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_send_flow_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %ext6 = zext i32 %a6 to i64
   %t12.not.i = icmp eq i8 %a1, 0
   br i1 %t12.not.i, label %jp5.i, label %b0.i
 
@@ -1989,28 +1995,28 @@ b2.i:                                             ; preds = %b0.i
 
 jp5.i:                                            ; preds = %b2.i, %b0.i, %entry
   %jphi5_48.i = phi i32 [ 1, %b0.i ], [ 0, %entry ], [ %switch.select.i, %b2.i ]
-  %0 = add nsw i64 %ext6, -300
-  %or.cond7.i = icmp ult i64 %0, -100
-  br i1 %or.cond7.i, label %jp2.i, label %probe_orb_send_flow_step.exit
+  %0 = add i32 %a6, -300
+  %or.cond.i = icmp ult i32 %0, -100
+  br i1 %or.cond.i, label %jp2.i, label %probe_orb_send_flow_step.exit
 
 jp2.i:                                            ; preds = %jp5.i
-  %1 = add nsw i64 %ext6, -406
-  %or.cond10.i = icmp ult i64 %1, -2
-  br i1 %or.cond10.i, label %b34.i, label %probe_orb_send_flow_step.exit
+  %1 = add i32 %a6, -406
+  %or.cond9.i = icmp ult i32 %1, -2
+  br i1 %or.cond9.i, label %b34.i, label %probe_orb_send_flow_step.exit
 
 b34.i:                                            ; preds = %jp2.i
   %t57.not.i = icmp eq i32 %a6, 409
-  %spec.select12.i = select i1 %t57.not.i, i32 196608, i32 0
+  %spec.select11.i = select i1 %t57.not.i, i32 196608, i32 0
   br label %probe_orb_send_flow_step.exit
 
 probe_orb_send_flow_step.exit:                    ; preds = %jp5.i, %jp2.i, %b34.i
-  %jphi0_9.i = phi i32 [ 131072, %jp2.i ], [ 65536, %jp5.i ], [ %spec.select12.i, %b34.i ]
-  %t26.not.i = icmp eq i8 %a5, 0
-  %t30.i = icmp ne i8 %a3, 0
-  %or.cond.i = select i1 %t26.not.i, i1 true, i1 %t30.i
+  %jphi0_9.i = phi i32 [ 131072, %jp2.i ], [ 65536, %jp5.i ], [ %spec.select11.i, %b34.i ]
+  %t26.not.i = icmp ne i8 %a5, 0
+  %t30.not.i = icmp eq i8 %a3, 0
+  %or.cond12.i = select i1 %t26.not.i, i1 %t30.not.i, i1 false
   %t34.not.i = icmp eq i8 %a4, 0
-  %spec.select.i = select i1 %t34.not.i, i32 256, i32 0
-  %jphi3_37.i = select i1 %or.cond.i, i32 0, i32 %spec.select.i
+  %2 = select i1 %or.cond12.i, i1 %t34.not.i, i1 false
+  %jphi3_37.i = select i1 %2, i32 256, i32 0
   %v10_46.i = or disjoint i32 %jphi5_48.i, %jphi3_37.i
   %v13_49.i = or disjoint i32 %v10_46.i, %jphi0_9.i
   ret i32 %v13_49.i
@@ -2019,10 +2025,10 @@ probe_orb_send_flow_step.exit:                    ; preds = %jp5.i, %jp2.i, %b34
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_wire_validate_frame(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9, i32 %a10) local_unnamed_addr #0 {
 entry:
-  %t12.i = icmp ne i32 %a0, 1330790999
-  %t17.i = icmp ne i32 %a1, 1
-  %or.cond.i = select i1 %t12.i, i1 true, i1 %t17.i
-  br i1 %or.cond.i, label %probe_orb_wire_validate_frame.exit, label %b6.i
+  %t12.not.i = icmp eq i32 %a0, 1330790999
+  %t17.not.i = icmp eq i32 %a1, 1
+  %or.cond.i = select i1 %t12.not.i, i1 %t17.not.i, i1 false
+  br i1 %or.cond.i, label %b6.i, label %probe_orb_wire_validate_frame.exit
 
 b6.i:                                             ; preds = %entry
   %t23.not.i = icmp eq i32 %a2, %a3
@@ -2039,20 +2045,22 @@ b14.i:                                            ; preds = %b10.i
 b18.i:                                            ; preds = %b14.i
   %v36_38.i = add i32 %a4, -24
   %t39.not.i = icmp ult i32 %v36_38.i, %a5
+  br i1 %t39.not.i, label %probe_orb_wire_validate_frame.exit, label %b22.i
+
+b22.i:                                            ; preds = %b18.i
   %t44.not.i = icmp ugt i32 %a6, %a5
-  %or.cond7.i = select i1 %t39.not.i, i1 true, i1 %t44.not.i
   %v45_49.i = sub i32 %a5, %a6
   %t50.not.i = icmp ult i32 %v45_49.i, %a7
-  %or.cond9.i = select i1 %or.cond7.i, i1 true, i1 %t50.not.i
-  br i1 %or.cond9.i, label %probe_orb_wire_validate_frame.exit, label %b30.i
+  %or.cond8.i = select i1 %t44.not.i, i1 true, i1 %t50.not.i
+  br i1 %or.cond8.i, label %probe_orb_wire_validate_frame.exit, label %b30.i
 
-b30.i:                                            ; preds = %b18.i
+b30.i:                                            ; preds = %b22.i
   %t56.not.i = icmp ugt i32 %a10, %a9
   %0 = select i1 %t56.not.i, i8 5, i8 0
   br label %probe_orb_wire_validate_frame.exit
 
-probe_orb_wire_validate_frame.exit:               ; preds = %entry, %b6.i, %b10.i, %b14.i, %b18.i, %b30.i
-  %common.ret.op.i = phi i8 [ 1, %entry ], [ 2, %b6.i ], [ 3, %b10.i ], [ 4, %b14.i ], [ 3, %b18.i ], [ %0, %b30.i ]
+probe_orb_wire_validate_frame.exit:               ; preds = %entry, %b6.i, %b10.i, %b14.i, %b18.i, %b22.i, %b30.i
+  %common.ret.op.i = phi i8 [ 1, %entry ], [ 2, %b6.i ], [ 3, %b10.i ], [ 4, %b14.i ], [ 3, %b18.i ], [ 3, %b22.i ], [ %0, %b30.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -2063,30 +2071,30 @@ entry:
   %ext1 = zext i8 %a1 to i64
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
-  %t11.i = shl nuw nsw i64 %ext1, 8
-  %v12_12.i = or disjoint i64 %t11.i, %ext0
+  %v9_9.i = shl nuw nsw i64 %ext1, 8
+  %v12_12.i = or disjoint i64 %v9_9.i, %ext0
   %v14_13.i = shl nuw nsw i64 %ext2, 16
   %v14_13.masked.i = and i64 %v14_13.i, 4294901760
   %v18_17.i = or disjoint i64 %v14_13.masked.i, %v12_12.i
-  %t20.i = shl nuw i64 %ext3, 32
-  %v22_21.i = or disjoint i64 %v18_17.i, %t20.i
+  %v19_18.i = shl nuw i64 %ext3, 32
+  %v22_21.i = or disjoint i64 %v18_17.i, %v19_18.i
   ret i64 %v22_21.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_wire_schema_migrate_step(i32 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %t7.i = icmp ne i32 %a0, %a2
-  %t12.i = icmp uge i32 %a0, %a1
-  %or.cond.i = select i1 %t7.i, i1 true, i1 %t12.i
-  br i1 %or.cond.i, label %probe_orb_wire_schema_migrate_step.exit, label %b6.i
+  %t7.not.i = icmp eq i32 %a0, %a2
+  %t12.not.i = icmp ult i32 %a0, %a1
+  %or.cond = select i1 %t7.not.i, i1 %t12.not.i, i1 false
+  br i1 %or.cond, label %b6.i, label %probe_orb_wire_schema_migrate_step.exit
 
 b6.i:                                             ; preds = %entry
-  %v14_16.i = sub nuw i32 %a1, %a0
+  %v14_16.i = sub i32 %a1, %a0
   %t17.i = icmp ne i32 %v14_16.i, 1
   %t21.not.i = icmp eq i64 %a3, 0
-  %or.cond4.i = select i1 %t17.i, i1 true, i1 %t21.not.i
-  br i1 %or.cond4.i, label %probe_orb_wire_schema_migrate_step.exit, label %b14.i
+  %or.cond.i = select i1 %t17.i, i1 true, i1 %t21.not.i
+  br i1 %or.cond.i, label %probe_orb_wire_schema_migrate_step.exit, label %b14.i
 
 b14.i:                                            ; preds = %b6.i
   %t25.not.i = icmp ule i64 %a3, %a4
@@ -2118,47 +2126,51 @@ b12.i:                                            ; preds = %b2.i
   %t40.i = icmp eq i8 %a1, 1
   %or.cond.not.i = select i1 %t36.i, i1 %t40.i, i1 false
   %t44.not.i = icmp eq i8 %a5, 1
-  %spec.select.i = select i1 %or.cond.not.i, i1 %t44.not.i, i1 false
+  %spec.select28.i = select i1 %or.cond.not.i, i1 %t44.not.i, i1 false
   br label %probe_orb_effect_admissible.exit
 
 b26.i:                                            ; preds = %b2.i
-  %t50.i = icmp eq i8 %a9, 1
+  %t50.not.i = icmp eq i8 %a9, 1
+  br i1 %t50.not.i, label %b30.i, label %probe_orb_effect_admissible.exit
+
+b30.i:                                            ; preds = %b26.i
   %t55.i = icmp eq i8 %a10, 1
-  %or.cond18.not37.i = select i1 %t50.i, i1 %t55.i, i1 false
   %t59.i = icmp eq i8 %a1, 1
-  %or.cond20.not.i = select i1 %or.cond18.not37.i, i1 %t59.i, i1 false
+  %or.cond19.not.i = select i1 %t55.i, i1 %t59.i, i1 false
   %t63.not.i = icmp eq i8 %a4, 0
-  %spec.select32.i = select i1 %or.cond20.not.i, i1 %t63.not.i, i1 false
+  %spec.select29.i = select i1 %or.cond19.not.i, i1 %t63.not.i, i1 false
   br label %probe_orb_effect_admissible.exit
 
 b44.i:                                            ; preds = %b2.i
-  %t69.i = icmp eq i8 %a6, 1
-  %t74.i = icmp eq i8 %a7, 0
-  %or.cond23.not.i = select i1 %t69.i, i1 %t74.i, i1 false
+  %t69.not.i = icmp eq i8 %a6, 1
+  %t74.not.i = icmp eq i8 %a7, 0
+  %or.cond.i = select i1 %t69.not.i, i1 %t74.not.i, i1 false
   %t79.not.i = icmp eq i8 %a8, 0
-  %spec.select33.i = select i1 %or.cond23.not.i, i1 %t79.not.i, i1 false
+  %spec.select = select i1 %or.cond.i, i1 %t79.not.i, i1 false
   br label %probe_orb_effect_admissible.exit
 
 b58.i:                                            ; preds = %b2.i
-  %t84.i = icmp eq i8 %a1, 1
-  %t89.i = icmp eq i8 %a2, 1
-  %or.cond26.not36.i = select i1 %t84.i, i1 %t89.i, i1 false
-  %t94.i = icmp eq i8 %a3, 1
-  %or.cond28.not.i = select i1 %or.cond26.not36.i, i1 %t94.i, i1 false
+  %t84.not.i = icmp eq i8 %a1, 1
+  %t89.not.i = icmp eq i8 %a2, 1
+  %or.cond31.i = select i1 %t84.not.i, i1 %t89.not.i, i1 false
+  br i1 %or.cond31.i, label %b66.i, label %probe_orb_effect_admissible.exit
+
+b66.i:                                            ; preds = %b58.i
+  %t94.not.i = icmp eq i8 %a3, 1
   %t98.not.i = icmp eq i8 %a4, 0
-  %spec.select34.i = select i1 %or.cond28.not.i, i1 %t98.not.i, i1 false
+  %spec.select.i = select i1 %t94.not.i, i1 %t98.not.i, i1 false
   br label %probe_orb_effect_admissible.exit
 
 b76.i:                                            ; preds = %b2.i
   %t103.i = icmp eq i8 %a1, 1
   %t107.i = icmp eq i8 %a4, 0
-  %or.cond31.not.i = select i1 %t103.i, i1 %t107.i, i1 false
+  %or.cond27.not.i = select i1 %t103.i, i1 %t107.i, i1 false
   %t111.not.i = icmp eq i8 %a5, 1
-  %spec.select35.i = select i1 %or.cond31.not.i, i1 %t111.not.i, i1 false
+  %spec.select30.i = select i1 %or.cond27.not.i, i1 %t111.not.i, i1 false
   br label %probe_orb_effect_admissible.exit
 
-probe_orb_effect_admissible.exit:                 ; preds = %entry, %b2.i, %b12.i, %b26.i, %b44.i, %b58.i, %b76.i
-  %common.ret.op.shrunk.i = phi i1 [ false, %entry ], [ true, %b2.i ], [ %spec.select.i, %b12.i ], [ %spec.select32.i, %b26.i ], [ %spec.select33.i, %b44.i ], [ %spec.select34.i, %b58.i ], [ %spec.select35.i, %b76.i ]
+probe_orb_effect_admissible.exit:                 ; preds = %b44.i, %b2.i, %entry, %b12.i, %b26.i, %b30.i, %b58.i, %b66.i, %b76.i
+  %common.ret.op.shrunk.i = phi i1 [ false, %entry ], [ false, %b26.i ], [ false, %b58.i ], [ true, %b2.i ], [ %spec.select.i, %b66.i ], [ %spec.select28.i, %b12.i ], [ %spec.select29.i, %b30.i ], [ %spec.select30.i, %b76.i ], [ %spec.select, %b44.i ]
   %res = zext i1 %common.ret.op.shrunk.i to i8
   ret i8 %res
 }
@@ -2172,7 +2184,7 @@ entry:
   %2 = icmp eq i8 %a4, 1
   %3 = icmp eq i8 %a5, 1
   %t47.i = select i1 %2, i32 65536, i32 0
-  %v48_481.i = and i1 %2, %3
+  %v48_485.i = and i1 %2, %3
   %4 = icmp eq i32 %a7, 0
   %v56_57.i = sub i32 %a6, %a7
   %v57_58.i = xor i32 %a7, %a6
@@ -2180,10 +2192,10 @@ entry:
   %v59_60.i = or i32 %v58_59.i, %v57_58.i
   %v60_61.i = xor i32 %v59_60.i, %a6
   %5 = icmp sgt i32 %v60_61.i, -1
-  %.not3.i = or i1 %4, %5
-  %v64_664.i = and i1 %3, %.not3.i
+  %.not7.i = or i1 %4, %5
+  %v64_668.i = and i1 %3, %.not7.i
   %6 = icmp ne i32 %a2, %a1
-  %v71_746.i = and i1 %0, %6
+  %v71_7410.i = and i1 %0, %6
   %v72_75.i = sub i64 %a8, %a9
   %v73_76.i = xor i64 %a9, %a8
   %v74_77.i = xor i64 %v72_75.i, %a9
@@ -2200,18 +2212,18 @@ entry:
   %v94_95.i = or disjoint i32 %v93_94.i, 256
   %v96_96.i = or disjoint i32 %t47.i, 3
   %v98_97.i = or disjoint i32 %t47.i, 4
-  %8 = or i1 %7, %v71_746.i
+  %8 = or i1 %7, %v71_7410.i
   %9 = zext i1 %8 to i32
   %v100_99.i = or i32 %v80_83.i, %9
   %v101_100.i = sub nsw i32 0, %v100_99.i
   %v102_101.i = and i32 %t47.i, %v101_100.i
   %10 = icmp eq i32 %v100_99.i, 0
   %v105_104.i = select i1 %10, i32 %v94_95.i, i32 %v102_101.i
-  %v110_109.i = select i1 %v64_664.i, i32 %v98_97.i, i32 %v105_104.i
-  %v115_114.i = select i1 %v48_481.i, i32 %v96_96.i, i32 %v110_109.i
-  %v116_1157.i = or i1 %v48_481.i, %v64_664.i
-  %v117_1168.i = or i1 %v71_746.i, %v116_1157.i
-  %11 = or i1 %7, %v117_1168.i
+  %v110_109.i = select i1 %v64_668.i, i32 %v98_97.i, i32 %v105_104.i
+  %v115_114.i = select i1 %v48_485.i, i32 %v96_96.i, i32 %v110_109.i
+  %v116_11511.i = or i1 %v48_485.i, %v64_668.i
+  %v117_11612.i = or i1 %v71_7410.i, %v116_11511.i
+  %11 = or i1 %7, %v117_11612.i
   %12 = zext i1 %11 to i32
   %v119_118.i = or i32 %v80_83.i, %12
   %13 = icmp eq i32 %v119_118.i, 0
@@ -2245,8 +2257,8 @@ jp2.i:                                            ; preds = %b2.i, %entry
 probe_orb_route_argmin_step.exit:                 ; preds = %b2.i, %jp2.i
   %jphi0_6.i = phi i64 [ 257, %b2.i ], [ %0, %jp2.i ]
   %jphi0_7.i = phi i64 [ %ext3, %b2.i ], [ %spec.select.i, %jp2.i ]
-  %t33.i = shl nuw i64 %jphi0_7.i, 32
-  %v12_34.i = or disjoint i64 %t33.i, %jphi0_6.i
+  %v9_31.i = shl nuw i64 %jphi0_7.i, 32
+  %v12_34.i = or disjoint i64 %v9_31.i, %jphi0_6.i
   ret i64 %v12_34.i
 }
 
@@ -2293,44 +2305,35 @@ probe_orb_mission_control_step.exit:              ; preds = %b14.i, %b10.i, %b2.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_fork_home_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %t27.not.i = icmp eq i8 %a0, 0
-  br i1 %t27.not.i, label %probe_orb_fork_home_step.exit, label %b12.i
-
-b12.i:                                            ; preds = %entry
-  %t20.i = icmp ne i8 %a3, 1
-  %t10.i = icmp ne i8 %a1, 1
-  %t15.i = icmp ne i8 %a2, 0
-  %or.cond.not8.not10.i = select i1 %t10.i, i1 true, i1 %t15.i
-  %t25.i = icmp ne i8 %a4, 1
-  %or.cond3.not.not9.i = select i1 %or.cond.not8.not10.i, i1 true, i1 %t20.i
-  %spec.select7.not.i = select i1 %or.cond3.not.not9.i, i1 true, i1 %t25.i
-  br i1 %spec.select7.not.i, label %probe_orb_fork_home_step.exit, label %b16.i
-
-b16.i:                                            ; preds = %b12.i
+  %t10.not.i = icmp eq i8 %a1, 1
+  %t15.not.i = icmp eq i8 %a2, 0
+  %or.cond.i = select i1 %t10.not.i, i1 %t15.not.i, i1 false
+  %t20.not.i = icmp eq i8 %a3, 1
+  %or.cond6.i = select i1 %or.cond.i, i1 %t20.not.i, i1 false
+  %a4.fr = freeze i8 %a4
+  %t25.not.i = icmp eq i8 %a4.fr, 1
   %t32.not.i = icmp eq i8 %a5, 1
   %spec.select.i = select i1 %t32.not.i, i64 131843, i64 131842
-  br label %probe_orb_fork_home_step.exit
-
-probe_orb_fork_home_step.exit:                    ; preds = %entry, %b12.i, %b16.i
-  %jphi1_15.i = phi i64 [ 131072, %b12.i ], [ 131329, %entry ], [ %spec.select.i, %b16.i ]
-  %jphi1_16.i = phi i64 [ 335007449088, %b12.i ], [ 0, %entry ], [ 0, %b16.i ]
-  %v21_41.i = or disjoint i64 %jphi1_16.i, %jphi1_15.i
+  %0 = and i1 %or.cond6.i, %t25.not.i
+  %1 = select i1 %0, i64 %spec.select.i, i64 335007580160
+  %t27.not13.i = icmp eq i8 %a0, 0
+  %v21_41.i = select i1 %t27.not13.i, i64 131329, i64 %1
   ret i64 %v21_41.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_privd_command_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7) local_unnamed_addr #0 {
 entry:
-  %t9.i = icmp ne i8 %a0, 1
-  %t14.i = icmp ne i8 %a4, 0
-  %or.cond.i = select i1 %t9.i, i1 true, i1 %t14.i
-  %t19.i = icmp ne i8 %a5, 0
-  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t19.i
-  %t24.i = icmp ne i8 %a6, 0
-  %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t24.i
+  %t9.not.i = icmp ne i8 %a0, 1
+  %t14.not.i = icmp ne i8 %a4, 0
+  %or.cond16.i.not = select i1 %t9.not.i, i1 true, i1 %t14.not.i
+  %t19.not.i = icmp ne i8 %a5, 0
+  %or.cond17.i = select i1 %or.cond16.i.not, i1 true, i1 %t19.not.i
+  %t24.not.i = icmp ne i8 %a6, 0
+  %or.cond18.i = select i1 %or.cond17.i, i1 true, i1 %t24.not.i
   %t29.i = icmp ugt i8 %a1, 2
-  %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t29.i
-  br i1 %or.cond7.i, label %probe_orb_privd_command_step.exit, label %b18.i
+  %or.cond = select i1 %or.cond18.i, i1 true, i1 %t29.i
+  br i1 %or.cond, label %probe_orb_privd_command_step.exit, label %b18.i
 
 b18.i:                                            ; preds = %entry
   %t34.not.i = icmp eq i8 %a2, 1
@@ -2339,20 +2342,20 @@ b18.i:                                            ; preds = %entry
 b20.i:                                            ; preds = %b18.i
   %t38.i = icmp ne i8 %a2, 2
   %t42.not.i = icmp eq i8 %a1, 0
-  %or.cond11.i = select i1 %t38.i, i1 true, i1 %t42.not.i
-  %t47.i = icmp ne i8 %a3, 1
-  %or.cond13.i = select i1 %or.cond11.i, i1 true, i1 %t47.i
+  %or.cond.i = or i1 %t42.not.i, %t38.i
+  %t47.not.i = icmp ne i8 %a3, 1
+  %or.cond19.not21.i = select i1 %or.cond.i, i1 true, i1 %t47.not.i
   %t61.i = icmp ne i8 %a2, 3
-  %or.cond17.i = select i1 %t61.i, i1 true, i1 %t42.not.i
-  %or.cond21.i = select i1 %or.cond13.i, i1 %or.cond17.i, i1 false
-  br i1 %or.cond21.i, label %jp4.i, label %probe_orb_privd_command_step.exit
+  %or.cond12.i = or i1 %t42.not.i, %t61.i
+  %or.cond20.i = and i1 %or.cond12.i, %or.cond19.not21.i
+  br i1 %or.cond20.i, label %jp4.i, label %probe_orb_privd_command_step.exit
 
 jp4.i:                                            ; preds = %b20.i
   %t69.i = icmp eq i8 %a2, 4
   %t73.i = icmp eq i8 %a1, 2
-  %or.cond20.not29.i = select i1 %t69.i, i1 %t73.i, i1 false
+  %or.cond15.not29.i = and i1 %t73.i, %t69.i
   %t77.not.i = icmp eq i8 %a7, 0
-  %or.cond27.i = select i1 %or.cond20.not29.i, i1 %t77.not.i, i1 false
+  %or.cond27.i = select i1 %or.cond15.not29.i, i1 %t77.not.i, i1 false
   %spec.select28.i = select i1 %or.cond27.i, i64 0, i64 541165879296
   %0 = select i1 %or.cond27.i, i64 1795, i64 1536
   br label %probe_orb_privd_command_step.exit
@@ -2367,35 +2370,33 @@ probe_orb_privd_command_step.exit:                ; preds = %entry, %b18.i, %b20
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_ssh_identity_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %t9.i = icmp ne i8 %a2, 0
-  %t14.i = icmp ne i8 %a3, 1
-  %or.cond.i = select i1 %t9.i, i1 true, i1 %t14.i
-  %t19.i = icmp ne i8 %a4, 1
-  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t19.i
-  %t24.i = icmp ne i8 %a5, 1
-  %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t24.i
-  %t29.i = icmp ne i8 %a6, 0
-  %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t29.i
-  br i1 %or.cond7.i, label %jp4.i, label %b18.i
+  %t9.not.i = icmp eq i8 %a2, 0
+  %t14.not.i = icmp eq i8 %a3, 1
+  %or.cond.i = select i1 %t9.not.i, i1 %t14.not.i, i1 false
+  %t19.not.i = icmp eq i8 %a4, 1
+  %or.cond10.i = select i1 %or.cond.i, i1 %t19.not.i, i1 false
+  %t24.not.i = icmp eq i8 %a5, 1
+  %or.cond11.i = select i1 %or.cond10.i, i1 %t24.not.i, i1 false
+  %t29.not.i = icmp eq i8 %a6, 0
+  %or.cond12.i = select i1 %or.cond11.i, i1 %t29.not.i, i1 false
+  br i1 %or.cond12.i, label %b18.i, label %jp4.i
 
 b18.i:                                            ; preds = %entry
-  %t33.i = icmp ne i8 %a0, 1
-  %t38.i = icmp ne i8 %a1, 1
-  %or.cond10.i = select i1 %t33.i, i1 true, i1 %t38.i
-  br i1 %or.cond10.i, label %jp3.i, label %jp4.i
+  %t33.not.i = icmp eq i8 %a0, 1
+  br i1 %t33.not.i, label %b22.i, label %probe_orb_ssh_identity_step.exit
 
-jp3.i:                                            ; preds = %b18.i
-  %spec.select.i = select i1 %t33.i, i64 1282, i64 1793
-  br label %probe_orb_ssh_identity_step.exit
+b22.i:                                            ; preds = %b18.i
+  %t38.not.i = icmp eq i8 %a1, 1
+  br i1 %t38.not.i, label %jp4.i, label %probe_orb_ssh_identity_step.exit
 
-jp4.i:                                            ; preds = %b18.i, %entry
+jp4.i:                                            ; preds = %b22.i, %entry
   %t51.not.i = icmp eq i8 %a0, 1
-  %spec.select13.i = select i1 %t51.not.i, i64 1536, i64 1024
+  %spec.select9.i = select i1 %t51.not.i, i64 1536, i64 1024
   br label %probe_orb_ssh_identity_step.exit
 
-probe_orb_ssh_identity_step.exit:                 ; preds = %jp3.i, %jp4.i
-  %jphi0_7.i = phi i64 [ %spec.select.i, %jp3.i ], [ %spec.select13.i, %jp4.i ]
-  %jphi0_8.i = phi i64 [ 0, %jp3.i ], [ 335007449088, %jp4.i ]
+probe_orb_ssh_identity_step.exit:                 ; preds = %b18.i, %b22.i, %jp4.i
+  %jphi0_7.i = phi i64 [ %spec.select9.i, %jp4.i ], [ 1793, %b22.i ], [ 1282, %b18.i ]
+  %jphi0_8.i = phi i64 [ 335007449088, %jp4.i ], [ 0, %b22.i ], [ 0, %b18.i ]
   %v13_50.i = or disjoint i64 %jphi0_8.i, %jphi0_7.i
   ret i64 %v13_50.i
 }
@@ -2404,26 +2405,31 @@ probe_orb_ssh_identity_step.exit:                 ; preds = %jp3.i, %jp4.i
 define dso_local i64 @orb_agent_event_normalize_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
   %t16.not.i = icmp ugt i32 %a6, %a7
-  %t29.i = icmp eq i8 %a1, 7
+  %t23.i = icmp ne i8 %a1, 0
+  %t26.i = icmp ne i8 %a1, 1
+  %t29.i = icmp ne i8 %a1, 7
   br i1 %t16.not.i, label %probe_orb_agent_event_normalize_step.exit, label %b14.i
 
 b14.i:                                            ; preds = %entry
-  %0 = icmp ult i8 %a1, 2
-  %t20.i = icmp eq i32 %a4, 1
-  %1 = or i1 %0, %t29.i
-  %spec.select24.i = select i1 %t20.i, i1 true, i1 %1
-  %t23.not.i = icmp eq i8 %a1, 0
+  %t20.i = icmp ne i32 %a4, 1
+  %or.cond.i = select i1 %t20.i, i1 %t23.i, i1 false
+  %or.cond9.i = select i1 %or.cond.i, i1 %t26.i, i1 false
+  %spec.select23.not.i = select i1 %or.cond9.i, i1 %t29.i, i1 false
   %t18.i = icmp ugt i8 %a0, 5
-  %switch12.i = xor i1 %spec.select24.i, true
-  %or.cond13.i = select i1 %t18.i, i1 true, i1 %switch12.i
-  %t40.i = icmp ne i32 %a5, 0
-  %or.cond15.i = select i1 %or.cond13.i, i1 true, i1 %t40.i
-  %brmerge25.i = select i1 %or.cond15.i, i1 true, i1 %0
-  %.mux.i = select i1 %t23.not.i, i64 2306, i64 2307
-  %.mux.mux.i = select i1 %or.cond15.i, i64 2049, i64 %.mux.i
-  br i1 %brmerge25.i, label %probe_orb_agent_event_normalize_step.exit, label %b30.i
+  %or.cond13.i = select i1 %t18.i, i1 true, i1 %spec.select23.not.i
+  br i1 %or.cond13.i, label %probe_orb_agent_event_normalize_step.exit, label %b22.i
 
-b30.i:                                            ; preds = %b14.i
+b22.i:                                            ; preds = %b14.i
+  %t40.i = icmp ne i32 %a5, 0
+  %switch7.not.i = xor i1 %t23.i, true
+  %brmerge.i = select i1 %t40.i, i1 true, i1 %switch7.not.i
+  %switch8.not.i = xor i1 %t26.i, true
+  %brmerge24.i = select i1 %brmerge.i, i1 true, i1 %switch8.not.i
+  %.mux.i = select i1 %t23.i, i64 2307, i64 2306
+  %.mux.mux.i = select i1 %t40.i, i64 2049, i64 %.mux.i
+  br i1 %brmerge24.i, label %probe_orb_agent_event_normalize_step.exit, label %b30.i
+
+b30.i:                                            ; preds = %b22.i
   switch i8 %a1, label %b38.i [
     i8 2, label %b62.i
     i8 3, label %b56.i
@@ -2433,8 +2439,8 @@ b30.i:                                            ; preds = %b14.i
 
 b38.i:                                            ; preds = %b30.i
   %t62.not.i = icmp eq i8 %a1, 6
-  %switch.select.i = select i1 %t29.i, i64 3338, i64 2049
-  %spec.select26.i = select i1 %t62.not.i, i64 3337, i64 %switch.select.i
+  %switch.select.i = select i1 %t29.i, i64 2049, i64 3338
+  %spec.select25.i = select i1 %t62.not.i, i64 3337, i64 %switch.select.i
   br label %probe_orb_agent_event_normalize_step.exit
 
 b50.i:                                            ; preds = %b30.i
@@ -2452,12 +2458,12 @@ b62.i:                                            ; preds = %b30.i
   %switch.select6.i = select i1 %t82.not.i, i64 2820, i64 2049
   br label %probe_orb_agent_event_normalize_step.exit
 
-probe_orb_agent_event_normalize_step.exit:        ; preds = %entry, %b14.i, %b30.i, %b38.i, %b50.i, %b56.i, %b62.i
-  %jphi1_25.i = phi i64 [ 2048, %entry ], [ %.mux.mux.i, %b14.i ], [ %switch.select2.i, %b50.i ], [ %switch.select4.i, %b56.i ], [ %switch.select6.i, %b62.i ], [ %spec.select26.i, %b38.i ], [ 2312, %b30.i ]
-  %2 = tail call i32 @llvm.umin.i32(i32 %a6, i32 %a7)
-  %spec.select.i = zext i32 %2 to i64
-  %t93.i = shl nuw i64 %spec.select.i, 32
-  %v14_94.i = add nuw nsw i64 %jphi1_25.i, %t93.i
+probe_orb_agent_event_normalize_step.exit:        ; preds = %entry, %b14.i, %b22.i, %b30.i, %b38.i, %b50.i, %b56.i, %b62.i
+  %spec.select.i.in = phi i32 [ %a7, %entry ], [ %a6, %b22.i ], [ %a6, %b14.i ], [ %a6, %b50.i ], [ %a6, %b56.i ], [ %a6, %b62.i ], [ %a6, %b38.i ], [ %a6, %b30.i ]
+  %jphi1_25.i = phi i64 [ 2048, %entry ], [ %.mux.mux.i, %b22.i ], [ 2049, %b14.i ], [ %switch.select2.i, %b50.i ], [ %switch.select4.i, %b56.i ], [ %switch.select6.i, %b62.i ], [ %spec.select25.i, %b38.i ], [ 2312, %b30.i ]
+  %spec.select.i = zext i32 %spec.select.i.in to i64
+  %v11_91.i = shl nuw i64 %spec.select.i, 32
+  %v14_94.i = add nuw nsw i64 %v11_91.i, %jphi1_25.i
   ret i64 %v14_94.i
 }
 
@@ -2512,41 +2518,47 @@ probe_orb_transcript_reduce_step.exit:            ; preds = %b4.i, %b10.i, %b28.
 define dso_local i64 @orb_cursor_page_step(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
   %ext6 = zext i32 %a6 to i64
-  %t11.i = icmp ne i32 %a3, 1
-  %t15.i = icmp ne i32 %a4, 1
-  %or.cond.not15.not18.i = select i1 %t11.i, i1 true, i1 %t15.i
-  %t19.not.i = icmp ugt i64 %a1, %a0
-  %spec.select11.not.not17.i = select i1 %or.cond.not15.not18.i, i1 true, i1 %t19.not.i
-  %t39.not.i = icmp eq i32 %a5, 1
-  %spec.select14.i = select i1 %t39.not.i, i32 1024, i32 0
-  br i1 %spec.select11.not.not17.i, label %b38.i, label %b32.i
-
-b32.i:                                            ; preds = %entry
-  %v25_44.i = or disjoint i32 %spec.select14.i, 512
-  br label %probe_orb_cursor_page_step.exit
-
-b38.i:                                            ; preds = %entry
-  %t23.not.i = icmp eq i32 %a3, 0
-  %t26.i = icmp ult i64 %a0, %a2
-  %spec.select.not.not19.i = select i1 %t23.not.i, i1 true, i1 %t26.i
+  %t11.i = icmp eq i32 %a3, 1
+  %t15.i = icmp eq i32 %a4, 1
+  %or.cond.not.i = select i1 %t11.i, i1 %t15.i, i1 false
+  %t19.not.i = icmp ule i64 %a1, %a0
+  %spec.select12.i = select i1 %or.cond.not.i, i1 %t19.not.i, i1 false
+  %t23.not.i = icmp ne i32 %a3, 0
+  %t26.i = icmp uge i64 %a0, %a2
+  %spec.select.not.i = select i1 %t23.not.i, i1 %t26.i, i1 false
   %t29.not.i = icmp eq i32 %a4, 0
   %t32.i = icmp ult i64 %a2, %a1
   %narrow.i = select i1 %t29.not.i, i1 true, i1 %t32.i
-  %narrow16.i = select i1 %spec.select.not.not19.i, i1 %narrow.i, i1 false
+  %or.cond8.i = select i1 %spec.select12.i, i1 true, i1 %spec.select.not.i
+  %not.or.cond8.i = xor i1 %or.cond8.i, true
+  %narrow16.i = select i1 %not.or.cond8.i, i1 %narrow.i, i1 false
+  %t39.not.i = icmp eq i32 %a5, 1
+  %spec.select15.i = select i1 %t39.not.i, i32 1024, i32 0
+  br i1 %spec.select12.i, label %b32.i, label %b38.i
+
+b32.i:                                            ; preds = %entry
+  %v25_44.i = or disjoint i32 %spec.select15.i, 512
+  br i1 %narrow16.i, label %jp1.i, label %probe_orb_cursor_page_step.exit
+
+b38.i:                                            ; preds = %entry
   br i1 %narrow16.i, label %b42.i, label %b40.i
 
 b40.i:                                            ; preds = %b38.i
-  %v27_49.i = or disjoint i32 %spec.select14.i, 514
+  %v27_49.i = or disjoint i32 %spec.select15.i, 514
   br label %probe_orb_cursor_page_step.exit
 
 b42.i:                                            ; preds = %b38.i
-  %v29_51.i = or disjoint i32 %spec.select14.i, 769
+  %v29_51.i = or disjoint i32 %spec.select15.i, 769
+  br label %jp1.i
+
+jp1.i:                                            ; preds = %b42.i, %b32.i
+  %jphi1_19.i = phi i32 [ %v29_51.i, %b42.i ], [ %v25_44.i, %b32.i ]
   %v20_57.i = add nuw nsw i64 %ext6, 1
   br label %probe_orb_cursor_page_step.exit
 
-probe_orb_cursor_page_step.exit:                  ; preds = %b32.i, %b40.i, %b42.i
-  %jphi0_7.i = phi i32 [ %v27_49.i, %b40.i ], [ %v29_51.i, %b42.i ], [ %v25_44.i, %b32.i ]
-  %jphi0_8.i = phi i64 [ %ext6, %b40.i ], [ %v20_57.i, %b42.i ], [ %ext6, %b32.i ]
+probe_orb_cursor_page_step.exit:                  ; preds = %b32.i, %b40.i, %jp1.i
+  %jphi0_7.i = phi i32 [ %v27_49.i, %b40.i ], [ %jphi1_19.i, %jp1.i ], [ %v25_44.i, %b32.i ]
+  %jphi0_8.i = phi i64 [ %ext6, %b40.i ], [ %v20_57.i, %jp1.i ], [ %ext6, %b32.i ]
   %v9_52.i = zext nneg i32 %jphi0_7.i to i64
   %v10_53.i = shl i64 %jphi0_8.i, 32
   %v13_56.i = or disjoint i64 %v10_53.i, %v9_52.i
@@ -2561,13 +2573,13 @@ entry:
   %narrow.not.i = select i1 %t9.not.i, i1 true, i1 %t13.i
   %t16.not.i = icmp ugt i64 %a2, %a3
   %t18.not.i = icmp eq i8 %a5, 1
-  %spec.select12.i = select i1 %t18.not.i, i64 2048, i64 0
+  %spec.select13.i = select i1 %t18.not.i, i64 2048, i64 0
   %t22.not.i = icmp eq i8 %a4, 1
-  %spec.select7.i = select i1 %narrow.not.i, i64 1024, i64 1028
+  %spec.select8.i = select i1 %narrow.not.i, i64 1024, i64 1028
   %spec.select.i = select i1 %t16.not.i, i64 1282, i64 1281
   %0 = select i1 %narrow.not.i, i64 4294969091, i64 %spec.select.i
-  %jphi2_21.i = select i1 %t22.not.i, i64 %spec.select7.i, i64 %0
-  %v12_37.i = or disjoint i64 %jphi2_21.i, %spec.select12.i
+  %jphi2_21.i = select i1 %t22.not.i, i64 %spec.select8.i, i64 %0
+  %v12_37.i = or disjoint i64 %jphi2_21.i, %spec.select13.i
   ret i64 %v12_37.i
 }
 
@@ -2577,41 +2589,40 @@ entry:
   %ext6 = zext i32 %a6 to i64
   %t13.i = icmp uge i32 %a1, %a0
   %t17.i = icmp ne i8 %a2, 0
-  %spec.select.i = select i1 %t13.i, i1 %t17.i, i1 false
-  %t24.i = icmp ne i8 %a3, 1
-  %t28.i = icmp ne i8 %a4, 0
-  %or.cond.i = select i1 %t24.i, i1 true, i1 %t28.i
-  br i1 %or.cond.i, label %jp3.i, label %b14.i
+  %jphi5_32.i = select i1 %t13.i, i1 %t17.i, i1 false
+  %t24.not.i = icmp eq i8 %a3, 1
+  %t28.not.i = icmp eq i8 %a4, 0
+  %or.cond.i = select i1 %t24.not.i, i1 %t28.not.i, i1 false
+  br i1 %or.cond.i, label %b14.i, label %jp3.i
 
 b14.i:                                            ; preds = %entry
   %ext5 = zext i32 %a5 to i64
   %t20.i = icmp ne i32 %a5, %a6
-  %brmerge.i = select i1 %spec.select.i, i1 true, i1 %t20.i
-  %.mux.i = select i1 %spec.select.i, i64 1026, i64 1281
-  %v6_6.mux.i = select i1 %spec.select.i, i64 %ext6, i64 %ext5
+  %brmerge.i = select i1 %jphi5_32.i, i1 true, i1 %t20.i
+  %.mux.i = select i1 %jphi5_32.i, i64 1026, i64 1281
+  %v6_6.mux.i = select i1 %jphi5_32.i, i64 %ext6, i64 %ext5
   br i1 %brmerge.i, label %probe_orb_scroll_epoch_step.exit, label %jp2.i
 
 jp2.i:                                            ; preds = %jp3.i, %b14.i
   br label %probe_orb_scroll_epoch_step.exit
 
 jp3.i:                                            ; preds = %entry
-  br i1 %spec.select.i, label %probe_orb_scroll_epoch_step.exit, label %jp2.i
+  br i1 %jphi5_32.i, label %probe_orb_scroll_epoch_step.exit, label %jp2.i
 
 probe_orb_scroll_epoch_step.exit:                 ; preds = %b14.i, %jp2.i, %jp3.i
   %jphi0_7.i = phi i64 [ 0, %jp2.i ], [ %.mux.i, %b14.i ], [ 1026, %jp3.i ]
-  %jphi0_8.in.i = phi i64 [ %ext6, %jp2.i ], [ %v6_6.mux.i, %b14.i ], [ %ext6, %jp3.i ]
-  %t39.i = shl nuw i64 %jphi0_8.in.i, 32
-  %v13_40.i = or disjoint i64 %t39.i, %jphi0_7.i
+  %jphi0_8.i = phi i64 [ %ext6, %jp2.i ], [ %v6_6.mux.i, %b14.i ], [ %ext6, %jp3.i ]
+  %v10_37.i = shl nuw i64 %jphi0_8.i, 32
+  %v13_40.i = or disjoint i64 %v10_37.i, %jphi0_7.i
   ret i64 %v13_40.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_client_parity_step(i8 zeroext %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i32 %a1 to i64
   %t12.i = icmp ugt i8 %a0, 3
-  %0 = add nsw i64 %ext1, -3
-  %spec.select.i = icmp ult i64 %0, -2
+  %0 = add i32 %a1, -3
+  %spec.select.i = icmp ult i32 %0, -2
   %or.cond.i = select i1 %t12.i, i1 true, i1 %spec.select.i
   br i1 %or.cond.i, label %probe_orb_client_parity_step.exit, label %b10.i
 
@@ -2674,31 +2685,30 @@ probe_orb_wire_apply_patch_step.exit:             ; preds = %entry, %b12.i, %b14
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_wire_machine_step(i32 %a0, i64 %a1, i64 %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %ext0 = zext i32 %a0 to i64
   %t13.not.i = icmp ugt i32 %a6, %a5
-  %0 = add nsw i64 %ext0, -3
-  %spec.select.i = icmp ult i64 %0, -2
+  %0 = add i32 %a0, -3
+  %spec.select.i = icmp ult i32 %0, -2
   %brmerge.i = select i1 %t13.not.i, i1 true, i1 %spec.select.i
-  %.mux18.i = select i1 %t13.not.i, i64 5, i64 2
+  %.mux20.i = select i1 %t13.not.i, i64 5, i64 2
   br i1 %brmerge.i, label %probe_orb_wire_machine_step.exit, label %b18.i
 
 b18.i:                                            ; preds = %entry
   %t23.not.i = icmp ne i8 %a4, 1
   %t27.i = icmp ugt i8 %a3, 5
-  %spec.select16.not.i = select i1 %t23.not.i, i1 true, i1 %t27.i
+  %spec.select18.not.i = select i1 %t23.not.i, i1 true, i1 %t27.i
   %t21.i = icmp uge i64 %a1, %a2
   %t29.not.i = icmp eq i8 %a3, 0
-  %spec.select4.i = select i1 %t29.not.i, i64 257, i64 769
-  %spec.select8.i = select i1 %spec.select16.not.i, i64 4, i64 %spec.select4.i
-  %spec.select19.i = select i1 %t21.i, i64 3, i64 %spec.select8.i
-  %1 = select i1 %t21.i, i1 true, i1 %spec.select16.not.i
+  %spec.select6.i = select i1 %t29.not.i, i64 257, i64 769
+  %spec.select10.i = select i1 %spec.select18.not.i, i64 4, i64 %spec.select6.i
+  %spec.select21.i = select i1 %t21.i, i64 3, i64 %spec.select10.i
+  %1 = select i1 %t21.i, i1 true, i1 %spec.select18.not.i
   %2 = select i1 %1, i64 %a1, i64 %a2
   br label %probe_orb_wire_machine_step.exit
 
 probe_orb_wire_machine_step.exit:                 ; preds = %entry, %b18.i
-  %or.cond12.i = phi i64 [ %a1, %entry ], [ %2, %b18.i ]
-  %jphi1_25.i = phi i64 [ %.mux18.i, %entry ], [ %spec.select19.i, %b18.i ]
-  %v10_52.i = shl i64 %or.cond12.i, 32
+  %or.cond14.i = phi i64 [ %a1, %entry ], [ %2, %b18.i ]
+  %jphi1_25.i = phi i64 [ %.mux20.i, %entry ], [ %spec.select21.i, %b18.i ]
+  %v10_52.i = shl i64 %or.cond14.i, 32
   %v13_55.i = or i64 %v10_52.i, %jphi1_25.i
   ret i64 %v13_55.i
 }
@@ -2710,23 +2720,23 @@ entry:
   %v22_19.i = zext i1 %0 to i32
   %v23_20.i = zext i8 %a11 to i32
   %1 = xor i32 %v23_20.i, -2
-  %v24_21.neg.i = add nsw i32 %1, 1
-  %t26.i = lshr i32 %v24_21.neg.i, 31
+  %v25_22.neg.i = add nsw i32 %1, 1
+  %t26.i = lshr i32 %v25_22.neg.i, 31
   %v29_27.i = xor i32 %t26.i, 1
   %v30_28.i = or i32 %v29_27.i, %v22_19.i
   %2 = icmp eq i8 %a3, 1
   %v37_36.i = zext i1 %2 to i32
   %v38_37.i = zext i8 %a9 to i32
   %3 = xor i32 %v38_37.i, -2
-  %v39_38.neg.i = add nsw i32 %3, 1
-  %t43.i = lshr i32 %v39_38.neg.i, 31
+  %v40_39.neg.i = add nsw i32 %3, 1
+  %t43.i = lshr i32 %v40_39.neg.i, 31
   %v44_44.i = xor i32 %t43.i, -1
   %4 = icmp eq i8 %a10, 1
   %5 = icmp ult i8 %a6, 3
   %v62_63.i = zext i8 %a5 to i32
   %6 = xor i32 %v62_63.i, -2
-  %v63_64.neg.i = add nsw i32 %6, 1
-  %t69.i = lshr i32 %v63_64.neg.i, 31
+  %v64_65.neg.i = add nsw i32 %6, 1
+  %t69.i = lshr i32 %v64_65.neg.i, 31
   %v68_70.i = xor i32 %t69.i, 1
   %v69_71.i = sub i64 %a0, %a1
   %v70_72.i = xor i64 %a1, %a0
@@ -2773,11 +2783,11 @@ entry:
   %v118_122.i = and i32 %v104_108.i, %9
   %10 = icmp eq i8 %a6, 1
   %v127_132.i = select i1 %10, i32 %a8, i32 0
-  %.not.i = icmp eq i8 %a6, 0
-  %v138_143.i = select i1 %.not.i, i32 %a7, i32 %v127_132.i
+  %11 = icmp eq i8 %a6, 0
+  %v138_143.i = select i1 %11, i32 %a7, i32 %v127_132.i
   %v139_144.i = sub nsw i32 0, %v68_70.i
   %v140_145.i = and i32 %v138_143.i, %v139_144.i
-  %isneg.not.i = icmp eq i8 %a5, 1
+  %isneg.not.i = icmp eq i32 %6, -1
   %v142_147.i = select i1 %isneg.not.i, i32 0, i32 %v127_132.i
   %v143_148.i = or i32 %v140_145.i, %v142_147.i
   %v144_149.i = sub nsw i32 0, %v118_122.i
@@ -2822,14 +2832,10 @@ b8.i:                                             ; preds = %entry
   %1 = add i8 %a4, -9
   %2 = icmp ult i8 %1, 2
   %spec.select20.i = or i1 %or.cond.i, %2
-  %3 = icmp ne i8 %0, 2
   br label %jp5.i
 
 jp5.i:                                            ; preds = %b8.i, %entry
-  %.pre-phi.i = phi i1 [ %3, %b8.i ], [ true, %entry ]
-  %jphi5_57.i = phi i1 [ %spec.select20.i, %b8.i ], [ true, %entry ]
-  %t46.i = icmp ne i8 %a4, 8
-  %spec.select21.not.i = and i1 %t46.i, %.pre-phi.i
+  %jphi5_57.i = phi i1 [ true, %entry ], [ %spec.select20.i, %b8.i ]
   br i1 %t13.not.i, label %b32.i, label %b54.i
 
 b32.i:                                            ; preds = %jp5.i
@@ -2846,13 +2852,17 @@ b38.i:                                            ; preds = %b36.i
   br i1 %jphi5_57.i, label %b46.i, label %b40.i
 
 b40.i:                                            ; preds = %b38.i
-  br i1 %spec.select21.not.i, label %b42.i, label %b44.i
+  switch i8 %a4, label %b42.i [
+    i8 8, label %b44.i
+    i8 3, label %b44.i
+    i8 2, label %b44.i
+  ]
 
 b42.i:                                            ; preds = %b40.i
   %v44_57.i = or disjoint i32 %switch.select.i, 4
   br label %probe_orb_transcript_fold_step.exit
 
-b44.i:                                            ; preds = %b40.i
+b44.i:                                            ; preds = %b40.i, %b40.i, %b40.i
   %v46_59.i = or disjoint i32 %switch.select.i, 260
   br label %probe_orb_transcript_fold_step.exit
 
@@ -2886,53 +2896,51 @@ probe_orb_transcript_fold_step.exit:              ; preds = %b34.i, %b42.i, %b44
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_outbox_crash_reconcile_step(i32 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
+  %spec.select.i = tail call i32 @llvm.usub.sat.i32(i32 %a0, i32 %a1)
   %t17.not.i = icmp eq i64 %a3, %a4
-  %spec.select20.i = select i1 %t17.not.i, i32 %a5, i32 0
+  %spec.select17.i = select i1 %t17.not.i, i32 %a5, i32 0
   %t23.not.i = icmp ugt i32 %a0, %a1
   %t27.i = icmp ne i32 %a6, 0
   %or.cond4.i = select i1 %t23.not.i, i1 %t27.i, i1 false
   br i1 %or.cond4.i, label %b38.i, label %jp4.i
 
 jp4.i:                                            ; preds = %entry
-  %t12.not.i.not = icmp ugt i32 %a1, %a0
-  %t39.not.i = icmp eq i32 %spec.select20.i, 0
-  %spec.select.i = select i1 %t39.not.i, i32 0, i32 1024
-  %spec.select18.i = select i1 %t17.not.i, i32 0, i32 512
-  br i1 %t12.not.i.not, label %probe_orb_outbox_crash_reconcile_step.exit, label %b40.i
+  %t12.not.i = icmp ugt i32 %a1, %a0
+  %t39.not.i = icmp eq i32 %spec.select17.i, 0
+  %spec.select9.i = select i1 %t39.not.i, i32 0, i32 1024
+  %spec.select22.i = select i1 %t17.not.i, i32 0, i32 512
+  br i1 %t12.not.i, label %probe_orb_outbox_crash_reconcile_step.exit, label %b40.i
 
 b38.i:                                            ; preds = %entry
-  %v80_16.i = sub nuw i32 %a0, %a1
-  %spec.select21.i = select i1 %t17.not.i, i32 %a2, i32 0
-  %t30.i = icmp ne i32 %spec.select20.i, 0
-  %t33.i = icmp ne i32 %spec.select20.i, %a6
-  %or.cond7.not38.not39.i = select i1 %t30.i, i1 %t33.i, i1 false
-  %t62.i = icmp uge i32 %spec.select21.i, %v80_16.i
-  %or.cond14.not.not.i = select i1 %or.cond7.not38.not39.i, i1 true, i1 %t62.i
-  %spec.select16.i = select i1 %or.cond14.not.not.i, i32 %spec.select20.i, i32 %a6
-  %t3924.not.i = icmp eq i32 %spec.select16.i, 0
-  %spec.select26.i = select i1 %t3924.not.i, i32 0, i32 1024
-  %spec.select1827.i = select i1 %t17.not.i, i32 0, i32 512
-  br i1 %or.cond14.not.not.i, label %b40.i, label %b46.i
+  %spec.select18.i = select i1 %t17.not.i, i32 %a2, i32 0
+  %t30.i = icmp ne i32 %spec.select17.i, 0
+  %t33.i = icmp ne i32 %spec.select17.i, %a6
+  %or.cond7.i = select i1 %t30.i, i1 %t33.i, i1 false
+  %t62.i = icmp uge i32 %spec.select18.i, %spec.select.i
+  %or.cond15.i = select i1 %or.cond7.i, i1 true, i1 %t62.i
+  %spec.select20.i = select i1 %or.cond15.i, i32 %spec.select17.i, i32 %a6
+  %t3925.not.i = icmp eq i32 %spec.select20.i, 0
+  %spec.select927.i = select i1 %t3925.not.i, i32 0, i32 1024
+  %spec.select2228.i = select i1 %t17.not.i, i32 0, i32 512
+  br i1 %or.cond15.i, label %b40.i, label %b46.i
 
 b40.i:                                            ; preds = %b38.i, %jp4.i
-  %spec.select2936.i = phi i32 [ %spec.select26.i, %b38.i ], [ %spec.select.i, %jp4.i ]
-  %spec.select183035.i = phi i32 [ %spec.select1827.i, %b38.i ], [ %spec.select18.i, %jp4.i ]
-  %t48.not.i = icmp eq i32 %a0, %a1
-  %spec.select12.i = select i1 %t48.not.i, i32 2, i32 3
-  %v18_60.i = or disjoint i32 %spec.select2936.i, %spec.select12.i
-  %v19_61.i = or disjoint i32 %v18_60.i, %spec.select183035.i
+  %spec.select93037.i = phi i32 [ %spec.select927.i, %b38.i ], [ %spec.select9.i, %jp4.i ]
+  %spec.select223136.i = phi i32 [ %spec.select2228.i, %b38.i ], [ %spec.select22.i, %jp4.i ]
+  %spec.select13.i = select i1 %t23.not.i, i32 3, i32 2
+  %v18_60.i = or disjoint i32 %spec.select93037.i, %spec.select13.i
+  %v19_61.i = or disjoint i32 %v18_60.i, %spec.select223136.i
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
 b46.i:                                            ; preds = %b38.i
-  %v37_53.i = or disjoint i32 %spec.select1827.i, %spec.select26.i
+  %v37_53.i = or disjoint i32 %spec.select2228.i, %spec.select927.i
   %v38_54.i = or disjoint i32 %v37_53.i, 257
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
 probe_orb_outbox_crash_reconcile_step.exit:       ; preds = %jp4.i, %b40.i, %b46.i
   %jphi0_8.i = phi i32 [ %v38_54.i, %b46.i ], [ %v19_61.i, %b40.i ], [ 0, %jp4.i ]
-  %jphi7_73.i = tail call i32 @llvm.usub.sat.i32(i32 %a0, i32 %a1)
   %v9_55.i = zext nneg i32 %jphi0_8.i to i64
-  %v10_56.i = zext i32 %jphi7_73.i to i64
+  %v10_56.i = zext i32 %spec.select.i to i64
   %t58.i = shl nuw i64 %v10_56.i, 32
   %v13_59.i = or disjoint i64 %t58.i, %v9_55.i
   ret i64 %v13_59.i
@@ -2943,13 +2951,13 @@ define dso_local i64 @orb_provider_attempt_step(i32 %a0, i32 %a1, i32 %a2, i32 %
 entry:
   %0 = icmp eq i8 %a4, 1
   %1 = icmp eq i8 %a5, 3
-  %v33_301.i = or i1 %0, %1
-  %t32.i = select i1 %v33_301.i, i32 512, i32 0
+  %v33_302.i = or i1 %0, %1
+  %t32.i = select i1 %v33_302.i, i32 512, i32 0
   %2 = icmp ne i32 %a1, 0
   %3 = icmp eq i32 %a0, 0
   %4 = icmp eq i32 %a1, %a0
-  %v50_503.not6.not8.i = or i1 %3, %4
-  %v51_514.not.not.i = and i1 %2, %v50_503.not6.not8.i
+  %v50_503.i = or i1 %3, %4
+  %v51_514.i = and i1 %2, %v50_503.i
   %5 = icmp ne i8 %a5, 2
   %t57.i = zext i1 %5 to i32
   %v58_58.i = xor i32 %t57.i, 1
@@ -2992,38 +3000,40 @@ entry:
   %v110_114.i = or i32 %v109_113.i, %v106_111.i
   %v111_115.i = select i1 %0, i32 %v91_94.i, i32 0
   %9 = xor i32 %v111_115.i, -1
-  %v113_117.i = select i1 %v51_514.not.not.i, i32 %9, i32 0
+  %v113_117.i = select i1 %v51_514.i, i32 %9, i32 0
   %v114_118.i = and i32 %v113_117.i, %v91_94.i
   %v115_119.i = and i32 %v114_118.i, %v110_114.i
   %v116_120.i = and i32 %v115_119.i, %v69_69.i
   %v117_121.i = and i32 %v116_120.i, %v84_86.i
-  %v134_137.i = tail call i32 @llvm.uadd.sat.i32(i32 %a2, i32 1)
+  %10 = icmp eq i32 %a2, -1
+  %v130_133.i = add i32 %a2, 1
+  %v134_137.i = select i1 %10, i32 -1, i32 %v130_133.i
   %v135_138.i = sub nsw i32 0, %v117_121.i
   %v136_139.i = and i32 %v134_137.i, %v135_138.i
-  %10 = icmp eq i32 %v117_121.i, 0
-  %v138_141.i = select i1 %10, i32 %a2, i32 0
+  %11 = icmp eq i32 %v117_121.i, 0
+  %v138_141.i = select i1 %11, i32 %a2, i32 0
   %v139_142.i = or i32 %v138_141.i, %v136_139.i
   %v143_144.neg.i = add nuw nsw i32 %v69_69.i, 7
   %v145_145.neg.i = add nuw nsw i32 %v84_86.i, 7
-  %11 = xor i32 %v110_114.i, -2
-  %v147_146.neg.i = add nsw i32 %11, 1
+  %12 = xor i32 %v110_114.i, -2
+  %v147_146.neg.i = add nsw i32 %12, 1
   %v151_148.i = and i32 %v147_146.neg.i, 7
-  %v152_149.i = sub nsw i32 510, %11
+  %v152_149.i = sub nsw i32 510, %12
   %v153_150.i = and i32 %v152_149.i, 257
   %v154_151.i = or i32 %v151_148.i, %v153_150.i
   %v156_153.i = and i32 %v145_145.neg.i, 6
   %v157_154.i = sub nsw i32 0, %v84_86.i
   %v158_155.i = and i32 %v154_151.i, %v157_154.i
-  %v159_156.i = or i32 %v156_153.i, %v158_155.i
+  %v159_156.i = or i32 %v158_155.i, %v156_153.i
   %v161_158.i = and i32 %v143_144.neg.i, 5
   %v162_159.i = sub nsw i32 0, %v69_69.i
   %v163_160.i = and i32 %v159_156.i, %v162_159.i
   %v164_161.i = or i32 %v163_160.i, %v161_158.i
-  %v169_166.i = select i1 %v51_514.not.not.i, i32 %v164_161.i, i32 4
+  %v169_166.i = select i1 %v51_514.i, i32 %v164_161.i, i32 4
   %v170_167.i = sub nsw i32 0, %v111_115.i
   %v171_168.i = and i32 %v170_167.i, 3
-  %12 = icmp eq i32 %v111_115.i, 0
-  %v173_170.i = select i1 %12, i32 %v169_166.i, i32 0
+  %13 = icmp eq i32 %v111_115.i, 0
+  %v173_170.i = select i1 %13, i32 %v169_166.i, i32 0
   %v174_171.i = or disjoint i32 %v171_168.i, %t32.i
   %v175_172.i = or i32 %v174_171.i, %v173_170.i
   %v176_173.i = zext nneg i32 %v175_172.i to i64
@@ -3040,9 +3050,8 @@ entry:
   br i1 %t11.not.i, label %b2.i, label %probe_orb_auth_toctou_execute_step.exit
 
 b2.i:                                             ; preds = %entry
-  %ext0 = zext i8 %a0 to i64
-  %0 = add nsw i64 %ext0, -4
-  %or.cond.i = icmp ult i64 %0, -3
+  %0 = add i8 %a0, -4
+  %or.cond.i = icmp ult i8 %0, -3
   br i1 %or.cond.i, label %probe_orb_auth_toctou_execute_step.exit, label %b10.i
 
 b10.i:                                            ; preds = %b2.i
@@ -3194,27 +3203,31 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_stream_bounded_commit_step(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5) local_unnamed_addr #0 {
 entry:
-  %t11.not.i = icmp eq i32 %a5, 0
   %t13.not.i = icmp ugt i32 %a1, %a2
+  br i1 %t13.not.i, label %probe_orb_stream_bounded_commit_step.exit, label %b2.i
+
+b2.i:                                             ; preds = %entry
   %t18.not.i = icmp ugt i32 %a2, %a0
   %t22.i = icmp ugt i32 %a0, %a3
-  %0 = tail call i32 @llvm.umin.i32(i32 %a4, i32 %a3)
-  %1 = tail call i32 @llvm.umax.i32(i32 %0, i32 %a1)
-  %2 = tail call i32 @llvm.umax.i32(i32 %1, i32 %a2)
-  %t36.not.i = icmp ugt i32 %a5, %a3
-  %v43_40.i = sub i32 %a3, %a5
-  %3 = tail call i32 @llvm.umax.i32(i32 %v43_40.i, i32 %2)
-  %spec.select6.i = select i1 %t36.not.i, i32 %2, i32 %3
-  %t45.not.i = icmp ugt i32 %spec.select6.i, %1
-  %spec.select16.i = select i1 %t45.not.i, i64 769, i64 257
-  %4 = select i1 %t11.not.i, i1 true, i1 %t13.not.i
-  %5 = select i1 %4, i1 true, i1 %t18.not.i
-  %or.cond9.i = select i1 %5, i1 true, i1 %t22.i
-  %jphi0_6.i = select i1 %or.cond9.i, i64 0, i64 %spec.select16.i
-  %jphi0_7.i = select i1 %or.cond9.i, i32 %a2, i32 %spec.select6.i
+  %spec.select.not.i = select i1 %t18.not.i, i1 true, i1 %t22.i
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+probe_orb_stream_bounded_commit_step.exit:        ; preds = %entry, %b2.i
+  %jphi7_52.i = phi i1 [ true, %entry ], [ %spec.select.not.i, %b2.i ]
+  %t11.not.i = icmp eq i32 %a5, 0
+  %spec.select3.i = tail call i32 @llvm.umin.i32(i32 %a4, i32 %a3)
+  %spec.select11.i = tail call i32 @llvm.umax.i32(i32 %spec.select3.i, i32 %a1)
+  %spec.select5.i = tail call i32 @llvm.umax.i32(i32 %spec.select11.i, i32 %a2)
+  %spec.select15.i = tail call i32 @llvm.usub.sat.i32(i32 %a3, i32 %a5)
+  %spec.select7.i = tail call i32 @llvm.umax.i32(i32 %spec.select5.i, i32 %spec.select15.i)
+  %t45.not.i = icmp ult i32 %spec.select11.i, %spec.select7.i
+  %spec.select13.i = select i1 %t45.not.i, i64 769, i64 257
+  %or.cond.i = select i1 %t11.not.i, i1 true, i1 %jphi7_52.i
+  %jphi0_6.i = select i1 %or.cond.i, i64 0, i64 %spec.select13.i
+  %jphi0_7.i = select i1 %or.cond.i, i32 %a2, i32 %spec.select7.i
   %v9_55.i = zext i32 %jphi0_7.i to i64
   %t57.i = shl nuw i64 %v9_55.i, 32
-  %v12_58.i = or disjoint i64 %jphi0_6.i, %t57.i
+  %v12_58.i = or disjoint i64 %t57.i, %jphi0_6.i
   ret i64 %v12_58.i
 }
 
@@ -3223,7 +3236,7 @@ define dso_local zeroext i8 @leansys_verify_slice_bounds(i64 %a0, i64 %a1, i64 %
 entry:
   %t3.not.i = icmp ule i64 %a0, %a2
   %v6_7.i = sub i64 %a2, %a0
-  %t8.not.i = icmp ule i64 %a1, %v6_7.i
+  %t8.not.i = icmp uge i64 %v6_7.i, %a1
   %narrow.i = select i1 %t3.not.i, i1 %t8.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
@@ -3233,14 +3246,14 @@ entry:
 define dso_local zeroext i8 @leansys_verify_wal_frame(i32 %a0, i32 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
   %ext1 = zext i32 %a1 to i64
-  %t6.i = icmp eq i32 %a0, 1280530771
+  %t6.not.i = icmp eq i32 %a0, 1280530771
   %0 = add i32 %a1, -1
-  %1 = icmp ult i32 %0, 16777216
-  %or.cond3.not6.i = select i1 %t6.i, i1 %1, i1 false
-  %t20.i = icmp eq i64 %a2, %ext1
-  %or.cond5.not.i = select i1 %or.cond3.not6.i, i1 %t20.i, i1 false
+  %or.cond.i = icmp ult i32 %0, 16777216
+  %or.cond4.not6.i = select i1 %t6.not.i, i1 %or.cond.i, i1 false
+  %t20.not.i = icmp eq i64 %ext1, %a2
+  %or.cond5.i = select i1 %or.cond4.not6.i, i1 %t20.not.i, i1 false
   %t24.not.i = icmp eq i64 %a3, %a4
-  %narrow.i = select i1 %or.cond5.not.i, i1 %t24.not.i, i1 false
+  %narrow.i = select i1 %or.cond5.i, i1 %t24.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3262,11 +3275,11 @@ define dso_local zeroext i8 @leansys_check_http_bounds(i32 %a0, i64 %a1, i64 %a2
 entry:
   %t5.i = icmp ult i32 %a0, 33
   %t9.i = icmp ult i64 %a1, 4194305
-  %or.cond.not4.i = select i1 %t5.i, i1 %t9.i, i1 false
+  %or.cond.not.i = select i1 %t5.i, i1 %t9.i, i1 false
   %t13.i = icmp eq i64 %a2, %a1
-  %or.cond3.not.i = select i1 %or.cond.not4.i, i1 %t13.i, i1 false
+  %or.cond3.i = select i1 %or.cond.not.i, i1 %t13.i, i1 false
   %t18.not.i = icmp eq i8 %a3, 1
-  %narrow.i = select i1 %or.cond3.not.i, i1 %t18.not.i, i1 false
+  %narrow.i = select i1 %or.cond3.i, i1 %t18.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3278,12 +3291,12 @@ entry:
   br i1 %t6.not.i, label %probe_leansys_verify_jsonl_tape.exit, label %b2.i
 
 b2.i:                                             ; preds = %entry
-  %v9_10.i = sub nuw i64 %a4, %a0
-  %t11.not.i = icmp ugt i64 %a1, %v9_10.i
+  %v9_10.i = sub i64 %a4, %a0
+  %t11.not.i = icmp ult i64 %v9_10.i, %a1
   %t15.not.i = icmp ugt i64 %a2, %a4
   %or.cond.i = select i1 %t11.not.i, i1 true, i1 %t15.not.i
-  %v16_19.i = sub nuw i64 %a4, %a2
-  %t20.not.i = icmp ugt i64 %a3, %v16_19.i
+  %v16_19.i = sub i64 %a4, %a2
+  %t20.not.i = icmp ult i64 %v16_19.i, %a3
   %or.cond5.i = select i1 %or.cond.i, i1 true, i1 %t20.not.i
   %v20_24.i = add i64 %a1, %a0
   %t25.not.i = icmp ugt i64 %v20_24.i, %a2
@@ -3309,13 +3322,13 @@ entry:
   br i1 %or.cond.i, label %probe_leansys_verify_ring_cursor.exit, label %b6.i
 
 b6.i:                                             ; preds = %entry
-  %v9_12.i = sub nuw i64 %a0, %a1
+  %v9_12.i = sub i64 %a0, %a1
   %t13.not.i = icmp ugt i64 %v9_12.i, %a2
   br i1 %t13.not.i, label %probe_leansys_verify_ring_cursor.exit, label %b10.i
 
 b10.i:                                            ; preds = %b6.i
-  %v12_17.i = sub nuw i64 %a2, %v9_12.i
-  %t18.not.i = icmp ule i64 %a3, %v12_17.i
+  %v12_17.i = sub i64 %a2, %v9_12.i
+  %t18.not.i = icmp uge i64 %v12_17.i, %a3
   %0 = zext i1 %t18.not.i to i8
   br label %probe_leansys_verify_ring_cursor.exit
 
@@ -3353,11 +3366,11 @@ define dso_local zeroext i8 @leansys_verify_poll_interest(i32 %a0, i32 %a1, i32 
 entry:
   %t8.not.i = icmp ule i32 %a0, %a1
   %t12.i = icmp ult i32 %a1, 1025
-  %or.cond.not4.i = and i1 %t8.not.i, %t12.i
+  %or.cond.not.i = and i1 %t8.not.i, %t12.i
   %t18.i = icmp ult i32 %a2, %a3
-  %or.cond3.not.i = select i1 %or.cond.not4.i, i1 %t18.i, i1 false
+  %or.cond3.i = select i1 %or.cond.not.i, i1 %t18.i, i1 false
   %t24.not.i = icmp ule i32 %a4, %a5
-  %narrow.i = select i1 %or.cond3.not.i, i1 %t24.not.i, i1 false
+  %narrow.i = select i1 %or.cond3.i, i1 %t24.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3423,16 +3436,16 @@ entry:
   br i1 %t8.not.i, label %jp0.i, label %b0.i
 
 b0.i:                                             ; preds = %entry
-  %t12.i = icmp ne i8 %a1, 1
-  %t17.i = icmp ne i8 %a2, 1
-  %or.cond.i = select i1 %t12.i, i1 true, i1 %t17.i
-  %t22.i = icmp ne i8 %a3, 1
-  %or.cond4.i = select i1 %or.cond.i, i1 true, i1 %t22.i
-  br i1 %or.cond4.i, label %probe_leansys_verify_token_auth.exit, label %b14.i
+  %t12.not.i = icmp eq i8 %a1, 1
+  %t17.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t12.not.i, i1 %t17.not.i, i1 false
+  %t22.not.i = icmp eq i8 %a3, 1
+  %or.cond4.i = select i1 %or.cond.i, i1 %t22.not.i, i1 false
+  br i1 %or.cond4.i, label %b14.i, label %probe_leansys_verify_token_auth.exit
 
 jp0.i:                                            ; preds = %entry
-  %t22.old.not.i = icmp eq i8 %a3, 1
-  br i1 %t22.old.not.i, label %b14.i, label %probe_leansys_verify_token_auth.exit
+  %t22.not.old.i = icmp eq i8 %a3, 1
+  br i1 %t22.not.old.i, label %b14.i, label %probe_leansys_verify_token_auth.exit
 
 b14.i:                                            ; preds = %jp0.i, %b0.i
   %t26.not.i = icmp ult i64 %a4, %a5
@@ -3449,12 +3462,12 @@ define dso_local zeroext i8 @leansys_verify_log_window(i64 %a0, i64 %a1, i64 %a2
 entry:
   %t4.not.i = icmp ule i64 %a0, %a1
   %t8.not.i = icmp ule i64 %a1, %a2
-  %or.cond.not4.i = select i1 %t4.not.i, i1 %t8.not.i, i1 false
-  %v10_12.i = sub nuw i64 %a1, %a0
+  %or.cond.not.i = select i1 %t4.not.i, i1 %t8.not.i, i1 false
+  %v10_12.i = sub i64 %a1, %a0
   %t13.not.i = icmp ule i64 %v10_12.i, %a3
+  %or.cond3.i = select i1 %or.cond.not.i, i1 %t13.not.i, i1 false
   %t17.i = icmp ult i64 %a3, 262145
-  %0 = and i1 %t13.not.i, %t17.i
-  %narrow.i = select i1 %or.cond.not4.i, i1 %0, i1 false
+  %narrow.i = select i1 %or.cond3.i, i1 %t17.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3462,14 +3475,14 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_verify_jsonrpc_frame(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i8 %a0, 1
-  %t10.i = icmp ult i8 %a1, 2
-  %or.cond.not6.i = select i1 %t5.i, i1 %t10.i, i1 false
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t10.not.i = icmp ult i8 %a1, 2
+  %or.cond4.not6.not.i = select i1 %t5.not.i, i1 %t10.not.i, i1 false
   %0 = add i32 %a2, -1
-  %1 = icmp ult i32 %0, 128
-  %or.cond5.not.i = select i1 %or.cond.not6.i, i1 %1, i1 false
+  %or.cond.i = icmp ult i32 %0, 128
+  %or.cond5.i = select i1 %or.cond4.not6.not.i, i1 %or.cond.i, i1 false
   %t23.i = icmp ult i64 %a3, 4194305
-  %narrow.i = select i1 %or.cond5.not.i, i1 %t23.i, i1 false
+  %narrow.i = select i1 %or.cond5.i, i1 %t23.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3477,11 +3490,11 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_gate_admit(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %t4.i = icmp eq i8 %a0, 1
-  %t9.i = icmp eq i8 %a1, 1
-  %or.cond.not.i = select i1 %t4.i, i1 %t9.i, i1 false
+  %t4.not.i = icmp eq i8 %a0, 1
+  %t9.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t4.not.i, i1 %t9.not.i, i1 false
   %t14.not.i = icmp eq i8 %a2, 1
-  %narrow.i = select i1 %or.cond.not.i, i1 %t14.not.i, i1 false
+  %narrow.i = select i1 %or.cond.i, i1 %t14.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3493,16 +3506,24 @@ entry:
   %t16.i = icmp ne i32 %a1, %a2
   %or.cond.i = select i1 %t10.i, i1 true, i1 %t16.i
   %t20.i = icmp ne i64 %a3, %a4
-  %0 = trunc i64 %a3 to i1
-  %1 = or i1 %t20.i, %0
-  %or.cond5.i = select i1 %or.cond.i, i1 true, i1 %1
-  %t29.not.i = icmp ule i64 %a6, %a5
-  %not.or.cond5.i = xor i1 %or.cond5.i, true
-  %or.cond7.i = select i1 %not.or.cond5.i, i1 %t29.not.i, i1 false
+  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t20.i
+  br i1 %or.cond3.i, label %probe_leansys_verify_mmap_seqlock.exit, label %b10.i
+
+b10.i:                                            ; preds = %entry
+  %0 = and i64 %a3, 1
+  %.not.i = icmp ne i64 %0, 0
+  %t29.not.i = icmp ugt i64 %a6, %a5
+  %or.cond6.i = select i1 %.not.i, i1 true, i1 %t29.not.i
+  br i1 %or.cond6.i, label %probe_leansys_verify_mmap_seqlock.exit, label %b18.i
+
+b18.i:                                            ; preds = %b10.i
   %t33.not.i = icmp ule i64 %a7, %a8
-  %narrow.i = select i1 %or.cond7.i, i1 %t33.not.i, i1 false
-  %res = zext i1 %narrow.i to i8
-  ret i8 %res
+  %1 = zext i1 %t33.not.i to i8
+  br label %probe_leansys_verify_mmap_seqlock.exit
+
+probe_leansys_verify_mmap_seqlock.exit:           ; preds = %entry, %b10.i, %b18.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b10.i ], [ %1, %b18.i ]
+  ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -3521,30 +3542,21 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_sse_frame_scan(i64 %a0, i64 %a1, i64 %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %t6.not.i = icmp eq i64 %a1, 0
-  %t10.not.i = icmp ugt i64 %a0, %a2
-  %or.cond.i = select i1 %t6.not.i, i1 true, i1 %t10.not.i
-  br i1 %or.cond.i, label %probe_leansys_sse_frame_scan.exit, label %b6.i
-
-b6.i:                                             ; preds = %entry
-  %ext3 = zext i8 %a3 to i64
-  %v11_14.i = sub nuw i64 %a2, %a0
-  %t15.not.i = icmp ugt i64 %a1, %v11_14.i
-  %0 = add nsw i64 %ext3, -5
-  %1 = icmp ult i64 %0, -4
-  %or.cond6.i = select i1 %t15.not.i, i1 true, i1 %1
-  %or.cond9.i = icmp slt i8 %a4, -64
-  %or.cond10.i = select i1 %or.cond6.i, i1 true, i1 %or.cond9.i
-  br i1 %or.cond10.i, label %probe_leansys_sse_frame_scan.exit, label %jp0.i
-
-jp0.i:                                            ; preds = %b6.i
-  %t38.i = icmp ult i8 %a5, -64
-  %2 = zext i1 %t38.i to i8
-  br label %probe_leansys_sse_frame_scan.exit
-
-probe_leansys_sse_frame_scan.exit:                ; preds = %entry, %b6.i, %jp0.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ %2, %jp0.i ]
-  ret i8 %common.ret.op.i
+  %t6.not.i = icmp ne i64 %a1, 0
+  %t10.not.i = icmp ule i64 %a0, %a2
+  %or.cond.not.i = select i1 %t6.not.i, i1 %t10.not.i, i1 false
+  %v11_14.i = sub i64 %a2, %a0
+  %t15.not.i = icmp uge i64 %v11_14.i, %a1
+  %or.cond9.i = select i1 %or.cond.not.i, i1 %t15.not.i, i1 false
+  %0 = add i8 %a3, -1
+  %or.cond5.i = icmp ult i8 %0, 4
+  %or.cond10.i = select i1 %or.cond9.i, i1 %or.cond5.i, i1 false
+  %or.cond8.i = icmp sgt i8 %a4, -65
+  %or.cond11.i = select i1 %or.cond10.i, i1 %or.cond8.i, i1 false
+  %t38.not.i = icmp ult i8 %a5, -64
+  %narrow.i = select i1 %or.cond11.i, i1 %t38.not.i, i1 false
+  %res = zext i1 %narrow.i to i8
+  ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -3553,26 +3565,25 @@ entry:
   %t6.not.i = icmp eq i64 %a1, 0
   %t10.not.i = icmp ugt i64 %a0, %a2
   %or.cond.i = select i1 %t6.not.i, i1 true, i1 %t10.not.i
-  br i1 %or.cond.i, label %probe_leansys_gfm_pipe_scan.exit, label %b6.i
+  %v11_14.i = sub i64 %a2, %a0
+  %t15.not.i = icmp ult i64 %v11_14.i, %a1
+  %or.cond8.i = select i1 %or.cond.i, i1 true, i1 %t15.not.i
+  br i1 %or.cond8.i, label %probe_leansys_gfm_pipe_scan.exit, label %b10.i
 
-b6.i:                                             ; preds = %entry
-  %ext3 = zext i32 %a3 to i64
-  %v11_14.i = sub nuw i64 %a2, %a0
-  %t15.not.i = icmp ugt i64 %a1, %v11_14.i
-  %0 = add nsw i64 %ext3, -65
-  %1 = icmp ult i64 %0, -64
-  %or.cond6.i = select i1 %t15.not.i, i1 true, i1 %1
+b10.i:                                            ; preds = %entry
+  %0 = add i32 %a3, -65
+  %or.cond5.i = icmp ult i32 %0, -64
   %t29.i = icmp ne i32 %a3, %a4
-  %or.cond8.i = select i1 %or.cond6.i, i1 true, i1 %t29.i
-  br i1 %or.cond8.i, label %probe_leansys_gfm_pipe_scan.exit, label %b22.i
+  %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t29.i
+  br i1 %or.cond7.i, label %probe_leansys_gfm_pipe_scan.exit, label %b22.i
 
-b22.i:                                            ; preds = %b6.i
+b22.i:                                            ; preds = %b10.i
   %t34.not.i = icmp eq i8 %a5, 0
-  %2 = zext i1 %t34.not.i to i8
+  %1 = zext i1 %t34.not.i to i8
   br label %probe_leansys_gfm_pipe_scan.exit
 
-probe_leansys_gfm_pipe_scan.exit:                 ; preds = %entry, %b6.i, %b22.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ %2, %b22.i ]
+probe_leansys_gfm_pipe_scan.exit:                 ; preds = %entry, %b10.i, %b22.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b10.i ], [ %1, %b22.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -3585,31 +3596,29 @@ entry:
   br i1 %or.cond.i, label %probe_leansys_tag_scan.exit, label %b6.i
 
 b6.i:                                             ; preds = %entry
-  %v11_14.i = sub nuw i64 %a4, %a0
-  %t15.not.i = icmp ugt i64 %a1, %v11_14.i
+  %v11_14.i = sub i64 %a4, %a0
+  %t15.not.i = icmp ult i64 %v11_14.i, %a1
   %t19.not.i = icmp ugt i64 %a0, %a2
   %or.cond4.i = select i1 %t15.not.i, i1 true, i1 %t19.not.i
   br i1 %or.cond4.i, label %probe_leansys_tag_scan.exit, label %b14.i
 
 b14.i:                                            ; preds = %b6.i
-  %v16_23.i = sub nuw i64 %a2, %a0
+  %v16_23.i = sub i64 %a2, %a0
   %t24.not.i = icmp ugt i64 %v16_23.i, %a1
-  br i1 %t24.not.i, label %probe_leansys_tag_scan.exit, label %b18.i
-
-b18.i:                                            ; preds = %b14.i
-  %v19_28.i = sub nuw i64 %a1, %v16_23.i
-  %t29.not.i = icmp ugt i64 %a3, %v19_28.i
+  %v19_28.i = sub i64 %a1, %v16_23.i
+  %t29.not.i = icmp ult i64 %v19_28.i, %a3
+  %or.cond8.i = select i1 %t24.not.i, i1 true, i1 %t29.not.i
   %t34.not.i = icmp eq i8 %a5, 0
-  %or.cond8.i = select i1 %t29.not.i, i1 true, i1 %t34.not.i
-  br i1 %or.cond8.i, label %probe_leansys_tag_scan.exit, label %b26.i
+  %or.cond = select i1 %or.cond8.i, i1 true, i1 %t34.not.i
+  br i1 %or.cond, label %probe_leansys_tag_scan.exit, label %b26.i
 
-b26.i:                                            ; preds = %b18.i
+b26.i:                                            ; preds = %b14.i
   %t38.i = icmp ult i8 %a5, 4
   %0 = zext i1 %t38.i to i8
   br label %probe_leansys_tag_scan.exit
 
-probe_leansys_tag_scan.exit:                      ; preds = %entry, %b6.i, %b14.i, %b18.i, %b26.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ 0, %b14.i ], [ 0, %b18.i ], [ %0, %b26.i ]
+probe_leansys_tag_scan.exit:                      ; preds = %entry, %b6.i, %b14.i, %b26.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ 0, %b14.i ], [ %0, %b26.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -3619,8 +3628,8 @@ entry:
   %t5.not.i = icmp eq i64 %a1, 0
   %t9.not.i = icmp ugt i64 %a0, %a2
   %or.cond.i = select i1 %t5.not.i, i1 true, i1 %t9.not.i
-  %v10_13.i = sub nuw i64 %a2, %a0
-  %t14.not.i = icmp ugt i64 %a1, %v10_13.i
+  %v10_13.i = sub i64 %a2, %a0
+  %t14.not.i = icmp ult i64 %v10_13.i, %a1
   %or.cond4.i = select i1 %or.cond.i, i1 true, i1 %t14.not.i
   br i1 %or.cond4.i, label %probe_leansys_transcript_index.exit, label %b10.i
 
@@ -3634,8 +3643,7 @@ b10.i:                                            ; preds = %entry
   %v23_25.i = mul i64 %v21_24.i, -7723592293110705685
   %t27.i = lshr i64 %v23_25.i, 31
   %v26_28.i = xor i64 %t27.i, %v23_25.i
-  %t29.not.i = icmp eq i64 %0, %a1
-  %spec.select.i = select i1 %t29.not.i, i64 1, i64 %v26_28.i
+  %spec.select.i = tail call i64 @llvm.umax.i64(i64 %v26_28.i, i64 1)
   br label %probe_leansys_transcript_index.exit
 
 probe_leansys_transcript_index.exit:              ; preds = %entry, %b10.i
@@ -3652,8 +3660,8 @@ entry:
   br i1 %or.cond.i, label %probe_leansys_verify_par_chunk.exit, label %b6.i
 
 b6.i:                                             ; preds = %entry
-  %v10_12.i = sub nuw i64 %a1, %a0
-  %t13.not.i = icmp ugt i64 %a3, %v10_12.i
+  %v10_12.i = sub i64 %a1, %a0
+  %t13.not.i = icmp ult i64 %v10_12.i, %a3
   br i1 %t13.not.i, label %b8.i, label %probe_leansys_verify_par_chunk.exit
 
 b8.i:                                             ; preds = %b6.i
@@ -3673,12 +3681,12 @@ entry:
   br i1 %t5.not.i, label %probe_leansys_verify_arena_disjoint.exit, label %b2.i
 
 b2.i:                                             ; preds = %entry
-  %v8_9.i = sub nuw i64 %a4, %a0
-  %t10.not.i = icmp ugt i64 %a1, %v8_9.i
+  %v8_9.i = sub i64 %a4, %a0
+  %t10.not.i = icmp ult i64 %v8_9.i, %a1
   %t14.not.i = icmp ugt i64 %a2, %a4
   %or.cond.i = select i1 %t10.not.i, i1 true, i1 %t14.not.i
-  %v15_18.i = sub nuw i64 %a4, %a2
-  %t19.not.i = icmp ugt i64 %a3, %v15_18.i
+  %v15_18.i = sub i64 %a4, %a2
+  %t19.not.i = icmp ult i64 %v15_18.i, %a3
   %or.cond5.i = select i1 %or.cond.i, i1 true, i1 %t19.not.i
   br i1 %or.cond5.i, label %probe_leansys_verify_arena_disjoint.exit, label %b14.i
 
@@ -3711,14 +3719,14 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_verify_http_route_match(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i8 %a0, 1
-  %t10.i = icmp eq i8 %a1, 1
-  %or.cond.not4.i = select i1 %t5.i, i1 %t10.i, i1 false
-  %t16.i = icmp ult i32 %a2, %a3
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t10.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 %t10.not.i, i1 false
+  %t16.not.i = icmp ult i32 %a2, %a3
+  %or.cond = select i1 %or.cond.i, i1 %t16.not.i, i1 false
   %t20.i = icmp ult i32 %a3, 65
-  %0 = and i1 %t16.i, %t20.i
-  %narrow.i = select i1 %or.cond.not4.i, i1 %0, i1 false
-  %res = zext i1 %narrow.i to i8
+  %narrow = select i1 %or.cond, i1 %t20.i, i1 false
+  %res = zext i1 %narrow to i8
   ret i8 %res
 }
 
@@ -3768,8 +3776,8 @@ entry:
   br i1 %or.cond3.i, label %probe_leansys_verify_dag_wave_step.exit, label %b10.i
 
 b10.i:                                            ; preds = %entry
-  %v13_18.i = sub nuw i64 %a3, %a2
-  %t19.not.i = icmp ugt i64 %a1, %v13_18.i
+  %v13_18.i = sub i64 %a3, %a2
+  %t19.not.i = icmp ult i64 %v13_18.i, %a1
   %t23.not.i = icmp eq i64 %a4, 0
   %or.cond6.i = select i1 %t19.not.i, i1 true, i1 %t23.not.i
   br i1 %or.cond6.i, label %probe_leansys_verify_dag_wave_step.exit, label %b18.i
@@ -3792,16 +3800,14 @@ entry:
   %or.cond.i = select i1 %t5.not.i, i1 true, i1 %t9.i
   %t13.not.i = icmp ugt i64 %a0, %a2
   %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t13.not.i
-  br i1 %or.cond3.i, label %probe_leansys_verify_ios_jetsam_budget.exit, label %b10.i
-
-b10.i:                                            ; preds = %entry
-  %v13_17.i = sub nuw i64 %a2, %a0
-  %t18.not.i = icmp ugt i64 %a1, %v13_17.i
+  %v13_17.i = sub i64 %a2, %a0
+  %t18.not.i = icmp ult i64 %v13_17.i, %a1
+  %or.cond7.i = select i1 %or.cond3.i, i1 true, i1 %t18.not.i
   %t23.i = icmp ugt i8 %a4, 1
-  %or.cond6.i = select i1 %t18.not.i, i1 true, i1 %t23.i
-  br i1 %or.cond6.i, label %probe_leansys_verify_ios_jetsam_budget.exit, label %b18.i
+  %or.cond = select i1 %or.cond7.i, i1 true, i1 %t23.i
+  br i1 %or.cond, label %probe_leansys_verify_ios_jetsam_budget.exit, label %b18.i
 
-b18.i:                                            ; preds = %b10.i
+b18.i:                                            ; preds = %entry
   %t27.not.i = icmp eq i8 %a4, 0
   br i1 %t27.not.i, label %probe_leansys_verify_ios_jetsam_budget.exit, label %b20.i
 
@@ -3810,8 +3816,8 @@ b20.i:                                            ; preds = %b18.i
   %0 = zext i1 %t30.i to i8
   br label %probe_leansys_verify_ios_jetsam_budget.exit
 
-probe_leansys_verify_ios_jetsam_budget.exit:      ; preds = %entry, %b10.i, %b18.i, %b20.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b10.i ], [ 1, %b18.i ], [ %0, %b20.i ]
+probe_leansys_verify_ios_jetsam_budget.exit:      ; preds = %entry, %b18.i, %b20.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 1, %b18.i ], [ %0, %b20.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -3827,20 +3833,18 @@ entry:
   %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t17.not.i
   %t21.not.i = icmp ugt i64 %a0, %a2
   %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t21.not.i
-  br i1 %or.cond7.i, label %probe_leansys_verify_worker_budget.exit, label %b18.i
-
-b18.i:                                            ; preds = %entry
-  %t26.i = shl nuw nsw i64 %0, 3
-  %t27.not.i = icmp ugt i64 %a2, %t26.i
+  %t26.i = shl i64 %0, 3
+  %t27.not.i = icmp ult i64 %t26.i, %a2
+  %or.cond14.i = select i1 %or.cond7.i, i1 true, i1 %t27.not.i
   %t32.i = icmp ugt i8 %a4, 2
-  %or.cond10.i = select i1 %t27.not.i, i1 true, i1 %t32.i
-  br i1 %or.cond10.i, label %probe_leansys_verify_worker_budget.exit, label %b26.i
+  %or.cond = select i1 %or.cond14.i, i1 true, i1 %t32.i
+  br i1 %or.cond, label %probe_leansys_verify_worker_budget.exit, label %b26.i
 
-b26.i:                                            ; preds = %b18.i
+b26.i:                                            ; preds = %entry
   %t36.i = icmp eq i8 %a4, 1
   %t40.i = icmp ugt i64 %0, 6
-  %or.cond13.i = and i1 %t40.i, %t36.i
-  br i1 %or.cond13.i, label %probe_leansys_verify_worker_budget.exit, label %jp0.i
+  %or.cond12.i = and i1 %t40.i, %t36.i
+  br i1 %or.cond12.i, label %probe_leansys_verify_worker_budget.exit, label %jp0.i
 
 jp0.i:                                            ; preds = %b26.i
   %t44.not.i = icmp eq i8 %a4, 2
@@ -3851,8 +3855,8 @@ b38.i:                                            ; preds = %jp0.i
   %2 = zext i1 %t48.i to i8
   br label %probe_leansys_verify_worker_budget.exit
 
-probe_leansys_verify_worker_budget.exit:          ; preds = %entry, %b18.i, %b26.i, %jp0.i, %b38.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b18.i ], [ 1, %jp0.i ], [ %2, %b38.i ], [ 0, %b26.i ]
+probe_leansys_verify_worker_budget.exit:          ; preds = %entry, %b26.i, %jp0.i, %b38.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 1, %jp0.i ], [ %2, %b38.i ], [ 0, %b26.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -3874,15 +3878,15 @@ b10.i:                                            ; preds = %entry
 
 jp0.i:                                            ; preds = %b10.i, %b10.i
   %v6_26.i = or i64 %a2, %a0
-  %v7_27.i = and i64 %a5, %v6_26.i
+  %v7_27.i = and i64 %v6_26.i, %a5
   %t28.i = icmp ne i64 %v7_27.i, 0
   %t32.not.i = icmp ugt i64 %a3, %a4
   %or.cond9.i = select i1 %t28.i, i1 true, i1 %t32.not.i
   br i1 %or.cond9.i, label %probe_leansys_verify_page_aligned_buffer.exit, label %b26.i
 
 b26.i:                                            ; preds = %jp0.i
-  %v13_36.i = sub nuw i64 %a4, %a3
-  %t37.not.i = icmp ule i64 %a2, %v13_36.i
+  %v13_36.i = sub i64 %a4, %a3
+  %t37.not.i = icmp uge i64 %v13_36.i, %a2
   %0 = zext i1 %t37.not.i to i8
   br label %probe_leansys_verify_page_aligned_buffer.exit
 
@@ -3894,44 +3898,44 @@ probe_leansys_verify_page_aligned_buffer.exit:    ; preds = %entry, %b10.i, %jp0
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_select_isa(i64 %a0, i64 %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %ext2 = zext i8 %a2 to i64
-  %a3.fr = freeze i8 %a3
-  %ext3 = zext i8 %a3.fr to i64
-  %0 = add nsw i64 %ext2, -1
-  %or.cond.i = icmp uge i64 %0, %ext3
-  %t14.i = icmp ugt i8 %a3.fr, 6
-  %or.cond3.i = or i1 %t14.i, %or.cond.i
-  br i1 %or.cond3.i, label %probe_leansys_select_isa.exit, label %b10.i
+  %t5.not.i = icmp eq i8 %a2, 0
+  br i1 %t5.not.i, label %probe_leansys_select_isa.exit, label %b2.i
 
-b10.i:                                            ; preds = %entry
-  %switch.tableidx = add i8 %a2, -1
-  %1 = icmp ult i8 %switch.tableidx, 5
-  br i1 %1, label %switch.lookup, label %b22.i
+b2.i:                                             ; preds = %entry
+  %t10.not.i = icmp ugt i8 %a2, %a3
+  %t14.i = icmp ugt i8 %a3, 6
+  %or.cond.i = or i1 %t10.not.i, %t14.i
+  br i1 %or.cond.i, label %probe_leansys_select_isa.exit, label %b12.i
 
-b22.i:                                            ; preds = %b10.i
+b12.i:                                            ; preds = %b2.i
+  %0 = icmp ult i8 %a2, 6
+  br i1 %0, label %switch.lookup, label %b22.i
+
+b22.i:                                            ; preds = %b12.i
   %t36.not.i = icmp eq i8 %a2, 6
   %switch.select.i = select i1 %t36.not.i, i64 64512, i64 -1
   br label %jp0.i
 
-switch.lookup:                                    ; preds = %b10.i
-  %2 = zext nneg i8 %switch.tableidx to i64
-  %switch.gep = getelementptr inbounds [5 x i64], ptr @switch.table.leansys_select_isa, i64 0, i64 %2
+switch.lookup:                                    ; preds = %b12.i
+  %switch.tableidx = add nsw i8 %a2, -1
+  %1 = sext i8 %switch.tableidx to i64
+  %switch.gep = getelementptr inbounds [5 x i64], ptr @switch.table.leansys_select_isa, i64 0, i64 %1
   %switch.load = load i64, ptr %switch.gep, align 8
   br label %jp0.i
 
 jp0.i:                                            ; preds = %switch.lookup, %b22.i
   %jphi0_5.i = phi i64 [ %switch.select.i, %b22.i ], [ %switch.load, %switch.lookup ]
-  %t46.not.i = icmp eq i64 %a1, %jphi0_5.i
+  %t46.not.i = icmp eq i64 %jphi0_5.i, %a1
   br i1 %t46.not.i, label %b42.i, label %probe_leansys_select_isa.exit
 
 b42.i:                                            ; preds = %jp0.i
   %v9_50.i = and i64 %a1, %a0
   %t51.not.i = icmp eq i64 %v9_50.i, %a1
-  %3 = select i1 %t51.not.i, i8 %a2, i8 0
+  %2 = select i1 %t51.not.i, i8 %a2, i8 0
   br label %probe_leansys_select_isa.exit
 
-probe_leansys_select_isa.exit:                    ; preds = %entry, %jp0.i, %b42.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %jp0.i ], [ %3, %b42.i ]
+probe_leansys_select_isa.exit:                    ; preds = %entry, %b2.i, %jp0.i, %b42.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b2.i ], [ 0, %jp0.i ], [ %2, %b42.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -3971,8 +3975,8 @@ jp0.fold.split17.i:                               ; preds = %b6.i
   br label %jp0.i
 
 jp0.i:                                            ; preds = %jp0.fold.split17.i, %jp0.fold.split16.i, %jp0.fold.split15.i, %jp0.fold.split.i, %b18.i, %b6.i
-  %jphi0_5.i = phi i64 [ %switch.select.i, %b18.i ], [ 775, %b6.i ], [ 799, %jp0.fold.split.i ], [ 895, %jp0.fold.split15.i ], [ 927, %jp0.fold.split16.i ], [ 31744, %jp0.fold.split17.i ]
-  %t42.not.i = icmp eq i64 %a1, %jphi0_5.i
+  %jphi0_5.i = phi i64 [ %switch.select.i, %b18.i ], [ 799, %jp0.fold.split.i ], [ 895, %jp0.fold.split15.i ], [ 927, %jp0.fold.split16.i ], [ 31744, %jp0.fold.split17.i ], [ 775, %b6.i ]
+  %t42.not.i = icmp eq i64 %jphi0_5.i, %a1
   br i1 %t42.not.i, label %b40.i, label %probe_leansys_verify_isa_selection.exit
 
 jp0.thread.i:                                     ; preds = %b6.i
@@ -3995,7 +3999,7 @@ define dso_local zeroext i8 @leansys_verify_fd_bounds(i64 %a0, i32 %a1) local_un
 entry:
   %ext1 = zext i32 %a1 to i64
   %t2.i = icmp ult i64 %a0, 2147483648
-  %t8.not.i = icmp eq i64 %a0, %ext1
+  %t8.not.i = icmp eq i64 %ext1, %a0
   %narrow.i = select i1 %t2.i, i1 %t8.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
@@ -4008,10 +4012,10 @@ entry:
   br i1 %t9.not.i, label %b50.i, label %b0.i
 
 b0.i:                                             ; preds = %entry
-  %t13.i = icmp ne i8 %a1, 1
-  %t17.i = icmp ne i8 %a0, 0
-  %or.cond.i = select i1 %t13.i, i1 %t17.i, i1 false
-  br i1 %or.cond.i, label %b4.i, label %probe_orb_vm_lifecycle_step.exit
+  %t13.not.i = icmp eq i8 %a1, 1
+  %t17.not.i = icmp eq i8 %a0, 0
+  %or.cond = select i1 %t13.not.i, i1 true, i1 %t17.not.i
+  br i1 %or.cond, label %probe_orb_vm_lifecycle_step.exit, label %b4.i
 
 b4.i:                                             ; preds = %b0.i
   switch i8 %a0, label %b8.i [
@@ -4067,10 +4071,10 @@ probe_orb_vm_lifecycle_step.exit:                 ; preds = %b0.i, %b8.i, %b10.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_vm_claim_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp ne i8 %a0, 1
-  %t10.i = icmp ne i8 %a1, 1
-  %or.cond.i = select i1 %t5.i, i1 true, i1 %t10.i
-  br i1 %or.cond.i, label %probe_orb_vm_claim_step.exit, label %b6.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t10.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 %t10.not.i, i1 false
+  br i1 %or.cond.i, label %b6.i, label %probe_orb_vm_claim_step.exit
 
 b6.i:                                             ; preds = %entry
   %t15.not.i = icmp eq i8 %a2, 1
@@ -4089,10 +4093,10 @@ probe_orb_vm_claim_step.exit:                     ; preds = %entry, %b6.i, %b8.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_compute_secret_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t7.i = icmp ne i8 %a0, 1
-  %t12.i = icmp ne i8 %a3, 0
-  %or.cond.i = select i1 %t7.i, i1 true, i1 %t12.i
-  br i1 %or.cond.i, label %jp0.i, label %probe_orb_compute_secret_gate.exit
+  %t7.not.i = icmp eq i8 %a0, 1
+  %t12.not.i = icmp eq i8 %a3, 0
+  %or.cond.i = select i1 %t7.not.i, i1 %t12.not.i, i1 false
+  br i1 %or.cond.i, label %probe_orb_compute_secret_gate.exit, label %jp0.i
 
 jp0.i:                                            ; preds = %entry
   %t16.not.i = icmp eq i8 %a1, 1
@@ -4125,7 +4129,7 @@ entry:
   %v21_22.i = trunc i64 %t21.i to i32
   %v22_23.i = sub i64 %a1, %a0
   %v23_24.i = sub i64 %a3, %v22_23.i
-  %v24_25.i = xor i64 %a3, %v22_23.i
+  %v24_25.i = xor i64 %v22_23.i, %a3
   %v25_26.i = xor i64 %v23_24.i, %v22_23.i
   %v26_27.i = or i64 %v25_26.i, %v24_25.i
   %v27_28.i = xor i64 %v26_27.i, %a3
@@ -4216,7 +4220,7 @@ b10.i:                                            ; preds = %entry
   br i1 %t22.not.i, label %probe_orb_node_disk_admission_step.exit, label %b24.i
 
 b24.i:                                            ; preds = %b10.i
-  %v48_26.i = sub nuw i64 %spec.select9.i, %spec.select.i
+  %v48_26.i = sub i64 %spec.select9.i, %spec.select.i
   %t27.not.i = icmp ult i64 %v48_26.i, %a4
   %t3115.i = icmp ult i64 %v48_26.i, 4611686018427387904
   %0 = shl i64 %v48_26.i, 2
@@ -4310,16 +4314,14 @@ probe_orb_slot_bypass_step.exit:                  ; preds = %b0.i, %b6.i, %b8.i,
 define dso_local i64 @orb_node_resize_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
   %t15.not.i = icmp ne i8 %a0, 1
-  %t20.not.i = icmp eq i8 %a1, 1
-  %or.cond.i = select i1 %t15.not.i, i1 true, i1 %t20.not.i
-  br i1 %or.cond.i, label %probe_orb_node_resize_step.exit, label %b14.i
+  %t20.i = icmp eq i8 %a1, 1
+  %jphi4_58.not.i = select i1 %t15.not.i, i1 true, i1 %t20.i
+  br i1 %jphi4_58.not.i, label %probe_orb_node_resize_step.exit, label %b14.i
 
 b14.i:                                            ; preds = %entry
-  %ext6 = zext i32 %a6 to i64
   %a7.fr = freeze i32 %a7
-  %ext7 = zext i32 %a7.fr to i64
-  %0 = add nsw i64 %ext6, -1
-  %spec.select3.not.i = icmp uge i64 %0, %ext7
+  %0 = add i32 %a6, -1
+  %spec.select3.not.i = icmp uge i32 %0, %a7.fr
   %t24.not.i = icmp ne i8 %a2, 1
   %brmerge.i = select i1 %t24.not.i, i1 true, i1 %spec.select3.not.i
   %.mux.i = select i1 %t24.not.i, i64 514, i64 515
@@ -4334,19 +4336,19 @@ b32.i:                                            ; preds = %b22.i
   br i1 %t41.not.not.i, label %b36.i, label %probe_orb_node_resize_step.exit
 
 b36.i:                                            ; preds = %b32.i
-  %v35_58.i = sub nuw i32 %a3, %a6
+  %v35_58.i = sub i32 %a3, %a6
   %v22_70.i = tail call i32 @llvm.usub.sat.i32(i32 %v35_58.i, i32 %a5)
   %spec.select14.i = tail call i32 @llvm.uadd.sat.i32(i32 %v22_70.i, i32 %a4)
   br label %probe_orb_node_resize_step.exit
 
 b42.i:                                            ; preds = %b22.i
-  %v38_64.i = sub nuw i32 %a6, %a3
+  %v38_64.i = sub i32 %a6, %a3
   %spec.select11.i = tail call i32 @llvm.usub.sat.i32(i32 %a4, i32 %v38_64.i)
   br label %probe_orb_node_resize_step.exit
 
 probe_orb_node_resize_step.exit:                  ; preds = %entry, %b14.i, %b32.i, %b36.i, %b42.i
-  %jphi0_8.i = phi i64 [ %.mux.i, %b14.i ], [ 259, %b32.i ], [ 1281, %b42.i ], [ 1282, %b36.i ], [ 513, %entry ]
-  %jphi0_9.i = phi i32 [ %a4, %b14.i ], [ %a4, %b32.i ], [ %spec.select11.i, %b42.i ], [ %spec.select14.i, %b36.i ], [ %a4, %entry ]
+  %jphi0_8.i = phi i64 [ 513, %entry ], [ %.mux.i, %b14.i ], [ 259, %b32.i ], [ 1281, %b42.i ], [ 1282, %b36.i ]
+  %jphi0_9.i = phi i32 [ %a4, %entry ], [ %a4, %b14.i ], [ %a4, %b32.i ], [ %spec.select11.i, %b42.i ], [ %spec.select14.i, %b36.i ]
   %v11_47.i = zext i32 %jphi0_9.i to i64
   %t49.i = shl nuw i64 %v11_47.i, 32
   %v14_50.i = or disjoint i64 %t49.i, %jphi0_8.i
@@ -4364,16 +4366,16 @@ b0.i:                                             ; preds = %entry
   br i1 %t20.not.i, label %b24.i, label %b2.i
 
 b2.i:                                             ; preds = %b0.i
-  %t24.i = icmp eq i8 %a1, 1
-  %t29.i = icmp ne i8 %a3, 1
-  %or.cond.i = select i1 %t24.i, i1 %t29.i, i1 false
-  %t33.i = icmp ne i8 %a4, 1
-  %or.cond11.i = select i1 %or.cond.i, i1 %t33.i, i1 false
-  %t36.not.i = icmp ult i32 %a5, %a6
-  br i1 %or.cond11.i, label %b10.i, label %jp0.i
+  %t24.not.i = icmp ne i8 %a1, 1
+  %t29.not.i = icmp eq i8 %a3, 1
+  %or.cond.i = select i1 %t24.not.i, i1 true, i1 %t29.not.i
+  %t33.not.i = icmp eq i8 %a4, 1
+  %or.cond13.i = select i1 %or.cond.i, i1 true, i1 %t33.not.i
+  %t62.not.i = icmp ult i32 %a5, %a6
+  br i1 %or.cond13.i, label %jp0.i, label %b10.i
 
 b10.i:                                            ; preds = %b2.i
-  br i1 %t36.not.i, label %probe_orb_node_lane_step.exit, label %b12.i
+  br i1 %t62.not.i, label %probe_orb_node_lane_step.exit, label %b12.i
 
 b12.i:                                            ; preds = %b10.i
   %t39.not.i = icmp ult i32 %a9, %a10
@@ -4395,7 +4397,7 @@ b34.i:                                            ; preds = %entry
   br label %probe_orb_node_lane_step.exit
 
 jp0.i:                                            ; preds = %b2.i
-  %switch.select6.i = select i1 %t36.not.i, i32 257, i32 513
+  %switch.select6.i = select i1 %t62.not.i, i32 257, i32 513
   br label %probe_orb_node_lane_step.exit
 
 probe_orb_node_lane_step.exit:                    ; preds = %b10.i, %b12.i, %b24.i, %b26.i, %b34.i, %jp0.i
@@ -4429,7 +4431,7 @@ b20.i:                                            ; preds = %jp5.i
   %switch8.i = xor i1 %t11.i, true
   %or.cond9.i = and i1 %t14.i, %switch8.i
   %0 = sub i64 0, %a0
-  %t36.not.i = icmp ugt i64 %a1, %0
+  %t36.not.i = icmp ult i64 %0, %a1
   %or.cond35.i = select i1 %or.cond9.i, i1 %t36.not.i, i1 false
   br i1 %or.cond35.i, label %probe_orb_wire_verify_slice_io.exit, label %b44.i
 
@@ -4437,7 +4439,7 @@ b30.i:                                            ; preds = %jp5.i
   %t41.i = icmp ugt i64 %a0, 4294967295
   %t45.i = icmp ugt i64 %a1, 4294967295
   %or.cond12.i = select i1 %t41.i, i1 true, i1 %t45.i
-  %v77_49.i = add nuw nsw i64 %a1, %a0
+  %v77_49.i = add i64 %a1, %a0
   %t50.i = icmp ugt i64 %v77_49.i, 4294967296
   %or.cond36.i = select i1 %or.cond12.i, i1 true, i1 %t50.i
   br i1 %or.cond36.i, label %probe_orb_wire_verify_slice_io.exit, label %b54.i
@@ -4446,7 +4448,7 @@ b44.i:                                            ; preds = %b20.i
   %t22.not.i = xor i1 %t22.i, true
   %or.cond17.not.i = or i1 %t19.i, %t22.not.i
   %1 = sub i64 0, %a2
-  %t65.i = icmp ule i64 %a3, %1
+  %t65.i = icmp uge i64 %1, %a3
   %or.cond39.i = select i1 %or.cond17.not.i, i1 true, i1 %t65.i
   br i1 %or.cond39.i, label %jp2.i, label %probe_orb_wire_verify_slice_io.exit
 
@@ -4454,7 +4456,7 @@ b54.i:                                            ; preds = %b30.i
   %t70.i = icmp ult i64 %a2, 4294967296
   %t74.i = icmp ult i64 %a3, 4294967296
   %or.cond20.not41.i = select i1 %t70.i, i1 %t74.i, i1 false
-  %v55_78.i = add nuw nsw i64 %a3, %a2
+  %v55_78.i = add i64 %a3, %a2
   %t79.i = icmp ult i64 %v55_78.i, 4294967297
   %or.cond40.i = select i1 %or.cond20.not41.i, i1 %t79.i, i1 false
   br i1 %or.cond40.i, label %jp2.i, label %probe_orb_wire_verify_slice_io.exit
@@ -4465,8 +4467,8 @@ jp2.i:                                            ; preds = %b54.i, %b44.i
 
 b66.i:                                            ; preds = %jp2.i
   %t85.not.i = icmp ugt i64 %a1, %a2
-  %v29_89.i = sub nuw i64 %a2, %a1
-  %t90.not.i = icmp ugt i64 %a0, %v29_89.i
+  %v29_89.i = sub i64 %a2, %a1
+  %t90.not.i = icmp ult i64 %v29_89.i, %a0
   %or.cond37.i = select i1 %t85.not.i, i1 true, i1 %t90.not.i
   br i1 %or.cond37.i, label %jp1.i, label %jp0.i
 
@@ -4477,8 +4479,8 @@ jp0.i:                                            ; preds = %jp1.i, %b66.i, %jp2
 
 jp1.i:                                            ; preds = %b66.i
   %t100.not.i = icmp ugt i64 %a3, %a0
-  %v13_104.i = sub nuw i64 %a0, %a3
-  %t105.not.i = icmp ugt i64 %a2, %v13_104.i
+  %v13_104.i = sub i64 %a0, %a3
+  %t105.not.i = icmp ult i64 %v13_104.i, %a2
   %or.cond38.i = select i1 %t100.not.i, i1 true, i1 %t105.not.i
   br i1 %or.cond38.i, label %probe_orb_wire_verify_slice_io.exit, label %jp0.i
 
@@ -4490,17 +4492,16 @@ probe_orb_wire_verify_slice_io.exit:              ; preds = %entry, %b2.i, %jp6.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_wire_encode_slice_step(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i8 zeroext %a7) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i32 %a3 to i64
   %ext5 = zext i32 %a5 to i64
-  %0 = add nsw i64 %ext3, -65536
-  %or.cond.i = icmp ult i64 %0, -65535
+  %0 = add i32 %a3, -65536
+  %or.cond.i = icmp ult i32 %0, -65535
   br i1 %or.cond.i, label %probe_orb_wire_encode_slice_step.exit, label %b6.i
 
 b6.i:                                             ; preds = %entry
   %t18.i = icmp ugt i32 %a4, 8191
   %t23.i = icmp ugt i32 %a5, 65535
-  %or.cond4.i = select i1 %t18.i, i1 true, i1 %t23.i
-  br i1 %or.cond4.i, label %probe_orb_wire_encode_slice_step.exit, label %b14.i
+  %or.cond = select i1 %t18.i, i1 true, i1 %t23.i
+  br i1 %or.cond, label %probe_orb_wire_encode_slice_step.exit, label %b14.i
 
 b14.i:                                            ; preds = %b6.i
   %t29.i = shl nuw nsw i32 %a4, 3
@@ -4517,73 +4518,71 @@ b22.i:                                            ; preds = %b18.i
   %v41_42.i = zext nneg i32 %v31_31.i to i64
   %t43.i = icmp eq i32 %a5, 0
   %t46.i = icmp ne i64 %a0, 0
-  %or.cond9.i = select i1 %t43.i, i1 true, i1 %t46.i
-  br i1 %or.cond9.i, label %jp6.i, label %probe_orb_wire_encode_slice_step.exit
+  %or.cond8.i = select i1 %t43.i, i1 true, i1 %t46.i
+  br i1 %or.cond8.i, label %jp6.i, label %probe_orb_wire_encode_slice_step.exit
 
 jp6.i:                                            ; preds = %b22.i
   %t51.i = icmp eq i64 %a2, 0
   %t54.i = icmp ne i64 %a1, 0
-  %or.cond12.i = select i1 %t51.i, i1 true, i1 %t54.i
-  br i1 %or.cond12.i, label %jp5.i, label %probe_orb_wire_encode_slice_step.exit
+  %or.cond11.i = select i1 %t51.i, i1 true, i1 %t54.i
+  br i1 %or.cond11.i, label %jp5.i, label %probe_orb_wire_encode_slice_step.exit
 
 jp5.i:                                            ; preds = %jp6.i
   %t59.not.i = icmp eq i8 %a7, 1
   br i1 %t59.not.i, label %b50.i, label %b40.i
 
 b40.i:                                            ; preds = %jp5.i
-  %switch15.i = xor i1 %t43.i, true
-  %or.cond16.i = and i1 %t46.i, %switch15.i
   %1 = sub i64 0, %a0
   %t68.not.i = icmp ugt i64 %ext5, %1
-  %or.cond40.i = select i1 %or.cond16.i, i1 %t68.not.i, i1 false
-  br i1 %or.cond40.i, label %probe_orb_wire_encode_slice_step.exit, label %b64.i
+  %or.cond39.i = and i1 %t46.i, %t68.not.i
+  br i1 %or.cond39.i, label %probe_orb_wire_encode_slice_step.exit, label %b64.i
 
 b50.i:                                            ; preds = %jp5.i
   %t73.i = icmp ugt i64 %a0, 4294967295
-  %v108_81.i = add nuw nsw i64 %a0, %ext5
+  %v108_81.i = add nuw nsw i64 %ext5, %a0
   %t82.i = icmp ugt i64 %v108_81.i, 4294967296
-  %or.cond41.i = select i1 %t73.i, i1 true, i1 %t82.i
-  br i1 %or.cond41.i, label %probe_orb_wire_encode_slice_step.exit, label %b74.i
+  %or.cond40.i = select i1 %t73.i, i1 true, i1 %t82.i
+  br i1 %or.cond40.i, label %probe_orb_wire_encode_slice_step.exit, label %b74.i
 
 b64.i:                                            ; preds = %b40.i
   %t54.not.i = xor i1 %t54.i, true
-  %or.cond22.not.i = or i1 %t51.i, %t54.not.i
+  %or.cond21.not.i = or i1 %t51.i, %t54.not.i
   %2 = sub i64 0, %a1
-  %t97.i = icmp ule i64 %a2, %2
-  %or.cond44.i = select i1 %or.cond22.not.i, i1 true, i1 %t97.i
-  br i1 %or.cond44.i, label %jp2.i, label %probe_orb_wire_encode_slice_step.exit
+  %t97.i = icmp uge i64 %2, %a2
+  %or.cond43.i = select i1 %or.cond21.not.i, i1 true, i1 %t97.i
+  br i1 %or.cond43.i, label %jp2.i, label %probe_orb_wire_encode_slice_step.exit
 
 b74.i:                                            ; preds = %b50.i
   %t102.i = icmp ult i64 %a1, 4294967296
   %t106.i = icmp ult i64 %a2, 4294967296
-  %or.cond25.not46.i = select i1 %t102.i, i1 %t106.i, i1 false
-  %v86_110.i = add nuw nsw i64 %a2, %a1
+  %or.cond24.not45.i = select i1 %t102.i, i1 %t106.i, i1 false
+  %v86_110.i = add i64 %a2, %a1
   %t111.i = icmp ult i64 %v86_110.i, 4294967297
-  %or.cond45.i = select i1 %or.cond25.not46.i, i1 %t111.i, i1 false
-  br i1 %or.cond45.i, label %jp2.i, label %probe_orb_wire_encode_slice_step.exit
+  %or.cond44.i = select i1 %or.cond24.not45.i, i1 %t111.i, i1 false
+  br i1 %or.cond44.i, label %jp2.i, label %probe_orb_wire_encode_slice_step.exit
 
 jp2.i:                                            ; preds = %b74.i, %b64.i
-  %or.cond28.demorgan.i = or i1 %t51.i, %t43.i
-  br i1 %or.cond28.demorgan.i, label %jp0.i, label %b86.i
+  %or.cond27.demorgan.i = or i1 %t51.i, %t43.i
+  br i1 %or.cond27.demorgan.i, label %jp0.i, label %b86.i
 
 b86.i:                                            ; preds = %jp2.i
-  %t117.not.i = icmp ult i64 %a1, %ext5
-  %v60_121.i = sub nuw i64 %a1, %ext5
-  %t122.not.i = icmp ugt i64 %a0, %v60_121.i
-  %or.cond42.i = select i1 %t117.not.i, i1 true, i1 %t122.not.i
-  br i1 %or.cond42.i, label %jp1.i, label %jp0.i
+  %t117.not.i = icmp ugt i64 %ext5, %a1
+  %v60_121.i = sub i64 %a1, %ext5
+  %t122.not.i = icmp ult i64 %v60_121.i, %a0
+  %or.cond41.i = select i1 %t117.not.i, i1 true, i1 %t122.not.i
+  br i1 %or.cond41.i, label %jp1.i, label %jp0.i
 
 jp0.i:                                            ; preds = %jp1.i, %b86.i, %jp2.i
-  %t128.not.i = icmp ult i64 %a2, %v41_42.i
+  %t128.not.i = icmp ugt i64 %v41_42.i, %a2
   %3 = select i1 %t128.not.i, i8 5, i8 0
   br label %probe_orb_wire_encode_slice_step.exit
 
 jp1.i:                                            ; preds = %b86.i
   %t132.not.i = icmp ugt i64 %a2, %a0
-  %v49_136.i = sub nuw i64 %a0, %a2
-  %t137.not.i = icmp ugt i64 %a1, %v49_136.i
-  %or.cond43.i = select i1 %t132.not.i, i1 true, i1 %t137.not.i
-  br i1 %or.cond43.i, label %probe_orb_wire_encode_slice_step.exit, label %jp0.i
+  %v49_136.i = sub i64 %a0, %a2
+  %t137.not.i = icmp ult i64 %v49_136.i, %a1
+  %or.cond42.i = select i1 %t132.not.i, i1 true, i1 %t137.not.i
+  br i1 %or.cond42.i, label %probe_orb_wire_encode_slice_step.exit, label %jp0.i
 
 probe_orb_wire_encode_slice_step.exit:            ; preds = %entry, %b6.i, %b14.i, %b18.i, %b22.i, %jp6.i, %b40.i, %b50.i, %b64.i, %b74.i, %jp0.i, %jp1.i
   %common.ret.op.i = phi i8 [ 2, %entry ], [ 3, %b6.i ], [ 4, %b14.i ], [ 6, %b18.i ], [ 8, %b50.i ], [ 8, %b74.i ], [ 9, %jp1.i ], [ %3, %jp0.i ], [ 7, %b22.i ], [ 7, %jp6.i ], [ 8, %b40.i ], [ 8, %b64.i ]
@@ -4604,10 +4603,10 @@ b2.i:                                             ; preds = %entry
   br i1 %or.cond.i, label %jp4.i, label %probe_orb_wire_decode_slice_step.exit
 
 b14.i:                                            ; preds = %b86.i, %b76.i
-  %t39.i = icmp ne i32 %a3, 1330790999
-  %t43.i = icmp ne i32 %a4, 1
-  %or.cond8.i = select i1 %t39.i, i1 true, i1 %t43.i
-  br i1 %or.cond8.i, label %probe_orb_wire_decode_slice_step.exit, label %b22.i
+  %t39.not.i = icmp eq i32 %a3, 1330790999
+  %t43.not.i = icmp eq i32 %a4, 1
+  %or.cond42.i = select i1 %t39.not.i, i1 %t43.not.i, i1 false
+  br i1 %or.cond42.i, label %b22.i, label %probe_orb_wire_decode_slice_step.exit
 
 b22.i:                                            ; preds = %b14.i
   %t47.not.i = icmp eq i32 %a5, %a6
@@ -4623,30 +4622,28 @@ b30.i:                                            ; preds = %b26.i
 
 b34.i:                                            ; preds = %b30.i
   %v78_59.i = add i32 %a7, -24
-  %t60.not.i = icmp ult i32 %v78_59.i, %a8
-  %t64.not.i = icmp ugt i32 %a9, %a8
-  %or.cond14.i = select i1 %t60.not.i, i1 true, i1 %t64.not.i
-  br i1 %or.cond14.i, label %probe_orb_wire_decode_slice_step.exit, label %b42.i
+  %t60.not.i = icmp uge i32 %v78_59.i, %a8
+  %t64.not.i = icmp ule i32 %a9, %a8
+  %or.cond13.not.i = select i1 %t60.not.i, i1 %t64.not.i, i1 false
+  %v85_68.i = sub i32 %a8, %a9
+  %t69.not.i = icmp uge i32 %v85_68.i, %a10
+  %or.cond43.i = select i1 %or.cond13.not.i, i1 %t69.not.i, i1 false
+  %t79.not.i = icmp eq i64 %ext7, %a1
+  %or.cond44.i = select i1 %or.cond43.i, i1 %t79.not.i, i1 false
+  br i1 %or.cond44.i, label %b54.i, label %probe_orb_wire_decode_slice_step.exit
 
-b42.i:                                            ; preds = %b34.i
-  %v85_68.i = sub nuw i32 %a8, %a9
-  %t69.not.i = icmp ult i32 %v85_68.i, %a10
-  %t79.i = icmp ne i64 %a1, %ext7
-  %or.cond43.i = select i1 %t69.not.i, i1 true, i1 %t79.i
-  br i1 %or.cond43.i, label %probe_orb_wire_decode_slice_step.exit, label %b54.i
-
-b54.i:                                            ; preds = %b42.i
+b54.i:                                            ; preds = %b34.i
   %0 = and i32 %a9, -65529
-  %or.cond21.not46.i = icmp eq i32 %0, 0
+  %or.cond20.not.i = icmp eq i32 %0, 0
   %t92.i = icmp ult i32 %a10, 65536
-  %or.cond23.not45.i = select i1 %or.cond21.not46.i, i1 %t92.i, i1 false
-  %v43_96.i = add nuw nsw i32 %a10, %a9
+  %or.cond22.i = select i1 %or.cond20.not.i, i1 %t92.i, i1 false
+  %v43_96.i = add i32 %a10, %a9
   %t97.not.i = icmp eq i32 %v43_96.i, %a8
-  %or.cond44.i = select i1 %or.cond23.not45.i, i1 %t97.not.i, i1 false
-  br i1 %or.cond44.i, label %b70.i, label %probe_orb_wire_decode_slice_step.exit
+  %or.cond45.i = select i1 %or.cond22.i, i1 %t97.not.i, i1 false
+  br i1 %or.cond45.i, label %b70.i, label %probe_orb_wire_decode_slice_step.exit
 
 b70.i:                                            ; preds = %b54.i
-  %v48_101.i = add nuw i32 %a8, 24
+  %v48_101.i = add i32 %a8, 24
   %t102.not.i = icmp eq i32 %v48_101.i, %a7
   %1 = select i1 %t102.not.i, i8 0, i8 3
   br label %probe_orb_wire_decode_slice_step.exit
@@ -4657,23 +4654,23 @@ jp4.i:                                            ; preds = %b2.i
 
 b76.i:                                            ; preds = %jp4.i
   %t29.not.i = xor i1 %t29.i, true
-  %or.cond28.not.i = or i1 %t26.i, %t29.not.i
+  %or.cond27.not.i = or i1 %t26.i, %t29.not.i
   %2 = sub i64 0, %a0
-  %t115.i = icmp ule i64 %a1, %2
-  %or.cond49.i = select i1 %or.cond28.not.i, i1 true, i1 %t115.i
-  br i1 %or.cond49.i, label %b14.i, label %probe_orb_wire_decode_slice_step.exit
+  %t115.i = icmp uge i64 %2, %a1
+  %or.cond48.i = select i1 %or.cond27.not.i, i1 true, i1 %t115.i
+  br i1 %or.cond48.i, label %b14.i, label %probe_orb_wire_decode_slice_step.exit
 
 b86.i:                                            ; preds = %jp4.i
   %t120.i = icmp ult i64 %a0, 4294967296
   %t124.i = icmp ult i64 %a1, 4294967296
-  %or.cond31.not50.i = select i1 %t120.i, i1 %t124.i, i1 false
+  %or.cond30.not49.i = select i1 %t120.i, i1 %t124.i, i1 false
   %v116_128.i = add nuw nsw i64 %a1, %a0
   %t129.i = icmp ult i64 %v116_128.i, 4294967297
-  %or.cond48.i = select i1 %or.cond31.not50.i, i1 %t129.i, i1 false
-  br i1 %or.cond48.i, label %b14.i, label %probe_orb_wire_decode_slice_step.exit
+  %or.cond47.i = select i1 %or.cond30.not49.i, i1 %t129.i, i1 false
+  br i1 %or.cond47.i, label %b14.i, label %probe_orb_wire_decode_slice_step.exit
 
-probe_orb_wire_decode_slice_step.exit:            ; preds = %entry, %b2.i, %b14.i, %b22.i, %b26.i, %b30.i, %b34.i, %b42.i, %b54.i, %b70.i, %b76.i, %b86.i
-  %common.ret.op.i = phi i8 [ 3, %b54.i ], [ %1, %b70.i ], [ 3, %b34.i ], [ 4, %b30.i ], [ 3, %b26.i ], [ 2, %b22.i ], [ 1, %b14.i ], [ 3, %b42.i ], [ 7, %b2.i ], [ 8, %b86.i ], [ 6, %entry ], [ 8, %b76.i ]
+probe_orb_wire_decode_slice_step.exit:            ; preds = %entry, %b2.i, %b14.i, %b22.i, %b26.i, %b30.i, %b34.i, %b54.i, %b70.i, %b76.i, %b86.i
+  %common.ret.op.i = phi i8 [ 3, %b54.i ], [ %1, %b70.i ], [ 3, %b34.i ], [ 4, %b30.i ], [ 3, %b26.i ], [ 2, %b22.i ], [ 1, %b14.i ], [ 7, %b2.i ], [ 8, %b86.i ], [ 6, %entry ], [ 8, %b76.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -4698,45 +4695,54 @@ entry:
   br i1 %t12.not.i, label %probe_leansys_verify_cas_digest256.exit, label %b0.i
 
 b0.i:                                             ; preds = %entry
-  %0 = icmp ne i64 %a0, %a4
-  %1 = icmp ne i64 %a1, %a5
-  %.not7.i = or i1 %0, %1
-  %2 = icmp ne i64 %a2, %a6
-  %.not5.i = or i1 %.not7.i, %2
-  %3 = icmp ne i64 %a3, %a7
-  %t22.not.i = or i1 %.not5.i, %3
-  br i1 %t22.not.i, label %probe_leansys_verify_cas_digest256.exit, label %b4.i
+  %0 = icmp eq i64 %a0, %a4
+  %1 = icmp eq i64 %a1, %a5
+  %2 = and i1 %0, %1
+  %3 = icmp eq i64 %a2, %a6
+  %4 = and i1 %2, %3
+  %5 = icmp eq i64 %a3, %a7
+  %t22.i = and i1 %4, %5
+  br i1 %t22.i, label %b4.i, label %probe_leansys_verify_cas_digest256.exit
 
 b4.i:                                             ; preds = %b0.i
   %t27.not.i = icmp eq i8 %a8, 0
-  %4 = zext i1 %t27.not.i to i8
+  %6 = zext i1 %t27.not.i to i8
   br label %probe_leansys_verify_cas_digest256.exit
 
 probe_leansys_verify_cas_digest256.exit:          ; preds = %entry, %b0.i, %b4.i
-  %common.ret.op.i = phi i8 [ 0, %b0.i ], [ 0, %entry ], [ %4, %b4.i ]
+  %common.ret.op.i = phi i8 [ 0, %b0.i ], [ 0, %entry ], [ %6, %b4.i ]
   ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_verify_sigv4_envelope(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %t7.i = icmp eq i8 %a4, 1
-  %t12.i = icmp eq i8 %a5, 1
-  %or.cond.not15.i = select i1 %t7.i, i1 %t12.i, i1 false
-  %0 = add i32 %a3, -1
-  %1 = icmp ult i32 %0, 32
-  %or.cond5.not14.i = select i1 %or.cond.not15.i, i1 %1, i1 false
-  %2 = add i64 %a2, -1
-  %3 = icmp ult i64 %2, 604800
-  %or.cond9.not12.i = select i1 %or.cond5.not14.i, i1 %3, i1 false
+  %t7.not.i = icmp eq i8 %a4, 1
+  %t12.not.i = icmp eq i8 %a5, 1
+  %or.cond9.i = select i1 %t7.not.i, i1 %t12.not.i, i1 false
+  br i1 %or.cond9.i, label %b6.i, label %probe_leansys_verify_sigv4_envelope.exit
+
+b6.i:                                             ; preds = %entry
+  %0 = add i32 %a3, -33
+  %or.cond.i = icmp ult i32 %0, -32
+  %t25.not.i = icmp eq i64 %a2, 0
+  %or.cond5.i = select i1 %or.cond.i, i1 true, i1 %t25.not.i
+  %t29.i = icmp ugt i64 %a2, 604800
+  %or.cond7.i = select i1 %or.cond5.i, i1 true, i1 %t29.i
   %v31_33.i = xor i64 %a2, -1
-  %t34.not.i = icmp ule i64 %a0, %v31_33.i
-  %or.cond11.not.i = select i1 %or.cond9.not12.i, i1 %t34.not.i, i1 false
+  %t34.not.i = icmp ult i64 %v31_33.i, %a0
+  %or.cond10.i = select i1 %or.cond7.i, i1 true, i1 %t34.not.i
+  br i1 %or.cond10.i, label %probe_leansys_verify_sigv4_envelope.exit, label %b26.i
+
+b26.i:                                            ; preds = %b6.i
   %v34_38.i = add i64 %a2, %a0
-  %t39.not.i = icmp ult i64 %a1, %v34_38.i
-  %narrow.i = select i1 %or.cond11.not.i, i1 %t39.not.i, i1 false
-  %res = zext i1 %narrow.i to i8
-  ret i8 %res
+  %t39.not.i = icmp ugt i64 %v34_38.i, %a1
+  %1 = zext i1 %t39.not.i to i8
+  br label %probe_leansys_verify_sigv4_envelope.exit
+
+probe_leansys_verify_sigv4_envelope.exit:         ; preds = %entry, %b6.i, %b26.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ %1, %b26.i ]
+  ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -4756,7 +4762,7 @@ define dso_local zeroext i8 @leansys_verify_io_uring_ring(i32 %a0, i32 %a1, i32 
 entry:
   %0 = add i32 %a2, -1
   %or.cond.i = icmp ult i32 %0, 4096
-  %1 = tail call i32 @llvm.ctpop.i32(i32 %a2)
+  %1 = tail call i32 @llvm.ctpop.i32(i32 %a2), !range !0
   %t16.i = icmp ult i32 %1, 2
   %or.cond5.not7.i = select i1 %or.cond.i, i1 %t16.i, i1 false
   %t21.not.i = icmp eq i32 %0, %a3
@@ -4769,7 +4775,7 @@ b14.i:                                            ; preds = %entry
   br i1 %t28.not.i, label %probe_leansys_verify_io_uring_ring.exit, label %b18.i
 
 b18.i:                                            ; preds = %b14.i
-  %v31_33.i = sub nuw nsw i32 %a2, %v26_27.i
+  %v31_33.i = sub i32 %a2, %v26_27.i
   %t34.not.i = icmp uge i32 %v31_33.i, %a4
   %2 = zext i1 %t34.not.i to i8
   br label %probe_leansys_verify_io_uring_ring.exit
@@ -4787,14 +4793,14 @@ entry:
 
 b0.i:                                             ; preds = %entry
   %v8_7.i = xor i64 %a1, -1
-  %t8.not.i = icmp ugt i64 %a0, %v8_7.i
+  %t8.not.i = icmp ult i64 %v8_7.i, %a0
   %t12.not.i = icmp ugt i64 %a2, %a1
   %or.cond.i = select i1 %t8.not.i, i1 true, i1 %t12.not.i
   br i1 %or.cond.i, label %probe_leansys_verify_borrowed_view.exit, label %b8.i
 
 b8.i:                                             ; preds = %b0.i
-  %v13_16.i = sub nuw i64 %a1, %a2
-  %t17.not.i = icmp ule i64 %a3, %v13_16.i
+  %v13_16.i = sub i64 %a1, %a2
+  %t17.not.i = icmp uge i64 %v13_16.i, %a3
   %0 = zext i1 %t17.not.i to i8
   br label %probe_leansys_verify_borrowed_view.exit
 
@@ -4808,64 +4814,66 @@ define dso_local zeroext i8 @leansys_verify_step_reactor(i64 %a0, i64 %a1, i64 %
 entry:
   %t8.i = icmp eq i8 %a6, 0
   %t12.not.i = icmp ule i64 %a1, %a0
-  %or.cond.not7.i = select i1 %t8.i, i1 %t12.not.i, i1 false
+  %or.cond.i.not = select i1 %t8.i, i1 %t12.not.i, i1 false
   %t16.not.i = icmp ule i64 %a2, %a3
-  %or.cond3.not6.i = select i1 %or.cond.not7.i, i1 %t16.not.i, i1 false
+  %or.cond3.i = select i1 %or.cond.i.not, i1 %t16.not.i, i1 false
   %t22.not.i = icmp ule i32 %a4, %a5
+  %or.cond = select i1 %or.cond3.i, i1 %t22.not.i, i1 false
   %t26.i = icmp ult i32 %a5, 1025
-  %0 = and i1 %t22.not.i, %t26.i
-  %narrow.i = select i1 %or.cond3.not6.i, i1 %0, i1 false
-  %res = zext i1 %narrow.i to i8
+  %narrow = select i1 %or.cond, i1 %t26.i, i1 false
+  %res = zext i1 %narrow to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @leansys_verify_stream_relay(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10) local_unnamed_addr #0 {
 entry:
-  %t12.i = icmp ne i8 %a0, 0
-  %t17.i = icmp ne i8 %a1, 0
-  %or.cond.i = select i1 %t12.i, i1 true, i1 %t17.i
-  %t21.not.i = icmp eq i64 %a10, 0
-  %or.cond3.i = select i1 %or.cond.i, i1 true, i1 %t21.not.i
-  %t25.not.i = icmp ugt i64 %a9, %a10
-  %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t25.not.i
-  br i1 %or.cond5.i, label %probe_leansys_verify_stream_relay.exit, label %b14.i
+  %t12.not.i = icmp eq i8 %a0, 0
+  br i1 %t12.not.i, label %b2.i, label %probe_leansys_verify_stream_relay.exit
 
-b14.i:                                            ; preds = %entry
+b2.i:                                             ; preds = %entry
+  %t17.i = icmp ne i8 %a1, 0
+  %t21.not.i = icmp eq i64 %a10, 0
+  %or.cond.i = select i1 %t17.i, i1 true, i1 %t21.not.i
+  %t25.not.i = icmp ugt i64 %a9, %a10
+  %or.cond4.i = select i1 %or.cond.i, i1 true, i1 %t25.not.i
+  br i1 %or.cond4.i, label %probe_leansys_verify_stream_relay.exit, label %b14.i
+
+b14.i:                                            ; preds = %b2.i
   %t31.not.i = icmp eq i8 %a2, 0
   %t35.not.i = icmp ule i64 %a4, %a5
   %t42.not.i = icmp ule i64 %a6, %a7
-  %or.cond17.i = select i1 %t31.not.i, i1 %t35.not.i, i1 %t42.not.i
-  br i1 %or.cond17.i, label %jp0.i, label %probe_leansys_verify_stream_relay.exit
+  %or.cond16.i = select i1 %t31.not.i, i1 %t35.not.i, i1 %t42.not.i
+  br i1 %or.cond16.i, label %jp0.i, label %probe_leansys_verify_stream_relay.exit
 
 jp0.i:                                            ; preds = %b14.i
   %t47.i = icmp ne i8 %a3, 1
   %t51.not.i = icmp eq i64 %a8, 0
-  %or.cond14.i = select i1 %t47.i, i1 true, i1 %t51.not.i
+  %or.cond13.i = select i1 %t47.i, i1 true, i1 %t51.not.i
   %t55.not.i = icmp ugt i64 %a8, %a6
-  %or.cond16.i = select i1 %or.cond14.i, i1 true, i1 %t55.not.i
-  br i1 %or.cond16.i, label %probe_leansys_verify_stream_relay.exit, label %b42.i
+  %or.cond15.i = select i1 %or.cond13.i, i1 true, i1 %t55.not.i
+  br i1 %or.cond15.i, label %probe_leansys_verify_stream_relay.exit, label %b42.i
 
 b42.i:                                            ; preds = %jp0.i
   %t59.not.i = icmp eq i64 %a9, 0
   %0 = select i1 %t59.not.i, i8 1, i8 2
   br label %probe_leansys_verify_stream_relay.exit
 
-probe_leansys_verify_stream_relay.exit:           ; preds = %entry, %b14.i, %jp0.i, %b42.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 2, %jp0.i ], [ %0, %b42.i ], [ 0, %b14.i ]
+probe_leansys_verify_stream_relay.exit:           ; preds = %entry, %b2.i, %b14.i, %jp0.i, %b42.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b2.i ], [ 2, %jp0.i ], [ %0, %b42.i ], [ 0, %b14.i ]
   ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_fleet_endpoint_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i8 %a0, 1
-  %t10.i = icmp eq i8 %a1, 1
-  %or.cond.not4.i = select i1 %t5.i, i1 %t10.i, i1 false
-  %t15.i = icmp eq i8 %a2, 1
-  %or.cond3.not.i = select i1 %or.cond.not4.i, i1 %t15.i, i1 false
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t10.not.i = icmp eq i8 %a1, 1
+  %or.cond.i = select i1 %t5.not.i, i1 %t10.not.i, i1 false
+  %t15.not.i = icmp eq i8 %a2, 1
+  %or.cond3.i = select i1 %or.cond.i, i1 %t15.not.i, i1 false
   %t20.not.i = icmp eq i8 %a3, 0
-  %narrow.i = select i1 %or.cond3.not.i, i1 %t20.not.i, i1 false
+  %narrow.i = select i1 %or.cond3.i, i1 %t20.not.i, i1 false
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -4890,7 +4898,7 @@ b4.i:                                             ; preds = %b2.i
   br i1 %t20.not.i, label %probe_orb_prefill_deadline_ms.exit, label %b6.i
 
 b6.i:                                             ; preds = %b4.i
-  %v17_23.i = mul i64 %a2, %t11.i
+  %v17_23.i = mul i64 %t11.i, %a2
   %v18_24.i = add i64 %v17_23.i, %a1
   br label %probe_orb_prefill_deadline_ms.exit
 
@@ -4904,9 +4912,10 @@ define dso_local i64 @orb_scroll_policy_gap(i64 %a0, i64 %a1, i64 %a2) local_unn
 entry:
   %v13_3.i = sub i64 %a0, %a2
   %trunc.i = icmp slt i64 %a0, 0
-  %0 = and i64 %v13_3.i, %a2
-  %1 = icmp sgt i64 %0, -1
-  %or.cond13.i = select i1 %trunc.i, i1 true, i1 %1
+  %trunc1.i = icmp sgt i64 %a2, -1
+  %or.cond.i = select i1 %trunc.i, i1 true, i1 %trunc1.i
+  %trunc2.i = icmp sgt i64 %v13_3.i, -1
+  %or.cond13.i = select i1 %or.cond.i, i1 true, i1 %trunc2.i
   br i1 %or.cond13.i, label %jp2.i, label %jp0.thread.i
 
 jp0.thread.i:                                     ; preds = %entry
@@ -4930,7 +4939,6 @@ b24.i:                                            ; preds = %b22.i
   br label %probe_orb_scroll_policy_gap.exit
 
 jp2.i:                                            ; preds = %entry
-  %trunc1.i = icmp sgt i64 %a2, -1
   %or.cond25.i = select i1 %trunc.i, i1 %trunc1.i, i1 false
   %spec.select23.i = tail call i64 @llvm.umax.i64(i64 %v13_3.i, i64 -9223372036854775808)
   %jphi0_3.i = select i1 %or.cond25.i, i64 %spec.select23.i, i64 %v13_3.i
@@ -5033,9 +5041,10 @@ entry:
   %12 = icmp eq i64 %v95_100.i, 0
   %v110_115.i = select i1 %12, i64 %v105_110.i, i64 0
   %v111_116.i = or i64 %v110_115.i, %v108_113.i
-  %13 = xor i64 %v111_116.i, 9223372036854775807
-  %v112_117.neg.i = add i64 %13, 1
-  %v116_121.i = or i64 %v112_117.neg.i, %v110_115.i
+  %v112_117.i = xor i64 %v111_116.i, -9223372036854775808
+  %v113_118.i = sub i64 -9223372036854775808, %v112_117.i
+  %v115_120.i = xor i64 %v113_118.i, %v112_117.i
+  %v116_121.i = or i64 %v115_120.i, %v110_115.i
   %isnotneg.inv.i = icmp slt i64 %v116_121.i, 0
   %v122_128.i = select i1 %isnotneg.inv.i, i64 0, i64 %v111_116.i
   %v123_129.i = xor i64 %v85_87.i, -9223372036854775808
@@ -5045,13 +5054,14 @@ entry:
   %v127_133.i = xor i64 %v125_131.i, %v123_129.i
   %v128_134.i = or i64 %v127_133.i, %v126_132.i
   %v129_135.i = xor i64 %v128_134.i, %v124_130.i
-  %isnotneg.i = icmp slt i64 %v129_135.i, 0
-  %v138_145.i = select i1 %isnotneg.i, i64 %v122_128.i, i64 %v85_87.i
-  %14 = xor i64 %v138_145.i, 9223372036854775807
-  %v139_146.neg.i = add i64 %14, 1
-  %v143_150.i = or i64 %v139_146.neg.i, %v138_145.i
-  %isnotneg2.inv.i = icmp slt i64 %v143_150.i, 0
-  %v149_157.i = select i1 %isnotneg2.inv.i, i64 0, i64 %v138_145.i
+  %isnotneg2.i = icmp slt i64 %v129_135.i, 0
+  %v138_145.i = select i1 %isnotneg2.i, i64 %v122_128.i, i64 %v85_87.i
+  %v139_146.i = xor i64 %v138_145.i, -9223372036854775808
+  %v140_147.i = sub i64 -9223372036854775808, %v139_146.i
+  %v142_149.i = xor i64 %v140_147.i, %v139_146.i
+  %v143_150.i = or i64 %v142_149.i, %v138_145.i
+  %isnotneg.inv3.i = icmp slt i64 %v143_150.i, 0
+  %v149_157.i = select i1 %isnotneg.inv3.i, i64 0, i64 %v138_145.i
   ret i64 %v149_157.i
 }
 
@@ -5063,10 +5073,11 @@ entry:
   %v21_18.i = zext i1 %0 to i32
   %t20.i = select i1 %0, i32 512, i32 0
   %v25_21.i = xor i64 %a4, -9223372036854775808
-  %1 = sub i64 -9223372036854775808, %a4
-  %2 = or i64 %1, %a4
-  %isneg.inv.i = icmp slt i64 %2, 0
-  %v37_32.i = select i1 %isneg.inv.i, i64 0, i64 %a4
+  %v26_22.i = sub i64 -9223372036854775808, %v25_21.i
+  %v28_24.i = xor i64 %v26_22.i, %v25_21.i
+  %v29_25.i = or i64 %v28_24.i, %a4
+  %isnotneg.inv.i = icmp slt i64 %v29_25.i, 0
+  %v37_32.i = select i1 %isnotneg.inv.i, i64 0, i64 %a4
   %v39_33.i = sub i64 4294967295, %v37_32.i
   %v42_36.i = or i64 %v39_33.i, %v37_32.i
   %t39.neg.i = ashr i64 %v42_36.i, 63
@@ -5076,34 +5087,34 @@ entry:
   %v54_47.i = sub i64 1073741823, %a4
   %v57_50.i = or i64 %v54_47.i, %a4
   %v65_58.i = sub i64 -1073741825, %a4
-  %3 = and i64 %v65_58.i, %a4
+  %1 = and i64 %v65_58.i, %a4
   %v72_66.i = sub i64 1073741823, %a5
   %v75_69.i = or i64 %v72_66.i, %a5
   %v82_77.i = sub i64 -1073741825, %a5
-  %4 = and i64 %v82_77.i, %a5
+  %2 = and i64 %v82_77.i, %a5
   %v90_86.i = sub i64 1073741823, %a6
   %v93_89.i = or i64 %v90_86.i, %a6
   %v100_97.i = sub i64 -1073741825, %a6
-  %5 = and i64 %v100_97.i, %a6
+  %3 = and i64 %v100_97.i, %a6
   %v108_106.i = sub i64 1073741823, %a7
   %v111_109.i = or i64 %v108_106.i, %a7
-  %isnotneg14.i = icmp slt i64 %v111_109.i, 0
+  %isnotneg.i = icmp sgt i64 %v111_109.i, -1
   %v118_117.i = sub i64 -1073741825, %a7
-  %6 = and i64 %v118_117.i, %a7
-  %7 = icmp sgt i64 %6, -1
-  %.not29.i = and i1 %7, %isnotneg14.i
-  %isnotneg15.i = icmp slt i64 %v57_50.i, 0
-  %8 = icmp sgt i64 %3, -1
-  %.not31.i = and i1 %8, %isnotneg15.i
-  %isnotneg16.i = icmp slt i64 %v75_69.i, 0
-  %9 = icmp sgt i64 %4, -1
-  %.not33.i = and i1 %9, %isnotneg16.i
-  %isnotneg17.i = icmp slt i64 %v93_89.i, 0
-  %10 = icmp sgt i64 %5, -1
-  %.not35.i = and i1 %10, %isnotneg17.i
-  %.not27.i = select i1 %.not29.i, i1 true, i1 %.not31.i
-  %.not24.i = select i1 %.not27.i, i1 true, i1 %.not33.i
-  %narrow19.not.i = select i1 %.not24.i, i1 true, i1 %.not35.i
+  %4 = and i64 %v118_117.i, %a7
+  %5 = icmp slt i64 %4, 0
+  %6 = or i1 %5, %isnotneg.i
+  %isnotneg16.i = icmp sgt i64 %v57_50.i, -1
+  %7 = icmp slt i64 %1, 0
+  %8 = or i1 %7, %isnotneg16.i
+  %isnotneg17.i = icmp sgt i64 %v75_69.i, -1
+  %9 = icmp slt i64 %2, 0
+  %10 = or i1 %9, %isnotneg17.i
+  %isnotneg18.i = icmp sgt i64 %v93_89.i, -1
+  %11 = icmp slt i64 %3, 0
+  %12 = or i1 %11, %isnotneg18.i
+  %13 = select i1 %6, i1 %8, i1 false
+  %14 = select i1 %13, i1 %10, i1 false
+  %narrow20.i = select i1 %14, i1 %12, i1 false
   %v126_126.i = sub i64 %a5, %a6
   %t128.i = lshr i64 %a5, 63
   %v128_129.i = trunc i64 %t128.i to i32
@@ -5116,25 +5127,26 @@ entry:
   %v135_138.i = and i32 %v134_137.i, %v132_135.i
   %v136_139.i = xor i32 %v130_132.i, 1
   %v138_141.i = xor i32 %v132_135.i, -1
-  %11 = and i32 %v138_141.i, %v128_129.i
-  %v139_142.i = and i32 %11, %v136_139.i
+  %15 = and i32 %v138_141.i, %v128_129.i
+  %v139_142.i = and i32 %15, %v136_139.i
   %v141_143.i = zext nneg i32 %v139_142.i to i64
   %v142_144.i = sub nsw i64 0, %v141_143.i
   %v143_145.i = and i64 %v142_144.i, -9223372036854775808
-  %12 = icmp eq i32 %v139_142.i, 0
-  %v146_147.i = select i1 %12, i64 %v126_126.i, i64 0
+  %16 = icmp eq i32 %v139_142.i, 0
+  %v146_147.i = select i1 %16, i64 %v126_126.i, i64 0
   %v147_148.i = or i64 %v143_145.i, %v146_147.i
   %v148_149.i = zext nneg i32 %v135_138.i to i64
   %v149_150.i = sub nsw i64 0, %v148_149.i
   %v150_151.i = and i64 %v149_150.i, 9223372036854775807
-  %13 = icmp eq i32 %v135_138.i, 0
-  %v152_153.i = select i1 %13, i64 %v147_148.i, i64 0
+  %17 = icmp eq i32 %v135_138.i, 0
+  %v152_153.i = select i1 %17, i64 %v147_148.i, i64 0
   %v153_154.i = or i64 %v152_153.i, %v150_151.i
-  %14 = xor i64 %v153_154.i, 9223372036854775807
-  %v154_155.neg.i = add i64 %14, 1
-  %v158_159.i = or i64 %v154_155.neg.i, %v152_153.i
-  %isnotneg.inv.i = icmp slt i64 %v158_159.i, 0
-  %v164_166.i = select i1 %isnotneg.inv.i, i64 0, i64 %v153_154.i
+  %v154_155.i = xor i64 %v153_154.i, -9223372036854775808
+  %v155_156.i = sub i64 -9223372036854775808, %v154_155.i
+  %v157_158.i = xor i64 %v155_156.i, %v154_155.i
+  %v158_159.i = or i64 %v157_158.i, %v152_153.i
+  %isnotneg.inv5.i = icmp slt i64 %v158_159.i, 0
+  %v164_166.i = select i1 %isnotneg.inv5.i, i64 0, i64 %v153_154.i
   %v165_167.i = xor i64 %a7, -9223372036854775808
   %v166_168.i = xor i64 %v164_166.i, -9223372036854775808
   %v167_169.i = sub i64 %v166_168.i, %v165_167.i
@@ -5142,32 +5154,33 @@ entry:
   %v169_171.i = xor i64 %v167_169.i, %v165_167.i
   %v170_172.i = or i64 %v169_171.i, %v168_170.i
   %v171_173.i = xor i64 %v170_172.i, %v166_168.i
-  %isnotneg.i = icmp slt i64 %v171_173.i, 0
-  %v180_183.i = select i1 %isnotneg.i, i64 %v164_166.i, i64 %a7
-  %15 = xor i64 %v180_183.i, 9223372036854775807
-  %v181_184.neg.i = add i64 %15, 1
-  %v185_188.i = or i64 %v181_184.neg.i, %v180_183.i
-  %isnotneg4.inv.i = icmp slt i64 %v185_188.i, 0
-  %v191_195.i = select i1 %isnotneg4.inv.i, i64 0, i64 %v180_183.i
+  %isnotneg6.i = icmp slt i64 %v171_173.i, 0
+  %v180_183.i = select i1 %isnotneg6.i, i64 %v164_166.i, i64 %a7
+  %v181_184.i = xor i64 %v180_183.i, -9223372036854775808
+  %v182_185.i = sub i64 -9223372036854775808, %v181_184.i
+  %v184_187.i = xor i64 %v182_185.i, %v181_184.i
+  %v185_188.i = or i64 %v184_187.i, %v180_183.i
+  %isnotneg.inv7.i = icmp slt i64 %v185_188.i, 0
+  %v191_195.i = select i1 %isnotneg.inv7.i, i64 0, i64 %v180_183.i
   %v192_196.i = add i64 %a7, %a4
   %t198.i = lshr i64 %a4, 63
   %t201.i = lshr i64 %a7, 63
   %t204.i = lshr i64 %v192_196.i, 63
-  %v201_208.demorgan5.i = or i64 %t201.i, %t198.i
-  %v201_208.i = xor i64 %v201_208.demorgan5.i, -1
+  %v201_208.demorgan8.i = or i64 %t201.i, %t198.i
+  %v201_208.i = xor i64 %v201_208.demorgan8.i, -1
   %v202_209.i = and i64 %t204.i, %v201_208.i
   %v204_211.i = xor i64 %t204.i, -1
-  %16 = and i64 %t198.i, %v204_211.i
-  %v205_212.i = and i64 %16, %t201.i
+  %18 = and i64 %t198.i, %v204_211.i
+  %v205_212.i = and i64 %18, %t201.i
   %v207_214.i = sub nsw i64 0, %v205_212.i
   %v208_215.i = and i64 %v207_214.i, -9223372036854775808
-  %17 = icmp eq i64 %v205_212.i, 0
-  %v210_217.i = select i1 %17, i64 %v192_196.i, i64 0
+  %19 = icmp eq i64 %v205_212.i, 0
+  %v210_217.i = select i1 %19, i64 %v192_196.i, i64 0
   %v211_218.i = or i64 %v210_217.i, %v208_215.i
   %v213_220.i = sub nsw i64 0, %v202_209.i
   %v214_221.i = and i64 %v213_220.i, 9223372036854775807
-  %18 = icmp eq i64 %v202_209.i, 0
-  %v216_223.i = select i1 %18, i64 %v211_218.i, i64 0
+  %20 = icmp eq i64 %v202_209.i, 0
+  %v216_223.i = select i1 %20, i64 %v211_218.i, i64 0
   %v217_224.i = or i64 %v216_223.i, %v214_221.i
   %v218_225.i = xor i64 %v217_224.i, -9223372036854775808
   %v219_226.i = sub i64 %v166_168.i, %v218_225.i
@@ -5175,42 +5188,43 @@ entry:
   %v221_228.i = xor i64 %v219_226.i, %v218_225.i
   %v222_229.i = or i64 %v221_228.i, %v220_227.i
   %v223_230.i = xor i64 %v222_229.i, %v166_168.i
-  %isnotneg6.i = icmp slt i64 %v223_230.i, 0
-  %v232_240.i = select i1 %isnotneg6.i, i64 %v164_166.i, i64 %v217_224.i
-  %19 = xor i64 %v232_240.i, 9223372036854775807
-  %v233_241.neg.i = add i64 %19, 1
-  %v237_245.i = or i64 %v233_241.neg.i, %v232_240.i
-  %isnotneg8.inv.i = icmp slt i64 %v237_245.i, 0
+  %isnotneg9.i = icmp slt i64 %v223_230.i, 0
+  %v232_240.i = select i1 %isnotneg9.i, i64 %v164_166.i, i64 %v217_224.i
+  %v233_241.i = xor i64 %v232_240.i, -9223372036854775808
+  %v234_242.i = sub i64 -9223372036854775808, %v233_241.i
+  %v236_244.i = xor i64 %v234_242.i, %v233_241.i
+  %v237_245.i = or i64 %v236_244.i, %v232_240.i
+  %isnotneg.inv10.i = icmp slt i64 %v237_245.i, 0
   %v246_255.i = select i1 %0, i64 %v164_166.i, i64 0
-  %20 = select i1 %0, i1 true, i1 %isnotneg8.inv.i
-  %v248_257.i = select i1 %20, i64 0, i64 %v232_240.i
+  %21 = select i1 %0, i1 true, i1 %isnotneg.inv10.i
+  %v248_257.i = select i1 %21, i64 0, i64 %v232_240.i
   %v249_258.i = or i64 %v248_257.i, %v246_255.i
-  %.not13.i = icmp eq i8 %a0, 0
-  %21 = icmp eq i8 %a0, 1
-  %22 = icmp eq i8 %a0, 2
-  %23 = add i8 %a0, -1
-  %v268_27912.i = icmp ult i8 %23, 2
-  %v274_285.i = select i1 %v268_27912.i, i64 %v191_195.i, i64 %v164_166.i
-  %v280_291.i = select i1 %.not13.i, i64 %v249_258.i, i64 %v274_285.i
+  %22 = icmp eq i8 %a0, 0
+  %23 = icmp eq i8 %a0, 1
+  %24 = icmp eq i8 %a0, 2
+  %25 = add i8 %a0, -1
+  %v268_27915.i = icmp ult i8 %25, 2
+  %v274_285.i = select i1 %v268_27915.i, i64 %v191_195.i, i64 %v164_166.i
+  %v280_291.i = select i1 %22, i64 %v249_258.i, i64 %v274_285.i
   %v281_292.i = sub i64 %a5, %v191_195.i
   %t294.i = lshr i64 %v191_195.i, 63
   %t297.i = lshr i64 %v281_292.i, 63
-  %24 = and i64 %t297.i, %t294.i
-  %25 = trunc i64 %24 to i32
-  %v287_300.i = and i32 %v133_136.i, %25
+  %26 = and i64 %t297.i, %t294.i
+  %27 = trunc i64 %26 to i32
+  %v287_300.i = and i32 %v133_136.i, %27
   %.demorgan.i = or i64 %t297.i, %t294.i
-  %26 = xor i64 %.demorgan.i, -1
-  %v291_304.i = and i64 %t128.i, %26
+  %28 = xor i64 %.demorgan.i, -1
+  %v291_304.i = and i64 %t128.i, %28
   %v293_306.i = sub nsw i64 0, %v291_304.i
   %v294_307.i = and i64 %v293_306.i, -9223372036854775808
-  %27 = icmp eq i64 %v291_304.i, 0
-  %v296_309.i = select i1 %27, i64 %v281_292.i, i64 0
+  %29 = icmp eq i64 %v291_304.i, 0
+  %v296_309.i = select i1 %29, i64 %v281_292.i, i64 0
   %v297_310.i = or i64 %v296_309.i, %v294_307.i
   %v298_311.i = zext nneg i32 %v287_300.i to i64
   %v299_312.i = sub nsw i64 0, %v298_311.i
   %v300_313.i = and i64 %v299_312.i, 9223372036854775807
-  %28 = icmp eq i32 %v287_300.i, 0
-  %v302_315.i = select i1 %28, i64 %v297_310.i, i64 0
+  %30 = icmp eq i32 %v287_300.i, 0
+  %v302_315.i = select i1 %30, i64 %v297_310.i, i64 0
   %v303_316.i = or i64 %v302_315.i, %v300_313.i
   %v304_317.i = sub i64 %v303_316.i, %a6
   %t319.i = lshr i64 %v302_315.i, 63
@@ -5221,18 +5235,18 @@ entry:
   %v310_325.i = and i64 %t131.i, %v309_324.i
   %v311_326.i = and i64 %v310_325.i, %t322.i
   %v313_328.i = xor i32 %v308_323.i, -1
-  %29 = and i32 %v306_320.i, %v313_328.i
-  %v314_329.i = and i32 %29, %v136_139.i
+  %31 = and i32 %v306_320.i, %v313_328.i
+  %v314_329.i = and i32 %31, %v136_139.i
   %v315_330.i = zext nneg i32 %v314_329.i to i64
   %v316_331.i = sub nsw i64 0, %v315_330.i
   %v317_332.i = and i64 %v316_331.i, -9223372036854775808
-  %30 = icmp eq i32 %v314_329.i, 0
-  %v319_334.i = select i1 %30, i64 %v304_317.i, i64 0
+  %32 = icmp eq i32 %v314_329.i, 0
+  %v319_334.i = select i1 %32, i64 %v304_317.i, i64 0
   %v320_335.i = or i64 %v317_332.i, %v319_334.i
   %v322_337.i = sub nsw i64 0, %v311_326.i
   %v323_338.i = and i64 %v322_337.i, 9223372036854775800
-  %31 = icmp eq i64 %v311_326.i, 0
-  %v325_340.i = select i1 %31, i64 %v320_335.i, i64 0
+  %33 = icmp eq i64 %v311_326.i, 0
+  %v325_340.i = select i1 %33, i64 %v320_335.i, i64 0
   %v326_341.i = or i64 %v325_340.i, %v323_338.i
   %v327_342.i = xor i64 %v191_195.i, -9223372036854775808
   %v328_343.i = sub i64 %v327_342.i, %v25_21.i
@@ -5247,26 +5261,26 @@ entry:
   %t358.i = lshr i64 %v341_356.i, 63
   %v343_359.i = trunc i64 %t358.i to i32
   %v348_364.i = or i32 %v343_359.i, %v21_18.i
-  %32 = icmp sgt i64 %v332_347.i, -1
-  %33 = xor i32 %v11_11.i, -2
-  %v352_368.neg.i = add nsw i32 %33, 1
-  %t373.i = lshr i32 %v352_368.neg.i, 31
-  %34 = and i32 %t373.i, %v334_350.i
-  %.not.i = xor i32 %34, -1
-  %v362_3799.i = or i32 %v343_359.i, %.not.i
-  %v365_382.i = and i32 %v362_3799.i, %v21_18.i
-  %35 = icmp eq i8 %a2, 1
-  %v372_39010.i = and i1 %22, %35
-  %v373_39111.i = or i1 %21, %v372_39010.i
-  %v375_393.i = select i1 %22, i32 %v365_382.i, i32 0
-  %36 = xor i1 %22, true
-  %v376_394.i = zext i1 %36 to i32
-  %v378_396.i = or i32 %v375_393.i, %v376_394.i
-  %37 = select i1 %v373_39111.i, i1 %32, i1 false
-  %v380_398.i = select i1 %37, i32 %v348_364.i, i32 0
-  %v382_400.i = select i1 %v373_39111.i, i32 0, i32 %v378_396.i
+  %34 = icmp sgt i64 %v332_347.i, -1
+  %35 = xor i32 %v11_11.i, -2
+  %v353_369.neg.i = add nsw i32 %35, 1
+  %t373.i = lshr i32 %v353_369.neg.i, 31
+  %36 = and i32 %t373.i, %v334_350.i
+  %.not.i = xor i32 %36, -1
+  %v362_37911.i = or i32 %v343_359.i, %.not.i
+  %v365_382.i = and i32 %v362_37911.i, %v21_18.i
+  %37 = icmp eq i8 %a2, 1
+  %v372_39013.i = and i1 %24, %37
+  %v373_39114.i = or i1 %23, %v372_39013.i
+  %v375_393.i = select i1 %24, i32 %v365_382.i, i32 0
+  %38 = xor i1 %24, true
+  %v377_395.i = zext i1 %38 to i32
+  %v378_396.i = or i32 %v375_393.i, %v377_395.i
+  %39 = select i1 %v373_39114.i, i1 %34, i1 false
+  %v380_398.i = select i1 %39, i32 %v348_364.i, i32 0
+  %v382_400.i = select i1 %v373_39114.i, i32 0, i32 %v378_396.i
   %v383_401.i = or i32 %v382_400.i, %v380_398.i
-  %v388_406.i = select i1 %.not13.i, i32 %v21_18.i, i32 %v383_401.i
+  %v388_406.i = select i1 %22, i32 %v21_18.i, i32 %v383_401.i
   %t408.i = shl nuw nsw i32 %v388_406.i, 9
   %v391_409.i = or disjoint i32 %t408.i, 257
   %v392_410.i = zext nneg i32 %v391_409.i to i64
@@ -5279,9 +5293,9 @@ entry:
   %v405_422.i = or disjoint i32 %t20.i, 2
   %v406_423.i = zext nneg i32 %v405_422.i to i64
   %v407_424.i = or disjoint i64 %v401_418.i, %v406_423.i
-  %38 = icmp ugt i8 %a0, 3
-  %v420_438.i = select i1 %narrow19.not.i, i64 %v403_421.i, i64 %v397_415.i
-  %v426_444.i = select i1 %38, i64 %v407_424.i, i64 %v420_438.i
+  %40 = icmp ult i8 %a0, 4
+  %v420_438.i = select i1 %narrow20.i, i64 %v397_415.i, i64 %v403_421.i
+  %v426_444.i = select i1 %40, i64 %v420_438.i, i64 %v407_424.i
   ret i64 %v426_444.i
 }
 
@@ -5302,19 +5316,16 @@ entry:
   %v47_47.i = and i32 %v46_46.i, %v36_34.i
   %v49_48.i = sub i64 4294967295, %a0
   %v57_57.i = sub i64 4294967295, %a1
-  %5 = or i64 %v49_48.i, %v57_57.i
-  %6 = or i64 %5, %a0
-  %t632.i = or i64 %6, %a1
-  %v65_66.demorgan1.i = lshr i64 %t632.i, 63
-  %v65_66.demorgan.i = trunc i64 %v65_66.demorgan1.i to i32
-  %v65_66.i = xor i32 %v65_66.demorgan.i, -1
   %v66_67.i = add i64 %a1, %a0
   %v68_68.i = sub i64 4294967296, %v66_67.i
-  %v71_71.i = or i64 %v68_68.i, %v66_67.i
-  %t74.i = lshr i64 %v71_71.i, 63
-  %v74_75.i = trunc i64 %t74.i to i32
-  %v75_76.i = xor i32 %v74_75.i, 1
-  %v76_77.i = and i32 %v75_76.i, %v65_66.i
+  %5 = or i64 %v49_48.i, %v57_57.i
+  %6 = or i64 %5, %v68_68.i
+  %7 = or i64 %6, %a0
+  %8 = or i64 %7, %a1
+  %t7429.i = or i64 %8, %v66_67.i
+  %v76_77.demorgan28.i = lshr i64 %t7429.i, 63
+  %v76_77.demorgan.i = trunc i64 %v76_77.demorgan28.i to i32
+  %v76_77.i = xor i32 %v76_77.demorgan.i, -1
   %v77_78.i = xor i32 %v35_33.i, 1
   %v80_80.i = add i64 %a0, -1
   %v82_81.i = xor i64 %a1, -1
@@ -5326,25 +5337,17 @@ entry:
   %t88.i = lshr i64 %v87_86.i, 63
   %v89_89.i = trunc i64 %t88.i to i32
   %v90_90.i = xor i32 %v89_89.i, 1
-  %7 = or i32 %v77_78.i, %v90_90.i
-  %v91_91.i = or i32 %7, %v31_28.i
-  %.not.i = icmp eq i8 %a4, 1
-  %v105_103.i = select i1 %.not.i, i32 %v76_77.i, i32 %v91_91.i
+  %9 = or i32 %v77_78.i, %v90_90.i
+  %v91_91.i = or i32 %9, %v31_28.i
+  %10 = icmp eq i8 %a4, 1
+  %v99_98.neg27.i = zext i1 %10 to i32
+  %v101_100.i = and i32 %v76_77.i, %v99_98.neg27.i
+  %v104_102.i = select i1 %10, i32 0, i32 %v91_91.i
+  %v105_103.i = or i32 %v104_102.i, %v101_100.i
   %v106_104.i = sub i64 4294967295, %a2
   %v114_113.i = sub i64 4294967295, %a3
-  %8 = or i64 %v106_104.i, %v114_113.i
-  %9 = or i64 %8, %a2
-  %t1194.i = or i64 %9, %a3
-  %v122_122.demorgan3.i = lshr i64 %t1194.i, 63
-  %v122_122.demorgan.i = trunc i64 %v122_122.demorgan3.i to i32
-  %v122_122.i = xor i32 %v122_122.demorgan.i, -1
   %v123_123.i = add i64 %a3, %a2
   %v124_124.i = sub i64 4294967296, %v123_123.i
-  %v127_127.i = or i64 %v124_124.i, %v123_123.i
-  %t130.i = lshr i64 %v127_127.i, 63
-  %v130_131.i = trunc i64 %t130.i to i32
-  %v131_132.i = xor i32 %v130_131.i, 1
-  %v132_133.i = and i32 %v131_132.i, %v122_122.i
   %v133_134.i = xor i32 %v45_45.i, 1
   %v135_136.i = add i64 %a2, -1
   %v136_137.i = xor i64 %a3, -1
@@ -5356,9 +5359,19 @@ entry:
   %t144.i = lshr i64 %v141_142.i, 63
   %v143_145.i = trunc i64 %t144.i to i32
   %v144_146.i = xor i32 %v143_145.i, 1
-  %10 = or i32 %v133_134.i, %v144_146.i
-  %v145_147.i = or i32 %10, %v41_40.i
-  %v148_150.i = select i1 %.not.i, i32 %v132_133.i, i32 %v145_147.i
+  %11 = or i32 %v133_134.i, %v144_146.i
+  %v145_147.i = or i32 %11, %v41_40.i
+  %12 = or i64 %v106_104.i, %v114_113.i
+  %13 = or i64 %12, %v124_124.i
+  %14 = or i64 %13, %a2
+  %15 = or i64 %14, %a3
+  %t13032.i = or i64 %15, %v123_123.i
+  %.demorgan3031.i = lshr i64 %t13032.i, 63
+  %.demorgan30.i = trunc i64 %.demorgan3031.i to i32
+  %16 = xor i32 %.demorgan30.i, -1
+  %v146_148.i = and i32 %16, %v99_98.neg27.i
+  %v147_149.i = select i1 %10, i32 0, i32 %v145_147.i
+  %v148_150.i = or i32 %v147_149.i, %v146_148.i
   %v149_151.i = and i32 %v148_150.i, %v105_103.i
   %v151_153.i = sub i64 %a2, %a1
   %v152_154.i = xor i64 %a2, %a1
@@ -5394,25 +5407,25 @@ entry:
   %v183_189.i = trunc i64 %t188.i to i32
   %v184_190.i = xor i32 %v183_189.i, 1
   %v185_191.i = and i32 %v184_190.i, %v176_181.i
-  %11 = or i32 %v167_171.i, %v185_191.i
-  %12 = or i32 %11, %v31_28.i
-  %v186_192.i = or i32 %12, %v41_40.i
+  %17 = or i32 %v167_171.i, %v185_191.i
+  %18 = or i32 %17, %v31_28.i
+  %v186_192.i = or i32 %18, %v41_40.i
   %v187_193.i = add i64 %a3, -32
   %v191_197.i = and i64 %v187_193.i, %v136_137.i
   %t199.neg.i = ashr i64 %v191_197.i, 63
   %v193_200.neg.i = trunc i64 %t199.neg.i to i32
   %v197_203.neg.i = add nuw nsw i32 %v47_47.i, 7
-  %13 = xor i32 %v149_151.i, -2
-  %v199_204.neg.i = add nsw i32 %13, 1
-  %14 = xor i32 %v186_192.i, -2
-  %v201_205.neg.i = add nsw i32 %14, 1
+  %19 = xor i32 %v149_151.i, -2
+  %v199_204.neg.i = add nsw i32 %19, 1
+  %20 = xor i32 %v186_192.i, -2
+  %v201_205.neg.i = add nsw i32 %20, 1
   %v206_208.i = and i32 %v193_200.neg.i, 5
   %v208_210.i = and i32 %v201_205.neg.i, 9
-  %v209_211.i = sub nsw i32 -2, %14
+  %v209_211.i = sub nsw i32 -2, %20
   %v210_212.i = and i32 %v206_208.i, %v209_211.i
   %v211_213.i = or i32 %v208_210.i, %v210_212.i
   %v213_215.i = and i32 %v199_204.neg.i, 8
-  %v214_216.i = sub nsw i32 -2, %13
+  %v214_216.i = sub nsw i32 -2, %19
   %v215_217.i = and i32 %v211_213.i, %v214_216.i
   %v216_218.i = or i32 %v215_217.i, %v213_215.i
   %v218_220.i = and i32 %v197_203.neg.i, 7
@@ -5420,14 +5433,15 @@ entry:
   %v220_222.i = and i32 %v216_218.i, %v219_221.i
   %v221_223.i = or i32 %v220_222.i, %v218_220.i
   %v226_228.i = select i1 %0, i32 %v221_223.i, i32 6
-  %15 = icmp eq i8 %a6, 1
-  %v233_236.i = zext i1 %15 to i32
-  %t238.i = select i1 %15, i32 512, i32 0
+  %21 = icmp eq i8 %a6, 1
+  %v233_236.i = zext i1 %21 to i32
+  %t238.i = select i1 %21, i32 512, i32 0
   %v236_239.i = xor i64 %a9, -9223372036854775808
-  %16 = sub i64 -9223372036854775808, %a9
-  %17 = or i64 %16, %a9
-  %isneg.inv.i = icmp slt i64 %17, 0
-  %v246_250.i = select i1 %isneg.inv.i, i64 0, i64 %a9
+  %v237_240.i = sub i64 -9223372036854775808, %v236_239.i
+  %v239_242.i = xor i64 %v237_240.i, %v236_239.i
+  %v240_243.i = or i64 %v239_242.i, %a9
+  %isnotneg.inv.i = icmp slt i64 %v240_243.i, 0
+  %v246_250.i = select i1 %isnotneg.inv.i, i64 0, i64 %a9
   %v247_251.i = sub i64 4294967295, %v246_250.i
   %v250_254.i = or i64 %v247_251.i, %v246_250.i
   %t257.neg.i = ashr i64 %v250_254.i, 63
@@ -5442,34 +5456,34 @@ entry:
   %v269_274.i = sub i64 1073741823, %a9
   %v272_277.i = or i64 %v269_274.i, %a9
   %v280_285.i = sub i64 -1073741825, %a9
-  %18 = and i64 %v280_285.i, %a9
+  %22 = and i64 %v280_285.i, %a9
   %v287_293.i = sub i64 1073741823, %a10
   %v290_296.i = or i64 %v287_293.i, %a10
   %v297_304.i = sub i64 -1073741825, %a10
-  %19 = and i64 %v297_304.i, %a10
+  %23 = and i64 %v297_304.i, %a10
   %v305_313.i = sub i64 1073741823, %a11
   %v308_316.i = or i64 %v305_313.i, %a11
   %v315_324.i = sub i64 -1073741825, %a11
-  %20 = and i64 %v315_324.i, %a11
+  %24 = and i64 %v315_324.i, %a11
   %v323_333.i = sub i64 1073741823, %a12
   %v326_336.i = or i64 %v323_333.i, %a12
-  %isnotneg19.i = icmp slt i64 %v326_336.i, 0
+  %isnotneg.i = icmp sgt i64 %v326_336.i, -1
   %v333_344.i = sub i64 -1073741825, %a12
-  %21 = and i64 %v333_344.i, %a12
-  %22 = icmp sgt i64 %21, -1
-  %.not35.i = and i1 %22, %isnotneg19.i
-  %isnotneg21.i = icmp slt i64 %v272_277.i, 0
-  %23 = icmp sgt i64 %18, -1
-  %.not37.i = and i1 %23, %isnotneg21.i
-  %isnotneg22.i = icmp slt i64 %v290_296.i, 0
-  %24 = icmp sgt i64 %19, -1
-  %.not39.i = and i1 %24, %isnotneg22.i
-  %isnotneg23.i = icmp slt i64 %v308_316.i, 0
-  %25 = icmp sgt i64 %20, -1
-  %.not41.i = and i1 %25, %isnotneg23.i
-  %.not33.i = select i1 %.not35.i, i1 true, i1 %.not37.i
-  %.not30.i = select i1 %.not33.i, i1 true, i1 %.not39.i
-  %narrow25.not.i = select i1 %.not30.i, i1 true, i1 %.not41.i
+  %25 = and i64 %v333_344.i, %a12
+  %26 = icmp slt i64 %25, 0
+  %27 = or i1 %26, %isnotneg.i
+  %isnotneg22.i = icmp sgt i64 %v272_277.i, -1
+  %28 = icmp slt i64 %22, 0
+  %29 = or i1 %28, %isnotneg22.i
+  %isnotneg23.i = icmp sgt i64 %v290_296.i, -1
+  %30 = icmp slt i64 %23, 0
+  %31 = or i1 %30, %isnotneg23.i
+  %isnotneg24.i = icmp sgt i64 %v308_316.i, -1
+  %32 = icmp slt i64 %24, 0
+  %33 = or i1 %32, %isnotneg24.i
+  %34 = select i1 %27, i1 %29, i1 false
+  %35 = select i1 %34, i1 %31, i1 false
+  %narrow26.i = select i1 %35, i1 %33, i1 false
   %v341_353.i = sub i64 %a10, %a11
   %t355.i = lshr i64 %a10, 63
   %v343_356.i = trunc i64 %t355.i to i32
@@ -5482,25 +5496,26 @@ entry:
   %v350_365.i = and i32 %v349_364.i, %v347_362.i
   %v351_366.i = xor i32 %v345_359.i, 1
   %v353_368.i = xor i32 %v347_362.i, -1
-  %26 = and i32 %v353_368.i, %v343_356.i
-  %v354_369.i = and i32 %26, %v351_366.i
+  %36 = and i32 %v353_368.i, %v343_356.i
+  %v354_369.i = and i32 %36, %v351_366.i
   %v356_370.i = zext nneg i32 %v354_369.i to i64
   %v357_371.i = sub nsw i64 0, %v356_370.i
   %v358_372.i = and i64 %v357_371.i, -9223372036854775808
-  %27 = icmp eq i32 %v354_369.i, 0
-  %v360_374.i = select i1 %27, i64 %v341_353.i, i64 0
+  %37 = icmp eq i32 %v354_369.i, 0
+  %v360_374.i = select i1 %37, i64 %v341_353.i, i64 0
   %v361_375.i = or i64 %v358_372.i, %v360_374.i
   %v362_376.i = zext nneg i32 %v350_365.i to i64
   %v363_377.i = sub nsw i64 0, %v362_376.i
   %v364_378.i = and i64 %v363_377.i, 9223372036854775807
-  %28 = icmp eq i32 %v350_365.i, 0
-  %v366_380.i = select i1 %28, i64 %v361_375.i, i64 0
+  %38 = icmp eq i32 %v350_365.i, 0
+  %v366_380.i = select i1 %38, i64 %v361_375.i, i64 0
   %v367_381.i = or i64 %v366_380.i, %v364_378.i
-  %29 = xor i64 %v367_381.i, 9223372036854775807
-  %v368_382.neg.i = add i64 %29, 1
-  %v372_386.i = or i64 %v368_382.neg.i, %v366_380.i
-  %isnotneg.inv.i = icmp slt i64 %v372_386.i, 0
-  %v378_393.i = select i1 %isnotneg.inv.i, i64 0, i64 %v367_381.i
+  %v368_382.i = xor i64 %v367_381.i, -9223372036854775808
+  %v369_383.i = sub i64 -9223372036854775808, %v368_382.i
+  %v371_385.i = xor i64 %v369_383.i, %v368_382.i
+  %v372_386.i = or i64 %v371_385.i, %v366_380.i
+  %isnotneg.inv11.i = icmp slt i64 %v372_386.i, 0
+  %v378_393.i = select i1 %isnotneg.inv11.i, i64 0, i64 %v367_381.i
   %v379_394.i = xor i64 %a12, -9223372036854775808
   %v380_395.i = xor i64 %v378_393.i, -9223372036854775808
   %v381_396.i = sub i64 %v380_395.i, %v379_394.i
@@ -5508,32 +5523,33 @@ entry:
   %v383_398.i = xor i64 %v381_396.i, %v379_394.i
   %v384_399.i = or i64 %v383_398.i, %v382_397.i
   %v385_400.i = xor i64 %v384_399.i, %v380_395.i
-  %isnotneg.i = icmp slt i64 %v385_400.i, 0
-  %v394_410.i = select i1 %isnotneg.i, i64 %v378_393.i, i64 %a12
-  %30 = xor i64 %v394_410.i, 9223372036854775807
-  %v395_411.neg.i = add i64 %30, 1
-  %v399_415.i = or i64 %v395_411.neg.i, %v394_410.i
-  %isnotneg8.inv.i = icmp slt i64 %v399_415.i, 0
-  %v405_422.i = select i1 %isnotneg8.inv.i, i64 0, i64 %v394_410.i
+  %isnotneg12.i = icmp slt i64 %v385_400.i, 0
+  %v394_410.i = select i1 %isnotneg12.i, i64 %v378_393.i, i64 %a12
+  %v395_411.i = xor i64 %v394_410.i, -9223372036854775808
+  %v396_412.i = sub i64 -9223372036854775808, %v395_411.i
+  %v398_414.i = xor i64 %v396_412.i, %v395_411.i
+  %v399_415.i = or i64 %v398_414.i, %v394_410.i
+  %isnotneg.inv13.i = icmp slt i64 %v399_415.i, 0
+  %v405_422.i = select i1 %isnotneg.inv13.i, i64 0, i64 %v394_410.i
   %v406_423.i = add i64 %a12, %a9
   %t425.i = lshr i64 %a9, 63
   %t428.i = lshr i64 %a12, 63
   %t431.i = lshr i64 %v406_423.i, 63
-  %v415_435.demorgan9.i = or i64 %t428.i, %t425.i
-  %v415_435.i = xor i64 %v415_435.demorgan9.i, -1
+  %v415_435.demorgan14.i = or i64 %t428.i, %t425.i
+  %v415_435.i = xor i64 %v415_435.demorgan14.i, -1
   %v416_436.i = and i64 %t431.i, %v415_435.i
   %v418_438.i = xor i64 %t431.i, -1
-  %31 = and i64 %t425.i, %v418_438.i
-  %v419_439.i = and i64 %31, %t428.i
+  %39 = and i64 %t425.i, %v418_438.i
+  %v419_439.i = and i64 %39, %t428.i
   %v421_441.i = sub nsw i64 0, %v419_439.i
   %v422_442.i = and i64 %v421_441.i, -9223372036854775808
-  %32 = icmp eq i64 %v419_439.i, 0
-  %v424_444.i = select i1 %32, i64 %v406_423.i, i64 0
+  %40 = icmp eq i64 %v419_439.i, 0
+  %v424_444.i = select i1 %40, i64 %v406_423.i, i64 0
   %v425_445.i = or i64 %v424_444.i, %v422_442.i
   %v427_447.i = sub nsw i64 0, %v416_436.i
   %v428_448.i = and i64 %v427_447.i, 9223372036854775807
-  %33 = icmp eq i64 %v416_436.i, 0
-  %v430_450.i = select i1 %33, i64 %v425_445.i, i64 0
+  %41 = icmp eq i64 %v416_436.i, 0
+  %v430_450.i = select i1 %41, i64 %v425_445.i, i64 0
   %v431_451.i = or i64 %v430_450.i, %v428_448.i
   %v432_452.i = xor i64 %v431_451.i, -9223372036854775808
   %v433_453.i = sub i64 %v380_395.i, %v432_452.i
@@ -5541,42 +5557,43 @@ entry:
   %v435_455.i = xor i64 %v433_453.i, %v432_452.i
   %v436_456.i = or i64 %v435_455.i, %v434_454.i
   %v437_457.i = xor i64 %v436_456.i, %v380_395.i
-  %isnotneg10.i = icmp slt i64 %v437_457.i, 0
-  %v446_467.i = select i1 %isnotneg10.i, i64 %v378_393.i, i64 %v431_451.i
-  %34 = xor i64 %v446_467.i, 9223372036854775807
-  %v447_468.neg.i = add i64 %34, 1
-  %v451_472.i = or i64 %v447_468.neg.i, %v446_467.i
-  %isnotneg12.inv.i = icmp slt i64 %v451_472.i, 0
-  %v460_482.i = select i1 %15, i64 %v378_393.i, i64 0
-  %35 = select i1 %15, i1 true, i1 %isnotneg12.inv.i
-  %v462_484.i = select i1 %35, i64 0, i64 %v446_467.i
+  %isnotneg15.i = icmp slt i64 %v437_457.i, 0
+  %v446_467.i = select i1 %isnotneg15.i, i64 %v378_393.i, i64 %v431_451.i
+  %v447_468.i = xor i64 %v446_467.i, -9223372036854775808
+  %v448_469.i = sub i64 -9223372036854775808, %v447_468.i
+  %v450_471.i = xor i64 %v448_469.i, %v447_468.i
+  %v451_472.i = or i64 %v450_471.i, %v446_467.i
+  %isnotneg.inv16.i = icmp slt i64 %v451_472.i, 0
+  %v460_482.i = select i1 %21, i64 %v378_393.i, i64 0
+  %42 = select i1 %21, i1 true, i1 %isnotneg.inv16.i
+  %v462_484.i = select i1 %42, i64 0, i64 %v446_467.i
   %v463_485.i = or i64 %v462_484.i, %v460_482.i
-  %.not18.i = icmp eq i8 %a5, 0
-  %36 = icmp eq i8 %a5, 1
-  %37 = icmp eq i8 %a5, 2
-  %38 = add i8 %a5, -1
-  %v482_50617.i = icmp ult i8 %38, 2
-  %v488_512.i = select i1 %v482_50617.i, i64 %v405_422.i, i64 %v378_393.i
-  %v494_518.i = select i1 %.not18.i, i64 %v463_485.i, i64 %v488_512.i
+  %43 = icmp eq i8 %a5, 0
+  %44 = icmp eq i8 %a5, 1
+  %45 = icmp eq i8 %a5, 2
+  %46 = add i8 %a5, -1
+  %v482_50621.i = icmp ult i8 %46, 2
+  %v488_512.i = select i1 %v482_50621.i, i64 %v405_422.i, i64 %v378_393.i
+  %v494_518.i = select i1 %43, i64 %v463_485.i, i64 %v488_512.i
   %v495_519.i = sub i64 %a10, %v405_422.i
   %t521.i = lshr i64 %v405_422.i, 63
   %t524.i = lshr i64 %v495_519.i, 63
-  %39 = and i64 %t524.i, %t521.i
-  %40 = trunc i64 %39 to i32
-  %v501_527.i = and i32 %v348_363.i, %40
+  %47 = and i64 %t524.i, %t521.i
+  %48 = trunc i64 %47 to i32
+  %v501_527.i = and i32 %v348_363.i, %48
   %.demorgan.i = or i64 %t524.i, %t521.i
-  %41 = xor i64 %.demorgan.i, -1
-  %v505_531.i = and i64 %t355.i, %41
+  %49 = xor i64 %.demorgan.i, -1
+  %v505_531.i = and i64 %t355.i, %49
   %v507_533.i = sub nsw i64 0, %v505_531.i
   %v508_534.i = and i64 %v507_533.i, -9223372036854775808
-  %42 = icmp eq i64 %v505_531.i, 0
-  %v510_536.i = select i1 %42, i64 %v495_519.i, i64 0
+  %50 = icmp eq i64 %v505_531.i, 0
+  %v510_536.i = select i1 %50, i64 %v495_519.i, i64 0
   %v511_537.i = or i64 %v510_536.i, %v508_534.i
   %v512_538.i = zext nneg i32 %v501_527.i to i64
   %v513_539.i = sub nsw i64 0, %v512_538.i
   %v514_540.i = and i64 %v513_539.i, 9223372036854775807
-  %43 = icmp eq i32 %v501_527.i, 0
-  %v516_542.i = select i1 %43, i64 %v511_537.i, i64 0
+  %51 = icmp eq i32 %v501_527.i, 0
+  %v516_542.i = select i1 %51, i64 %v511_537.i, i64 0
   %v517_543.i = or i64 %v516_542.i, %v514_540.i
   %v518_544.i = sub i64 %v517_543.i, %a11
   %t546.i = lshr i64 %v516_542.i, 63
@@ -5587,18 +5604,18 @@ entry:
   %v524_552.i = and i64 %t358.i, %v523_551.i
   %v525_553.i = and i64 %v524_552.i, %t549.i
   %v527_555.i = xor i32 %v522_550.i, -1
-  %44 = and i32 %v520_547.i, %v527_555.i
-  %v528_556.i = and i32 %44, %v351_366.i
+  %52 = and i32 %v520_547.i, %v527_555.i
+  %v528_556.i = and i32 %52, %v351_366.i
   %v529_557.i = zext nneg i32 %v528_556.i to i64
   %v530_558.i = sub nsw i64 0, %v529_557.i
   %v531_559.i = and i64 %v530_558.i, -9223372036854775808
-  %45 = icmp eq i32 %v528_556.i, 0
-  %v533_561.i = select i1 %45, i64 %v518_544.i, i64 0
+  %53 = icmp eq i32 %v528_556.i, 0
+  %v533_561.i = select i1 %53, i64 %v518_544.i, i64 0
   %v534_562.i = or i64 %v531_559.i, %v533_561.i
   %v536_564.i = sub nsw i64 0, %v525_553.i
   %v537_565.i = and i64 %v536_564.i, 9223372036854775800
-  %46 = icmp eq i64 %v525_553.i, 0
-  %v539_567.i = select i1 %46, i64 %v534_562.i, i64 0
+  %54 = icmp eq i64 %v525_553.i, 0
+  %v539_567.i = select i1 %54, i64 %v534_562.i, i64 0
   %v540_568.i = or i64 %v539_567.i, %v537_565.i
   %v541_569.i = xor i64 %v405_422.i, -9223372036854775808
   %v542_570.i = sub i64 %v541_569.i, %v236_239.i
@@ -5613,26 +5630,26 @@ entry:
   %t585.i = lshr i64 %v555_583.i, 63
   %v557_586.i = trunc i64 %t585.i to i32
   %v562_591.i = or i32 %v557_586.i, %v233_236.i
-  %47 = icmp sgt i64 %v546_574.i, -1
-  %48 = xor i32 %v267_273.i, -2
-  %v566_595.neg.i = add nsw i32 %48, 1
-  %t600.i = lshr i32 %v566_595.neg.i, 31
-  %49 = and i32 %t600.i, %v548_577.i
-  %.not14.i = xor i32 %49, -1
-  %v576_60613.i = or i32 %v557_586.i, %.not14.i
-  %v579_609.i = and i32 %v576_60613.i, %v233_236.i
-  %50 = icmp eq i8 %a7, 1
-  %v586_61715.i = and i1 %37, %50
-  %v587_61816.i = or i1 %36, %v586_61715.i
-  %v589_620.i = select i1 %37, i32 %v579_609.i, i32 0
-  %51 = xor i1 %37, true
-  %v590_621.i = zext i1 %51 to i32
-  %v592_623.i = or i32 %v589_620.i, %v590_621.i
-  %52 = select i1 %v587_61816.i, i1 %47, i1 false
-  %v594_625.i = select i1 %52, i32 %v562_591.i, i32 0
-  %v596_627.i = select i1 %v587_61816.i, i32 0, i32 %v592_623.i
+  %55 = icmp sgt i64 %v546_574.i, -1
+  %56 = xor i32 %v267_273.i, -2
+  %v567_596.neg.i = add nsw i32 %56, 1
+  %t600.i = lshr i32 %v567_596.neg.i, 31
+  %57 = and i32 %t600.i, %v548_577.i
+  %.not.i = xor i32 %57, -1
+  %v576_60617.i = or i32 %v557_586.i, %.not.i
+  %v579_609.i = and i32 %v576_60617.i, %v233_236.i
+  %58 = icmp eq i8 %a7, 1
+  %v586_61719.i = and i1 %45, %58
+  %v587_61820.i = or i1 %44, %v586_61719.i
+  %v589_620.i = select i1 %45, i32 %v579_609.i, i32 0
+  %59 = xor i1 %45, true
+  %v591_622.i = zext i1 %59 to i32
+  %v592_623.i = or i32 %v589_620.i, %v591_622.i
+  %60 = select i1 %v587_61820.i, i1 %55, i1 false
+  %v594_625.i = select i1 %60, i32 %v562_591.i, i32 0
+  %v596_627.i = select i1 %v587_61820.i, i32 0, i32 %v592_623.i
   %v597_628.i = or i32 %v596_627.i, %v594_625.i
-  %v602_633.i = select i1 %.not18.i, i32 %v233_236.i, i32 %v597_628.i
+  %v602_633.i = select i1 %43, i32 %v233_236.i, i32 %v597_628.i
   %t635.i = shl nuw nsw i32 %v602_633.i, 9
   %v605_636.i = or disjoint i32 %t635.i, 257
   %v606_637.i = zext nneg i32 %v605_636.i to i64
@@ -5644,11 +5661,11 @@ entry:
   %v616_646.i = or disjoint i32 %t238.i, 2
   %v617_647.i = zext nneg i32 %v616_646.i to i64
   %v618_648.i = or disjoint i64 %v262_267.i, %v617_647.i
-  %53 = icmp ugt i8 %a5, 3
-  %v631_662.i = select i1 %narrow25.not.i, i64 %v614_645.i, i64 %v610_642.i
-  %v637_668.i = select i1 %53, i64 %v618_648.i, i64 %v631_662.i
-  %.not20.i = icmp eq i32 %v226_228.i, 0
-  %v647_679.i = select i1 %.not20.i, i64 %v637_668.i, i64 %v264_270.i
+  %61 = icmp ult i8 %a5, 4
+  %v631_662.i = select i1 %narrow26.i, i64 %v610_642.i, i64 %v614_645.i
+  %v637_668.i = select i1 %61, i64 %v631_662.i, i64 %v618_648.i
+  %62 = icmp eq i32 %v226_228.i, 0
+  %v647_679.i = select i1 %62, i64 %v637_668.i, i64 %v264_270.i
   ret i64 %v647_679.i
 }
 
@@ -5670,19 +5687,16 @@ entry:
   %v45_45.i = and i32 %v44_44.i, %v34_32.i
   %v47_46.i = sub i64 4294967295, %a0
   %v55_55.i = sub i64 4294967295, %a1
-  %5 = or i64 %v47_46.i, %v55_55.i
-  %6 = or i64 %5, %a0
-  %t612.i = or i64 %6, %a1
-  %v63_64.demorgan1.i = lshr i64 %t612.i, 63
-  %v63_64.demorgan.i = trunc i64 %v63_64.demorgan1.i to i32
-  %v63_64.i = xor i32 %v63_64.demorgan.i, -1
   %v64_65.i = add i64 %a1, %a0
   %v66_66.i = sub i64 4294967296, %v64_65.i
-  %v69_69.i = or i64 %v66_66.i, %v64_65.i
-  %t72.i = lshr i64 %v69_69.i, 63
-  %v72_73.i = trunc i64 %t72.i to i32
-  %v73_74.i = xor i32 %v72_73.i, 1
-  %v74_75.i = and i32 %v73_74.i, %v63_64.i
+  %5 = or i64 %v47_46.i, %v55_55.i
+  %6 = or i64 %5, %v66_66.i
+  %7 = or i64 %6, %a0
+  %8 = or i64 %7, %a1
+  %t7217.i = or i64 %8, %v64_65.i
+  %v74_75.demorgan16.i = lshr i64 %t7217.i, 63
+  %v74_75.demorgan.i = trunc i64 %v74_75.demorgan16.i to i32
+  %v74_75.i = xor i32 %v74_75.demorgan.i, -1
   %v75_76.i = xor i32 %v33_31.i, 1
   %v78_78.i = add i64 %a0, -1
   %v80_79.i = xor i64 %a1, -1
@@ -5694,25 +5708,17 @@ entry:
   %t86.i = lshr i64 %v85_84.i, 63
   %v87_87.i = trunc i64 %t86.i to i32
   %v88_88.i = xor i32 %v87_87.i, 1
-  %7 = or i32 %v75_76.i, %v88_88.i
-  %v89_89.i = or i32 %7, %v29_26.i
-  %.not.i = icmp eq i8 %a4, 1
-  %v103_101.i = select i1 %.not.i, i32 %v74_75.i, i32 %v89_89.i
+  %9 = or i32 %v75_76.i, %v88_88.i
+  %v89_89.i = or i32 %9, %v29_26.i
+  %10 = icmp eq i8 %a4, 1
+  %v97_96.neg15.i = zext i1 %10 to i32
+  %v99_98.i = and i32 %v74_75.i, %v97_96.neg15.i
+  %v102_100.i = select i1 %10, i32 0, i32 %v89_89.i
+  %v103_101.i = or i32 %v102_100.i, %v99_98.i
   %v104_102.i = sub i64 4294967295, %a2
   %v112_111.i = sub i64 4294967295, %a3
-  %8 = or i64 %v104_102.i, %v112_111.i
-  %9 = or i64 %8, %a2
-  %t1174.i = or i64 %9, %a3
-  %v120_120.demorgan3.i = lshr i64 %t1174.i, 63
-  %v120_120.demorgan.i = trunc i64 %v120_120.demorgan3.i to i32
-  %v120_120.i = xor i32 %v120_120.demorgan.i, -1
   %v121_121.i = add i64 %a3, %a2
   %v122_122.i = sub i64 4294967296, %v121_121.i
-  %v125_125.i = or i64 %v122_122.i, %v121_121.i
-  %t128.i = lshr i64 %v125_125.i, 63
-  %v128_129.i = trunc i64 %t128.i to i32
-  %v129_130.i = xor i32 %v128_129.i, 1
-  %v130_131.i = and i32 %v129_130.i, %v120_120.i
   %v131_132.i = xor i32 %v43_43.i, 1
   %v133_134.i = add i64 %a2, -1
   %v134_135.i = xor i64 %a3, -1
@@ -5724,9 +5730,19 @@ entry:
   %t142.i = lshr i64 %v139_140.i, 63
   %v141_143.i = trunc i64 %t142.i to i32
   %v142_144.i = xor i32 %v141_143.i, 1
-  %10 = or i32 %v131_132.i, %v142_144.i
-  %v143_145.i = or i32 %10, %v39_38.i
-  %v146_148.i = select i1 %.not.i, i32 %v130_131.i, i32 %v143_145.i
+  %11 = or i32 %v131_132.i, %v142_144.i
+  %v143_145.i = or i32 %11, %v39_38.i
+  %12 = or i64 %v104_102.i, %v112_111.i
+  %13 = or i64 %12, %v122_122.i
+  %14 = or i64 %13, %a2
+  %15 = or i64 %14, %a3
+  %t12819.i = or i64 %15, %v121_121.i
+  %.demorgan18.i = lshr i64 %t12819.i, 63
+  %.demorgan.i = trunc i64 %.demorgan18.i to i32
+  %16 = xor i32 %.demorgan.i, -1
+  %v144_146.i = and i32 %16, %v97_96.neg15.i
+  %v145_147.i = select i1 %10, i32 0, i32 %v143_145.i
+  %v146_148.i = or i32 %v145_147.i, %v144_146.i
   %v147_149.i = and i32 %v146_148.i, %v103_101.i
   %v149_151.i = sub i64 %a2, %a1
   %v150_152.i = xor i64 %a2, %a1
@@ -5762,25 +5778,25 @@ entry:
   %v181_187.i = trunc i64 %t186.i to i32
   %v182_188.i = xor i32 %v181_187.i, 1
   %v183_189.i = and i32 %v182_188.i, %v174_179.i
-  %11 = or i32 %v165_169.i, %v183_189.i
-  %12 = or i32 %11, %v29_26.i
-  %v184_190.i = or i32 %12, %v39_38.i
+  %17 = or i32 %v165_169.i, %v183_189.i
+  %18 = or i32 %17, %v29_26.i
+  %v184_190.i = or i32 %18, %v39_38.i
   %v185_191.i = add i64 %a3, -32
   %v189_195.i = and i64 %v185_191.i, %v134_135.i
   %t197.neg.i = ashr i64 %v189_195.i, 63
   %v191_198.neg.i = trunc i64 %t197.neg.i to i32
   %v195_201.neg.i = add nuw nsw i32 %v45_45.i, 7
-  %13 = xor i32 %v147_149.i, -2
-  %v197_202.neg.i = add nsw i32 %13, 1
-  %14 = xor i32 %v184_190.i, -2
-  %v199_203.neg.i = add nsw i32 %14, 1
+  %19 = xor i32 %v147_149.i, -2
+  %v197_202.neg.i = add nsw i32 %19, 1
+  %20 = xor i32 %v184_190.i, -2
+  %v199_203.neg.i = add nsw i32 %20, 1
   %v204_206.i = and i32 %v191_198.neg.i, 5
   %v206_208.i = and i32 %v199_203.neg.i, 9
-  %v207_209.i = sub nsw i32 -2, %14
+  %v207_209.i = sub nsw i32 -2, %20
   %v208_210.i = and i32 %v204_206.i, %v207_209.i
   %v209_211.i = or i32 %v206_208.i, %v208_210.i
   %v211_213.i = and i32 %v197_202.neg.i, 8
-  %v212_214.i = sub nsw i32 -2, %13
+  %v212_214.i = sub nsw i32 -2, %19
   %v213_215.i = and i32 %v209_211.i, %v212_214.i
   %v214_216.i = or i32 %v213_215.i, %v211_213.i
   %v216_218.i = and i32 %v195_201.neg.i, 7
@@ -5788,7 +5804,7 @@ entry:
   %v218_220.i = and i32 %v214_216.i, %v217_219.i
   %v219_221.i = or i32 %v218_220.i, %v216_218.i
   %v224_226.i = select i1 %0, i32 %v219_221.i, i32 6
-  %15 = icmp eq i32 %a10, 0
+  %21 = icmp ne i32 %a10, 0
   %v235_238.i = sub i32 %a7, %a6
   %v236_239.i = xor i32 %a7, %a6
   %v237_240.i = xor i32 %v235_238.i, %a6
@@ -5799,43 +5815,43 @@ entry:
   %v245_249.i = xor i32 %v243_247.i, %a7
   %v246_250.i = or i32 %v245_249.i, %v244_248.i
   %v247_251.i = xor i32 %v246_250.i, %a5
-  %16 = or i32 %v247_251.i, %v239_242.i
+  %22 = or i32 %v239_242.i, %v247_251.i
   %v251_256.i = sub i32 %a8, %a5
   %v252_257.i = xor i32 %a8, %a5
   %v253_258.i = xor i32 %v251_256.i, %a5
   %v254_259.i = or i32 %v253_258.i, %v252_257.i
   %v255_260.i = xor i32 %v254_259.i, %a8
-  %17 = or i32 %16, %v255_260.i
-  %18 = icmp slt i32 %17, 0
-  %v258_2648.not.i = or i1 %15, %18
+  %23 = or i32 %22, %v255_260.i
+  %24 = icmp sgt i32 %23, -1
+  %v258_26410.i = and i1 %21, %24
   %v259_265.i = sub i32 %a8, %a9
   %v260_266.i = xor i32 %a9, %a8
   %v261_267.i = xor i32 %v259_265.i, %a9
   %v262_268.i = or i32 %v261_267.i, %v260_266.i
   %v263_269.i = xor i32 %v262_268.i, %a8
-  %isnotneg.i = icmp slt i32 %v263_269.i, 0
-  %v270_277.i = select i1 %isnotneg.i, i32 %a8, i32 %a9
+  %isnotneg11.i = icmp slt i32 %v263_269.i, 0
+  %v270_277.i = select i1 %isnotneg11.i, i32 %a8, i32 %a9
   %v271_278.i = sub i32 %v270_277.i, %a6
   %v272_279.i = xor i32 %v270_277.i, %a6
   %v273_280.i = xor i32 %v271_278.i, %a6
   %v274_281.i = or i32 %v273_280.i, %v272_279.i
   %v275_282.i = xor i32 %v274_281.i, %v270_277.i
-  %isnotneg9.i = icmp slt i32 %v275_282.i, 0
-  %v282_290.i = select i1 %isnotneg9.i, i32 %a6, i32 %v270_277.i
+  %isnotneg12.i = icmp slt i32 %v275_282.i, 0
+  %v282_290.i = select i1 %isnotneg12.i, i32 %a6, i32 %v270_277.i
   %v283_291.i = sub i32 %v282_290.i, %a7
   %v284_292.i = xor i32 %v282_290.i, %a7
   %v285_293.i = xor i32 %v283_291.i, %a7
   %v286_294.i = or i32 %v285_293.i, %v284_292.i
   %v287_295.i = xor i32 %v286_294.i, %v282_290.i
-  %isnotneg11.i = icmp slt i32 %v287_295.i, 0
-  %v294_303.i = select i1 %isnotneg11.i, i32 %a7, i32 %v282_290.i
+  %isnotneg13.i = icmp slt i32 %v287_295.i, 0
+  %v294_303.i = select i1 %isnotneg13.i, i32 %a7, i32 %v282_290.i
   %v295_304.i = sub i32 %a8, %a10
   %v296_305.i = xor i32 %a10, %a8
   %v297_306.i = xor i32 %v295_304.i, %a10
   %v298_307.i = or i32 %v297_306.i, %v296_305.i
   %v299_308.i = xor i32 %v298_307.i, %a8
-  %isnotneg13.inv.i = icmp slt i32 %v299_308.i, 0
-  %v303_313.i = select i1 %isnotneg13.inv.i, i32 0, i32 %v295_304.i
+  %isnotneg.inv.i = icmp slt i32 %v299_308.i, 0
+  %v303_313.i = select i1 %isnotneg.inv.i, i32 0, i32 %v295_304.i
   %v304_314.i = sub i32 %v303_313.i, %v294_303.i
   %v305_315.i = xor i32 %v294_303.i, %v303_313.i
   %v306_316.i = xor i32 %v304_314.i, %v294_303.i
@@ -5848,20 +5864,20 @@ entry:
   %v318_329.i = xor i32 %v316_327.i, %v315_326.i
   %v319_330.i = or i32 %v318_329.i, %v317_328.i
   %v320_331.i = xor i32 %v319_330.i, %v282_290.i
-  %19 = lshr i32 %v320_331.i, 22
-  %t335.i = and i32 %19, 512
+  %25 = lshr i32 %v320_331.i, 22
+  %t335.i = and i32 %25, 512
   %v324_336.i = or disjoint i32 %t335.i, 257
   %v325_337.i = zext nneg i32 %v324_336.i to i64
   %v326_338.i = zext i32 %v315_326.i to i64
   %t340.i = shl nuw i64 %v326_338.i, 32
   %v328_341.i = or disjoint i64 %t340.i, %v325_337.i
-  %t344.i = shl nuw i64 %ext7, 32
-  %v332_345.i = or disjoint i64 %t344.i, 3
+  %v330_342.i = shl nuw i64 %ext7, 32
+  %v332_345.i = or disjoint i64 %v330_342.i, 3
   %v333_346.i = zext nneg i32 %v224_226.i to i64
-  %v334_347.i = or disjoint i64 %t344.i, %v333_346.i
-  %.not18.i = icmp eq i32 %v224_226.i, 0
-  %v344_358.i = select i1 %v258_2648.not.i, i64 %v332_345.i, i64 %v328_341.i
-  %v350_364.i = select i1 %.not18.i, i64 %v344_358.i, i64 %v334_347.i
+  %v334_347.i = or disjoint i64 %v330_342.i, %v333_346.i
+  %26 = icmp eq i32 %v224_226.i, 0
+  %v344_358.i = select i1 %v258_26410.i, i64 %v328_341.i, i64 %v332_345.i
+  %v350_364.i = select i1 %26, i64 %v344_358.i, i64 %v334_347.i
   ret i64 %v350_364.i
 }
 
@@ -5883,19 +5899,16 @@ entry:
   %v57_45.i = and i32 %v56_44.i, %v46_32.i
   %v59_46.i = sub i64 4294967295, %a0
   %v67_55.i = sub i64 4294967295, %a1
-  %5 = or i64 %v59_46.i, %v67_55.i
-  %6 = or i64 %5, %a0
-  %t612.i = or i64 %6, %a1
-  %v75_64.demorgan1.i = lshr i64 %t612.i, 63
-  %v75_64.demorgan.i = trunc i64 %v75_64.demorgan1.i to i32
-  %v75_64.i = xor i32 %v75_64.demorgan.i, -1
   %v76_65.i = add i64 %a1, %a0
   %v78_66.i = sub i64 4294967296, %v76_65.i
-  %v81_69.i = or i64 %v78_66.i, %v76_65.i
-  %t72.i = lshr i64 %v81_69.i, 63
-  %v84_73.i = trunc i64 %t72.i to i32
-  %v85_74.i = xor i32 %v84_73.i, 1
-  %v86_75.i = and i32 %v85_74.i, %v75_64.i
+  %5 = or i64 %v59_46.i, %v67_55.i
+  %6 = or i64 %5, %v78_66.i
+  %7 = or i64 %6, %a0
+  %8 = or i64 %7, %a1
+  %t7217.i = or i64 %8, %v76_65.i
+  %v86_75.demorgan16.i = lshr i64 %t7217.i, 63
+  %v86_75.demorgan.i = trunc i64 %v86_75.demorgan16.i to i32
+  %v86_75.i = xor i32 %v86_75.demorgan.i, -1
   %v87_76.i = xor i32 %v45_31.i, 1
   %v90_78.i = add i64 %a0, -1
   %v92_79.i = xor i64 %a1, -1
@@ -5907,25 +5920,17 @@ entry:
   %t86.i = lshr i64 %v97_84.i, 63
   %v99_87.i = trunc i64 %t86.i to i32
   %v100_88.i = xor i32 %v99_87.i, 1
-  %7 = or i32 %v87_76.i, %v100_88.i
-  %v101_89.i = or i32 %7, %v41_26.i
-  %.not.i = icmp eq i8 %a4, 1
-  %v115_101.i = select i1 %.not.i, i32 %v86_75.i, i32 %v101_89.i
+  %9 = or i32 %v87_76.i, %v100_88.i
+  %v101_89.i = or i32 %9, %v41_26.i
+  %10 = icmp eq i8 %a4, 1
+  %v109_96.neg15.i = zext i1 %10 to i32
+  %v111_98.i = and i32 %v86_75.i, %v109_96.neg15.i
+  %v114_100.i = select i1 %10, i32 0, i32 %v101_89.i
+  %v115_101.i = or i32 %v114_100.i, %v111_98.i
   %v116_102.i = sub i64 4294967295, %a2
   %v124_111.i = sub i64 4294967295, %a3
-  %8 = or i64 %v116_102.i, %v124_111.i
-  %9 = or i64 %8, %a2
-  %t1174.i = or i64 %9, %a3
-  %v132_120.demorgan3.i = lshr i64 %t1174.i, 63
-  %v132_120.demorgan.i = trunc i64 %v132_120.demorgan3.i to i32
-  %v132_120.i = xor i32 %v132_120.demorgan.i, -1
   %v133_121.i = add i64 %a3, %a2
   %v134_122.i = sub i64 4294967296, %v133_121.i
-  %v137_125.i = or i64 %v134_122.i, %v133_121.i
-  %t128.i = lshr i64 %v137_125.i, 63
-  %v140_129.i = trunc i64 %t128.i to i32
-  %v141_130.i = xor i32 %v140_129.i, 1
-  %v142_131.i = and i32 %v141_130.i, %v132_120.i
   %v143_132.i = xor i32 %v55_43.i, 1
   %v145_134.i = add i64 %a2, -1
   %v146_135.i = xor i64 %a3, -1
@@ -5937,9 +5942,19 @@ entry:
   %t142.i = lshr i64 %v151_140.i, 63
   %v153_143.i = trunc i64 %t142.i to i32
   %v154_144.i = xor i32 %v153_143.i, 1
-  %10 = or i32 %v143_132.i, %v154_144.i
-  %v155_145.i = or i32 %10, %v51_38.i
-  %v158_148.i = select i1 %.not.i, i32 %v142_131.i, i32 %v155_145.i
+  %11 = or i32 %v143_132.i, %v154_144.i
+  %v155_145.i = or i32 %11, %v51_38.i
+  %12 = or i64 %v116_102.i, %v124_111.i
+  %13 = or i64 %12, %v134_122.i
+  %14 = or i64 %13, %a2
+  %15 = or i64 %14, %a3
+  %t12819.i = or i64 %15, %v133_121.i
+  %.demorgan18.i = lshr i64 %t12819.i, 63
+  %.demorgan.i = trunc i64 %.demorgan18.i to i32
+  %16 = xor i32 %.demorgan.i, -1
+  %v156_146.i = and i32 %16, %v109_96.neg15.i
+  %v157_147.i = select i1 %10, i32 0, i32 %v155_145.i
+  %v158_148.i = or i32 %v157_147.i, %v156_146.i
   %v159_149.i = and i32 %v158_148.i, %v115_101.i
   %v161_151.i = sub i64 %a2, %a1
   %v162_152.i = xor i64 %a2, %a1
@@ -5975,25 +5990,25 @@ entry:
   %v193_187.i = trunc i64 %t186.i to i32
   %v194_188.i = xor i32 %v193_187.i, 1
   %v195_189.i = and i32 %v194_188.i, %v186_179.i
-  %11 = or i32 %v177_169.i, %v195_189.i
-  %12 = or i32 %11, %v41_26.i
-  %v196_190.i = or i32 %12, %v51_38.i
+  %17 = or i32 %v177_169.i, %v195_189.i
+  %18 = or i32 %17, %v41_26.i
+  %v196_190.i = or i32 %18, %v51_38.i
   %v197_191.i = add i64 %a3, -32
   %v201_195.i = and i64 %v197_191.i, %v146_135.i
   %t197.neg.i = ashr i64 %v201_195.i, 63
   %v203_198.neg.i = trunc i64 %t197.neg.i to i32
   %v207_201.neg.i = add nuw nsw i32 %v57_45.i, 7
-  %13 = xor i32 %v159_149.i, -2
-  %v209_202.neg.i = add nsw i32 %13, 1
-  %14 = xor i32 %v196_190.i, -2
-  %v211_203.neg.i = add nsw i32 %14, 1
+  %19 = xor i32 %v159_149.i, -2
+  %v209_202.neg.i = add nsw i32 %19, 1
+  %20 = xor i32 %v196_190.i, -2
+  %v211_203.neg.i = add nsw i32 %20, 1
   %v216_206.i = and i32 %v203_198.neg.i, 5
   %v218_208.i = and i32 %v211_203.neg.i, 9
-  %v219_209.i = sub nsw i32 -2, %14
+  %v219_209.i = sub nsw i32 -2, %20
   %v220_210.i = and i32 %v216_206.i, %v219_209.i
   %v221_211.i = or i32 %v218_208.i, %v220_210.i
   %v223_213.i = and i32 %v209_202.neg.i, 8
-  %v224_214.i = sub nsw i32 -2, %13
+  %v224_214.i = sub nsw i32 -2, %19
   %v225_215.i = and i32 %v221_211.i, %v224_214.i
   %v226_216.i = or i32 %v225_215.i, %v223_213.i
   %v228_218.i = and i32 %v207_201.neg.i, 7
@@ -6001,8 +6016,8 @@ entry:
   %v230_220.i = and i32 %v226_216.i, %v229_219.i
   %v231_221.i = or i32 %v230_220.i, %v228_218.i
   %v236_226.i = select i1 %0, i32 %v231_221.i, i32 6
-  %.not11.i = icmp eq i8 %a8, 1
-  %t238.i = select i1 %.not11.i, i32 512, i32 0
+  %.not.i = icmp eq i8 %a8, 1
+  %t238.i = select i1 %.not.i, i32 512, i32 0
   %v247_239.i = sub i64 %a5, %a6
   %v248_240.i = xor i64 %a6, %a5
   %v249_241.i = xor i64 %v247_239.i, %a6
@@ -6011,46 +6026,48 @@ entry:
   %t245.i = lshr i64 %v251_243.i, 63
   %v253_246.i = trunc i64 %t245.i to i32
   %v256_249.i = sub i64 %a6, %a5
-  %15 = xor i64 %v256_249.i, -2
-  %v257_250.neg.i = add i64 %15, 1
+  %21 = xor i64 %v256_249.i, -2
+  %v257_250.neg.i = add i64 %21, 1
   %v259_252.i = or i64 %v257_250.neg.i, %v256_249.i
   %t254.i = lshr i64 %v259_252.i, 63
   %v261_255.i = trunc i64 %t254.i to i32
   %v262_256.i = xor i32 %v261_255.i, -1
   %v263_257.i = and i32 %v262_256.i, %v253_246.i
-  %.not13.i = icmp eq i8 %a9, 4
-  %16 = add i8 %a9, -5
-  %v293_2876.i = icmp ult i8 %16, 3
-  %17 = add i8 %a9, -9
-  %18 = icmp ult i8 %17, 2
-  %v309_3038.i = or i1 %v293_2876.i, %18
-  %19 = and i8 %a9, -2
-  %v324_3189.i = icmp ne i8 %19, 2
-  %20 = icmp ne i8 %a9, 8
-  %v332_32610.not.i = and i1 %20, %v324_3189.i
-  %v339_331.i = select i1 %.not11.i, i32 1281, i32 257
-  %v349_338.v.i = select i1 %v332_32610.not.i, i32 4, i32 260
+  %.not14.i = icmp eq i8 %a9, 4
+  %22 = add i8 %a9, -5
+  %v293_2879.i = icmp ult i8 %22, 3
+  %23 = add i8 %a9, -9
+  %24 = icmp ult i8 %23, 2
+  %v309_30311.i = or i1 %v293_2879.i, %24
+  %25 = and i8 %a9, -2
+  %v324_31812.i = icmp eq i8 %25, 2
+  %26 = icmp eq i8 %a9, 8
+  %v332_32613.i = or i1 %26, %v324_31812.i
+  %v339_331.i = select i1 %.not.i, i32 1281, i32 257
+  %v349_338.v.i = select i1 %v332_32613.i, i32 260, i32 4
   %v349_338.i = or disjoint i32 %v349_338.v.i, %t238.i
-  %v354_343.i = select i1 %v309_3038.i, i32 %v339_331.i, i32 %v349_338.i
-  %v359_348.i = select i1 %.not13.i, i32 769, i32 %v354_343.i
+  %v354_343.i = select i1 %v309_30311.i, i32 %v339_331.i, i32 %v349_338.i
+  %v359_348.i = select i1 %.not14.i, i32 769, i32 %v354_343.i
   %v361_349.i = or disjoint i32 %t238.i, 2
   %v363_350.i = or disjoint i32 %t238.i, 2051
   %v364_351.i = sub nsw i32 0, %v263_257.i
   %v365_352.i = and i32 %v359_348.i, %v364_351.i
-  %21 = icmp eq i32 %v263_257.i, 0
-  %v367_354.i = select i1 %21, i32 %v363_350.i, i32 0
+  %27 = icmp eq i32 %v263_257.i, 0
+  %v367_354.i = select i1 %27, i32 %v363_350.i, i32 0
   %v368_355.i = or i32 %v365_352.i, %v367_354.i
-  %22 = icmp sgt i64 %v251_243.i, -1
-  %v370_357.i = select i1 %22, i32 %v361_349.i, i32 0
+  %28 = icmp sgt i64 %v251_243.i, -1
+  %v370_357.i = select i1 %28, i32 %v361_349.i, i32 0
   %v371_358.i = sub nsw i32 0, %v253_246.i
   %v372_359.i = and i32 %v368_355.i, %v371_358.i
   %v373_360.i = or i32 %v372_359.i, %v370_357.i
-  %v374_361.i = select i1 %v309_3038.i, i32 %v263_257.i, i32 0
-  %v389_377.i = tail call i32 @llvm.uadd.sat.i32(i32 %a7, i32 1)
+  %v374_361.i = select i1 %v309_30311.i, i32 %v263_257.i, i32 0
+  %29 = icmp eq i32 %a7, -1
+  %v385_373.i = add i32 %a7, 1
+  %v389_377.i = select i1 %29, i32 -1, i32 %v385_373.i
   %v390_378.i = sub nsw i32 0, %v374_361.i
   %v391_379.i = and i32 %v389_377.i, %v390_378.i
-  %23 = icmp eq i32 %v374_361.i, 0
-  %v393_381.i = select i1 %23, i32 %a7, i32 0
+  %30 = icmp eq i32 %v374_361.i, 0
+  %v393_381.i = select i1 %30, i32 %a7, i32 0
   %v394_382.i = or i32 %v393_381.i, %v391_379.i
   %v395_383.i = zext nneg i32 %v373_360.i to i64
   %v396_384.i = zext i32 %v394_382.i to i64
@@ -6060,8 +6077,8 @@ entry:
   %v400_389.i = zext nneg i32 %v399_388.i to i64
   %t391.i = shl nuw i64 %ext7, 32
   %v402_392.i = or disjoint i64 %t391.i, %v400_389.i
-  %.not14.i = icmp eq i32 %v236_226.i, 0
-  %v412_403.i = select i1 %.not14.i, i64 %v398_387.i, i64 %v402_392.i
+  %31 = icmp eq i32 %v236_226.i, 0
+  %v412_403.i = select i1 %31, i64 %v398_387.i, i64 %v402_392.i
   ret i64 %v412_403.i
 }
 
@@ -6101,8 +6118,10 @@ b22.i:                                            ; preds = %b14.i
   br label %jp3.i
 
 b28.i:                                            ; preds = %b12.i
-  %switch.i = icmp eq i8 %a4, 0
-  br i1 %switch.i, label %jp3.i, label %b34.i
+  switch i8 %a4, label %jp3.fold.split.i [
+    i8 0, label %jp3.i
+    i8 1, label %b34.i
+  ]
 
 b34.i:                                            ; preds = %b28.i
   %t50.not.i = icmp ult i32 %a3, %a2
@@ -6144,8 +6163,11 @@ b74.i:                                            ; preds = %b70.i
   %switch.select10.i = select i1 %t86.not.i, i64 3, i64 1281
   br label %jp3.i
 
-jp3.i:                                            ; preds = %b74.i, %b70.i, %b62.i, %b60.i, %b54.i, %b48.i, %b44.i, %b34.i, %b28.i, %b22.i, %b14.i, %b6.i, %entry
-  %jphi3_51.i = phi i64 [ %v59_145.i, %b48.i ], [ 2, %entry ], [ 3, %b6.i ], [ 5, %b14.i ], [ 1281, %b28.i ], [ 4, %b44.i ], [ 6, %b60.i ], [ 3, %b70.i ], [ %switch.select.i, %b22.i ], [ %switch.select2.i, %b34.i ], [ %switch.select6.i, %b54.i ], [ %switch.select8.i, %b62.i ], [ %switch.select10.i, %b74.i ]
+jp3.fold.split.i:                                 ; preds = %b28.i
+  br label %jp3.i
+
+jp3.i:                                            ; preds = %jp3.fold.split.i, %b74.i, %b70.i, %b62.i, %b60.i, %b54.i, %b48.i, %b44.i, %b34.i, %b28.i, %b22.i, %b14.i, %b6.i, %entry
+  %jphi3_51.i = phi i64 [ %v59_145.i, %b48.i ], [ 2, %entry ], [ 3, %b6.i ], [ 5, %b14.i ], [ 1281, %b28.i ], [ 4, %b44.i ], [ 6, %b60.i ], [ 3, %b70.i ], [ %switch.select.i, %b22.i ], [ %switch.select2.i, %b34.i ], [ %switch.select6.i, %b54.i ], [ %switch.select8.i, %b62.i ], [ %switch.select10.i, %b74.i ], [ 1793, %jp3.fold.split.i ]
   %spec.select44.i = tail call i64 @llvm.umin.i64(i64 %a0, i64 4294967295)
   %spec.select4245.i = tail call i64 @llvm.umin.i64(i64 %a1, i64 4294967295)
   %or.cond29.i = icmp ugt i8 %a4, 1
@@ -6226,46 +6248,50 @@ entry:
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i32 %a5 to i64
-  %t11.i = icmp ne i8 %a0, 1
-  %t15.i = icmp ne i8 %a1, 1
-  %or.cond.i = select i1 %t11.i, i1 %t15.i, i1 false
-  %t18.i = icmp uge i64 %a8, %a7
-  %or.cond3.i = select i1 %or.cond.i, i1 %t18.i, i1 false
-  %t22.i = icmp ne i32 %a4, 0
-  %or.cond5.i = select i1 %or.cond3.i, i1 %t22.i, i1 false
-  %t26.i = icmp ugt i32 %a6, 1
-  %or.cond = select i1 %or.cond5.i, i1 %t26.i, i1 false
-  br i1 %or.cond, label %b8.i, label %jp1.i
+  %t11.not.i = icmp eq i8 %a0, 1
+  br i1 %t11.not.i, label %jp1.i, label %b0.i
 
-b8.i:                                             ; preds = %entry
+b0.i:                                             ; preds = %entry
+  %t15.i = icmp ne i8 %a1, 1
+  %t18.i = icmp uge i64 %a8, %a7
+  %or.cond.i.not2.not = select i1 %t15.i, i1 %t18.i, i1 false
+  %t22.not.i = icmp ne i32 %a4, 0
+  %or.cond = select i1 %or.cond.i.not2.not, i1 %t22.not.i, i1 false
+  %t26.i = icmp ugt i32 %a6, 1
+  %or.cond1 = select i1 %or.cond, i1 %t26.i, i1 false
+  br i1 %or.cond1, label %b8.i, label %jp1.i
+
+b8.i:                                             ; preds = %b0.i
   %t31.not.i = icmp ult i32 %a2, %a3
   br i1 %t31.not.i, label %b20.i, label %b10.i
 
 b10.i:                                            ; preds = %b8.i
   %v54_37.i = add nuw nsw i64 %ext4, %ext3
   %t38.not.i = icmp ult i64 %v54_37.i, %ext2
-  %spec.select.i = tail call i32 @llvm.uadd.sat.i32(i32 %a5, i32 1)
+  %t42.not.i = icmp eq i32 %a5, -1
+  %v64_46.i = add i32 %a5, 1
+  %spec.select.i = select i1 %t42.not.i, i32 -1, i32 %v64_46.i
   %jphi3_57.i = select i1 %t38.not.i, i32 1, i32 %spec.select.i
-  %spec.select11.i = select i1 %t38.not.i, i64 512, i64 0
+  %spec.select9.i = select i1 %t38.not.i, i64 512, i64 0
   %t62.not.i = icmp ult i32 %jphi3_57.i, %a6
-  %spec.select13.i = select i1 %t62.not.i, i64 1, i64 259
-  %v12_66.i = or disjoint i64 %spec.select11.i, %spec.select13.i
+  %spec.select11.i = select i1 %t62.not.i, i64 1, i64 259
+  %v12_66.i = or disjoint i64 %spec.select9.i, %spec.select11.i
   %v14_68.i = zext i32 %jphi3_57.i to i64
   %t70.i = shl nuw i64 %v14_68.i, 32
   %v17_71.i = or disjoint i64 %v12_66.i, %t70.i
   br label %probe_orb_stream_repetition_step.exit
 
 b20.i:                                            ; preds = %b8.i
-  %t50.i = shl nuw i64 %ext5, 32
+  %v65_48.i = shl nuw i64 %ext5, 32
   br label %probe_orb_stream_repetition_step.exit
 
-jp1.i:                                            ; preds = %entry
-  %t58.i = shl nuw i64 %ext5, 32
-  %v24_59.i = or disjoint i64 %t58.i, 2
+jp1.i:                                            ; preds = %b0.i, %entry
+  %v21_56.i = shl nuw i64 %ext5, 32
+  %v24_59.i = or disjoint i64 %v21_56.i, 2
   br label %probe_orb_stream_repetition_step.exit
 
 probe_orb_stream_repetition_step.exit:            ; preds = %b10.i, %b20.i, %jp1.i
-  %common.ret.op.i = phi i64 [ %t50.i, %b20.i ], [ %v24_59.i, %jp1.i ], [ %v17_71.i, %b10.i ]
+  %common.ret.op.i = phi i64 [ %v65_48.i, %b20.i ], [ %v24_59.i, %jp1.i ], [ %v17_71.i, %b10.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -6273,83 +6299,97 @@ probe_orb_stream_repetition_step.exit:            ; preds = %b10.i, %b20.i, %jp1
 define dso_local i64 @orb_http_rate_limit_classify_step(i32 %a0, i8 zeroext %a1, i8 zeroext %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
   %0 = icmp ne i8 %a1, 1
-  %1 = icmp ne i8 %a2, 1
+  %1 = icmp eq i8 %a2, 1
   %v139_23.i = select i1 %0, i32 0, i32 2
   %v141_24.i = zext i1 %0 to i32
   %v143_26.i = or disjoint i32 %v139_23.i, %v141_24.i
   %2 = xor i32 %a0, -402
   %v145_27.neg.i = add i32 %2, 1
   %v147_29.i = or i32 %v145_27.neg.i, %a0
-  %isnotneg.i = icmp slt i32 %v147_29.i, 0
+  %isnotneg.i = icmp sgt i32 %v147_29.i, -1
   %3 = xor i32 %a0, -404
   %v152_33.neg.i = add i32 %3, 1
   %v154_35.i = or i32 %v152_33.neg.i, %a0
-  %isnotneg1.i = icmp slt i32 %v154_35.i, 0
-  %v157_392.not11.i = or i1 %1, %isnotneg1.i
-  %v158_403.not.i = and i1 %isnotneg.i, %v157_392.not11.i
+  %isnotneg3.i = icmp sgt i32 %v154_35.i, -1
+  %v157_394.i = and i1 %1, %isnotneg3.i
+  %v158_405.i = or i1 %isnotneg.i, %v157_394.i
   %4 = xor i32 %a0, -530
   %v160_41.neg.i = add i32 %4, 1
   %5 = xor i32 %a0, -504
   %v166_47.neg.i = add i32 %5, 1
-  %v162_437.i = and i32 %v160_41.neg.i, %v166_47.neg.i
-  %6 = or i32 %v162_437.i, %a0
-  %v171_536.i = icmp slt i32 %6, 0
-  %7 = xor i32 %a0, -430
-  %v189_70.neg.i = add i32 %7, 1
+  %v162_439.i = and i32 %v160_41.neg.i, %v166_47.neg.i
+  %6 = or i32 %v162_439.i, %a0
+  %v173_54.not.i = sub i32 499, %a0
+  %v181_62.i = add i32 %a0, -600
+  %7 = xor i32 %a0, -1
+  %v185_66.i = and i32 %v181_62.i, %7
+  %v179_6110.i = and i32 %v185_66.i, %v173_54.not.i
+  %8 = xor i32 %a0, -430
+  %v189_70.neg.i = add i32 %8, 1
   %v191_72.i = or i32 %v189_70.neg.i, %a0
-  %isnotneg9.i = icmp slt i32 %v191_72.i, 0
-  %8 = xor i32 %a0, -403
-  %v195_76.neg.i = add i32 %8, 1
+  %9 = xor i32 %a0, -403
+  %v195_76.neg.i = add i32 %9, 1
   %v197_78.i = or i32 %v195_76.neg.i, %a0
-  %isnotneg10.i = icmp slt i32 %v197_78.i, 0
-  %9 = add i32 %a0, -500
-  %10 = sub i32 599, %a0
-  %11 = or i32 %10, %9
-  %12 = or i32 %11, %a0
-  %isneg.inv.i = icmp slt i32 %12, 0
-  %v204_83.i = select i1 %isneg.inv.i, i32 0, i32 5
-  %v209_88.i = select i1 %v171_536.i, i32 %v204_83.i, i32 4
-  %v214_93.i = select i1 %v158_403.not.i, i32 %v209_88.i, i32 3
-  %v219_98.i = select i1 %isnotneg10.i, i32 %v214_93.i, i32 2
-  %v224_103.i = select i1 %isnotneg9.i, i32 %v219_98.i, i32 %v143_26.i
+  %isneg.i = icmp slt i32 %v179_6110.i, 0
+  %10 = lshr i32 %6, 29
+  %11 = and i32 %10, 4
+  %v206_85.i = xor i32 %11, 4
+  %isneg13.i = icmp slt i32 %6, 0
+  %12 = select i1 %isneg13.i, i1 %isneg.i, i1 false
+  %v208_87.i = select i1 %12, i32 5, i32 0
+  %v209_88.i = or i32 %v206_85.i, %v208_87.i
+  %v214_93.i = select i1 %v158_405.i, i32 3, i32 %v209_88.i
+  %13 = lshr i32 %v197_78.i, 30
+  %14 = and i32 %13, 2
+  %v216_95.i = xor i32 %14, 2
+  %isneg14.i = icmp slt i32 %v197_78.i, 0
+  %v218_97.i = select i1 %isneg14.i, i32 %v214_93.i, i32 0
+  %v219_98.i = or i32 %v218_97.i, %v216_95.i
+  %isnotneg1115.i = icmp slt i32 %v191_72.i, 0
+  %v224_103.i = select i1 %isnotneg1115.i, i32 %v219_98.i, i32 %v143_26.i
   %.not.i = icmp eq i64 %a4, 0
   %v35_112.i = select i1 %.not.i, i64 3600, i64 0
   %v39_115.i = or i64 %v35_112.i, %a4
-  %isnotneg14.not.i = icmp eq i32 %v224_103.i, 2
-  %v53_127.i = select i1 %isnotneg14.not.i, i64 300, i64 15
-  %.not16.i = icmp eq i64 %a3, 0
-  %v61_136.i = select i1 %.not16.i, i64 %v53_127.i, i64 0
+  %15 = xor i32 %v224_103.i, -3
+  %v41_116.neg.i = add nsw i32 %15, 1
+  %v43_118.i = or i32 %v41_116.neg.i, %v224_103.i
+  %isnotneg16.i = icmp slt i32 %v43_118.i, 0
+  %v53_127.i = select i1 %isnotneg16.i, i64 15, i64 300
+  %16 = icmp eq i64 %a3, 0
+  %v61_136.i = select i1 %16, i64 %v53_127.i, i64 0
   %v64_139.i = or i64 %v61_136.i, %a3
   %v65_140.i = sub i64 %v39_115.i, %v64_139.i
   %v66_141.i = xor i64 %a4, %a3
   %v67_142.i = xor i64 %v65_140.i, %a3
   %v68_143.i = or i64 %v67_142.i, %v66_141.i
   %v69_144.i = xor i64 %v68_143.i, %a4
-  %isnotneg17.i = icmp slt i64 %v69_144.i, 0
-  %v78_154.i = select i1 %isnotneg17.i, i64 %v39_115.i, i64 %v64_139.i
+  %isnotneg1819.i = icmp slt i64 %v69_144.i, 0
+  %v78_154.i = select i1 %isnotneg1819.i, i64 %v39_115.i, i64 %v64_139.i
   %v80_155.i = sub i64 4294967295, %v78_154.i
   %v83_158.i = or i64 %v80_155.i, %v78_154.i
   %t161.neg.i = ashr i64 %v83_158.i, 63
   %.inv.i = icmp slt i64 %v83_158.i, 0
   %v90_166.i = select i1 %.inv.i, i64 0, i64 %v78_154.i
   %v93_168.i = or i64 %v90_166.i, %t161.neg.i
-  %13 = xor i32 %v224_103.i, -2
-  %v94_169.neg.i = add nsw i32 %13, 1
-  %14 = xor i32 %v224_103.i, -5
-  %v100_175.neg.i = add nsw i32 %14, 1
-  %v102_17722.i = and i32 %v94_169.neg.i, %v100_175.neg.i
-  %15 = xor i32 %v224_103.i, -6
-  %v107_182.neg.i = add nsw i32 %15, 1
-  %v109_18425.i = and i32 %v102_17722.i, %v107_182.neg.i
-  %v112_18824.inv.i = icmp slt i32 %v109_18425.i, 0
-  %t190.i = select i1 %v112_18824.inv.i, i32 0, i32 512
-  %v116_191.i = or disjoint i32 %v224_103.i, %t190.i
+  %17 = xor i32 %v224_103.i, -2
+  %v94_169.neg.i = add nsw i32 %17, 1
+  %18 = xor i32 %v224_103.i, -5
+  %v100_175.neg.i = add nsw i32 %18, 1
+  %v102_17723.i = and i32 %v94_169.neg.i, %v100_175.neg.i
+  %19 = xor i32 %v224_103.i, -6
+  %v107_182.neg.i = add nsw i32 %19, 1
+  %v109_18426.i = and i32 %v102_17723.i, %v107_182.neg.i
+  %20 = or i32 %v109_18426.i, %v224_103.i
+  %21 = lshr i32 %20, 22
+  %22 = and i32 %21, 512
+  %t190.i = xor i32 %22, 512
+  %v116_191.i = or i32 %v224_103.i, %t190.i
   %v117_192.i = or i32 %v116_191.i, 256
   %v118_193.i = zext nneg i32 %v117_192.i to i64
   %v119_194.i = shl i64 %v93_168.i, 32
   %v122_197.i = or disjoint i64 %v119_194.i, %v118_193.i
-  %isneg26.not.i = icmp eq i32 %v224_103.i, 0
-  %v130_206.i = select i1 %isneg26.not.i, i64 0, i64 %v122_197.i
+  %.not27.i = icmp eq i32 %v224_103.i, 0
+  %v130_206.i = select i1 %.not27.i, i64 0, i64 %v122_197.i
   ret i64 %v130_206.i
 }
 
@@ -6364,17 +6404,17 @@ entry:
   %3 = icmp ne i8 %a4, 0
   %4 = icmp eq i32 %a8, 0
   %5 = zext i1 %4 to i32
-  %v60_59.i1 = or i32 %a8, %5
-  %v60_59.i = zext i32 %v60_59.i1 to i64
-  %6 = icmp eq i32 %a11, 0
-  %7 = zext i1 %6 to i32
-  %v72_72.i2 = or i32 %a11, %7
-  %v72_72.i = zext i32 %v72_72.i2 to i64
+  %6 = or i32 %5, %a8
+  %v60_59.i = zext i32 %6 to i64
+  %7 = icmp eq i32 %a11, 0
+  %8 = zext i1 %7 to i32
+  %9 = or i32 %8, %a11
+  %v72_72.i = zext i32 %9 to i64
   %v75_75.i = mul nuw i64 %v72_72.i, %ext7
   %v78_78.i = mul nuw i64 %v60_59.i, %ext10
-  %8 = icmp eq i8 %a2, 0
-  %9 = icmp ne i8 %a5, 0
-  %10 = icmp eq i8 %a6, 1
+  %10 = icmp eq i8 %a2, 0
+  %11 = icmp ne i8 %a5, 0
+  %12 = icmp eq i8 %a6, 1
   %v103_105.i = sub i32 %a12, %a9
   %v104_106.i = xor i32 %a12, %a9
   %v105_107.i = xor i32 %v103_105.i, %a9
@@ -6386,59 +6426,59 @@ entry:
   %v113_116.i = xor i32 %v112_115.i, %a9
   %isnotneg.inv.i = icmp sgt i32 %v113_116.i, -1
   %v120_123.i = lshr i32 %v107_109.i, 31
-  %isnotneg.inv1.i = icmp sgt i32 %v107_109.i, -1
-  %11 = select i1 %isnotneg.inv1.i, i1 %isnotneg.inv.i, i1 false
-  %narrow2.i = select i1 %11, i1 %10, i1 false
-  %v122_125.i = zext i1 %narrow2.i to i32
+  %isnotneg.inv8.i = icmp sgt i32 %v107_109.i, -1
+  %13 = select i1 %isnotneg.inv8.i, i1 %isnotneg.inv.i, i1 false
+  %narrow9.i = select i1 %13, i1 %12, i1 false
+  %v122_125.i = zext i1 %narrow9.i to i32
   %v123_126.i = or i32 %v120_123.i, %v122_125.i
   %v124_127.i = sub i64 %a14, %a13
   %v125_128.i = xor i64 %a14, %a13
   %v126_129.i = xor i64 %v124_127.i, %a13
   %v127_130.i = or i64 %v126_129.i, %v125_128.i
   %v128_131.i = xor i64 %v127_130.i, %a14
-  %t133.neg4.i = lshr i64 %v128_131.i, 63
-  %v131_134.neg.i = trunc i64 %t133.neg4.i to i32
+  %t133.neg11.i = lshr i64 %v128_131.i, 63
+  %v131_134.neg.i = trunc i64 %t133.neg11.i to i32
   %v132_135.i = sub i64 %a13, %a14
   %v134_137.i = xor i64 %v132_135.i, %a14
   %v135_138.i = or i64 %v134_137.i, %v125_128.i
   %v136_139.i = xor i64 %v135_138.i, %a13
-  %t141.neg3.i = or i64 %v136_139.i, %v128_131.i
-  %12 = ashr i64 %t141.neg3.i, 63
-  %13 = trunc i64 %12 to i32
-  %14 = xor i32 %13, -1
-  %v145_149.i = and i32 %v123_126.i, %14
+  %t141.neg10.i = or i64 %v136_139.i, %v128_131.i
+  %14 = ashr i64 %t141.neg10.i, 63
+  %15 = trunc i64 %14 to i32
+  %16 = xor i32 %15, -1
+  %v145_149.i = and i32 %v123_126.i, %16
   %v146_150.i = or i32 %v145_149.i, %v131_134.neg.i
-  %15 = and i1 %8, %9
-  %v163_169.i = zext i1 %15 to i32
-  %16 = xor i1 %8, %9
-  %v165_171.i = select i1 %16, i32 %v146_150.i, i32 0
+  %17 = and i1 %10, %11
+  %v163_169.i = zext i1 %17 to i32
+  %18 = xor i1 %10, %11
+  %v165_171.i = select i1 %18, i32 %v146_150.i, i32 0
   %v166_172.i = or i32 %v165_171.i, %v163_169.i
   %v167_173.i = sub i64 %v75_75.i, %v78_78.i
   %v168_174.i = xor i64 %v75_75.i, %v78_78.i
   %v169_175.i = xor i64 %v167_173.i, %v78_78.i
   %v170_176.i = or i64 %v169_175.i, %v168_174.i
   %v171_177.i = xor i64 %v170_176.i, %v75_75.i
-  %t179.neg7.i = lshr i64 %v171_177.i, 63
-  %v173_180.neg.i = trunc i64 %t179.neg7.i to i32
+  %t179.neg14.i = lshr i64 %v171_177.i, 63
+  %v173_180.neg.i = trunc i64 %t179.neg14.i to i32
   %v174_181.i = sub i64 %v78_78.i, %v75_75.i
   %v176_183.i = xor i64 %v174_181.i, %v75_75.i
   %v177_184.i = or i64 %v176_183.i, %v168_174.i
   %v178_185.i = xor i64 %v177_184.i, %v78_78.i
-  %t187.neg6.i = or i64 %v178_185.i, %v171_177.i
-  %17 = ashr i64 %t187.neg6.i, 63
-  %18 = trunc i64 %17 to i32
-  %19 = xor i32 %18, -1
-  %v187_195.i = and i32 %v166_172.i, %19
+  %t187.neg13.i = or i64 %v178_185.i, %v171_177.i
+  %19 = ashr i64 %t187.neg13.i, 63
+  %20 = trunc i64 %19 to i32
+  %21 = xor i32 %20, -1
+  %v187_195.i = and i32 %v166_172.i, %21
   %v188_196.i = or i32 %v187_195.i, %v173_180.neg.i
-  %20 = and i1 %2, %3
-  %v205_215.i = zext i1 %20 to i32
-  %21 = xor i1 %2, %3
-  %v207_217.i = select i1 %21, i32 %v188_196.i, i32 0
+  %22 = and i1 %2, %3
+  %v205_215.i = zext i1 %22 to i32
+  %23 = xor i1 %2, %3
+  %v207_217.i = select i1 %23, i32 %v188_196.i, i32 0
   %v208_218.i = or i32 %v207_217.i, %v205_215.i
-  %22 = and i1 %0, %1
-  %v225_237.i = zext i1 %22 to i32
-  %23 = xor i1 %0, %1
-  %v227_239.i = select i1 %23, i32 %v208_218.i, i32 0
+  %24 = and i1 %0, %1
+  %v225_237.i = zext i1 %24 to i32
+  %25 = xor i1 %0, %1
+  %v227_239.i = select i1 %25, i32 %v208_218.i, i32 0
   %v228_240.i = or i32 %v227_239.i, %v225_237.i
   %res = trunc i32 %v228_240.i to i8
   ret i8 %res
@@ -6453,15 +6493,16 @@ entry:
 b0.i:                                             ; preds = %entry
   %spec.select.i = tail call i64 @llvm.umin.i64(i64 %a3, i64 100000000000)
   %v55_15.i = mul nuw nsw i64 %spec.select.i, 120000
-  %spec.select11.i = tail call i64 @llvm.umin.i64(i64 %a1, i64 %v55_15.i)
+  %spec.select11.i = tail call i64 @llvm.umin.i64(i64 %v55_15.i, i64 %a1)
   %spec.select3.i = tail call i64 @llvm.umin.i64(i64 %a2, i64 120000)
   %v43_24.i = mul nuw nsw i64 %spec.select.i, %spec.select3.i
   %spec.select15.i = tail call i64 @llvm.usub.sat.i64(i64 %spec.select11.i, i64 %v43_24.i)
-  %0 = tail call i64 @llvm.umin.i64(i64 %a4, i64 200000000000)
-  %spec.select5.i = mul nuw nsw i64 %0, 60000
+  %t30.i = icmp ugt i64 %a4, 200000000000
+  %0 = mul i64 %a4, 60000
+  %spec.select5.i = select i1 %t30.i, i64 12000000000000000, i64 %0
   %v29_35.i = sub nsw i64 %v55_15.i, %spec.select15.i
   %t36.not.i = icmp ugt i64 %spec.select5.i, %v29_35.i
-  %v32_40.i = add nuw nsw i64 %spec.select15.i, %spec.select5.i
+  %v32_40.i = add i64 %spec.select15.i, %spec.select5.i
   %spec.select13.i = select i1 %t36.not.i, i64 %v55_15.i, i64 %v32_40.i
   %t41.not.i = icmp eq i8 %a0, 0
   br i1 %t41.not.i, label %probe_orb_pool_pacer_step.exit, label %b28.i
@@ -6472,7 +6513,7 @@ b28.i:                                            ; preds = %b0.i
 
 b30.i:                                            ; preds = %b28.i
   %v18_47.i = add nsw i64 %spec.select.i, -1
-  %v19_48.i = add nuw nsw i64 %v18_47.i, %spec.select13.i
+  %v19_48.i = add i64 %v18_47.i, %spec.select13.i
   %t51.i = udiv i64 %v19_48.i, %spec.select.i
   %spec.select9.i = tail call i64 @llvm.umin.i64(i64 %t51.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
@@ -6485,11 +6526,11 @@ probe_orb_pool_pacer_step.exit:                   ; preds = %entry, %b0.i, %b28.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_confinement_scan_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %t9.i = icmp ne i32 %a7, 0
+  %t9.not.i = icmp ne i32 %a7, 0
   %0 = add i32 %a6, -1
-  %1 = icmp ult i32 %0, %a7
-  %or.cond3.i = select i1 %t9.i, i1 %1, i1 false
-  br i1 %or.cond3.i, label %b4.i, label %probe_orb_confinement_scan_step.exit
+  %or.cond.i = icmp ult i32 %0, %a7
+  %or.cond8.i = select i1 %t9.not.i, i1 %or.cond.i, i1 false
+  br i1 %or.cond8.i, label %b4.i, label %probe_orb_confinement_scan_step.exit
 
 b4.i:                                             ; preds = %entry
   %t20.not.i = icmp eq i8 %a0, 0
@@ -6513,11 +6554,11 @@ b20.i:                                            ; preds = %b16.i
 
 b24.i:                                            ; preds = %b20.i
   %t45.not.i = icmp eq i8 %a4, 0
-  %2 = select i1 %t45.not.i, i32 256, i32 7
+  %1 = select i1 %t45.not.i, i32 256, i32 7
   br label %probe_orb_confinement_scan_step.exit
 
 probe_orb_confinement_scan_step.exit:             ; preds = %entry, %b4.i, %b8.i, %b12.i, %b16.i, %b20.i, %b24.i
-  %common.ret.op.i = phi i32 [ 2, %b4.i ], [ 3, %b8.i ], [ 4, %b12.i ], [ 5, %b16.i ], [ 6, %b20.i ], [ 1, %entry ], [ %2, %b24.i ]
+  %common.ret.op.i = phi i32 [ 2, %b4.i ], [ 3, %b8.i ], [ 4, %b12.i ], [ 5, %b16.i ], [ 6, %b20.i ], [ 1, %entry ], [ %1, %b24.i ]
   ret i32 %common.ret.op.i
 }
 
@@ -6533,12 +6574,12 @@ entry:
 b0.i:                                             ; preds = %entry
   %0 = icmp eq i64 %a0, %a4
   %1 = icmp eq i64 %a1, %a5
-  %.not8.not13.i = and i1 %0, %1
-  %2 = icmp eq i64 %a2, %a6
-  %.not6.not10.i = and i1 %.not8.not13.i, %2
-  %3 = icmp eq i64 %a3, %a7
-  %t24.not.not.i = and i1 %.not6.not10.i, %3
-  br i1 %t24.not.not.i, label %b4.i, label %probe_orb_job_identity_eq256_step.exit
+  %2 = and i1 %0, %1
+  %3 = icmp eq i64 %a2, %a6
+  %4 = and i1 %2, %3
+  %5 = icmp eq i64 %a3, %a7
+  %t24.i = and i1 %4, %5
+  br i1 %t24.i, label %b4.i, label %probe_orb_job_identity_eq256_step.exit
 
 b4.i:                                             ; preds = %b0.i
   %t29.not.i = icmp eq i8 %a9, 1
@@ -6546,11 +6587,11 @@ b4.i:                                             ; preds = %b0.i
 
 b14.i:                                            ; preds = %b4.i
   %t36.not.i = icmp eq i8 %a8, 1
-  %4 = select i1 %t36.not.i, i32 1, i32 256
+  %6 = select i1 %t36.not.i, i32 1, i32 256
   br label %probe_orb_job_identity_eq256_step.exit
 
 probe_orb_job_identity_eq256_step.exit:           ; preds = %entry, %b0.i, %b4.i, %b14.i
-  %common.ret.op.i = phi i32 [ 2, %b4.i ], [ 3, %entry ], [ 256, %b0.i ], [ %4, %b14.i ]
+  %common.ret.op.i = phi i32 [ 2, %b4.i ], [ 3, %entry ], [ 256, %b0.i ], [ %6, %b14.i ]
   ret i32 %common.ret.op.i
 }
 
@@ -6598,10 +6639,10 @@ entry:
   %t10.not.i = icmp ugt i32 %a3, %a4
   %or.cond.i = select i1 %t7.i, i1 %t10.not.i, i1 false
   %t14.i = icmp ult i32 %a0, 3
-  %or.cond3.i = select i1 %or.cond.i, i1 %t14.i, i1 false
+  %or.cond = select i1 %or.cond.i, i1 %t14.i, i1 false
   %t18.i = icmp ult i32 %a1, 4
-  %or.cond5.i = select i1 %or.cond3.i, i1 %t18.i, i1 false
-  br i1 %or.cond5.i, label %b6.i, label %jp2.i
+  %or.cond1 = select i1 %or.cond, i1 %t18.i, i1 false
+  br i1 %or.cond1, label %b6.i, label %jp2.i
 
 b6.i:                                             ; preds = %entry
   switch i32 %a0, label %b10.i [
@@ -6618,16 +6659,16 @@ b10.i:                                            ; preds = %b6.i
 b14.i:                                            ; preds = %b10.i
   %t34.not.i = icmp eq i32 %a2, 0
   %t38.i = icmp ne i32 %a1, 0
-  %or.cond12.i = select i1 %t34.not.i, i1 true, i1 %t38.i
-  br i1 %or.cond12.i, label %jp4.i, label %jp3.i
+  %or.cond10.i = or i1 %t38.i, %t34.not.i
+  br i1 %or.cond10.i, label %jp4.i, label %jp3.i
 
 b26.i:                                            ; preds = %b10.i
   %t44.not.i = icmp ne i32 %a2, 0
   %v81_48.i = zext i1 %t44.not.i to i64
   %spec.select.i = add nuw nsw i64 %ext4, %v81_48.i
-  %spec.select26.i = select i1 %t44.not.i, i64 261, i64 256
-  %v19_131.i = shl nuw i64 %spec.select.i, 32
-  %v22_134.i = or disjoint i64 %v19_131.i, %spec.select26.i
+  %spec.select24.i = select i1 %t44.not.i, i64 261, i64 256
+  %v19_131.i = shl i64 %spec.select.i, 32
+  %v22_134.i = or disjoint i64 %v19_131.i, %spec.select24.i
   br label %probe_orb_fts5_lexer_step.exit
 
 b32.i:                                            ; preds = %b6.i
@@ -6637,65 +6678,65 @@ b32.i:                                            ; preds = %b6.i
 b34.i:                                            ; preds = %b32.i
   %t53.i = icmp ne i32 %a1, 3
   %t57.i = icmp ult i32 %a2, 2
-  %or.cond17.i = select i1 %t53.i, i1 true, i1 %t57.i
-  br i1 %or.cond17.i, label %jp6.i, label %b42.i
+  %or.cond15.i = select i1 %t53.i, i1 true, i1 %t57.i
+  br i1 %or.cond15.i, label %jp6.i, label %b42.i
 
 b42.i:                                            ; preds = %b34.i
   %v88_61.i = shl nuw i64 %ext4, 32
-  %v93_65.i = add nuw i64 %v88_61.i, 4294967555
+  %v93_65.i = add i64 %v88_61.i, 4294967555
   br label %probe_orb_fts5_lexer_step.exit
 
 b44.i:                                            ; preds = %b32.i
-  %t69.i = shl nuw i64 %ext4, 32
-  %v98_70.i = or disjoint i64 %t69.i, 65793
+  %v95_67.i = shl nuw i64 %ext4, 32
+  %v98_70.i = or disjoint i64 %v95_67.i, 65793
   br label %probe_orb_fts5_lexer_step.exit
 
 b46.i:                                            ; preds = %b6.i
-  %t80.i = shl nuw i64 %ext4, 32
+  %v105_78.i = shl nuw i64 %ext4, 32
   switch i32 %a1, label %b50.i [
     i32 1, label %b54.i
     i32 2, label %b52.i
   ]
 
 b50.i:                                            ; preds = %b46.i
-  %v108_81.i = or disjoint i64 %t80.i, 256
+  %v108_81.i = or disjoint i64 %v105_78.i, 256
   br label %probe_orb_fts5_lexer_step.exit
 
 b52.i:                                            ; preds = %b46.i
-  %v113_86.i = or disjoint i64 %t80.i, 131332
+  %v113_86.i = or disjoint i64 %v105_78.i, 131332
   br label %probe_orb_fts5_lexer_step.exit
 
 b54.i:                                            ; preds = %b46.i
-  %v118_91.i = or disjoint i64 %t80.i, 65793
+  %v118_91.i = or disjoint i64 %v105_78.i, 65793
   br label %probe_orb_fts5_lexer_step.exit
 
 jp2.i:                                            ; preds = %entry
-  %t98.i = shl nuw i64 %ext4, 32
+  %v25_96.i = shl nuw i64 %ext4, 32
   br label %probe_orb_fts5_lexer_step.exit
 
 jp3.i:                                            ; preds = %b14.i, %b10.i
-  %t101.i = shl nuw i64 %ext4, 32
-  %v32_102.i = or disjoint i64 %t101.i, 131329
+  %v29_99.i = shl nuw i64 %ext4, 32
+  %v32_102.i = or disjoint i64 %v29_99.i, 131329
   br label %probe_orb_fts5_lexer_step.exit
 
 jp4.i:                                            ; preds = %b14.i
-  %t105.i = shl nuw i64 %ext4, 32
-  %v37_106.i = or disjoint i64 %t105.i, 131328
+  %v34_103.i = shl nuw i64 %ext4, 32
+  %v37_106.i = or disjoint i64 %v34_103.i, 131328
   br label %probe_orb_fts5_lexer_step.exit
 
 jp6.i:                                            ; preds = %b34.i
   %v61_107.i = add nuw i32 %a4, 1
   %t108.i = icmp ne i32 %a1, 2
   %t112.i = icmp uge i32 %v61_107.i, %a3
-  %or.cond22.i = select i1 %t108.i, i1 true, i1 %t112.i
-  %v10_122.i = select i1 %or.cond22.i, i64 258, i64 131334
+  %or.cond20.i = select i1 %t108.i, i1 true, i1 %t112.i
+  %v10_122.i = select i1 %or.cond20.i, i64 258, i64 131334
   %v12_124.i = zext i32 %v61_107.i to i64
   %t126.i = shl nuw i64 %v12_124.i, 32
   %v15_127.i = or disjoint i64 %v10_122.i, %t126.i
   br label %probe_orb_fts5_lexer_step.exit
 
 probe_orb_fts5_lexer_step.exit:                   ; preds = %b26.i, %b42.i, %b44.i, %b50.i, %b52.i, %b54.i, %jp2.i, %jp3.i, %jp4.i, %jp6.i
-  %common.ret.op.i = phi i64 [ %v93_65.i, %b42.i ], [ %v98_70.i, %b44.i ], [ %v108_81.i, %b50.i ], [ %v113_86.i, %b52.i ], [ %v118_91.i, %b54.i ], [ %t98.i, %jp2.i ], [ %v32_102.i, %jp3.i ], [ %v37_106.i, %jp4.i ], [ %v15_127.i, %jp6.i ], [ %v22_134.i, %b26.i ]
+  %common.ret.op.i = phi i64 [ %v93_65.i, %b42.i ], [ %v98_70.i, %b44.i ], [ %v108_81.i, %b50.i ], [ %v113_86.i, %b52.i ], [ %v118_91.i, %b54.i ], [ %v25_96.i, %jp2.i ], [ %v32_102.i, %jp3.i ], [ %v37_106.i, %jp4.i ], [ %v15_127.i, %jp6.i ], [ %v22_134.i, %b26.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -6704,15 +6745,14 @@ define dso_local i64 @orb_utf8_utf16_window_step(i32 %a0, i32 %a1, i32 %a2, i32 
 entry:
   %ext0 = zext i32 %a0 to i64
   %ext1 = zext i32 %a1 to i64
-  %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
   %t10.i = icmp ugt i32 %a2, 127
   br i1 %t10.i, label %b0.i, label %b16.i
 
 b0.i:                                             ; preds = %entry
-  %0 = add nsw i64 %ext2, -224
-  %or.cond.i = icmp ult i64 %0, -30
+  %0 = add i32 %a2, -224
+  %or.cond.i = icmp ult i32 %0, -30
   br i1 %or.cond.i, label %jp5.i, label %b16.i
 
 b16.i:                                            ; preds = %jp4.i, %jp5.i, %b0.i, %entry
@@ -6724,8 +6764,8 @@ b16.i:                                            ; preds = %jp4.i, %jp5.i, %b0.
   %v26_38.i = zext nneg i32 %spec.select18.i to i64
   %v27_39.i = add nuw nsw i64 %v26_38.i, %ext3
   %t40.not.i = icmp ugt i64 %v27_39.i, %ext4
-  %or.cond26.i = select i1 %t33.not.i, i1 true, i1 %t40.not.i
-  br i1 %or.cond26.i, label %jp0.i, label %b20.i
+  %or.cond = select i1 %t33.not.i, i1 true, i1 %t40.not.i
+  br i1 %or.cond, label %jp0.i, label %b20.i
 
 b20.i:                                            ; preds = %b16.i
   %v30_43.i = add i32 %spec.select18.i, %a3
@@ -6739,30 +6779,30 @@ b20.i:                                            ; preds = %b16.i
   br label %probe_orb_utf8_utf16_window_step.exit
 
 jp0.i:                                            ; preds = %jp4.i, %b16.i
-  %t58.i = shl nuw i64 %ext3, 32
+  %v9_56.i = shl nuw i64 %ext3, 32
   br label %probe_orb_utf8_utf16_window_step.exit
 
 jp5.i:                                            ; preds = %b0.i
-  %1 = add nsw i64 %ext2, -240
-  %or.cond8.i = icmp ult i64 %1, -16
+  %1 = add i32 %a2, -240
+  %or.cond8.i = icmp ult i32 %1, -16
   br i1 %or.cond8.i, label %jp4.i, label %b16.i
 
 jp4.i:                                            ; preds = %jp5.i
-  %or.cond27.i = icmp ult i64 %1, 5
-  br i1 %or.cond27.i, label %b16.i, label %jp0.i
+  %or.cond26.i = icmp ult i32 %1, 5
+  br i1 %or.cond26.i, label %b16.i, label %jp0.i
 
 probe_orb_utf8_utf16_window_step.exit:            ; preds = %b20.i, %jp0.i
-  %common.ret.op.i = phi i64 [ %v40_52.i, %b20.i ], [ %t58.i, %jp0.i ]
+  %common.ret.op.i = phi i64 [ %v40_52.i, %b20.i ], [ %v9_56.i, %jp0.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_model_account_admit(i32 %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %t5.i = icmp eq i32 %a0, 0
-  %t9.i = icmp ne i8 %a1, 0
-  %or.cond.i = select i1 %t5.i, i1 true, i1 %t9.i
-  br i1 %or.cond.i, label %probe_orb_model_account_admit.exit, label %b4.i
+  %t5.not.i = icmp ne i32 %a0, 0
+  %t9.not.i = icmp eq i8 %a1, 0
+  %or.cond.i = select i1 %t5.not.i, i1 %t9.not.i, i1 false
+  br i1 %or.cond.i, label %b4.i, label %probe_orb_model_account_admit.exit
 
 common.ret.fold.split.i:                          ; preds = %b4.i
   br label %probe_orb_model_account_admit.exit
@@ -6787,36 +6827,37 @@ probe_orb_model_account_admit.exit:               ; preds = %entry, %common.ret.
 define dso_local i64 @orb_model_account_score(i32 %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
   %ext6 = zext i32 %a6 to i64
-  %t12.i = icmp eq i32 %a0, 0
-  %t16.i = icmp ne i8 %a1, 0
-  %or.cond.i = select i1 %t12.i, i1 true, i1 %t16.i
-  br i1 %or.cond.i, label %probe_orb_model_account_score.exit, label %b4.i
+  %t12.not.i = icmp ne i32 %a0, 0
+  %t16.not.i = icmp eq i8 %a1, 0
+  %or.cond.i = select i1 %t12.not.i, i1 %t16.not.i, i1 false
+  br i1 %or.cond.i, label %b4.i, label %probe_orb_model_account_score.exit
 
 b4.i:                                             ; preds = %entry
-  %t20.not.i = icmp eq i8 %a2, 2
-  br i1 %t20.not.i, label %b20.i, label %b6.i
+  switch i8 %a2, label %probe_orb_model_account_score.exit [
+    i8 2, label %b20.i
+    i8 1, label %jp3.i
+  ]
 
-b6.i:                                             ; preds = %b4.i
-  %t23.i = icmp eq i8 %a2, 1
+jp3.i:                                            ; preds = %b4.i
   %t28.not.not.i = icmp eq i8 %a3, 0
-  %or.cond17.i = select i1 %t23.i, i1 %t28.not.not.i, i1 false
-  br i1 %or.cond17.i, label %b20.i, label %probe_orb_model_account_score.exit
+  br i1 %t28.not.not.i, label %b20.i, label %probe_orb_model_account_score.exit
 
-b20.i:                                            ; preds = %b6.i, %b4.i
-  %switch.select2.i = phi i64 [ 1125899906842624, %b6.i ], [ 0, %b4.i ]
+b20.i:                                            ; preds = %jp3.i, %b4.i
+  %t37.not.i = icmp eq i8 %a2, 2
+  %switch.select2.i = select i1 %t37.not.i, i64 0, i64 1125899906842624
   %t42.not.i = icmp eq i8 %a4, 1
-  %t47.i = shl nuw nsw i64 %ext6, 16
-  %spec.select8.i = select i1 %t42.not.i, i64 0, i64 562949953421312
-  %spec.select9.i = select i1 %t42.not.i, i64 0, i64 %t47.i
-  %0 = tail call i32 @llvm.umin.i32(i32 %a5, i32 65535)
-  %spec.select11.i = zext nneg i32 %0 to i64
-  %v11_54.i = or disjoint i64 %spec.select8.i, %spec.select11.i
-  %v12_55.i = or disjoint i64 %v11_54.i, %spec.select9.i
-  %v13_56.i = or disjoint i64 %v12_55.i, %switch.select2.i
+  %v32_45.i = shl nuw nsw i64 %ext6, 16
+  %jphi1_19.i = select i1 %t42.not.i, i64 0, i64 562949953421312
+  %jphi1_20.i = select i1 %t42.not.i, i64 0, i64 %v32_45.i
+  %narrow = tail call i32 @llvm.umin.i32(i32 %a5, i32 65535)
+  %spec.select.i = zext nneg i32 %narrow to i64
+  %v11_54.i = or disjoint i64 %jphi1_19.i, %switch.select2.i
+  %v12_55.i = or disjoint i64 %v11_54.i, %spec.select.i
+  %v13_56.i = or disjoint i64 %v12_55.i, %jphi1_20.i
   br label %probe_orb_model_account_score.exit
 
-probe_orb_model_account_score.exit:               ; preds = %entry, %b6.i, %b20.i
-  %common.ret.op.i = phi i64 [ %v13_56.i, %b20.i ], [ -1, %entry ], [ -1, %b6.i ]
+probe_orb_model_account_score.exit:               ; preds = %entry, %b4.i, %jp3.i, %b20.i
+  %common.ret.op.i = phi i64 [ %v13_56.i, %b20.i ], [ -1, %jp3.i ], [ -1, %entry ], [ -1, %b4.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -6871,81 +6912,85 @@ probe_orb_epoch_fence_step.exit:                  ; preds = %entry, %b4.i, %b6.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_effect_outbox_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
+  %v7_7.i = zext i8 %a1 to i32
+  %v8_8.i = zext i8 %a2 to i32
   %0 = zext i8 %a0 to i32
   %1 = icmp eq i8 %a3, 1
   %2 = icmp eq i64 %a4, %a5
-  %v30_261.i = and i1 %1, %2
+  %v30_262.i = and i1 %1, %2
   %3 = icmp ne i64 %a4, 0
-  %v35_322.i = and i1 %3, %v30_261.i
+  %v35_323.i = and i1 %3, %v30_262.i
   %4 = icmp ult i8 %a0, 6
   %5 = icmp ult i8 %a2, 6
-  %v52_4913.i = and i1 %4, %v35_322.i
-  %v53_5015.i = and i1 %5, %v52_4913.i
+  %v52_4912.i = and i1 %4, %v35_323.i
+  %v53_5014.i = and i1 %5, %v52_4912.i
   %6 = icmp ne i8 %a0, 3
   %7 = icmp ne i8 %a0, 5
-  %8 = and i1 %6, %7
-  %9 = icmp eq i8 %a0, 0
-  %v77_75.i = zext i1 %9 to i32
+  %v67_654.not.i = and i1 %6, %7
+  %8 = icmp eq i8 %a0, 0
+  %v77_75.i = zext i1 %8 to i32
   %v80_78.i = or i32 %v77_75.i, %0
-  %10 = icmp eq i8 %a0, 1
-  %v92_90.i = select i1 %10, i32 2, i32 %0
-  %v95_92.i = select i1 %10, i32 3, i32 %0
-  %v98_94.i = select i1 %10, i32 4, i32 %0
-  %11 = icmp eq i8 %a0, 4
-  %12 = icmp eq i8 %a2, 0
-  %13 = icmp eq i8 %a2, 1
-  %14 = icmp eq i8 %a2, 2
-  %.not5.i = icmp eq i8 %a2, 3
-  %.not4.i = icmp eq i8 %a2, 4
-  %.not.i = icmp eq i8 %a2, 5
-  %15 = select i1 %.not.i, i1 %11, i1 false
-  %v144_146.i = select i1 %15, i32 5, i32 %0
-  %v149_151.i = select i1 %.not4.i, i32 %v98_94.i, i32 %v144_146.i
-  %v154_156.i = select i1 %.not5.i, i32 %v95_92.i, i32 %v149_151.i
-  %v159_161.i = select i1 %14, i32 %v92_90.i, i32 %v154_156.i
-  %v164_166.i = select i1 %13, i32 %v80_78.i, i32 %v159_161.i
-  %16 = select i1 %12, i1 %8, i1 false
-  %v166_168.i = select i1 %16, i32 %0, i32 0
-  %v168_170.i = select i1 %12, i32 0, i32 %v164_166.i
+  %9 = icmp eq i8 %a0, 1
+  %v92_90.i = select i1 %9, i32 2, i32 %0
+  %v95_92.i = select i1 %9, i32 3, i32 %0
+  %v98_94.i = select i1 %9, i32 4, i32 %0
+  %10 = icmp eq i8 %a0, 4
+  %11 = icmp eq i8 %a2, 0
+  %12 = icmp eq i8 %a2, 1
+  %13 = icmp eq i8 %a2, 2
+  %14 = icmp eq i8 %a2, 3
+  %15 = icmp eq i8 %a2, 4
+  %16 = icmp eq i8 %a2, 5
+  %17 = select i1 %16, i1 %10, i1 false
+  %v144_146.i = select i1 %17, i32 5, i32 %0
+  %v149_151.i = select i1 %15, i32 %v98_94.i, i32 %v144_146.i
+  %v154_156.i = select i1 %14, i32 %v95_92.i, i32 %v149_151.i
+  %v159_161.i = select i1 %13, i32 %v92_90.i, i32 %v154_156.i
+  %v164_166.i = select i1 %12, i32 %v80_78.i, i32 %v159_161.i
+  %18 = select i1 %11, i1 %v67_654.not.i, i1 false
+  %v166_168.i = select i1 %18, i32 %0, i32 0
+  %v168_170.i = select i1 %11, i32 0, i32 %v164_166.i
   %v169_171.i = or i32 %v168_170.i, %v166_168.i
-  %v171_173.i = select i1 %v53_5015.i, i32 %v169_171.i, i32 0
-  %v172_174.i = select i1 %v53_5015.i, i32 0, i32 255
-  %v173_175.i = and i32 %v172_174.i, %0
-  %v174_176.i = or i32 %v171_173.i, %v173_175.i
+  %v171_173.i = select i1 %v53_5014.i, i32 %v169_171.i, i32 0
+  %v174_176.i = select i1 %v53_5014.i, i32 %v169_171.i, i32 %0
   %v175_177.i = xor i32 %v174_176.i, %0
   %v176_178.i = sub nsw i32 0, %v175_177.i
   %v177_179.i = or i32 %v171_173.i, %v176_178.i
-  %17 = xor i32 %v174_176.i, -3
-  %v181_184.neg.i = add nsw i32 %17, 1
+  %19 = xor i32 %v174_176.i, -3
+  %v181_184.neg.i = add nsw i32 %19, 1
   %v183_186.i = or i32 %v181_184.neg.i, %v171_173.i
   %isnotneg.i = icmp sgt i32 %v183_186.i, -1
-  %18 = xor i32 %v174_176.i, -4
-  %v190_195.neg.i = add nsw i32 %18, 1
-  %19 = sub nsw i32 0, %v174_176.i
-  %v192_1977.i = and i32 %v190_195.neg.i, %19
-  %20 = or i32 %v192_1977.i, %v171_173.i
-  %isneg.i = icmp sgt i32 %20, -1
-  %v201_207.i = zext i1 %isnotneg.i to i64
-  %.not8.i = select i1 %isnotneg.i, i1 true, i1 %isneg.i
-  %v203_209.i = select i1 %.not8.i, i64 0, i64 %ext1
-  %v204_210.i = or i64 %v203_209.i, %v201_207.i
-  %21 = icmp slt i32 %v177_179.i, 0
-  %v209_215.i = select i1 %21, i64 %v204_210.i, i64 %ext1
-  %22 = add i8 %a2, -1
-  %v210_2169.i = icmp ult i8 %22, 2
-  %v211_21710.i = and i1 %11, %v210_2169.i
-  %v213_21914.i = and i1 %4, %5
+  %20 = add nsw i32 %v174_176.i, -1
+  %21 = xor i32 %v171_173.i, -1
+  %22 = and i32 %20, %21
+  %23 = xor i32 %v174_176.i, -4
+  %v190_195.neg.i = add nsw i32 %23, 1
+  %v192_197.i = or i32 %v190_195.neg.i, %v171_173.i
+  %isnotneg6.i = icmp slt i32 %v192_197.i, 0
+  %24 = icmp sgt i32 %22, -1
+  %.not7.i = and i1 %24, %isnotneg6.i
+  %v201_207.i = zext i1 %isnotneg.i to i32
+  %25 = xor i1 %isnotneg.i, true
+  %26 = select i1 %25, i1 %.not7.i, i1 false
+  %v203_209.i = select i1 %26, i32 %v7_7.i, i32 0
+  %v204_210.i = or i32 %v203_209.i, %v201_207.i
+  %.not8.i = icmp slt i32 %v177_179.i, 0
+  %v209_215.i = select i1 %.not8.i, i32 %v204_210.i, i32 %v7_7.i
+  %27 = add nsw i32 %v8_8.i, -1
+  %v210_2169.i = icmp ult i32 %27, 2
+  %v211_21710.i = and i1 %10, %v210_2169.i
+  %v213_21913.i = and i1 %4, %5
   %t222.i = shl nuw nsw i32 %v174_176.i, 16
   %v219_22411.i = or disjoint i32 %t222.i, 257
-  %v221_226.i = select i1 %21, i32 %v219_22411.i, i32 2
+  %v221_226.i = select i1 %.not8.i, i32 %v219_22411.i, i32 2
   %v226_231.i = select i1 %v211_21710.i, i32 3, i32 %v221_226.i
-  %v231_236.i = select i1 %v35_322.i, i32 0, i32 4
-  %23 = select i1 %v35_322.i, i1 %v213_21914.i, i1 false
-  %v233_238.i = select i1 %23, i32 %v226_231.i, i32 0
+  %v231_236.i = select i1 %v35_323.i, i32 0, i32 4
+  %28 = select i1 %v35_323.i, i1 %v213_21913.i, i1 false
+  %v233_238.i = select i1 %28, i32 %v226_231.i, i32 0
   %v234_239.i = or disjoint i32 %v233_238.i, %v231_236.i
   %v235_240.i = zext nneg i32 %v234_239.i to i64
-  %t243.i = shl nuw nsw i64 %v209_215.i, 32
+  %v236_241.i = zext nneg i32 %v209_215.i to i64
+  %t243.i = shl nuw nsw i64 %v236_241.i, 32
   %v239_244.i = or disjoint i64 %t243.i, %v235_240.i
   ret i64 %v239_244.i
 }
@@ -6956,19 +7001,19 @@ entry:
   %t13.i = icmp ule i32 %a1, %a0
   %t17.i = icmp ne i64 %a2, 0
   %or.cond.i = select i1 %t13.i, i1 %t17.i, i1 false
+  %v91_20.i = sub i32 %a0, %a1
+  %t22.not.i = icmp eq i64 %a4, %a5
+  %spec.select.i = select i1 %t22.not.i, i32 %a6, i32 0
+  %spec.select3.i = select i1 %t22.not.i, i32 %a3, i32 0
   br i1 %or.cond.i, label %b14.i, label %probe_orb_crash_boundary_step.exit
 
 b14.i:                                            ; preds = %entry
-  %v91_20.i = sub nuw i32 %a0, %a1
-  %t22.not.i = icmp eq i64 %a4, %a5
-  %spec.select.i = select i1 %t22.not.i, i32 %a6, i32 0
   %t28.i = icmp ne i32 %v91_20.i, 0
   %t32.i = icmp ne i32 %a7, 0
   %or.cond6.i = select i1 %t28.i, i1 %t32.i, i1 false
   br i1 %or.cond6.i, label %b20.i, label %b44.i
 
 b20.i:                                            ; preds = %b14.i
-  %spec.select3.i = select i1 %t22.not.i, i32 %a3, i32 0
   %t35.i = icmp ne i32 %spec.select.i, 0
   %t38.i = icmp ne i32 %spec.select.i, %a7
   %or.cond9.i = select i1 %t35.i, i1 %t38.i, i1 false
@@ -6977,13 +7022,13 @@ b20.i:                                            ; preds = %b14.i
   br i1 %or.cond17.i, label %b44.i, label %b50.i
 
 b44.i:                                            ; preds = %b20.i, %b14.i
-  %t443950.not.i = icmp eq i32 %spec.select.i, 0
-  %spec.select114152.i = select i1 %t443950.not.i, i64 0, i64 1024
-  %spec.select224253.i = select i1 %t22.not.i, i64 0, i64 512
+  %t442636.not.i = icmp eq i32 %spec.select.i, 0
+  %spec.select112838.i = select i1 %t442636.not.i, i64 0, i64 1024
+  %spec.select232939.i = select i1 %t22.not.i, i64 0, i64 512
   %t53.not.i = icmp eq i32 %v91_20.i, 0
   %spec.select15.i = select i1 %t53.not.i, i64 2, i64 3
-  %v19_65.i = or disjoint i64 %spec.select224253.i, %spec.select15.i
-  %v20_66.i = or disjoint i64 %v19_65.i, %spec.select114152.i
+  %v19_65.i = or disjoint i64 %spec.select232939.i, %spec.select15.i
+  %v20_66.i = or disjoint i64 %v19_65.i, %spec.select112838.i
   br label %probe_orb_crash_boundary_step.exit
 
 b50.i:                                            ; preds = %b20.i
@@ -6991,9 +7036,9 @@ b50.i:                                            ; preds = %b20.i
   br label %probe_orb_crash_boundary_step.exit
 
 probe_orb_crash_boundary_step.exit:               ; preds = %entry, %b44.i, %b50.i
-  %jphi7_783144.i = phi i32 [ %v91_20.i, %b50.i ], [ %v91_20.i, %b44.i ], [ 0, %entry ]
-  %jphi0_9.i = phi i64 [ %v33_59.i, %b50.i ], [ %v20_66.i, %b44.i ], [ 0, %entry ]
-  %v11_61.i = zext i32 %jphi7_783144.i to i64
+  %spec.select19.i = phi i32 [ %v91_20.i, %b44.i ], [ %v91_20.i, %b50.i ], [ 0, %entry ]
+  %jphi0_9.i = phi i64 [ %v20_66.i, %b44.i ], [ %v33_59.i, %b50.i ], [ 0, %entry ]
+  %v11_61.i = zext i32 %spec.select19.i to i64
   %t63.i = shl nuw i64 %v11_61.i, 32
   %v14_64.i = add nuw nsw i64 %t63.i, %jphi0_9.i
   ret i64 %v14_64.i
@@ -7002,26 +7047,28 @@ probe_orb_crash_boundary_step.exit:               ; preds = %entry, %b44.i, %b50
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_activation_rollback_admit(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %t4.i = icmp eq i8 %a2, 0
-  %t9.i = icmp ult i8 %a0, 11
-  %or.cond.not10.i = select i1 %t4.i, i1 %t9.i, i1 false
-  %t14.i = icmp ult i8 %a1, 11
-  %or.cond3.not9.i = select i1 %or.cond.not10.i, i1 %t14.i, i1 false
-  %t18.i = icmp ne i8 %a0, 3
-  %or.cond5.i = select i1 %or.cond3.not9.i, i1 %t18.i, i1 false
-  br i1 %or.cond5.i, label %b12.i, label %probe_orb_activation_rollback_admit.exit
+  %t4.not.i = icmp ne i8 %a2, 0
+  %t9.i = icmp ugt i8 %a0, 10
+  %or.cond = select i1 %t4.not.i, i1 true, i1 %t9.i
+  br i1 %or.cond, label %probe_orb_activation_rollback_admit.exit, label %b6.i
 
-b12.i:                                            ; preds = %entry
-  %or.cond8.i = icmp ugt i8 %a0, 1
-  br i1 %or.cond8.i, label %b16.i, label %probe_orb_activation_rollback_admit.exit
+b6.i:                                             ; preds = %entry
+  %t14.i = icmp ult i8 %a1, 11
+  %t18.i = icmp ne i8 %a0, 3
+  %or.cond.i = and i1 %t18.i, %t14.i
+  br i1 %or.cond.i, label %b12.i, label %probe_orb_activation_rollback_admit.exit
+
+b12.i:                                            ; preds = %b6.i
+  %or.cond6.i = icmp ugt i8 %a0, 1
+  br i1 %or.cond6.i, label %b16.i, label %probe_orb_activation_rollback_admit.exit
 
 b16.i:                                            ; preds = %b12.i
   %t27.not.i = icmp eq i8 %a0, %a1
   %0 = zext i1 %t27.not.i to i8
   br label %probe_orb_activation_rollback_admit.exit
 
-probe_orb_activation_rollback_admit.exit:         ; preds = %entry, %b12.i, %b16.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 1, %b12.i ], [ %0, %b16.i ]
+probe_orb_activation_rollback_admit.exit:         ; preds = %entry, %b6.i, %b12.i, %b16.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b6.i ], [ 1, %b12.i ], [ %0, %b16.i ]
   ret i8 %common.ret.op.i
 }
 
@@ -7052,12 +7099,12 @@ b14.i:                                            ; preds = %b12.i
 b16.i:                                            ; preds = %b14.i
   %t39.not.i = icmp eq i8 %a5, 0
   %switch.select.i = select i1 %t39.not.i, i32 1536, i32 512
-  %t66.i = icmp ne i8 %a4, 1
-  %t70.i = icmp uge i32 %a7, %a8
-  %or.cond17.i = select i1 %t66.i, i1 true, i1 %t70.i
-  %t74.i = icmp ne i8 %a6, 1
-  %or.cond19.i = select i1 %or.cond17.i, i1 true, i1 %t74.i
-  br i1 %or.cond19.i, label %jp0.i, label %b58.i
+  %t66.i = icmp eq i8 %a4, 1
+  %t70.i = icmp ult i32 %a7, %a8
+  %or.cond17.not20.i = select i1 %t66.i, i1 %t70.i, i1 false
+  %t74.not.i = icmp eq i8 %a6, 1
+  %or.cond19.i = select i1 %or.cond17.not20.i, i1 %t74.not.i, i1 false
+  br i1 %or.cond19.i, label %b58.i, label %jp0.i
 
 b26.i:                                            ; preds = %entry
   %t46.i = icmp ne i8 %a1, 1
@@ -7089,12 +7136,9 @@ probe_orb_remote_replay_step.exit:                ; preds = %b0.i, %b8.i, %b12.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_memory_tool_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i32 %a8, i32 %a9, i32 %a10, i32 %a11) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
-  %ext8 = zext i32 %a8 to i64
   %a9.fr = freeze i32 %a9
-  %ext9 = zext i32 %a9.fr to i64
-  %0 = add nsw i64 %ext1, -3
-  %or.cond.i = icmp ult i64 %0, -2
+  %0 = add i8 %a1, -3
+  %or.cond.i = icmp ult i8 %0, -2
   br i1 %or.cond.i, label %b2.i, label %jp2.i
 
 b2.i:                                             ; preds = %entry
@@ -7102,45 +7146,45 @@ b2.i:                                             ; preds = %entry
   br i1 %t28.not.i, label %b6.i, label %jp2.i
 
 b6.i:                                             ; preds = %b2.i
-  %t33.i = icmp ne i8 %a2, 0
-  %t38.i = icmp ne i8 %a5, 1
-  %or.cond5.not.not26.i = select i1 %t33.i, i1 true, i1 %t38.i
+  %t33.not.i = icmp ne i8 %a2, 0
+  %t38.not.i = icmp ne i8 %a5, 1
+  %or.cond21.i.not = select i1 %t33.not.i, i1 true, i1 %t38.not.i
   %t90.i = icmp ne i8 %a6, 1
-  %spec.select23.not.i = select i1 %or.cond5.not.not26.i, i1 %t90.i, i1 false
+  %spec.select = select i1 %or.cond21.i.not, i1 %t90.i, i1 false
   br label %jp2.i
 
 jp2.i:                                            ; preds = %b6.i, %b2.i, %entry
-  %jphi2_58.i = phi i1 [ true, %b2.i ], [ false, %entry ], [ %spec.select23.not.i, %b6.i ]
+  %jphi2_58.i = phi i1 [ true, %b2.i ], [ false, %entry ], [ %spec.select, %b6.i ]
   %t50.not.i = icmp eq i32 %a9.fr, 0
-  br i1 %t50.not.i, label %probe_orb_memory_tool_gate.exit, label %b26.i
+  br i1 %t50.not.i, label %jp0.i, label %b26.i
 
 b26.i:                                            ; preds = %jp2.i
-  %1 = add nsw i64 %ext8, -1
-  %or.cond9.i = icmp uge i64 %1, %ext9
+  %1 = add i32 %a8, -1
+  %or.cond8.i = icmp uge i32 %1, %a9.fr
   %t62.i = icmp ult i32 %a11, 256
-  %or.cond11.i = select i1 %or.cond9.i, i1 true, i1 %t62.i
+  %or.cond10.i = select i1 %or.cond8.i, i1 true, i1 %t62.i
   %t66.not.i = icmp eq i32 %a10, 0
-  %or.cond13.i = select i1 %or.cond11.i, i1 true, i1 %t66.not.i
-  br i1 %or.cond13.i, label %probe_orb_memory_tool_gate.exit, label %b42.i
+  %or.cond12.i = select i1 %or.cond10.i, i1 true, i1 %t66.not.i
+  br i1 %or.cond12.i, label %jp0.i, label %b42.i
 
 b42.i:                                            ; preds = %b26.i
   %t70.not.i = icmp ule i32 %a10, %a11
   %2 = zext i1 %t70.not.i to i8
-  br label %probe_orb_memory_tool_gate.exit
+  br label %jp0.i
 
-probe_orb_memory_tool_gate.exit:                  ; preds = %jp2.i, %b26.i, %b42.i
+jp0.i:                                            ; preds = %b42.i, %b26.i, %jp2.i
   %jphi0_26.i = phi i8 [ %2, %b42.i ], [ 0, %jp2.i ], [ 0, %b26.i ]
   %t44.not.i = icmp ne i8 %a2, 0
   %t47.i = icmp ne i8 %a3, 0
-  %spec.select.not.i = select i1 %t44.not.i, i1 %t47.i, i1 false
-  %t72.i = icmp ugt i8 %a0, 3
-  %t76.i = icmp ugt i8 %a7, 1
-  %or.cond16.i = select i1 %t72.i, i1 true, i1 %t76.i
+  %jphi1_43.not.i = select i1 %t44.not.i, i1 %t47.i, i1 false
+  %t72.not.i = icmp ult i8 %a0, 4
+  %t76.not.i = icmp ult i8 %a7, 2
+  %or.cond22.i = select i1 %t72.not.i, i1 %t76.not.i, i1 false
   %t80.i = icmp ne i8 %a4, 0
-  %or.cond18.i = select i1 %or.cond16.i, i1 true, i1 %t80.i
-  %or.cond20.i = select i1 %or.cond18.i, i1 true, i1 %spec.select.not.i
-  %or.cond22.i = select i1 %or.cond20.i, i1 true, i1 %jphi2_58.i
-  %res = select i1 %or.cond22.i, i8 0, i8 %jphi0_26.i
+  %or.cond17.i = select i1 %t80.i, i1 true, i1 %jphi1_43.not.i
+  %or.cond19.i = select i1 %or.cond17.i, i1 true, i1 %jphi2_58.i
+  %3 = select i1 %or.cond19.i, i8 0, i8 %jphi0_26.i
+  %res = select i1 %or.cond22.i, i8 %3, i8 0
   ret i8 %res
 }
 
@@ -7191,8 +7235,8 @@ entry:
   %v40_41.i = add nuw nsw i64 %v38_39.i, %ext3
   %.not.i = icmp eq i64 %v40_41.i, %ext4
   %5 = icmp eq i8 %a5, 1
-  %v57_571.i = and i1 %0, %5
-  %v58_58.i = select i1 %v57_571.i, i32 %v22_21.i, i32 0
+  %v57_572.i = and i1 %0, %5
+  %v58_58.i = select i1 %v57_572.i, i32 %v22_21.i, i32 0
   %v60_60.i = and i32 %v30_31.i, %v18_16.i
   %v61_61.i = and i32 %v60_60.i, %t20.i
   %v64_64.i = and i32 %v22_21.i, %t25.i
@@ -7233,10 +7277,10 @@ entry:
   br i1 %t5.not.i, label %probe_orb_composer_default_step.exit, label %b0.i
 
 b0.i:                                             ; preds = %entry
-  %t10.i = icmp ne i8 %a1, 0
-  %t15.i = icmp ne i8 %a2, 1
-  %or.cond.i = select i1 %t10.i, i1 true, i1 %t15.i
-  br i1 %or.cond.i, label %jp0.i, label %probe_orb_composer_default_step.exit
+  %t10.not.i = icmp eq i8 %a1, 0
+  %t15.not.i = icmp eq i8 %a2, 1
+  %or.cond.i = select i1 %t10.not.i, i1 %t15.not.i, i1 false
+  br i1 %or.cond.i, label %probe_orb_composer_default_step.exit, label %jp0.i
 
 jp0.i:                                            ; preds = %b0.i
   %t20.not.i = icmp eq i8 %a3, 1
@@ -7251,10 +7295,10 @@ probe_orb_composer_default_step.exit:             ; preds = %entry, %b0.i, %jp0.
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_cloud_handoff_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %t6.i = icmp ne i8 %a2, 1
-  %t11.i = icmp ne i8 %a4, 1
-  %or.cond.i = select i1 %t6.i, i1 true, i1 %t11.i
-  br i1 %or.cond.i, label %probe_orb_cloud_handoff_step.exit, label %b6.i
+  %t6.not.i = icmp eq i8 %a2, 1
+  %t11.not.i = icmp eq i8 %a4, 1
+  %or.cond.i = select i1 %t6.not.i, i1 %t11.not.i, i1 false
+  br i1 %or.cond.i, label %b6.i, label %probe_orb_cloud_handoff_step.exit
 
 b6.i:                                             ; preds = %entry
   %t16.not.i = icmp eq i8 %a0, 1
@@ -7312,20 +7356,29 @@ probe_orb_fast_poll_delay_ms.exit:                ; preds = %switch.lookup, %ent
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_mcp_preflight_cache_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %t7.i = icmp eq i8 %a0, 1
-  %t12.i = icmp eq i8 %a1, 1
-  %or.cond.not12.i = select i1 %t7.i, i1 %t12.i, i1 false
-  %t17.i = icmp eq i8 %a2, 1
-  %or.cond3.not11.i = select i1 %or.cond.not12.i, i1 %t17.i, i1 false
-  %t22.i = icmp eq i8 %a3, 1
-  %or.cond5.not10.i = select i1 %or.cond3.not11.i, i1 %t22.i, i1 false
-  %0 = add i64 %a5, -1
-  %1 = icmp ult i64 %0, 300
-  %or.cond9.not.i = select i1 %or.cond5.not10.i, i1 %1, i1 false
+  %t7.not.i = icmp eq i8 %a0, 1
+  %t12.not.i = icmp eq i8 %a1, 1
+  %or.cond7.i = select i1 %t7.not.i, i1 %t12.not.i, i1 false
+  %t17.not.i = icmp eq i8 %a2, 1
+  %or.cond8.i = select i1 %or.cond7.i, i1 %t17.not.i, i1 false
+  br i1 %or.cond8.i, label %b10.i, label %probe_orb_mcp_preflight_cache_gate.exit
+
+b10.i:                                            ; preds = %entry
+  %t22.i = icmp ne i8 %a3, 1
+  %t26.not.i = icmp eq i64 %a5, 0
+  %or.cond.i = select i1 %t22.i, i1 true, i1 %t26.not.i
+  %t30.i = icmp ugt i64 %a5, 300
+  %or.cond6.i = select i1 %or.cond.i, i1 true, i1 %t30.i
+  br i1 %or.cond6.i, label %probe_orb_mcp_preflight_cache_gate.exit, label %b22.i
+
+b22.i:                                            ; preds = %b10.i
   %t34.not.i = icmp ule i64 %a4, %a5
-  %narrow.i = select i1 %or.cond9.not.i, i1 %t34.not.i, i1 false
-  %res = zext i1 %narrow.i to i8
-  ret i8 %res
+  %0 = zext i1 %t34.not.i to i8
+  br label %probe_orb_mcp_preflight_cache_gate.exit
+
+probe_orb_mcp_preflight_cache_gate.exit:          ; preds = %entry, %b10.i, %b22.i
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %b10.i ], [ %0, %b22.i ]
+  ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -7379,20 +7432,20 @@ probe_orb_codex_goal_launch_step.exit:            ; preds = %entry, %b10.i, %b14
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_codex_goal_preact_filter(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %t8.i = icmp ne i8 %a1, 0
-  %t13.i = icmp eq i8 %a2, 0
-  %or.cond.not11.i = select i1 %t8.i, i1 true, i1 %t13.i
-  %t17.i = icmp ne i8 %a3, 0
-  %or.cond3.i = select i1 %or.cond.not11.i, i1 true, i1 %t17.i
-  %t22.i = icmp ne i8 %a4, 0
-  %or.cond5.i = select i1 %or.cond3.i, i1 true, i1 %t22.i
-  br i1 %or.cond5.i, label %probe_orb_codex_goal_preact_filter.exit, label %b12.i
+  %t8.not.i = icmp eq i8 %a1, 0
+  %t13.not.i = icmp ne i8 %a2, 0
+  %or.cond.not11.i = select i1 %t8.not.i, i1 %t13.not.i, i1 false
+  %t17.not.i = icmp eq i8 %a3, 0
+  %or.cond8.i = select i1 %or.cond.not11.i, i1 %t17.not.i, i1 false
+  %t22.not.i = icmp eq i8 %a4, 0
+  %or.cond9.i = select i1 %or.cond8.i, i1 %t22.not.i, i1 false
+  br i1 %or.cond9.i, label %b12.i, label %probe_orb_codex_goal_preact_filter.exit
 
 b12.i:                                            ; preds = %entry
-  %t28.i = icmp eq i8 %a0, 2
-  %t33.i = icmp ne i8 %a5, 0
-  %or.cond8.i = select i1 %t28.i, i1 %t33.i, i1 false
-  br i1 %or.cond8.i, label %probe_orb_codex_goal_preact_filter.exit, label %jp0.i
+  %t28.not.i = icmp ne i8 %a0, 2
+  %t33.not.i = icmp eq i8 %a5, 0
+  %or.cond10.i = select i1 %t28.not.i, i1 true, i1 %t33.not.i
+  br i1 %or.cond10.i, label %jp0.i, label %probe_orb_codex_goal_preact_filter.exit
 
 jp0.i:                                            ; preds = %b12.i
   %t38.not.i = icmp eq i8 %a0, 1
@@ -7404,20 +7457,18 @@ b26.i:                                            ; preds = %jp0.i
   br label %probe_orb_codex_goal_preact_filter.exit
 
 probe_orb_codex_goal_preact_filter.exit:          ; preds = %entry, %b12.i, %jp0.i, %b26.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %jp0.i ], [ 1, %b12.i ], [ %0, %b26.i ]
+  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %jp0.i ], [ %0, %b26.i ], [ 1, %b12.i ]
   ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_skill_slash_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
+  %a5.fr = freeze i32 %a5
   %ext6 = zext i32 %a6 to i64
-  %t10.i = icmp ne i32 %a4, 0
-  %t14.i = icmp ne i32 %a5, 0
-  %t17.i = icmp uge i32 %a5, %a4
-  %0 = and i1 %t14.i, %t17.i
-  %or.cond3.i = select i1 %t10.i, i1 %0, i1 false
-  br i1 %or.cond3.i, label %b4.i, label %jp3.i
+  %0 = add i32 %a4, -1
+  %or.cond.not.i = icmp ult i32 %0, %a5.fr
+  br i1 %or.cond.not.i, label %b4.i, label %jp3.i
 
 b4.i:                                             ; preds = %entry
   %t21.not.i = icmp eq i8 %a3, 0
@@ -7432,43 +7483,43 @@ b8.i:                                             ; preds = %b6.i
   br i1 %t29.not.i, label %b12.i, label %b10.i
 
 b10.i:                                            ; preds = %b8.i
-  %t34.i = shl nuw i64 %ext6, 32
-  %v55_35.i = or disjoint i64 %t34.i, 4
+  %v52_32.i = shl nuw i64 %ext6, 32
+  %v55_35.i = or disjoint i64 %v52_32.i, 4
   br label %probe_orb_skill_slash_step.exit
 
 b12.i:                                            ; preds = %b8.i
   %t38.i = icmp ne i32 %a7, 0
   %t41.not.i = icmp ugt i32 %a7, %a6
-  %or.cond9.i = select i1 %t38.i, i1 %t41.not.i, i1 false
-  br i1 %or.cond9.i, label %b16.i, label %jp2.i
+  %or.cond8.i = select i1 %t38.i, i1 %t41.not.i, i1 false
+  br i1 %or.cond8.i, label %b16.i, label %jp2.i
 
 b16.i:                                            ; preds = %b12.i
   %1 = add i8 %a0, -1
   %2 = icmp ult i8 %1, 2
   %jphi0_10.i = select i1 %2, i64 65792, i64 131328
   %v12_68.i = shl nuw i64 %ext6, 32
-  %v18_73.i = add nuw i64 %v12_68.i, 4294967296
+  %v18_73.i = add i64 %v12_68.i, 4294967296
   %v21_76.i = or disjoint i64 %v18_73.i, %jphi0_10.i
   br label %probe_orb_skill_slash_step.exit
 
 b30.i:                                            ; preds = %b6.i
-  %t58.i = shl nuw i64 %ext6, 32
-  %v73_59.i = or disjoint i64 %t58.i, 3
+  %v70_56.i = shl nuw i64 %ext6, 32
+  %v73_59.i = or disjoint i64 %v70_56.i, 3
   br label %probe_orb_skill_slash_step.exit
 
 b32.i:                                            ; preds = %b4.i
-  %t63.i = shl nuw i64 %ext6, 32
-  %v78_64.i = or disjoint i64 %t63.i, 2
+  %v75_61.i = shl nuw i64 %ext6, 32
+  %v78_64.i = or disjoint i64 %v75_61.i, 2
   br label %probe_orb_skill_slash_step.exit
 
 jp2.i:                                            ; preds = %b12.i
-  %t79.i = shl nuw i64 %ext6, 32
-  %v27_80.i = or disjoint i64 %t79.i, 5
+  %v24_77.i = shl nuw i64 %ext6, 32
+  %v27_80.i = or disjoint i64 %v24_77.i, 5
   br label %probe_orb_skill_slash_step.exit
 
 jp3.i:                                            ; preds = %entry
-  %t83.i = shl nuw i64 %ext6, 32
-  %v32_84.i = or disjoint i64 %t83.i, 1
+  %v29_81.i = shl nuw i64 %ext6, 32
+  %v32_84.i = or disjoint i64 %v29_81.i, 1
   br label %probe_orb_skill_slash_step.exit
 
 probe_orb_skill_slash_step.exit:                  ; preds = %b10.i, %b16.i, %b30.i, %b32.i, %jp2.i, %jp3.i
@@ -7479,6 +7530,7 @@ probe_orb_skill_slash_step.exit:                  ; preds = %b10.i, %b16.i, %b30
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_worktree_decision_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9) local_unnamed_addr #0 {
 entry:
+  %a7.fr = freeze i32 %a7
   switch i8 %a0, label %probe_orb_worktree_decision_step.exit [
     i8 0, label %b42.i
     i8 1, label %b4.i
@@ -7493,14 +7545,11 @@ b6.i:                                             ; preds = %b4.i
   br i1 %t23.not.i, label %probe_orb_worktree_decision_step.exit, label %b8.i
 
 b8.i:                                             ; preds = %b6.i
-  %t27.i = icmp ne i8 %a3, 0
-  %t31.i = icmp ne i32 %a6, 0
-  %or.cond.i = select i1 %t27.i, i1 %t31.i, i1 false
-  %t35.i = icmp ne i32 %a7, 0
-  %or.cond9.i = select i1 %or.cond.i, i1 %t35.i, i1 false
-  %t38.i = icmp uge i32 %a7, %a6
-  %or.cond11.i = select i1 %or.cond9.i, i1 %t38.i, i1 false
-  br i1 %or.cond11.i, label %b16.i, label %probe_orb_worktree_decision_step.exit
+  %t27.not.i = icmp ne i8 %a3, 0
+  %0 = add i32 %a6, -1
+  %or.cond.not.i = icmp ult i32 %0, %a7.fr
+  %or.cond.i = select i1 %t27.not.i, i1 %or.cond.not.i, i1 false
+  br i1 %or.cond.i, label %b16.i, label %probe_orb_worktree_decision_step.exit
 
 b16.i:                                            ; preds = %b8.i
   %t42.not.i = icmp eq i8 %a4, 0
@@ -7547,10 +7596,10 @@ b0.i:                                             ; preds = %entry
   br i1 %t15.not.i, label %probe_orb_repo_diff_budget_step.exit, label %b2.i
 
 b2.i:                                             ; preds = %b0.i
-  %t19.i = icmp ne i32 %a8, 0
-  %t23.i = icmp ne i32 %a9, 0
-  %or.cond.i = select i1 %t19.i, i1 %t23.i, i1 false
-  br i1 %or.cond.i, label %b6.i, label %probe_orb_repo_diff_budget_step.exit
+  %t19.not.i = icmp eq i32 %a8, 0
+  %t23.not.i = icmp eq i32 %a9, 0
+  %or.cond = select i1 %t19.not.i, i1 true, i1 %t23.not.i
+  br i1 %or.cond, label %probe_orb_repo_diff_budget_step.exit, label %b6.i
 
 b6.i:                                             ; preds = %b2.i
   %t35.not.i = icmp ne i8 %a2, 0
@@ -7568,13 +7617,13 @@ b6.i:                                             ; preds = %b2.i
   %spec.select8.i = select i1 %t60.not.i, i64 0, i64 131072
   %spec.select10.i = select i1 %t60.not.i, i64 65536, i64 196608
   %jphi1_50.i = select i1 %t57.not.i, i64 %spec.select8.i, i64 %spec.select10.i
-  %0 = tail call i32 @llvm.umin.i32(i32 %a7, i32 %a9)
-  %spec.select12.i = zext i32 %0 to i64
-  %t82.i = shl nuw i64 %spec.select12.i, 32
-  %v21_78.i = or disjoint i64 %jphi1_50.i, %spec.select.i
-  %v17_74.i = or disjoint i64 %v21_78.i, %spec.select14.i
-  %v18_75.i = or disjoint i64 %v17_74.i, %spec.select6.i
-  %v26_83.i = or disjoint i64 %v18_75.i, %t82.i
+  %spec.select12.i.v = tail call i32 @llvm.umin.i32(i32 %a9, i32 %a7)
+  %spec.select12.i = zext i32 %spec.select12.i.v to i64
+  %v23_80.i = shl nuw i64 %spec.select12.i, 32
+  %v17_74.i = or disjoint i64 %jphi1_50.i, %spec.select.i
+  %v18_75.i = or disjoint i64 %v17_74.i, %spec.select14.i
+  %v21_78.i = or disjoint i64 %v18_75.i, %spec.select6.i
+  %v26_83.i = or disjoint i64 %v21_78.i, %v23_80.i
   br label %probe_orb_repo_diff_budget_step.exit
 
 probe_orb_repo_diff_budget_step.exit:             ; preds = %entry, %b0.i, %b2.i, %b6.i
@@ -7585,23 +7634,23 @@ probe_orb_repo_diff_budget_step.exit:             ; preds = %entry, %b0.i, %b2.i
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_sidebar_move_target_admit(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %a5.fr = freeze i32 %a5
+  %a1.fr = freeze i8 %a1
   %t14.i = icmp ult i8 %a0, 4
   %t18.i = icmp ne i32 %a2, 0
   %or.cond.i = select i1 %t14.i, i1 %t18.i, i1 false
-  %t21.i = icmp ne i32 %a5.fr, 0
-  %spec.select12.i = and i1 %or.cond.i, %t21.i
+  %t21.i = icmp ne i32 %a5, 0
+  %spec.select.i = select i1 %or.cond.i, i1 %t21.i, i1 false
   %t26.not.i = icmp ne i8 %a0, 1
-  %t34.i = icmp ne i8 %a1, 1
-  %jphi1_22.not.i = select i1 %t26.not.i, i1 true, i1 %t34.i
-  %0 = add i8 %a0, -1
-  %1 = icmp ult i8 %0, 2
-  %jphi1_23.in.i.v = select i1 %1, i32 %a4, i32 %a3
-  %t36.not.i = icmp ne i32 %a2, %a5.fr
-  %t40.i = icmp ne i32 %jphi1_23.in.i.v, %a6
+  %t34.i = icmp ne i8 %a1.fr, 1
+  %t29.not.i = icmp eq i8 %a0, 2
+  %spec.select5.i = select i1 %t29.not.i, i32 %a4, i32 %a3
+  %jphi1_22.i = or i1 %t26.not.i, %t34.i
+  %jphi1_23.in.i = select i1 %t26.not.i, i32 %spec.select5.i, i32 %a4
+  %t36.not.i = icmp ne i32 %a2, %a5
+  %t40.i = icmp ne i32 %jphi1_23.in.i, %a6
   %narrow.i = select i1 %t36.not.i, i1 true, i1 %t40.i
-  %2 = select i1 %spec.select12.i, i1 %jphi1_22.not.i, i1 false
-  %narrow11.i = select i1 %2, i1 %narrow.i, i1 false
+  %0 = and i1 %jphi1_22.i, %spec.select.i
+  %narrow11.i = select i1 %0, i1 %narrow.i, i1 false
   %res = zext i1 %narrow11.i to i8
   ret i8 %res
 }
@@ -7616,78 +7665,82 @@ entry:
   %3 = icmp eq i8 %a1, 5
   %4 = icmp eq i8 %a1, 0
   %5 = icmp eq i8 %a0, 0
-  %.not12.i = icmp eq i8 %a1, 1
-  %.not11.i = icmp eq i8 %a1, 2
-  %6 = icmp eq i8 %a1, 3
-  %7 = icmp eq i8 %a0, 1
-  %v88_88.i = zext i1 %7 to i32
+  %6 = icmp eq i8 %a1, 1
+  %v69_67.neg.i = sext i1 %6 to i32
+  %7 = icmp eq i8 %a1, 2
+  %v76_74.neg.i = sext i1 %7 to i32
+  %8 = icmp eq i8 %a1, 3
+  %v82_81.neg.i = sext i1 %8 to i32
+  %9 = icmp eq i8 %a0, 1
+  %v88_88.i = zext i1 %9 to i32
   %v90_89.not.i = sub i32 259, %a6
-  %8 = or i32 %v90_89.not.i, %a6
-  %v96_96.i = lshr i32 %8, 31
+  %10 = or i32 %v90_89.not.i, %a6
+  %v96_96.i = lshr i32 %10, 31
   %v99_98.i = add i32 %a5, -36
-  %9 = xor i32 %a5, -1
-  %v103_102.i = and i32 %v99_98.i, %9
+  %11 = xor i32 %a5, -1
+  %v103_102.i = and i32 %v99_98.i, %11
   %t104.i = lshr i32 %v103_102.i, 31
-  %10 = and i32 %v96_96.i, %v88_88.i
-  %v105_105.i = and i32 %10, %t104.i
+  %12 = and i32 %v96_96.i, %v88_88.i
+  %v105_105.i = and i32 %12, %t104.i
   %v109_106.i = sub nsw i32 0, %v105_105.i
   %v110_107.i = and i32 %v109_106.i, 258
   %v112_108.i = add nsw i32 %v105_105.i, -1
   %v113_109.i = and i32 %v112_108.i, %0
   %v114_110.i = or i32 %v113_109.i, %v110_107.i
-  %v115_111.i = and i32 %v112_108.i, %a9
-  %11 = icmp eq i8 %a0, 2
-  %v121_118.i = zext i1 %11 to i32
+  %13 = icmp eq i8 %a0, 2
+  %v121_118.i = zext i1 %13 to i32
   %v122_119.i = or i32 %v88_88.i, %v121_118.i
   %v123_120.i = xor i32 %t104.i, -1
   %v124_121.i = and i32 %v122_119.i, %v123_120.i
-  %12 = icmp eq i8 %a0, 3
-  %v130_128.i = zext i1 %12 to i32
+  %14 = icmp eq i8 %a0, 3
+  %v130_128.i = zext i1 %14 to i32
   %v131_129.i = or i32 %v124_121.i, %v130_128.i
   %v132_130.i = and i32 %t104.i, %v121_118.i
   %v133_131.i = sub nsw i32 0, %v132_130.i
   %v134_132.i = and i32 %v133_131.i, 2
-  %13 = or disjoint i32 %v134_132.i, %v132_130.i
-  %v137_135.i = xor i32 %13, 1
+  %15 = or disjoint i32 %v134_132.i, %v132_130.i
+  %v137_135.i = xor i32 %15, 1
   %v138_136.i = sub nsw i32 0, %v131_129.i
   %v139_137.i = and i32 %v138_136.i, 3
-  %14 = icmp eq i32 %v131_129.i, 0
-  %v141_139.i = select i1 %14, i32 %v137_135.i, i32 0
+  %16 = icmp eq i32 %v131_129.i, 0
+  %v141_139.i = select i1 %16, i32 %v137_135.i, i32 0
   %v145_143.i = add i32 %a10, -36
-  %15 = xor i32 %a10, -1
-  %v149_147.i = and i32 %v145_143.i, %15
+  %17 = xor i32 %a10, -1
+  %v149_147.i = and i32 %v145_143.i, %17
   %v152_151.i = add i32 %a11, -36
-  %16 = or i32 %v149_147.i, %a11
-  %17 = xor i32 %16, -1
-  %18 = and i32 %v152_151.i, %17
-  %19 = sub i32 36, %a10
-  %v160_160.i = zext i32 %19 to i64
+  %18 = or i32 %v149_147.i, %a11
+  %19 = xor i32 %18, -1
+  %20 = and i32 %v152_151.i, %19
+  %21 = sub i32 36, %a10
+  %v160_160.i = zext i32 %21 to i64
   %v162_161.i = mul nuw nsw i64 %v160_160.i, 10
   %v164_162.i = add nuw nsw i64 %v162_161.i, 35
   %t165.i = udiv i64 %v164_162.i, 36
   %v167_167.i = trunc i64 %t165.i to i32
-  %20 = sub i32 36, %a11
-  %v169_169.i = zext i32 %20 to i64
+  %22 = sub i32 36, %a11
+  %v169_169.i = zext i32 %22 to i64
   %v170_170.i = mul nuw nsw i64 %v169_169.i, 10
   %v171_171.i = add nuw nsw i64 %v170_170.i, 35
   %t174.i = udiv i64 %v171_171.i, 36
   %v173_176.i = trunc i64 %t174.i to i32
   %isneg.i = icmp slt i32 %v149_147.i, 0
   %v175_178.i = select i1 %isneg.i, i32 %v167_167.i, i32 0
-  %isneg13.i = icmp slt i32 %18, 0
-  %21 = icmp eq i32 %v175_178.i, 0
-  %22 = select i1 %21, i1 %isneg13.i, i1 false
-  %v185_189.i = select i1 %22, i32 %v173_176.i, i32 0
+  %isneg15.i = icmp slt i32 %20, 0
+  %.not.i = icmp eq i32 %v175_178.i, 0
+  %23 = select i1 %.not.i, i1 %isneg15.i, i1 false
+  %v185_189.i = select i1 %23, i32 %v173_176.i, i32 0
   %v186_190.i = or i32 %v185_189.i, %v175_178.i
   %v188_191.i = sub nsw i32 10, %v186_190.i
   %v191_194.i = or i32 %v188_191.i, %v186_190.i
   %isneg4.i = icmp slt i32 %v191_194.i, 0
   %v198_202.i = select i1 %isneg4.i, i32 10, i32 %v186_190.i
-  %.not5.i = icmp eq i32 %a11, 36
-  %23 = lshr i32 %18, 13
-  %24 = and i32 %23, 262144
-  %v212_216.i = select i1 %.not5.i, i32 0, i32 %24
-  %v217_221.i = select i1 %isneg.i, i32 131072, i32 %v212_216.i
+  %.not5.i = icmp ne i32 %v167_167.i, 0
+  %.not6.i = icmp eq i32 %v173_176.i, 0
+  %24 = lshr i32 %20, 13
+  %25 = and i32 %24, 262144
+  %v212_216.i = select i1 %.not6.i, i32 0, i32 %25
+  %26 = select i1 %.not5.i, i1 %isneg.i, i1 false
+  %v217_221.i = select i1 %26, i32 131072, i32 %v212_216.i
   %v218_222.i = and i32 %v198_202.i, %v138_136.i
   %v219_223.i = and i32 %v217_221.i, %v138_136.i
   %.neg.i = mul nuw nsw i32 %v124_121.i, 768
@@ -7697,59 +7750,66 @@ entry:
   %v221_226.i = or i32 %v142_140.i, %v141_139.i
   %v222_227.i = or i32 %v221_226.i, %v219_223.i
   %v225_230.i = or i32 %v222_227.i, %t229.i
-  %25 = icmp eq i8 %a3, 1
-  %26 = icmp ne i32 %a8, 0
-  %v232_23815.i = and i1 %25, %26
-  %v232_238.i = zext i1 %v232_23815.i to i32
+  %27 = icmp eq i8 %a3, 1
+  %28 = icmp ne i32 %a8, 0
+  %v232_23817.i = and i1 %27, %28
+  %v232_238.i = zext i1 %v232_23817.i to i32
   %v236_243.i = and i32 %v131_129.i, %v232_238.i
   %v237_244.i = sub nsw i32 0, %v236_243.i
-  %v238_245.i = and i32 %a8, %v237_244.i
   %v240_247.i = and i32 %v232_238.i, %v130_128.i
-  %27 = icmp eq i32 %a8, %a9
-  %v246_254.i = select i1 %27, i32 %v240_247.i, i32 0
+  %29 = icmp eq i32 %a8, %a9
+  %v246_254.i = select i1 %29, i32 %v240_247.i, i32 0
   %v248_255.i = add i32 %a7, -450
-  %28 = xor i32 %a7, -1
-  %v252_259.i = and i32 %v248_255.i, %28
+  %30 = xor i32 %a7, -1
+  %v252_259.i = and i32 %v248_255.i, %30
   %t261.i = lshr i32 %v252_259.i, 31
-  %v254_262.i = xor i32 %t261.i, -1
+  %v254_262.i = xor i32 %t261.i, 1
   %v255_263.i = and i32 %v246_254.i, %v254_262.i
   %v257_264.i = sub nsw i32 0, %v255_263.i
   %v258_265.i = and i32 %v257_264.i, 771
-  %v259_266.i = add nuw nsw i32 %v255_263.i, 255
-  %v260_267.i = and i32 %v259_266.i, %0
+  %31 = icmp eq i32 %v255_263.i, 0
+  %v260_267.i = select i1 %31, i32 %0, i32 0
   %v261_268.i = or i32 %v260_267.i, %v258_265.i
   %v263_270.i = and i32 %v246_254.i, %t261.i
   %v264_271.i = sub nsw i32 0, %v263_270.i
-  %v265_272.i = and i32 %a9, %v264_271.i
-  %29 = icmp eq i8 %a4, 1
-  %v272_2807.i = and i1 %29, %26
-  %v281_285.i = select i1 %v272_2807.i, i32 66560, i32 67072
-  %v286_290.i = select i1 %11, i32 66816, i32 %v281_285.i
+  %32 = icmp eq i8 %a4, 1
+  %v272_28010.i = and i1 %32, %28
+  %v281_285.i = select i1 %v272_28010.i, i32 66560, i32 67072
+  %v286_290.i = select i1 %13, i32 66816, i32 %v281_285.i
   %v292_296.i = select i1 %5, i32 0, i32 1536
-  %30 = icmp eq i8 %a2, 1
-  %v302_307.i = select i1 %6, i32 %v261_268.i, i32 0
-  %31 = select i1 %6, i1 true, i1 %7
-  %v304_309.i = select i1 %31, i32 0, i32 %v286_290.i
+  %33 = icmp eq i8 %a2, 1
+  %v302_307.i = and i32 %v261_268.i, %v82_81.neg.i
+  %34 = select i1 %8, i1 true, i1 %9
+  %v304_309.i = select i1 %34, i32 0, i32 %v286_290.i
   %v305_310.i = or i32 %v302_307.i, %v304_309.i
-  %v310_315.i = select i1 %.not11.i, i32 %v225_230.i, i32 %v305_310.i
-  %v315_320.i = select i1 %.not12.i, i32 %v114_110.i, i32 %v310_315.i
-  %narrow.i = select i1 %4, i1 %30, i1 false
+  %v307_312.i = and i32 %v225_230.i, %v76_74.neg.i
+  %v309_314.i = select i1 %7, i32 0, i32 %v305_310.i
+  %v310_315.i = or i32 %v307_312.i, %v309_314.i
+  %v312_317.i = and i32 %v114_110.i, %v69_67.neg.i
+  %v314_319.i = select i1 %6, i32 0, i32 %v310_315.i
+  %v315_320.i = or i32 %v314_319.i, %v312_317.i
+  %narrow.i = select i1 %33, i1 %4, i1 false
   %v318_323.i = zext i1 %narrow.i to i32
-  %32 = select i1 %4, i1 true, i1 %5
-  %v320_325.i = select i1 %32, i32 0, i32 %v315_320.i
+  %35 = select i1 %4, i1 true, i1 %5
+  %v320_325.i = select i1 %35, i32 0, i32 %v315_320.i
   %v321_326.i = or i32 %v320_325.i, %v318_323.i
   %v326_331.i = select i1 %3, i32 %v292_296.i, i32 %v321_326.i
-  %v332_3378.i = or i1 %3, %v46_421.not.i
-  %v333_3389.i = or i1 %4, %v332_3378.i
-  %v334_33910.i = or i1 %5, %v333_3389.i
-  %v335_340.i = select i1 %6, i32 %v265_272.i, i32 0
-  %v338_343.i = select i1 %.not11.i, i32 %v238_245.i, i32 %v335_340.i
-  %v341_346.i = select i1 %.not12.i, i32 %v115_111.i, i32 %v338_343.i
-  %33 = zext i32 %v326_331.i to i64
-  %v345_350.i = select i1 %v46_421.not.i, i64 1536, i64 %33
-  %34 = zext i32 %v341_346.i to i64
-  %35 = shl nuw i64 %34, 32
-  %t353.i = select i1 %v334_33910.i, i64 0, i64 %35
+  %36 = zext i32 %v326_331.i to i64
+  %v332_33712.i = or i1 %3, %v46_421.not.i
+  %v333_33813.i = or i1 %4, %v332_33712.i
+  %v334_33914.i = or i1 %5, %v333_33813.i
+  %37 = and i32 %v264_271.i, %a9
+  %v335_340.i = and i32 %37, %v82_81.neg.i
+  %38 = and i32 %v237_244.i, %a8
+  %v336_341.i = and i32 %38, %v76_74.neg.i
+  %v115_111.i = and i32 %v69_67.neg.i, %a9
+  %v339_344.i = and i32 %v115_111.i, %v112_108.i
+  %v338_343.i = or i32 %v336_341.i, %v339_344.i
+  %v341_346.i = or i32 %v338_343.i, %v335_340.i
+  %39 = zext i32 %v341_346.i to i64
+  %v345_350.i = select i1 %v46_421.not.i, i64 1536, i64 %36
+  %40 = shl nuw i64 %39, 32
+  %t353.i = select i1 %v334_33914.i, i64 0, i64 %40
   %v349_354.i = or disjoint i64 %v345_350.i, %t353.i
   ret i64 %v349_354.i
 }
@@ -7758,14 +7818,14 @@ entry:
 define dso_local i64 @orb_followup_queue_step(i8 zeroext %a0, i32 %a1, i32 %a2, i32 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i8 zeroext %a9, i8 zeroext %a10, i8 zeroext %a11, i8 zeroext %a12) local_unnamed_addr #0 {
 entry:
   %0 = icmp ult i8 %a0, 4
-  %1 = or i8 %a10, %a9
-  %2 = or i8 %1, %a11
-  %3 = or i8 %2, %a12
+  %1 = or i8 %a12, %a11
+  %2 = or i8 %1, %a9
+  %3 = or i8 %2, %a10
   %4 = icmp ult i8 %3, 2
-  %v69_694.i = and i1 %0, %4
+  %v69_695.i = and i1 %0, %4
   %5 = icmp ne i32 %a1, 0
-  %v74_745.i = and i1 %5, %v69_694.i
-  %v74_74.i = zext i1 %v74_745.i to i32
+  %v74_746.i = and i1 %5, %v69_695.i
+  %v74_74.i = zext i1 %v74_746.i to i32
   %6 = icmp ne i64 %a4, 0
   %v80_79.i = zext i1 %6 to i32
   %7 = icmp ne i8 %a12, 0
@@ -7791,76 +7851,96 @@ entry:
   %13 = icmp eq i8 %a0, 3
   %v124_130.i = or i32 %v117_122.i, %v96_98.i
   %v125_131.i = select i1 %13, i32 %v124_130.i, i32 0
-  %.not8.i = icmp eq i8 %a0, 0
+  %14 = icmp eq i8 %a0, 0
+  %v129_136.neg.i = sext i1 %14 to i32
   %v130_137.i = sub i32 %a2, %a1
   %v131_138.i = xor i32 %a2, %a1
   %v132_139.i = xor i32 %v130_137.i, %a1
   %v133_140.i = or i32 %v132_139.i, %v131_138.i
   %v134_141.i = xor i32 %v133_140.i, %a2
-  %t143.neg7.i = lshr i32 %v134_141.i, 31
+  %t143.neg9.i = lshr i32 %v134_141.i, 31
   %isnotneg.i = icmp sgt i32 %v134_141.i, -1
   %v136_144.i = zext i1 %isnotneg.i to i32
-  %v137_145.i = select i1 %.not8.i, i32 %v136_144.i, i32 0
-  %14 = and i32 %v137_145.i, %v80_79.i
-  %v139_147.i = and i32 %14, %v88_89.i
+  %v137_145.i = select i1 %14, i32 %v136_144.i, i32 0
+  %15 = and i32 %v137_145.i, %v80_79.i
+  %v139_147.i = and i32 %15, %v88_89.i
   %v140_148.i = and i32 %v139_147.i, %v84_84.i
-  %15 = icmp eq i8 %a9, 0
-  %v145_154.i = select i1 %15, i32 %v140_148.i, i32 0
+  %16 = icmp eq i8 %a9, 0
+  %v145_154.i = select i1 %16, i32 %v140_148.i, i32 0
   %v146_155.i = and i32 %v145_154.i, %v116_121.i
   %v147_156.i = or i32 %v125_131.i, %v146_155.i
   %v148_157.i = and i32 %v147_156.i, %v74_74.i
-  %.not.i = icmp eq i8 %a0, 2
-  %16 = icmp eq i64 %a4, %a5
-  %v162_172.i = zext i1 %16 to i32
+  %17 = icmp eq i8 %a0, 2
+  %v155_164.neg10.i = zext i1 %17 to i32
+  %18 = icmp eq i64 %a4, %a5
+  %v162_172.i = zext i1 %18 to i32
   %v164_174.i = or i32 %t83.i, %v162_172.i
-  %17 = and i32 %v164_174.i, %v80_79.i
-  %v165_175.i = select i1 %.not.i, i32 %17, i32 0
-  %18 = icmp ne i32 %a3, %a1
-  %t180.i = zext i1 %18 to i32
+  %19 = and i32 %v164_174.i, %v80_79.i
+  %v165_175.i = select i1 %17, i32 %19, i32 0
+  %20 = icmp eq i32 %a3, %a1
   %v174_184.i = sub i32 -2, %a1
-  %19 = and i32 %v174_184.i, %a1
-  %20 = xor i32 %t180.i, -1
-  %isnotneg.inv.i = icmp slt i32 %19, 0
-  %v178_189.i = select i1 %isnotneg.inv.i, i32 0, i32 %20
-  %v180_191.i = xor i32 %17, %v80_79.i
-  %21 = icmp eq i8 %a0, 1
-  %v191_203.i = select i1 %.not.i, i32 %v180_191.i, i32 %v125_131.i
-  %v196_208.i = select i1 %21, i32 %v178_189.i, i32 %v191_203.i
-  %v201_213.i = select i1 %.not8.i, i32 %v136_144.i, i32 %v196_208.i
+  %21 = and i32 %v174_184.i, %a1
+  %isnotneg.inv.i = icmp sgt i32 %21, -1
+  %narrow.not.not.i = select i1 %isnotneg.inv.i, i1 %20, i1 false
+  %v180_191.i = xor i32 %v165_175.i, %v80_79.i
+  %22 = icmp eq i8 %a0, 1
+  %v186_198.neg.i = sext i1 %22 to i32
+  %v188_200.i = and i32 %v180_191.i, %v155_164.neg10.i
+  %v190_202.i = select i1 %17, i32 0, i32 %v125_131.i
+  %v191_203.i = or i32 %v190_202.i, %v188_200.i
+  %narrow.i = select i1 %narrow.not.not.i, i1 %22, i1 false
+  %v193_205.i = zext i1 %narrow.i to i32
+  %v195_207.i = select i1 %22, i32 0, i32 %v191_203.i
+  %v196_208.i = or i32 %v195_207.i, %v193_205.i
+  %v198_210.i = and i32 %v136_144.i, %v129_136.neg.i
+  %v200_212.i = select i1 %14, i32 0, i32 %v196_208.i
+  %v201_213.i = or i32 %v200_212.i, %v198_210.i
   %v202_214.i = and i32 %v201_213.i, %v74_74.i
-  %v204_216.i = zext i1 %21 to i32
-  %v207_219.i = add i32 %a1, %v204_216.i
-  %v210_222.i = select i1 %.not8.i, i32 %a2, i32 %v207_219.i
-  %22 = icmp eq i32 %v202_214.i, 0
-  %v212_224.i = select i1 %22, i32 %a1, i32 0
+  %v204_216.i = add i32 %a1, 1
+  %v205_217.i = and i32 %v204_216.i, %v186_198.neg.i
+  %v206_218.i = select i1 %22, i32 0, i32 %a1
+  %v207_219.i = or i32 %v205_217.i, %v206_218.i
+  %v208_220.i = and i32 %v129_136.neg.i, %a2
+  %v209_221.i = select i1 %14, i32 0, i32 %v207_219.i
+  %v210_222.i = or i32 %v209_221.i, %v208_220.i
+  %23 = icmp eq i32 %v202_214.i, 0
+  %v212_224.i = select i1 %23, i32 %a1, i32 0
   %v213_225.i = sub nsw i32 0, %v202_214.i
   %v214_226.i = and i32 %v210_222.i, %v213_225.i
   %v215_227.i = or i32 %v212_224.i, %v214_226.i
   %v216_228.i = and i32 %v88_89.i, %v80_79.i
-  %v218_230.i = and i32 %t143.neg7.i, %v80_79.i
+  %v218_230.i = and i32 %t143.neg9.i, %v80_79.i
   %isneg.i = icmp slt i32 %v134_141.i, 0
   %v220_232.i = select i1 %isneg.i, i32 0, i32 %v216_228.i
   %v221_233.i = or i32 %v220_232.i, %v218_230.i
   %v222_234.i = or i32 %v202_214.i, %v162_172.i
-  %v223_235.i = and i32 %v222_234.i, %v80_79.i
-  %v226_238.i = select i1 %.not.i, i32 %v223_235.i, i32 %v216_228.i
-  %v229_241.i = select i1 %.not8.i, i32 %v221_233.i, i32 %v226_238.i
-  %23 = xor i32 %v148_157.i, %v74_74.i
-  %24 = and i32 %23, %v229_241.i
-  %v233_245.i = and i32 %24, %v84_84.i
-  %v241_251.i = select i1 %18, i32 2, i32 5
+  %24 = and i32 %v222_234.i, %v155_164.neg10.i
+  %v224_236.i = and i32 %24, %v80_79.i
+  %v225_237.i = select i1 %17, i32 0, i32 %v216_228.i
+  %v226_238.i = or i32 %v224_236.i, %v225_237.i
+  %v227_239.i = and i32 %v221_233.i, %v129_136.neg.i
+  %v228_240.i = select i1 %14, i32 0, i32 %v226_238.i
+  %v229_241.i = or i32 %v228_240.i, %v227_239.i
+  %25 = xor i32 %v148_157.i, %v74_74.i
+  %26 = and i32 %25, %v229_241.i
+  %v233_245.i = and i32 %26, %v84_84.i
+  %v241_251.i = select i1 %20, i32 5, i32 2
   %v242_252.i = sub nsw i32 0, %v165_175.i
-  %v243_253.i = and i32 %v242_252.i, 3
   %v245_254.i = sub nsw i32 0, %v84_84.i
   %v246_255.i = and i32 %v245_254.i, 4
   %v248_257.i = select i1 %7, i32 3, i32 0
   %v249_258.i = or disjoint i32 %v246_255.i, %v248_257.i
-  %v252_261.i = select i1 %.not.i, i32 %v243_253.i, i32 %v249_258.i
-  %v255_264.i = select i1 %21, i32 %v241_251.i, i32 %v252_261.i
-  %v258_267.i = select i1 %.not8.i, i32 2, i32 %v255_264.i
-  %v262_271.i = select i1 %22, i32 %v258_267.i, i32 0
+  %v243_253.i = select i1 %17, i32 3, i32 0
+  %v250_259.i = and i32 %v243_253.i, %v242_252.i
+  %v251_260.i = select i1 %17, i32 0, i32 %v249_258.i
+  %v252_261.i = or i32 %v250_259.i, %v251_260.i
+  %v253_262.i = and i32 %v241_251.i, %v186_198.neg.i
+  %v254_263.i = select i1 %22, i32 0, i32 %v252_261.i
+  %v255_264.i = or i32 %v254_263.i, %v253_262.i
+  %v258_267.i = select i1 %14, i32 2, i32 %v255_264.i
+  %v262_271.i = select i1 %23, i32 %v258_267.i, i32 0
   %v263_272.i = or i32 %v262_271.i, %v202_214.i
-  %v265_274.i = select i1 %v74_745.i, i32 %v263_272.i, i32 0
+  %v265_274.i = select i1 %v74_746.i, i32 %v263_272.i, i32 0
   %t276.i = shl nuw nsw i32 %v202_214.i, 8
   %t279.i = shl nuw nsw i32 %v233_245.i, 9
   %t282.i = shl nuw nsw i32 %v148_157.i, 10
@@ -7883,39 +7963,40 @@ entry:
   %2 = icmp ult i8 %a1, 5
   %v45_411.i = and i1 %1, %2
   %3 = or i8 %a3, %a2
-  %4 = icmp ult i8 %3, 2
-  %v65_623.i = and i1 %v45_411.i, %4
-  %5 = or i8 %a5, %a4
-  %6 = icmp ult i8 %5, 4
-  %v85_825.i = and i1 %v65_623.i, %6
-  %7 = icmp ult i8 %a6, 2
-  %v94_926.i = and i1 %7, %v85_825.i
-  %8 = icmp ne i32 %a8, 0
-  %v99_977.i = and i1 %v94_926.i, %8
-  %9 = icmp eq i8 %a1, 4
-  %10 = icmp ne i8 %a4, %a5
-  %v113_1139.i = or i1 %9, %10
-  %11 = xor i1 %v113_1139.i, true
-  %v114_114.i = zext i1 %11 to i32
-  %12 = icmp eq i8 %a1, 2
-  %v120_121.i = zext i1 %12 to i32
+  %v67_63610.i1 = or i8 %a5, %a4
+  %4 = and i8 %v67_63610.i1, -4
+  %5 = or i8 %3, %a6
+  %6 = and i8 %5, -2
+  %7 = or i8 %6, %4
+  %8 = icmp eq i8 %7, 0
+  %v94_9212.i = and i1 %v45_411.i, %8
+  %9 = icmp ne i32 %a8, 0
+  %v99_9713.i = and i1 %9, %v94_9212.i
+  %v99_97.neg.i = sext i1 %v99_9713.i to i32
+  %10 = icmp eq i8 %a1, 4
+  %11 = icmp ne i8 %a5, %a4
+  %v113_11316.i = or i1 %10, %11
+  %12 = xor i1 %v113_11316.i, true
+  %v114_114.i = zext i1 %12 to i32
+  %13 = icmp eq i8 %a1, 2
+  %v120_121.i = zext i1 %13 to i32
   %v121_122.i = and i32 %v114_114.i, %v120_121.i
-  %13 = xor i32 %a9, -405
-  %v123_123.neg.i = add i32 %13, 1
-  %14 = xor i32 %a9, -502
-  %v129_129.neg.i = add i32 %14, 1
-  %v125_12512.i = and i32 %v123_123.neg.i, %v129_129.neg.i
-  %15 = or i32 %v125_12512.i, %a9
-  %v134_13511.inv.i = icmp slt i32 %15, 0
-  %v135_136.i = select i1 %v134_13511.inv.i, i32 0, i32 %v121_122.i
-  %16 = icmp eq i8 %a1, 1
-  %v141_143.i = zext i1 %16 to i32
+  %14 = xor i32 %a9, -405
+  %v123_123.neg.i = add i32 %14, 1
+  %15 = xor i32 %a9, -502
+  %v129_129.neg.i = add i32 %15, 1
+  %v125_12519.i = and i32 %v123_123.neg.i, %v129_129.neg.i
+  %16 = or i32 %v125_12519.i, %a9
+  %v134_13518.inv.i = icmp slt i32 %16, 0
+  %v135_136.i = select i1 %v134_13518.inv.i, i32 0, i32 %v121_122.i
+  %17 = icmp eq i8 %a1, 1
+  %v141_143.i = zext i1 %17 to i32
   %v143_145.i = xor i32 %v135_136.i, %v120_121.i
   %v144_146.i = or i32 %v143_145.i, %v141_143.i
   %v145_147.i = and i32 %v144_146.i, %v114_114.i
   %v147_148.i = add i32 %a7, -255
-  %17 = xor i32 %a7, -1
-  %v151_152.i = and i32 %v147_148.i, %17
+  %18 = xor i32 %a7, -1
+  %v151_152.i = and i32 %v147_148.i, %18
   %t154.neg.i = ashr i32 %v151_152.i, 31
   %v153_155.i = add i32 %a7, 1
   %v155_157.i = and i32 %t154.neg.i, %v153_155.i
@@ -7924,31 +8005,32 @@ entry:
   %v159_160.i = or i32 %v158_159.i, %v155_157.i
   %v160_161.i = sub i32 255, %a8
   %v163_164.i = or i32 %v160_161.i, %a8
-  %isnotneg.i = icmp slt i32 %v163_164.i, 0
-  %v168_170.i = select i1 %isnotneg.i, i32 0, i32 %a8
-  %v171_173.i = select i1 %isnotneg.i, i32 255, i32 %a8
-  %18 = icmp eq i8 %a3, 1
-  %v177_180.i = zext i1 %18 to i32
+  %isnotneg.i = icmp sgt i32 %v163_164.i, -1
+  %v171_173.i = select i1 %isnotneg.i, i32 %a8, i32 255
+  %19 = icmp eq i8 %a3, 1
+  %v177_180.i = zext i1 %19 to i32
   %v178_181.i = sub nsw i32 0, %v135_136.i
   %v179_182.i = and i32 %v178_181.i, 1
   %v180_183.i = add nsw i32 %v135_136.i, -1
   %v181_184.i = and i32 %v180_183.i, %v177_180.i
   %v182_185.i = or i32 %v181_184.i, %v179_182.i
-  %v185_188.i = select i1 %v113_1139.i, i32 0, i32 %v182_185.i
-  %v190_193.i = select i1 %v99_977.i, i32 %v185_188.i, i32 %v177_180.i
+  %v185_188.i = select i1 %v113_11316.i, i32 0, i32 %v182_185.i
+  %v187_190.i = and i32 %v185_188.i, %v99_97.neg.i
+  %v189_192.i = select i1 %v99_9713.i, i32 0, i32 %v177_180.i
+  %v190_193.i = or i32 %v187_190.i, %v189_192.i
   %v191_194.i = sub i32 255, %a7
   %v194_197.i = or i32 %v191_194.i, %a7
-  %isnotneg13.i = icmp slt i32 %v194_197.i, 0
-  %v202_206.i = select i1 %isnotneg13.i, i32 255, i32 %a7
+  %isnotneg21.i = icmp sgt i32 %v194_197.i, -1
+  %v202_206.i = select i1 %isnotneg21.i, i32 %a7, i32 255
   %v203_207.i = sub i32 %v159_160.i, %v171_173.i
-  %v204_208.i = xor i32 %v168_170.i, %v155_157.i
-  %v205_209.i = xor i32 %v203_207.i, %v168_170.i
+  %v204_208.i = xor i32 %v171_173.i, %v155_157.i
+  %v205_209.i = xor i32 %v203_207.i, %v171_173.i
   %v206_210.i = or i32 %v205_209.i, %v204_208.i
   %v207_211.i = xor i32 %v206_210.i, %v155_157.i
-  %isnotneg15.i = icmp slt i32 %v207_211.i, 0
-  %v214_219.i = select i1 %isnotneg15.i, i32 %v171_173.i, i32 %v159_160.i
-  %19 = icmp eq i8 %a1, 0
-  %v219_22518.i = or i1 %19, %v113_1139.i
+  %isnotneg2223.i = icmp slt i32 %v207_211.i, 0
+  %v214_219.i = select i1 %isnotneg2223.i, i32 %v171_173.i, i32 %v159_160.i
+  %20 = icmp eq i8 %a1, 0
+  %v219_22526.i = or i1 %20, %v113_11316.i
   %v220_226.i = sub nsw i32 0, %v145_147.i
   %v221_227.i = and i32 %v159_160.i, %v220_226.i
   %v222_228.i = add nsw i32 %v145_147.i, -1
@@ -7957,14 +8039,13 @@ entry:
   %v225_231.i = and i32 %v214_219.i, %v178_181.i
   %v226_232.i = and i32 %v224_230.i, %v180_183.i
   %v227_233.i = or i32 %v226_232.i, %v225_231.i
-  %20 = xor i1 %v219_22518.i, true
-  %21 = select i1 %v99_977.i, i1 %20, i1 false
-  %v231_237.i = select i1 %21, i32 %v227_233.i, i32 0
-  %v232_238.i = select i1 %v99_977.i, i32 0, i32 %v202_206.i
+  %v230_236.i = select i1 %v219_22526.i, i32 0, i32 %v227_233.i
+  %v231_237.i = and i32 %v230_236.i, %v99_97.neg.i
+  %v232_238.i = select i1 %v99_9713.i, i32 0, i32 %v202_206.i
   %v233_239.i = or i32 %v231_237.i, %v232_238.i
-  %22 = icmp eq i8 %a0, 1
-  %v240_24722.i = or i1 %22, %9
-  %v242_249.i = select i1 %v240_24722.i, i32 2, i32 0
+  %21 = icmp eq i8 %a0, 1
+  %v240_24730.i = or i1 %21, %10
+  %v242_249.i = select i1 %v240_24730.i, i32 2, i32 0
   %v243_250.i = sub i32 %v159_160.i, %a8
   %v244_251.i = xor i32 %v155_157.i, %a8
   %v245_252.i = xor i32 %v243_250.i, %a8
@@ -7977,64 +8058,69 @@ entry:
   %v256_264.i = xor i64 %v255_263.i, %a11
   %t266.i = lshr i64 %v256_264.i, 63
   %v259_267.i = trunc i64 %t266.i to i32
-  %23 = xor i32 %v259_267.i, 1
-  %v261_269.i = select i1 %22, i32 %23, i32 0
+  %22 = xor i32 %v259_267.i, 1
+  %v261_269.i = select i1 %21, i32 %22, i32 0
   %v262_270.i = sub nsw i32 0, %v261_269.i
   %v263_271.i = and i32 %v262_270.i, 2
-  %v264_272.i = add nuw nsw i32 %v261_269.i, 255
-  %v265_273.i = and i32 %v264_272.i, %0
+  %23 = icmp eq i32 %v261_269.i, 0
+  %v265_273.i = select i1 %23, i32 %0, i32 0
   %v266_274.i = or i32 %v265_273.i, %v263_271.i
-  %.not.i = icmp eq i8 %a1, 3
-  %v277_286.i = select i1 %.not.i, i32 %v266_274.i, i32 %0
-  %24 = and i32 %v220_226.i, 1
-  %isnotneg17.inv.i = icmp slt i32 %v247_254.i, 0
-  %v278_287.i = select i1 %isnotneg17.inv.i, i32 0, i32 %24
+  %24 = icmp eq i8 %a1, 3
+  %v277_286.i = select i1 %24, i32 %v266_274.i, i32 %0
+  %25 = and i32 %v220_226.i, 1
+  %isnotneg25.inv.i = icmp slt i32 %v247_254.i, 0
+  %v278_287.i = select i1 %isnotneg25.inv.i, i32 0, i32 %25
   %v279_288.i = and i32 %v277_286.i, %v222_228.i
   %v280_289.i = or i32 %v279_288.i, %v278_287.i
-  %v283_292.i = select i1 %19, i32 0, i32 %v280_289.i
-  %25 = icmp eq i32 %v190_193.i, 0
-  %v287_296.i = select i1 %25, i32 %v283_292.i, i32 0
+  %v283_292.i = select i1 %20, i32 0, i32 %v280_289.i
+  %26 = icmp eq i32 %v190_193.i, 0
+  %v287_296.i = select i1 %26, i32 %v283_292.i, i32 0
   %v288_297.i = or i32 %v287_296.i, %v190_193.i
-  %v291_300.i = select i1 %v113_1139.i, i32 %v242_249.i, i32 %v288_297.i
-  %v294_303.i = select i1 %v99_977.i, i32 %v291_300.i, i32 %0
-  %26 = xor i32 %v294_303.i, -3
-  %v295_304.neg.i = add nsw i32 %26, 1
-  %v297_306.i = or i32 %v295_304.neg.i, %v294_303.i
-  %isnotneg19.i = icmp sgt i32 %v297_306.i, -1
-  %v300_31020.i = and i1 %22, %isnotneg19.i
-  %v301_31121.i = or i1 %9, %v300_31020.i
-  %v302_31223.i = and i1 %v99_977.i, %v301_31121.i
-  %27 = icmp eq i8 %a6, 1
-  %v311_32224.i = and i1 %27, %v99_977.i
+  %v291_300.i = select i1 %v113_11316.i, i32 %v242_249.i, i32 %v288_297.i
+  %v292_301.i = and i32 %v291_300.i, %v99_97.neg.i
+  %v293_302.i = select i1 %v99_9713.i, i32 0, i32 %0
+  %v294_303.i = or i32 %v292_301.i, %v293_302.i
+  %27 = xor i32 %v294_303.i, -3
+  %v295_304.neg.i = add nsw i32 %27, 1
+  %v297_306.i = or i32 %v295_304.neg.i, %v292_301.i
+  %isnotneg27.i = icmp sgt i32 %v297_306.i, -1
+  %v300_31028.i = and i1 %21, %isnotneg27.i
+  %v301_31129.i = or i1 %10, %v300_31028.i
+  %v302_31231.i = and i1 %v99_9713.i, %v301_31129.i
+  %v303_313.i = shl nuw nsw i32 %v190_193.i, 11
+  %28 = and i32 %v303_313.i, 2048
+  %29 = xor i32 %28, 2048
+  %30 = icmp eq i8 %a6, 1
+  %v311_32233.i = and i1 %30, %v99_9713.i
   %t327.i = shl nuw nsw i32 %v190_193.i, 9
-  %28 = xor i32 %v294_303.i, -2
-  %v319_329.neg.i = add nsw i32 %28, 1
-  %v321_331.i = or i32 %v319_329.neg.i, %v294_303.i
-  %isnotneg25.i = icmp sgt i32 %v321_331.i, -1
-  %v324_33526.i = and i1 %v99_977.i, %isnotneg25.i
-  %t337.i = select i1 %v324_33526.i, i32 1024, i32 0
-  %29 = or disjoint i32 %t337.i, %t327.i
-  %30 = shl nuw nsw i32 %v190_193.i, 11
-  %31 = xor i32 %30, 2048
-  %t340.i = select i1 %v302_31223.i, i32 %31, i32 0
+  %31 = xor i32 %v294_303.i, -2
+  %v319_329.neg.i = add nsw i32 %31, 1
+  %v321_331.i = or i32 %v319_329.neg.i, %v292_301.i
+  %isnotneg34.i = icmp sgt i32 %v321_331.i, -1
+  %v324_33535.i = and i1 %v99_9713.i, %isnotneg34.i
+  %t337.i = select i1 %v324_33535.i, i32 1024, i32 0
+  %t340.i = select i1 %v302_31231.i, i32 %29, i32 0
   %t346.i = shl i32 %v233_239.i, 16
-  %32 = select i1 %v311_32224.i, i32 4352, i32 256
-  %33 = or disjoint i32 %t346.i, %32
-  %34 = or i32 %33, %29
-  %35 = or i32 %34, %t340.i
-  %v336_347.i = or i32 %35, %v294_303.i
-  %36 = zext i32 %v336_347.i to i64
-  %v340_351.i = select i1 %v99_977.i, i64 %36, i64 255
+  %32 = select i1 %v311_32233.i, i32 4352, i32 256
+  %33 = or i32 %t327.i, %32
+  %34 = or i32 %33, %t346.i
+  %35 = or i32 %34, %t337.i
+  %36 = or i32 %35, %t340.i
+  %v336_347.i = or i32 %36, %v294_303.i
+  %v337_348.i = and i32 %v336_347.i, %v99_97.neg.i
+  %v338_349.i = select i1 %v99_9713.i, i32 0, i32 255
+  %v339_350.i = or i32 %v337_348.i, %v338_349.i
+  %v340_351.i = zext i32 %v339_350.i to i64
   %37 = shl nuw i64 %ext10, 32
-  %t354.i = select i1 %v311_32224.i, i64 %37, i64 0
-  %v344_355.i = or disjoint i64 %v340_351.i, %t354.i
+  %t354.i = select i1 %v311_32233.i, i64 %37, i64 0
+  %v344_355.i = or disjoint i64 %t354.i, %v340_351.i
   ret i64 %v344_355.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i64 @orb_stream_open_tail_cap_step(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %0 = icmp eq i32 %a5, 0
+  %0 = icmp ne i32 %a5, 0
   %v19_18.i = sub i32 %a2, %a1
   %v20_19.i = xor i32 %a2, %a1
   %v21_20.i = xor i32 %v19_18.i, %a1
@@ -8045,29 +8131,30 @@ entry:
   %v30_29.i = xor i32 %v28_27.i, %a2
   %v31_30.i = or i32 %v30_29.i, %v29_28.i
   %v32_31.i = xor i32 %v31_30.i, %a0
-  %1 = or i32 %v32_31.i, %v23_22.i
+  %1 = or i32 %v23_22.i, %v32_31.i
   %v36_36.i = sub i32 %a3, %a0
   %v37_37.i = xor i32 %a3, %a0
   %v38_38.i = xor i32 %v36_36.i, %a0
   %v39_39.i = or i32 %v38_38.i, %v37_37.i
   %v40_40.i = xor i32 %v39_39.i, %a3
   %2 = or i32 %1, %v40_40.i
-  %3 = icmp slt i32 %2, 0
-  %v43_444.not.i = or i1 %0, %3
+  %3 = icmp sgt i32 %2, -1
+  %v43_444.i = and i1 %0, %3
+  %v43_44.neg.i = sext i1 %v43_444.i to i32
   %v44_45.i = sub i32 %a3, %a4
   %v45_46.i = xor i32 %a4, %a3
   %v46_47.i = xor i32 %v44_45.i, %a4
   %v47_48.i = or i32 %v46_47.i, %v45_46.i
   %v48_49.i = xor i32 %v47_48.i, %a3
-  %isnotneg.i = icmp slt i32 %v48_49.i, 0
-  %v56_57.i = select i1 %isnotneg.i, i32 %a3, i32 %a4
+  %isnotneg5.i = icmp slt i32 %v48_49.i, 0
+  %v56_57.i = select i1 %isnotneg5.i, i32 %a3, i32 %a4
   %v57_58.i = sub i32 %v56_57.i, %a1
   %v58_59.i = xor i32 %v56_57.i, %a1
   %v59_60.i = xor i32 %v57_58.i, %a1
   %v60_61.i = or i32 %v59_60.i, %v58_59.i
   %v61_62.i = xor i32 %v60_61.i, %v56_57.i
-  %isnotneg5.i = icmp slt i32 %v61_62.i, 0
-  %v68_70.i = select i1 %isnotneg5.i, i32 %a1, i32 %v56_57.i
+  %isnotneg6.i = icmp slt i32 %v61_62.i, 0
+  %v68_70.i = select i1 %isnotneg6.i, i32 %a1, i32 %v56_57.i
   %v69_71.i = sub i32 %v68_70.i, %a2
   %v70_72.i = xor i32 %v68_70.i, %a2
   %v71_73.i = xor i32 %v69_71.i, %a2
@@ -8080,15 +8167,15 @@ entry:
   %v83_86.i = xor i32 %v81_84.i, %a5
   %v84_87.i = or i32 %v83_86.i, %v82_85.i
   %v85_88.i = xor i32 %v84_87.i, %a3
-  %isnotneg9.inv.i = icmp slt i32 %v85_88.i, 0
-  %v89_93.i = select i1 %isnotneg9.inv.i, i32 0, i32 %v81_84.i
+  %isnotneg.inv.i = icmp slt i32 %v85_88.i, 0
+  %v89_93.i = select i1 %isnotneg.inv.i, i32 0, i32 %v81_84.i
   %v90_94.i = sub i32 %v89_93.i, %v80_83.i
   %v91_95.i = xor i32 %v80_83.i, %v89_93.i
   %v92_96.i = xor i32 %v90_94.i, %v80_83.i
   %v93_97.i = or i32 %v92_96.i, %v91_95.i
   %v94_98.i = xor i32 %v93_97.i, %v89_93.i
-  %isnotneg10.i = icmp slt i32 %v94_98.i, 0
-  %v101_106.i = select i1 %isnotneg10.i, i32 %v80_83.i, i32 %v89_93.i
+  %isnotneg8.i = icmp slt i32 %v94_98.i, 0
+  %v101_106.i = select i1 %isnotneg8.i, i32 %v80_83.i, i32 %v89_93.i
   %v102_107.i = sub i32 %v68_70.i, %v101_106.i
   %v103_108.i = xor i32 %v101_106.i, %v68_70.i
   %v104_109.i = xor i32 %v102_107.i, %v101_106.i
@@ -8097,19 +8184,21 @@ entry:
   %t113.i = lshr i32 %v106_111.i, 31
   %t115.i = shl nuw nsw i32 %t113.i, 9
   %v111_116.i = or disjoint i32 %t115.i, 257
-  %v113_118.i = select i1 %v43_444.not.i, i32 0, i32 %v111_116.i
-  %v117_122.i = select i1 %v43_444.not.i, i32 %a2, i32 %v101_106.i
+  %v113_118.i = and i32 %v111_116.i, %v43_44.neg.i
+  %v114_119.i = and i32 %v101_106.i, %v43_44.neg.i
+  %v116_121.i = select i1 %v43_444.i, i32 0, i32 %a2
+  %v117_122.i = or i32 %v114_119.i, %v116_121.i
   %4 = icmp ult i8 %a6, 2
-  %5 = shl i32 %v113_118.i, 23
-  %6 = ashr i32 %5, 31
-  %v131_136.neg.i = select i1 %4, i32 %6, i32 0
-  %7 = icmp eq i8 %a6, 1
-  %8 = shl nuw nsw i32 %t113.i, 10
-  %t146.i = select i1 %7, i32 %8, i32 0
+  %v131_13610.i = and i1 %4, %v43_444.i
+  %v131_136.neg.i = sext i1 %v131_13610.i to i32
+  %5 = icmp eq i8 %a6, 1
+  %6 = shl nuw nsw i32 %t113.i, 10
+  %t146.i = select i1 %5, i32 %6, i32 0
   %v141_147.i = or disjoint i32 %v113_118.i, %t146.i
-  %v143_149.i = and i32 %v131_136.neg.i, %v141_147.i
-  %9 = trunc i32 %v131_136.neg.i to i1
-  %v147_153.i = select i1 %9, i32 %v117_122.i, i32 %a2
+  %v143_149.i = and i32 %v141_147.i, %v131_136.neg.i
+  %v144_150.i = and i32 %v117_122.i, %v131_136.neg.i
+  %v146_152.i = select i1 %v131_13610.i, i32 0, i32 %a2
+  %v147_153.i = or i32 %v144_150.i, %v146_152.i
   %v148_154.i = zext nneg i32 %v143_149.i to i64
   %v149_155.i = zext i32 %v147_153.i to i64
   %t157.i = shl nuw i64 %v149_155.i, 32
@@ -8134,28 +8223,29 @@ entry:
   %v67_64.i = zext nneg i32 %4 to i64
   %5 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
   %v81_79.i = sub nsw i64 %v67_64.i, %v36_31.i
-  %v89_88.i = sub nsw i64 %v36_31.i, %v67_64.i
-  %v92_91.i = tail call i64 @llvm.smax.i64(i64 %v81_79.i, i64 0)
-  %isneg2.i = icmp slt i64 %v81_79.i, 0
-  %v94_93.i = select i1 %isneg2.i, i64 %v89_88.i, i64 0
-  %v95_94.i = or i64 %v94_93.i, %v92_91.i
+  %v95_94.i = tail call i64 @llvm.abs.i64(i64 %v81_79.i, i1 true)
   %narrow = mul nuw nsw i32 %5, 3
   %v97_95.i = zext nneg i32 %narrow to i64
-  %v98_96.i = add i64 %v95_94.i, %v97_95.i
-  %6 = tail call i64 @llvm.umin.i64(i64 %v98_96.i, i64 240003)
-  %isneg4.i = icmp ult i64 %v98_96.i, 40
+  %v98_96.i = add nuw nsw i64 %v95_94.i, %v97_95.i
+  %6 = icmp ult i64 %v98_96.i, 240004
+  %7 = shl nuw nsw i64 %v98_96.i, 30
+  %8 = and i64 %7, 9223372032559808512
+  %isneg3.i = icmp ult i64 %v98_96.i, 40
+  %9 = select i1 %6, i64 %8, i64 257698037760000
   %v129_127.i = mul nuw nsw i64 %v67_64.i, 7
   %v130_128.i = add nuw nsw i64 %v36_31.i, %v129_127.i
   %t130.i = lshr i64 %v130_128.i, 3
   %v132_131.i = add nsw i64 %t130.i, -1
+  %10 = icmp ult i64 %v130_128.i, 480008
+  %v151_152.i = select i1 %10, i64 %t130.i, i64 60000
   %v154_155.i = lshr i64 %v132_131.i, 63
-  %7 = shl nuw nsw i64 %6, 30
-  %8 = and i64 %7, 281470681743360
-  %t160.i = select i1 %isneg4.i, i64 42949672960, i64 %8
-  %9 = or disjoint i64 %v154_155.i, %t160.i
-  %v159_161.i = or i64 %9, %t130.i
-  %.not.i = icmp eq i32 %a0, 0
-  %v170_173.i = select i1 %.not.i, i64 %v54_50.i, i64 %v159_161.i
+  %isnotneg.i = icmp ugt i64 %v130_128.i, 7
+  %v156_157.i = select i1 %isnotneg.i, i64 %v151_152.i, i64 0
+  %v157_158.i = or i64 %v154_155.i, %v156_157.i
+  %t160.i = select i1 %isneg3.i, i64 42949672960, i64 %9
+  %v159_161.i = or i64 %v157_158.i, %t160.i
+  %11 = icmp eq i32 %a0, 0
+  %v170_173.i = select i1 %11, i64 %v54_50.i, i64 %v159_161.i
   ret i64 %v170_173.i
 }
 
@@ -8164,23 +8254,25 @@ define dso_local i64 @orb_client_link_budget_step(i32 %a0, i32 %a1, i32 %a2, i8 
 entry:
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i8 %a3 to i64
-  %0 = icmp ult i32 %a0, 1201
+  %0 = icmp ugt i32 %a0, 1200
   %1 = or i64 %ext3, %ext2
-  %2 = icmp eq i64 %1, 0
-  %v32_302.not5.i = and i1 %0, %2
+  %2 = icmp ne i64 %1, 0
+  %v32_302.i = or i1 %0, %2
   %3 = icmp ugt i32 %a0, 400
-  %narrow.i = select i1 %3, i1 %v32_302.not5.i, i1 false
+  %4 = xor i1 %v32_302.i, true
+  %narrow.i = select i1 %3, i1 %4, i1 false
   %v47_41.neg.i = zext i1 %narrow.i to i64
   %v53_46.i = select i1 %narrow.i, i64 3, i64 6
-  %v59_52.i = select i1 %v32_302.not5.i, i64 %v53_46.i, i64 2
-  %4 = icmp eq i32 %a4, 0
-  %v65_593.not.i = and i1 %4, %v32_302.not5.i
+  %v59_52.i = select i1 %v32_302.i, i64 2, i64 %v53_46.i
+  %5 = icmp ne i32 %a4, 0
+  %v65_593.i = or i1 %5, %v32_302.i
   %v69_61.i = select i1 %narrow.i, i64 0, i64 4
   %v70_62.i = or disjoint i64 %v69_61.i, %v47_41.neg.i
-  %5 = tail call i32 @llvm.umin.i32(i32 %a0, i32 60000)
-  %v88_80.i = zext nneg i32 %5 to i64
-  %6 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
-  %v101_94.i = zext nneg i32 %6 to i64
+  %6 = shl nuw nsw i64 %v70_62.i, 8
+  %7 = tail call i32 @llvm.umin.i32(i32 %a0, i32 60000)
+  %v88_80.i = zext nneg i32 %7 to i64
+  %8 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
+  %v101_94.i = zext nneg i32 %8 to i64
   %v115_109.i = tail call i64 @llvm.umin.i64(i64 %ext2, i64 4)
   %.not.i = icmp eq i32 %a0, 0
   %t117.i = shl nuw nsw i64 %v101_94.i, 2
@@ -8189,25 +8281,28 @@ entry:
   %v131_125.i = select i1 %.not.i, i64 10000, i64 %v125_119.i
   %v133_126.i = mul nuw nsw i64 %v115_109.i, 2000
   %v134_127.i = add nuw nsw i64 %v131_125.i, %v133_126.i
-  %7 = tail call i64 @llvm.umax.i64(i64 %v134_127.i, i64 8000)
-  %v162_155.i = tail call i64 @llvm.umin.i64(i64 %7, i64 30000)
-  %8 = tail call i64 @llvm.umax.i64(i64 %v123_118.i, i64 5000)
-  %9 = tail call i64 @llvm.umin.i64(i64 %8, i64 22000)
+  %v136_128.i = add nsw i64 %v134_127.i, -8000
+  %9 = xor i64 %v134_127.i, -1
+  %v140_132.i = and i64 %v136_128.i, %9
+  %v156_149.i = tail call i64 @llvm.umin.i64(i64 %v134_127.i, i64 30000)
+  %isneg6.i = icmp slt i64 %v140_132.i, 0
+  %10 = shl nuw nsw i64 %v156_149.i, 16
+  %11 = tail call i64 @llvm.umin.i64(i64 %v123_118.i, i64 22000)
+  %12 = tail call i64 @llvm.umax.i64(i64 %11, i64 5000)
+  %13 = shl nuw nsw i64 %12, 32
   %t189.i = shl nuw nsw i64 %v101_94.i, 1
   %v197_190.i = add nuw nsw i64 %t189.i, %v88_80.i
-  %10 = tail call i64 @llvm.umax.i64(i64 %v197_190.i, i64 3500)
-  %11 = tail call i64 @llvm.umin.i64(i64 %10, i64 12500)
-  %12 = shl nuw nsw i64 %v70_62.i, 8
-  %t224.i = select i1 %v65_593.not.i, i64 %12, i64 0
-  %v232_225.i = or disjoint i64 %v59_52.i, %t224.i
-  %t227.i = shl nuw nsw i64 %v162_155.i, 16
-  %v235_228.i = or disjoint i64 %v232_225.i, %t227.i
-  %13 = shl nuw nsw i64 %11, 48
-  %14 = shl nuw nsw i64 %9, 32
-  %15 = add nuw nsw i64 %14, 703700326678528000
-  %16 = add nuw nsw i64 %15, %13
-  %t233.i = select i1 %.not.i, i64 1688884220002304000, i64 %16
-  %v240_234.i = or disjoint i64 %v235_228.i, %t233.i
+  %14 = tail call i64 @llvm.umin.i64(i64 %v197_190.i, i64 12500)
+  %15 = tail call i64 @llvm.umax.i64(i64 %14, i64 3500)
+  %16 = shl nuw nsw i64 %15, 48
+  %t224.i = select i1 %v65_593.i, i64 0, i64 %6
+  %t227.i = select i1 %isneg6.i, i64 524288000, i64 %10
+  %17 = add nuw nsw i64 %13, 703700326678528000
+  %18 = add nuw nsw i64 %17, %16
+  %t233.i = select i1 %.not.i, i64 1688884220002304000, i64 %18
+  %v232_225.i = or disjoint i64 %t233.i, %v59_52.i
+  %v235_228.i = or disjoint i64 %v232_225.i, %t224.i
+  %v240_234.i = or i64 %v235_228.i, %t227.i
   ret i64 %v240_234.i
 }
 
@@ -8255,20 +8350,20 @@ entry:
   %v98_89.i = or i32 %v97_88.i, %v95_86.i
   %v99_90.i = and i32 %v96_87.i, 525096
   %v100_91.i = or i32 %v99_90.i, %v95_86.i
-  %.not7.i = icmp eq i8 %a4, 0
-  %.not6.i = icmp eq i8 %a4, 1
-  %.not5.i = icmp eq i8 %a4, 2
-  %.not4.i = icmp eq i8 %a4, 3
-  %.not3.i = icmp eq i8 %a4, 4
-  %v135_131.i = select i1 %.not3.i, i32 %v100_91.i, i32 787238
-  %v141_137.i = select i1 %.not4.i, i32 %v98_89.i, i32 %v135_131.i
-  %v147_143.i = select i1 %.not5.i, i32 %v86_77.i, i32 %v141_137.i
-  %v153_149.i = select i1 %.not6.i, i32 %v67_56.i, i32 %v147_143.i
-  %isneg8.i = icmp slt i64 %t182.i, 0
-  %6 = select i1 %.not7.i, i32 401, i32 %v153_149.i
-  %7 = select i1 %3, i32 %6, i32 787238
-  %8 = select i1 %2, i32 %7, i32 262950
-  %res = select i1 %isneg8.i, i32 131874, i32 %8
+  %.not3.i = icmp eq i8 %a4, 0
+  %6 = icmp eq i8 %a4, 1
+  %7 = icmp eq i8 %a4, 2
+  %8 = icmp eq i8 %a4, 3
+  %9 = icmp eq i8 %a4, 4
+  %v135_131.i = select i1 %9, i32 %v100_91.i, i32 787238
+  %v141_137.i = select i1 %8, i32 %v98_89.i, i32 %v135_131.i
+  %v147_143.i = select i1 %7, i32 %v86_77.i, i32 %v141_137.i
+  %v153_149.i = select i1 %6, i32 %v67_56.i, i32 %v147_143.i
+  %10 = select i1 %.not3.i, i32 401, i32 %v153_149.i
+  %11 = select i1 %3, i32 %10, i32 787238
+  %isneg4.i = icmp slt i64 %t182.i, 0
+  %12 = select i1 %2, i32 %11, i32 262950
+  %res = select i1 %isneg4.i, i32 131874, i32 %12
   ret i32 %res
 }
 
@@ -8278,25 +8373,23 @@ entry:
   %ext1 = zext i8 %a1 to i64
   %0 = icmp ult i8 %a1, 5
   %1 = xor i64 %ext1, -3
+  %v21_17.neg.i = add nsw i64 %1, 1
   %2 = xor i64 %ext1, -4
+  %v29_24.neg.i = add nsw i64 %2, 1
+  %t212.i = and i64 %v21_17.neg.i, %v29_24.neg.i
   %3 = icmp eq i8 %a2, 0
+  %isnotneg.i = icmp sgt i64 %t212.i, -1
   %4 = icmp eq i8 %a3, 1
-  %5 = sub nsw i64 -2, %1
-  %6 = sub nsw i64 -2, %2
-  %7 = or i64 %5, %6
-  %8 = lshr i64 %7, 63
-  %9 = select i1 %4, i1 %3, i1 false
-  %v49_46.i = select i1 %9, i64 %8, i64 0
-  %10 = icmp eq i8 %a1, 4
-  %v55_53.i = zext i1 %10 to i64
-  %v56_54.i = or i64 %v49_46.i, %v55_53.i
-  %11 = icmp eq i8 %a0, 0
-  %v68_68.i = select i1 %11, i64 %v56_54.i, i64 0
-  %12 = icmp eq i8 %a0, 1
-  %v62_61.masked.i = zext i1 %12 to i64
-  %13 = or i64 %v68_68.i, %v62_61.masked.i
-  %14 = trunc i64 %13 to i8
-  %res = select i1 %0, i8 %14, i8 0
+  %5 = select i1 %4, i1 %3, i1 false
+  %narrow3.i = select i1 %5, i1 %isnotneg.i, i1 false
+  %6 = icmp eq i8 %a1, 4
+  %v56_544.i = or i1 %6, %narrow3.i
+  %7 = icmp eq i8 %a0, 0
+  %narrow.i = select i1 %7, i1 %v56_544.i, i1 false
+  %8 = icmp eq i8 %a0, 1
+  %v69_69.narrow.i = or i1 %8, %narrow.i
+  %narrow5.i = select i1 %0, i1 %v69_69.narrow.i, i1 false
+  %res = zext i1 %narrow5.i to i8
   ret i8 %res
 }
 
@@ -8313,13 +8406,13 @@ entry:
   %v49_44.i = add nuw nsw i64 %ext6, %ext1
   %v50_45.i = add nuw nsw i64 %ext6, %ext4
   %0 = or i64 %v49_44.i, %v50_45.i
-  %v65_621.i = icmp ult i64 %0, 1073741824
-  %1 = icmp eq i8 %a0, 0
-  %2 = icmp ule i64 %v49_44.i, %ext2
-  %v77_762.not.i = or i1 %1, %2
-  %3 = icmp eq i8 %a3, 0
-  %4 = icmp ule i64 %v50_45.i, %ext5
-  %v89_903.not.i = or i1 %3, %4
+  %v65_621.i = icmp ugt i64 %0, 1073741823
+  %1 = icmp ne i8 %a0, 0
+  %2 = icmp ugt i64 %v49_44.i, %ext2
+  %v77_762.i = and i1 %1, %2
+  %3 = icmp ne i8 %a3, 0
+  %4 = icmp ugt i64 %v50_45.i, %ext5
+  %v89_903.i = and i1 %3, %4
   %t92.i = shl nuw nsw i64 %v34_28.i, 4
   %t94.i = shl nuw i64 %v48_43.i, 34
   %v94_95.i = or disjoint i64 %t94.i, %t92.i
@@ -8330,51 +8423,54 @@ entry:
   %v101_102.i = or disjoint i64 %v94_95.i, 2
   %v102_103.i = or disjoint i64 %v94_95.i, 4
   %v104_104.i = or disjoint i64 %v94_95.i, 6
-  %v110_110.i = select i1 %v65_621.i, i64 %v99_101.i, i64 %v104_104.i
-  %v116_116.i = select i1 %v89_903.not.i, i64 %v110_110.i, i64 %v102_103.i
-  %v122_122.i = select i1 %v77_762.not.i, i64 %v116_116.i, i64 %v101_102.i
+  %v110_110.i = select i1 %v65_621.i, i64 %v104_104.i, i64 %v99_101.i
+  %v116_116.i = select i1 %v89_903.i, i64 %v102_103.i, i64 %v110_110.i
+  %v122_122.i = select i1 %v77_762.i, i64 %v101_102.i, i64 %v116_116.i
   ret i64 %v122_122.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local i32 @orb_privd_user_exec_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i32
-  %ext8 = zext i8 %a8 to i32
-  %0 = add i32 %a5, -2000
-  %1 = icmp ult i32 %0, 63534
-  %2 = add i32 %a6, -2000
-  %3 = icmp ult i32 %2, 63534
+  %ext1 = zext i8 %a1 to i64
+  %ext8 = zext i8 %a8 to i64
+  %v17_15.i = zext i32 %a5 to i64
+  %v18_16.i = zext i32 %a6 to i64
+  %0 = add nsw i64 %v17_15.i, -2000
+  %1 = icmp ult i64 %0, 63534
+  %2 = add nsw i64 %v18_16.i, -2000
+  %3 = icmp ult i64 %2, 63534
   %v58_565.not.i = and i1 %1, %3
-  %4 = xor i32 %ext1, 1022
-  %v69_65.neg.i = add nuw nsw i32 %4, 1
+  %4 = xor i64 %ext1, -2
+  %v69_65.neg.i = add nsw i64 %4, 1
   %5 = icmp ult i8 %a3, 2
   %6 = icmp ne i8 %a3, 0
   %7 = icmp eq i8 %a2, 0
   %v94_921.not.i = or i1 %7, %6
-  %8 = xor i32 %ext8, 4094
-  %v113_109.neg.i = add nuw nsw i32 %8, 1
+  %8 = xor i64 %ext8, -2
+  %v113_109.neg.i = add nsw i64 %8, 1
   %isneg.not.i = icmp eq i8 %a9, 1
-  %v131_127.i = select i1 %isneg.not.i, i32 0, i32 2304
-  %v134_129.i = zext i1 %isneg.not.i to i32
-  %v135_130.i = or disjoint i32 %v131_127.i, %v134_129.i
-  %v138_133.i = and i32 %v113_109.neg.i, 2048
-  %isneg.not2.i = icmp eq i8 %a8, 1
-  %v140_135.i = select i1 %isneg.not2.i, i32 %v135_130.i, i32 0
-  %v141_136.i = or i32 %v140_135.i, %v138_133.i
+  %v131_127.i = select i1 %isneg.not.i, i64 0, i64 2304
+  %v134_129.i = zext i1 %isneg.not.i to i64
+  %v135_130.i = or disjoint i64 %v131_127.i, %v134_129.i
+  %v138_133.i = and i64 %v113_109.neg.i, 2048
+  %isneg.not2.i = icmp eq i64 %8, -1
+  %v140_135.i = select i1 %isneg.not2.i, i64 %v135_130.i, i64 0
+  %v141_136.i = or i64 %v140_135.i, %v138_133.i
   %isneg.not4.i = icmp eq i8 %a7, 1
-  %v147_142.i = select i1 %isneg.not4.i, i32 %v141_136.i, i32 1792
-  %v153_148.i = select i1 %v58_565.not.i, i32 %v147_142.i, i32 1536
+  %v147_142.i = select i1 %isneg.not4.i, i64 %v141_136.i, i64 1792
+  %v153_148.i = select i1 %v58_565.not.i, i64 %v147_142.i, i64 1536
   %isneg.not8.i = icmp eq i8 %a4, 1
-  %v159_154.i = select i1 %isneg.not8.i, i32 %v153_148.i, i32 1280
-  %v165_160.i = select i1 %v94_921.not.i, i32 %v159_154.i, i32 1024
-  %v171_166.i = select i1 %5, i32 %v165_160.i, i32 768
-  %v174_169.i = and i32 %v69_65.neg.i, 512
-  %isneg.not10.i = icmp eq i8 %a1, 1
-  %v176_171.i = select i1 %isneg.not10.i, i32 %v171_166.i, i32 0
-  %v177_172.i = or i32 %v176_171.i, %v174_169.i
+  %v159_154.i = select i1 %isneg.not8.i, i64 %v153_148.i, i64 1280
+  %v165_160.i = select i1 %v94_921.not.i, i64 %v159_154.i, i64 1024
+  %v171_166.i = select i1 %5, i64 %v165_160.i, i64 768
+  %v174_169.i = and i64 %v69_65.neg.i, 512
+  %isneg.not10.i = icmp eq i64 %4, -1
+  %v176_171.i = select i1 %isneg.not10.i, i64 %v171_166.i, i64 0
+  %v177_172.i = or i64 %v176_171.i, %v174_169.i
   %isneg.not12.i = icmp eq i8 %a0, 1
-  %res = select i1 %isneg.not12.i, i32 %v177_172.i, i32 256
+  %9 = trunc i64 %v177_172.i to i32
+  %res = select i1 %isneg.not12.i, i32 %9, i32 256
   ret i32 %res
 }
 
@@ -8405,7 +8501,7 @@ b12.i:                                            ; preds = %jp6.i
 b20.i:                                            ; preds = %b12.i
   %t39.i = icmp ne i8 %a2, 0
   %t41.not.i = icmp ne i64 %0, 0
-  %spec.select46.i = xor i1 %t39.i, %t41.not.i
+  %spec.select44.i = xor i1 %t39.i, %t41.not.i
   br label %jp5.i
 
 b34.i:                                            ; preds = %jp6.i
@@ -8414,109 +8510,115 @@ b34.i:                                            ; preds = %jp6.i
   br label %jp5.i
 
 jp5.i:                                            ; preds = %b34.i, %b20.i, %b12.i
-  %jphi5_66.i = phi i1 [ true, %b12.i ], [ %spec.select12.i, %b34.i ], [ %spec.select46.i, %b20.i ]
-  %t56.i = icmp eq i8 %a0, 1
+  %jphi5_66.i = phi i1 [ true, %b12.i ], [ %spec.select12.i, %b34.i ], [ %spec.select44.i, %b20.i ]
+  %t56.not.i = icmp eq i8 %a0, 1
+  br i1 %t56.not.i, label %b42.i, label %probe_orb_recover_answer_step.exit
+
+b42.i:                                            ; preds = %jp5.i
   %t60.i = icmp eq i8 %a1, 1
-  %or.cond15.not43.i = select i1 %t56.i, i1 %t60.i, i1 false
   %t64.i = icmp ult i8 %a2, 5
-  %or.cond17.i = select i1 %or.cond15.not43.i, i1 %t64.i, i1 false
+  %or.cond16.i = select i1 %t60.i, i1 %t64.i, i1 false
   %t67.i = icmp ult i8 %a3, 2
-  %or.cond19.i = select i1 %or.cond17.i, i1 %t67.i, i1 false
-  %or.cond21.i = and i1 %or.cond19.i, %jphi6_87.i
-  %not.or.cond21.i = xor i1 %or.cond21.i, true
-  %2 = select i1 %not.or.cond21.i, i1 true, i1 %jphi5_66.i
+  %or.cond18.i = select i1 %or.cond16.i, i1 %t67.i, i1 false
+  %or.cond20.i = and i1 %or.cond18.i, %jphi6_87.i
+  %not.or.cond20.i = xor i1 %or.cond20.i, true
+  %2 = select i1 %not.or.cond20.i, i1 true, i1 %jphi5_66.i
   br i1 %2, label %probe_orb_recover_answer_step.exit, label %b54.i
 
-b54.i:                                            ; preds = %jp5.i
+b54.i:                                            ; preds = %b42.i
   %t72.i = icmp eq i64 %a10, 0
   %t76.i = icmp ne i64 %a11, 0
-  %or.cond26.i = select i1 %t72.i, i1 %t76.i, i1 false
-  br i1 %or.cond26.i, label %probe_orb_recover_answer_step.exit, label %jp4.i
+  %or.cond25.i = select i1 %t72.i, i1 %t76.i, i1 false
+  br i1 %or.cond25.i, label %probe_orb_recover_answer_step.exit, label %jp4.i
 
 jp4.i:                                            ; preds = %b54.i
   %t84.not.i = icmp ult i64 %a4, %a6
   %3 = icmp ult i8 %a2, 5
-  %switch.shifted = lshr i8 29, %a2
-  %switch.lobit = trunc i8 %switch.shifted to i1
-  %or.cond = select i1 %3, i1 %switch.lobit, i1 false
-  br i1 %or.cond, label %switch.lookup, label %b82.i
+  br i1 %3, label %switch.hole_check, label %b82.i
 
-b82.i:                                            ; preds = %jp4.i
-  %spec.select28.i = tail call i64 @llvm.umax.i64(i64 %a4, i64 %a6)
-  %t100.not.i = icmp ult i64 %spec.select28.i, %0
+b82.i:                                            ; preds = %switch.hole_check, %jp4.i
+  %spec.select27.i = tail call i64 @llvm.umax.i64(i64 %a4, i64 %a6)
+  %t100.not.i = icmp ult i64 %spec.select27.i, %0
   br i1 %t100.not.i, label %b94.i, label %b84.i
 
 b84.i:                                            ; preds = %b82.i
   %t103.i = icmp ne i64 %a10, %a8
   %t127.i = icmp ne i64 %a11, %a9
-  %or.cond40.i = select i1 %t103.i, i1 true, i1 %t127.i
-  br i1 %or.cond40.i, label %jp1.i, label %jp0.i
+  %or.cond39.i = select i1 %t103.i, i1 true, i1 %t127.i
+  br i1 %or.cond39.i, label %jp1.i, label %jp0.i
 
 b94.i:                                            ; preds = %b82.i
   %t110.not.i = icmp eq i8 %a3, 1
-  %spec.select35.i = select i1 %t110.not.i, i8 8, i8 2
+  %spec.select34.i = select i1 %t110.not.i, i8 8, i8 2
   br label %jp0.i
 
-switch.lookup:                                    ; preds = %jp4.i
-  %4 = shl nuw nsw i8 %a2, 3
-  %switch.shiftamt = zext nneg i8 %4 to i40
-  %switch.downshift = lshr i40 30165762049, %switch.shiftamt
+switch.hole_check:                                ; preds = %jp4.i
+  %switch.shifted = lshr i8 29, %a2
+  %4 = and i8 %switch.shifted, 1
+  %switch.lobit.not = icmp eq i8 %4, 0
+  br i1 %switch.lobit.not, label %b82.i, label %switch.lookup
+
+switch.lookup:                                    ; preds = %switch.hole_check
+  %5 = shl nuw nsw i8 %a2, 3
+  %switch.shiftamt = zext nneg i8 %5 to i40
+  %switch.downshift = lshr i40 30165762305, %switch.shiftamt
   %switch.masked = trunc i40 %switch.downshift to i8
   br label %jp0.i
 
 jp0.i:                                            ; preds = %switch.lookup, %jp1.i, %b94.i, %b84.i
-  %jphi0_13.i = phi i8 [ %spec.select35.i, %b94.i ], [ %spec.select38.i, %jp1.i ], [ 4, %b84.i ], [ %switch.masked, %switch.lookup ]
+  %jphi0_13.i = phi i8 [ %spec.select34.i, %b94.i ], [ %spec.select37.i, %jp1.i ], [ 4, %b84.i ], [ %switch.masked, %switch.lookup ]
   %v16_121.i = or disjoint i8 %jphi0_13.i, 16
-  %spec.select42.i = select i1 %t84.not.i, i8 %v16_121.i, i8 %jphi0_13.i
+  %spec.select41.i = select i1 %t84.not.i, i8 %v16_121.i, i8 %jphi0_13.i
   br label %probe_orb_recover_answer_step.exit
 
 jp1.i:                                            ; preds = %b84.i
   %t123.not.i = icmp eq i8 %a3, 1
-  %spec.select38.i = select i1 %t123.not.i, i8 8, i8 3
+  %spec.select37.i = select i1 %t123.not.i, i8 8, i8 3
   br label %jp0.i
 
-probe_orb_recover_answer_step.exit:               ; preds = %jp5.i, %b54.i, %jp0.i
-  %common.ret.op.shrunk.i = phi i8 [ 0, %jp5.i ], [ 0, %b54.i ], [ %spec.select42.i, %jp0.i ]
+probe_orb_recover_answer_step.exit:               ; preds = %jp5.i, %b42.i, %b54.i, %jp0.i
+  %common.ret.op.shrunk.i = phi i8 [ 0, %jp5.i ], [ 0, %b42.i ], [ 0, %b54.i ], [ %spec.select41.i, %jp0.i ]
   ret i8 %common.ret.op.shrunk.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
 define dso_local zeroext i8 @orb_send_reconcile_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i64 %a6, i64 %a7) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
-  %t9.i = icmp eq i8 %a0, 1
+  %t9.not.i = icmp eq i8 %a0, 1
   %t14.i = icmp ult i8 %a1, 4
-  %or.cond.i = select i1 %t9.i, i1 %t14.i, i1 false
+  %or.cond = select i1 %t9.not.i, i1 %t14.i, i1 false
   %t18.i = icmp ult i8 %a2, 4
-  %or.cond3.i = select i1 %or.cond.i, i1 %t18.i, i1 false
+  %or.cond1 = select i1 %or.cond, i1 %t18.i, i1 false
   %t22.i = icmp ult i8 %a3, 2
-  %or.cond5.i = select i1 %or.cond3.i, i1 %t22.i, i1 false
+  %or.cond2 = select i1 %or.cond1, i1 %t22.i, i1 false
   %t26.i = icmp ult i8 %a4, 2
-  %or.cond7.i = select i1 %or.cond5.i, i1 %t26.i, i1 false
+  %or.cond3 = select i1 %or.cond2, i1 %t26.i, i1 false
   %t30.i = icmp ult i8 %a5, 2
-  %or.cond9.i = select i1 %or.cond7.i, i1 %t30.i, i1 false
-  br i1 %or.cond9.i, label %b12.i, label %probe_orb_send_reconcile_step.exit
-
-common.ret.fold.split.i:                          ; preds = %b18.i
-  br label %probe_orb_send_reconcile_step.exit
+  %or.cond4 = select i1 %or.cond3, i1 %t30.i, i1 false
+  br i1 %or.cond4, label %b12.i, label %probe_orb_send_reconcile_step.exit
 
 b12.i:                                            ; preds = %entry
-  %t33.i = icmp ne i8 %a1, 3
-  %t36.i = icmp ne i8 %a3, 0
-  %or.cond18.i = select i1 %t33.i, i1 %t36.i, i1 false
-  %t39.i = icmp ne i8 %a4, 0
-  %or.cond19.i = select i1 %or.cond18.i, i1 %t39.i, i1 false
-  br i1 %or.cond19.i, label %b18.i, label %probe_orb_send_reconcile_step.exit
+  %t33.not.i = icmp eq i8 %a1, 3
+  br i1 %t33.not.i, label %probe_orb_send_reconcile_step.exit, label %b14.i
 
-b18.i:                                            ; preds = %b12.i
-  switch i8 %a2, label %common.ret.fold.split.i [
+b14.i:                                            ; preds = %b12.i
+  %t36.not.i = icmp eq i8 %a3, 0
+  %t39.not.i = icmp eq i8 %a4, 0
+  %or.cond5 = select i1 %t36.not.i, i1 true, i1 %t39.not.i
+  br i1 %or.cond5, label %probe_orb_send_reconcile_step.exit, label %b18.i
+
+b18.i:                                            ; preds = %b14.i
+  switch i8 %a2, label %b24.i [
     i8 1, label %b34.i
     i8 2, label %probe_orb_send_reconcile_step.exit
     i8 3, label %b26.i
   ]
 
+b24.i:                                            ; preds = %b18.i
+  br label %probe_orb_send_reconcile_step.exit
+
 b26.i:                                            ; preds = %b18.i
-  %spec.select.i = tail call i64 @llvm.umax.i64(i64 %ext1, i64 1)
+  %spec.select.i = tail call i8 @llvm.umax.i8(i8 %a1, i8 1)
   br label %probe_orb_send_reconcile_step.exit
 
 b34.i:                                            ; preds = %b18.i
@@ -8525,13 +8627,12 @@ b34.i:                                            ; preds = %b18.i
 
 b38.i:                                            ; preds = %b34.i
   %t64.not.i = icmp eq i64 %a6, %a7
-  %switch.select.i = select i1 %t64.not.i, i64 7, i64 3
+  %switch.select.i = select i1 %t64.not.i, i8 7, i8 3
   br label %probe_orb_send_reconcile_step.exit
 
-probe_orb_send_reconcile_step.exit:               ; preds = %entry, %common.ret.fold.split.i, %b12.i, %b18.i, %b26.i, %b34.i, %b38.i
-  %common.ret.op.i = phi i64 [ 255, %entry ], [ 3, %b34.i ], [ %switch.select.i, %b38.i ], [ %spec.select.i, %b26.i ], [ %ext1, %b12.i ], [ 2, %b18.i ], [ %ext1, %common.ret.fold.split.i ]
-  %res = trunc i64 %common.ret.op.i to i8
-  ret i8 %res
+probe_orb_send_reconcile_step.exit:               ; preds = %b12.i, %b14.i, %entry, %b18.i, %b24.i, %b26.i, %b34.i, %b38.i
+  %common.ret.op.i = phi i8 [ %a1, %b24.i ], [ -1, %entry ], [ 3, %b34.i ], [ %switch.select.i, %b38.i ], [ %spec.select.i, %b26.i ], [ %a2, %b18.i ], [ %a1, %b14.i ], [ 3, %b12.i ]
+  ret i8 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
@@ -8539,12 +8640,12 @@ define dso_local i64 @orb_measure_answer_step(i8 zeroext %a0, i8 zeroext %a1, i8
 entry:
   %ext1 = zext i8 %a1 to i64
   %ext3 = zext i8 %a3 to i64
-  %t14.i = icmp eq i8 %a0, 1
+  %t14.not.i = icmp eq i8 %a0, 1
   %t19.i = icmp ult i8 %a1, 3
-  %or.cond.i = select i1 %t14.i, i1 %t19.i, i1 false
+  %or.cond = select i1 %t14.not.i, i1 %t19.i, i1 false
   %t23.i = icmp ult i8 %a2, 9
-  %or.cond5.i = select i1 %or.cond.i, i1 %t23.i, i1 false
-  br i1 %or.cond5.i, label %b6.i, label %probe_orb_measure_answer_step.exit
+  %or.cond1 = select i1 %or.cond, i1 %t23.i, i1 false
+  br i1 %or.cond1, label %b6.i, label %probe_orb_measure_answer_step.exit
 
 b6.i:                                             ; preds = %entry
   %t27.not.i = icmp eq i8 %a2, 0
@@ -8570,43 +8671,44 @@ b20.i:                                            ; preds = %b8.i
 b32.i:                                            ; preds = %jp5.i, %b20.i, %b14.i
   %t58.i = icmp eq i64 %a11, 0
   %t62.i = icmp eq i64 %a12, 0
-  %or.cond14.not63.i = select i1 %t58.i, i1 %t62.i, i1 false
+  %or.cond.not61.i = select i1 %t58.i, i1 %t62.i, i1 false
   %t67.i = icmp ne i64 %a6, 0
-  %or.cond16.i = select i1 %or.cond14.not63.i, i1 %t67.i, i1 false
-  br i1 %or.cond16.i, label %b44.i, label %probe_orb_measure_answer_step.exit
+  %or.cond14.i = select i1 %or.cond.not61.i, i1 %t67.i, i1 false
+  br i1 %or.cond14.i, label %b44.i, label %probe_orb_measure_answer_step.exit
 
 b44.i:                                            ; preds = %jp5.thread.i, %b32.i
   %t70.i = icmp eq i64 %a7, 0
   %t73.i = icmp eq i64 %a8, 0
-  %or.cond19.not69.i = select i1 %t70.i, i1 true, i1 %t73.i
+  %or.cond17.not.i = select i1 %t70.i, i1 true, i1 %t73.i
   %t76.i = icmp eq i64 %a9, 0
-  %or.cond21.not68.i = select i1 %or.cond19.not69.i, i1 true, i1 %t76.i
-  %0 = add i64 %a4, -60001
-  %1 = icmp ult i64 %0, -60000
-  %or.cond25.not67.i = select i1 %or.cond21.not68.i, i1 true, i1 %1
-  %v140_85.i = add nuw nsw i64 %a4, 1
+  %or.cond19.i = select i1 %or.cond17.not.i, i1 true, i1 %t76.i
+  %t79.i = icmp eq i64 %a4, 0
+  %or.cond21.i = select i1 %or.cond19.i, i1 true, i1 %t79.i
+  %t82.i = icmp ugt i64 %a4, 60000
+  %or.cond23.i = select i1 %or.cond21.i, i1 true, i1 %t82.i
+  %v140_85.i = add i64 %a4, 1
   %t86.not.i = icmp ult i64 %v140_85.i, %a5
-  %or.cond65.i = select i1 %or.cond25.not67.i, i1 true, i1 %t86.not.i
-  br i1 %or.cond65.i, label %probe_orb_measure_answer_step.exit, label %b56.i
+  %or.cond.i = select i1 %or.cond23.i, i1 true, i1 %t86.not.i
+  br i1 %or.cond.i, label %probe_orb_measure_answer_step.exit, label %b56.i
 
 b56.i:                                            ; preds = %b44.i
   %t89.i = icmp eq i8 %a1, 0
   %t93.i = icmp ne i64 %a5, 0
-  %or.cond29.i = select i1 %t89.i, i1 %t93.i, i1 false
-  %or.cond29.not.i = xor i1 %or.cond29.i, true
+  %or.cond27.i = select i1 %t89.i, i1 %t93.i, i1 false
+  %or.cond27.not.i = xor i1 %or.cond27.i, true
   %t104.i = icmp ne i8 %a1, 1
-  %or.cond32.i = select i1 %t104.i, i1 true, i1 %t93.i
-  %or.cond66.i = select i1 %or.cond29.not.i, i1 %or.cond32.i, i1 false
-  br i1 %or.cond66.i, label %jp1.i, label %probe_orb_measure_answer_step.exit
+  %or.cond30.i = select i1 %t104.i, i1 true, i1 %t93.i
+  %or.cond63.i = select i1 %or.cond27.not.i, i1 %or.cond30.i, i1 false
+  br i1 %or.cond63.i, label %jp1.i, label %probe_orb_measure_answer_step.exit
 
 jp1.i:                                            ; preds = %b56.i
-  %v75_113.i = add nuw nsw i64 %ext1, 1
   %t115.i = shl i64 %a5, 8
-  %v78_116.i = or disjoint i64 %t115.i, %v75_113.i
+  %v75_113.i = or disjoint i64 %t115.i, %ext1
+  %v78_116.i = add i64 %v75_113.i, 1
   %t117.i = icmp ne i64 %a6, %a8
   %t121.i = icmp ne i64 %a7, %a9
-  %or.cond35.i = select i1 %t117.i, i1 true, i1 %t121.i
-  br i1 %or.cond35.i, label %probe_orb_measure_answer_step.exit, label %b94.i
+  %or.cond33.i = select i1 %t117.i, i1 true, i1 %t121.i
+  br i1 %or.cond33.i, label %probe_orb_measure_answer_step.exit, label %b94.i
 
 b94.i:                                            ; preds = %jp1.i
   switch i8 %a2, label %b98.i [
@@ -8622,30 +8724,24 @@ b98.i:                                            ; preds = %b94.i
 b100.i:                                           ; preds = %b98.i
   %v94_1362.i = and i64 %ext3, 3
   %t137.i = icmp ne i64 %v94_1362.i, 3
-  %2 = trunc i64 %a10 to i32
-  %t142.lhs.trunc.i = add nuw nsw i32 %2, 999
-  %t14270.i = udiv i32 %t142.lhs.trunc.i, 1000
-  %narrow.i = add nuw nsw i32 %t14270.i, 1
-  %v100_144.i = zext nneg i32 %narrow.i to i64
-  %or.cond41.i = select i1 %t137.i, i1 true, i1 %t93.i
-  %jphi0_31.i = select i1 %or.cond41.i, i64 %a5, i64 %v100_144.i
+  %v98_139.i = add i64 %a10, 999
+  %t142.i = udiv i64 %v98_139.i, 1000
+  %v100_144.i = add nuw nsw i64 %t142.i, 1
+  %or.cond39.i = select i1 %t137.i, i1 true, i1 %t93.i
+  %jphi0_31.i = select i1 %or.cond39.i, i64 %a5, i64 %v100_144.i
   %t170.i = shl i64 %jphi0_31.i, 8
   br i1 %t27.not.i, label %b154.i, label %b128.i
 
 b112.i:                                           ; preds = %b94.i
   %v105_153.i = mul nuw nsw i64 %a4, 1000
-  %t154.not.i = icmp ult i64 %a10, %v105_153.i
+  %t154.not.i = icmp ugt i64 %v105_153.i, %a10
   br i1 %t154.not.i, label %probe_orb_measure_answer_step.exit, label %b114.i
 
 b114.i:                                           ; preds = %b112.i
-  %t157.not.i = icmp ne i8 %a3, 19
-  %brmerge.i = or i1 %t89.i, %t157.not.i
-  %.mux.i = select i1 %t157.not.i, i64 12, i64 8
-  br i1 %brmerge.i, label %probe_orb_measure_answer_step.exit, label %b120.i
-
-b120.i:                                           ; preds = %b114.i
-  %v116_164.i = add nuw nsw i64 %ext1, 5
-  %v117_165.i = or disjoint i64 %t115.i, %v116_164.i
+  %t157.not.not.i = icmp eq i8 %a3, 19
+  %v117_165.i = add i64 %v75_113.i, 5
+  %.mux.i = select i1 %t89.i, i64 8, i64 %v117_165.i
+  %spec.select64.i = select i1 %t157.not.not.i, i64 %.mux.i, i64 12
   br label %probe_orb_measure_answer_step.exit
 
 b128.i:                                           ; preds = %b100.i
@@ -8676,19 +8772,19 @@ b146.i:                                           ; preds = %b128.i
 
 b148.i:                                           ; preds = %b128.i
   %v59_200.i = or disjoint i64 %t170.i, 2
-  %spec.select51.i = select i1 %t137.i, i64 %v78_116.i, i64 %v59_200.i
+  %spec.select49.i = select i1 %t137.i, i64 %v78_116.i, i64 %v59_200.i
   br label %probe_orb_measure_answer_step.exit
 
 b154.i:                                           ; preds = %b100.i
   %t202.i = icmp ne i8 %a3, 15
   %t206.i = icmp eq i64 %a11, 0
-  %or.cond54.not64.i = select i1 %t202.i, i1 true, i1 %t206.i
+  %or.cond52.not62.i = select i1 %t202.i, i1 true, i1 %t206.i
   %t209.i = icmp ne i64 %a11, %a12
-  %or.cond56.i = select i1 %or.cond54.not64.i, i1 true, i1 %t209.i
-  br i1 %or.cond56.i, label %probe_orb_measure_answer_step.exit, label %b164.i
+  %or.cond54.i = select i1 %or.cond52.not62.i, i1 true, i1 %t209.i
+  br i1 %or.cond54.i, label %probe_orb_measure_answer_step.exit, label %b164.i
 
 b164.i:                                           ; preds = %b154.i
-  %t215.i = shl nuw nsw i64 %v100_144.i, 24
+  %t215.i = shl i64 %v100_144.i, 24
   %v69_213.i = or disjoint i64 %t215.i, 4
   %v72_216.i = add i64 %v69_213.i, %t170.i
   br label %probe_orb_measure_answer_step.exit
@@ -8700,11 +8796,11 @@ jp5.i:                                            ; preds = %b10.i
 jp5.thread.i:                                     ; preds = %b6.i
   %t51.i = icmp ult i8 %a3, 16
   %t67.old.i = icmp ne i64 %a6, 0
-  %or.cond62.i = select i1 %t51.i, i1 %t67.old.i, i1 false
-  br i1 %or.cond62.i, label %b44.i, label %probe_orb_measure_answer_step.exit
+  %or.cond60.i = select i1 %t51.i, i1 %t67.old.i, i1 false
+  br i1 %or.cond60.i, label %b44.i, label %probe_orb_measure_answer_step.exit
 
-probe_orb_measure_answer_step.exit:               ; preds = %entry, %b14.i, %b20.i, %b32.i, %b44.i, %b56.i, %jp1.i, %b94.i, %b98.i, %b112.i, %b114.i, %b120.i, %b136.i, %b142.i, %b144.i, %b146.i, %b148.i, %b154.i, %b164.i, %jp5.i, %jp5.thread.i
-  %common.ret.op.i = phi i64 [ %v117_165.i, %b120.i ], [ %v53_192.i, %b142.i ], [ %v55_194.i, %b144.i ], [ %v57_196.i, %b146.i ], [ %v72_216.i, %b164.i ], [ 255, %entry ], [ 255, %b14.i ], [ 255, %b20.i ], [ 255, %b32.i ], [ 255, %b44.i ], [ %v78_116.i, %jp1.i ], [ %v78_116.i, %b98.i ], [ %.mux.i, %b114.i ], [ %v78_116.i, %b112.i ], [ 12, %b94.i ], [ %v78_116.i, %b154.i ], [ 255, %jp5.i ], [ 255, %b56.i ], [ %spec.select.i, %b136.i ], [ %spec.select51.i, %b148.i ], [ 255, %jp5.thread.i ]
+probe_orb_measure_answer_step.exit:               ; preds = %entry, %b14.i, %b20.i, %b32.i, %b44.i, %b56.i, %jp1.i, %b94.i, %b98.i, %b112.i, %b114.i, %b136.i, %b142.i, %b144.i, %b146.i, %b148.i, %b154.i, %b164.i, %jp5.i, %jp5.thread.i
+  %common.ret.op.i = phi i64 [ %v53_192.i, %b142.i ], [ %v55_194.i, %b144.i ], [ %v57_196.i, %b146.i ], [ %v72_216.i, %b164.i ], [ 255, %entry ], [ 255, %b14.i ], [ 255, %b20.i ], [ 255, %b32.i ], [ 255, %b44.i ], [ %v78_116.i, %jp1.i ], [ %v78_116.i, %b98.i ], [ %v78_116.i, %b112.i ], [ 12, %b94.i ], [ %v78_116.i, %b154.i ], [ 255, %jp5.i ], [ 255, %b56.i ], [ %spec.select.i, %b136.i ], [ %spec.select49.i, %b148.i ], [ 255, %jp5.thread.i ], [ %spec.select64.i, %b114.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -8713,10 +8809,10 @@ define dso_local zeroext i8 @orb_snapshot_admitted(i8 zeroext %a0, i8 zeroext %a
 entry:
   %t4.i = icmp ult i8 %a0, 3
   %t8.i = icmp ult i8 %a1, 3
-  %or.cond.i = select i1 %t4.i, i1 %t8.i, i1 false
+  %or.cond = select i1 %t4.i, i1 %t8.i, i1 false
   %t12.i = icmp ult i8 %a2, 3
-  %or.cond7.i = select i1 %or.cond.i, i1 %t12.i, i1 false
-  br i1 %or.cond7.i, label %b4.i, label %probe_orb_snapshot_admitted.exit
+  %or.cond1 = select i1 %or.cond, i1 %t12.i, i1 false
+  br i1 %or.cond1, label %b4.i, label %probe_orb_snapshot_admitted.exit
 
 b4.i:                                             ; preds = %entry
   %t15.not.i = icmp eq i8 %a0, 0
@@ -8757,7 +8853,7 @@ declare i64 @llvm.umax.i64(i64, i64) #1
 declare i64 @llvm.umin.i64(i64, i64) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.smax.i64(i64, i64) #1
+declare i64 @llvm.abs.i64(i64, i1 immarg) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.umax.i32(i32, i32) #1
@@ -8777,5 +8873,10 @@ declare i32 @llvm.usub.sat.i32(i32, i32) #1
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.uadd.sat.i32(i32, i32) #1
 
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i8 @llvm.umax.i8(i8, i8) #1
+
 attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) }
 attributes #1 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+
+!0 = !{i32 0, i32 33}
