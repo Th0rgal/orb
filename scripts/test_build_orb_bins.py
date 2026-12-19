@@ -191,7 +191,7 @@ exit 37
 """)
         result = self.run_build('--audit', '--only', 'orb-privd', success=False)
         self.assertEqual(result.returncode, 37)
-        self.assertIn('build --audit orb-privd', (self.root / 'turbo.log').read_text())
+        self.assertIn('build --audit LeanSys', (self.root / 'turbo.log').read_text())
         self.assertFalse((self.root / 'build.log').exists())
         self.env['ORB_SKIP_TURBO_LEAN'] = '1'
         result = self.run_build('--audit', '--only', 'orb-privd', success=False)
@@ -527,6 +527,17 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
             'lean/OrbNode/.lake/build/.turbo_verified_sources.json',
         ):
             self.assertFalse((self.root / rel).exists(), f'{rel} should be cleared for downstream adoption')
+
+    def test_audit_materializes_imports_before_read_only_dependencies(self):
+        self._enable_lakefiles()
+        result = self.build('--audit', '--only', 'orb-core')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [(c['package'], c['args'][c['args'].index('build') + 1:])
+                  for c in self.calls() if c['tool'] == 'turbo-lean' and 'build' in c['args']]
+        for package in ('OrbBin', 'OrbNode', 'OrbCore'):
+            args = [a for p, a in builds if p == package]
+            self.assertEqual(args[0], ['--audit', 'LeanSys'])
+            self.assertEqual(args[1][0], '--audit')
 
     def test_desktop_only_prebuilds_orb_spec_without_unrelated_deps(self):
         self._enable_lakefiles()

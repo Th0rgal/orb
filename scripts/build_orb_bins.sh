@@ -366,9 +366,20 @@ build_lean_package() {
       fi
       # Only kernel-replayed actions may enter the public cache. A raw
       # Lake retry cannot produce that evidence.
-      if (( AUDIT )); then set -- --audit "$@"; fi
+
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
+      if (( AUDIT )); then
+        # Each consumer has a separate LeanSys checkout. Materialize its
+        # audited imports before checking the read-only OrbNetLeaf traces.
+        case "${pkg_dir##*/}" in
+          OrbBin|OrbNode|OrbCore|OrbLocald)
+            RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
+              "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build --audit LeanSys
+            ;;
+        esac
+        set -- --audit "$@"
+      fi
       if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
         local scratch
         scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/orb-link.XXXXXXXX")"
