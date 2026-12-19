@@ -1026,7 +1026,81 @@ private def verifyCompanionFencing : IO Unit := do
     finally closeCoreStore st
   finally IO.FS.removeDirAll root
 
+open OrbCore.MissionDependencies OrbBin.Json in
+private def verifyMissionDependencies : IO Unit := do
+  let root := s!"/tmp/orb-watch-{← newUuidV4}"
+  let t : UInt64 := 1700100000
+  let some pr := watch? "pr" "org/project" 7 | throw (IO.userError "valid PR rejected")
+  let some ci := watch? "ci" "org/project" 99 | throw (IO.userError "valid run rejected")
+  for bad in #["../foo", "org/name?url", "org/name#id", "org/name/path", "a/%2F", "a/b:c"] do
+    check (watch? "pr" bad 7).isNone "reject URL injection"
+  check (decode? ci.key == some ci) "durable watch key round trip"
+  check (observe pr (.obj #[("number", .nat 7), ("state", .str "open"), ("merged", .bool false)]) == .pending)
+    "open PR cannot release work"
+  check (observe pr (.obj #[("number", .nat 7), ("state", .str "closed"), ("merged", .bool true)]) == .ready)
+    "merged PR ready"
+  check (observe pr (.obj #[("number", .nat 7), ("state", .str "closed"), ("merged", .bool false)]) == .blocked)
+    "unmerged PR blocked"
+  let result := fun (id : Nat) (c : String) =>
+    observe ci (.obj #[("id", .nat id), ("status", .str "completed"), ("conclusion", .str c)])
+  check (result 100 "success" == .unavailable && result 99 "failure" == .blocked && result 99 "success" == .ready)
+    "only the requested run can succeed"
+  try
+    let .ok store ← openCoreStore root | throw (IO.userError "dependency store")
+    try
+      let db := store.missionsDb
+      sql db "INSERT INTO users(id,username,password_hash,role) VALUES('u','admin','fixture','admin');"
+      for (id, parent, owner) in #[("p","","u"), ("child","p","u"), ("other","p","v")] do
+        sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,owner_user_id,run_generation,created_at,updated_at) " ++
+          "VALUES(?1,?1,'active','codex','managed',?2,?3,1,'t0','t0');") #[id,parent,owner]
+      let args := JVal.obj #[("prompt", .str "dependent step"), ("reason", .str "wait")]
+      let arm := fun (req : String) (dep : JVal) => manage store "p" "u" req 1 t args dep
+      let child := fun (id : String) => JVal.obj #[("kind", .str "mission"), ("mission_id", .str id)]
+      let .error _ ← arm "other" (child "other") | throw (IO.userError "foreign child accepted")
+      let .ok _ ← arm "child" (child "child") | throw (IO.userError "child watch rejected")
+      let gh := JVal.obj #[("kind", .str "ci"), ("repository", .str ci.repo), ("number", .nat ci.number)]
+      let .ok registered ← arm "check" gh | throw (IO.userError "CI watch rejected")
+      let some cid := registered.fieldStr? "continuation_id" | throw (IO.userError "no id")
+      let .ok _ ← registerContinuation store
+        { id := "timer", missionId := "p", requestId := "timer", triggerKind := "time",
+          dueEpoch := t + 10, prompt := "independent", reason := "independent", source := "automation-manager" }
+        t (formatEpochIso8601Utc t) | throw (IO.userError "timer registration")
+      sql db "UPDATE missions SET status='awaiting_user' WHERE id='p';"
+      let sup ← newRemoteJobSupervisor "dependency-test" false
+      let prompts ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ body _ _ => do
+        prompts.modify (·.push body)
+        return true
+      let tick := fun (now : UInt64) =>
+        discard <| tickContinuationScheduler store none none none sup none root (some launch) (some now)
+      pollOne store (t + 1) (fun _ => pure .pending)
+      tick (t + 11)
+      check ((← prompts.get) == #["independent"]) "waiting on CI must not replace the ordinary timer"
+      let .error "dependency_pending" ← actOnContinuation store cid "resume" "t1" (t + 61)
+        | throw (IO.userError "poll deadline incorrectly released work")
+      pollOne store (t + 62) fun _ => do
+        let .ok _ ← arm "cancel" (.obj #[("kind", .str "cancel"), ("continuation_id", .str cid)])
+          | throw (IO.userError "cancel failed")
+        return .ready
+      check ((← cellOf db "SELECT phase FROM mission_continuations WHERE id=?1;" #[cid]) == "4")
+        "late successful poll cannot revive a cancelled watch"
+      sql db "UPDATE missions SET status='blocked' WHERE id='child';"
+      tick (t + 70)
+      tick (t + 71)
+      check ((← prompts.get) == #["independent", "dependent step"]) "blocked child wakes parent exactly once"
+      let .ok _ ← arm "failure" gh | throw (IO.userError "new CI watch rejected")
+      pollOne store (t + 80) (fun _ => pure .blocked)
+      tick (t + 81)
+      let observed ← prompts.get
+      check (observed.size == 3 && observed[2]!.contains "did not succeed" && observed[2]! != "dependent step")
+        "failed run sends only a blocker notice"
+    finally
+      closeCoreStore store
+  finally
+    IO.FS.removeDirAll root
+
 def run : IO Unit := do
+  verifyMissionDependencies
   verifyDecisionUpgrade
   verifyUnboundClaims
   verifyPlanRetrySlot

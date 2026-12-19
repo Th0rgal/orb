@@ -588,6 +588,7 @@ structure ContinuationDraft where
   dueEpoch     : UInt64
   recurrence   : String := ""
   stopAfterFirst : Bool := true
+  dependencyOwner : String := ""
   deriving Repr
 
 def registerContinuation
@@ -610,6 +611,16 @@ def registerContinuation
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
         return .error "stale_run_generation"
+    if d.source == "dependency" then
+      -- Recheck the caller and the direct child under the write lock. A
+      -- concurrent transfer or reparent must not create a cross-tenant watch.
+      let .ok scope ← execParamQueryUnlocked st.missionsDb
+        ("SELECT 1 FROM missions m WHERE m.id=?1 AND m.owner_user_id=?2 AND " ++
+         "((?3='child_mission_terminal' AND EXISTS(SELECT 1 FROM missions ch WHERE ch.id=?4 " ++
+         "AND ch.parent_mission_id=m.id AND ch.owner_user_id=m.owner_user_id)) OR " ++
+         "(?3='github_pending' AND NOT EXISTS(SELECT 1 FROM mission_shares s WHERE s.mission_id=m.id)));")
+        #[d.missionId, d.dependencyOwner, effTrigger, d.jobId] | return .error "dependency_unavailable"
+      if scope.size != 2 then return .error "dependency_unavailable"
     let existing ← execParamQueryUnlocked st.missionsDb
       "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND request_id=?2;"
       #[d.missionId, d.requestId]
@@ -657,8 +668,9 @@ def registerContinuation
         return .ok prevId
     else if !d.jobId.isEmpty then
       let prior ← execParamQueryUnlocked st.missionsDb
-        "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 AND trigger_kind IN ('job','durable_job_terminal','child_mission_terminal') ORDER BY id ASC;"
-        #[d.missionId, d.jobId]
+        ("SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 " ++
+         "AND (trigger_kind=?3 OR (?3='durable_job_terminal' AND trigger_kind='job')) ORDER BY id ASC;")
+        #[d.missionId, d.jobId, effTrigger]
       let .ok prs := prior | return .error "continuation_job_prior_failed"
       if prs.size > 1 then
         let row := prs[1]!
@@ -1104,6 +1116,7 @@ def actOnContinuationUnlocked
       return .ok (.ok mid)
     else if action == "resume" then
       let trigger := cell row 7
+      if trigger == "github_pending" then return .error "dependency_pending"
       if trigger == "decision_pending" || (trigger.startsWith "decision_" && expectedSnapshot?.isNone) then
         return .error "decision_choice_required"
       if status == "acknowledged" then return .error "continuation_resume_rejected"
