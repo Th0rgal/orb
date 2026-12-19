@@ -1079,7 +1079,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     pendingSideAsk = undefined;
     pendingSideOpen = false;
   });
-  const [sideRevision,setSideRevision] = createSignal<{text:string;append:boolean}>();
+  const [sideRevision,setSideRevision] = createSignal<{text:string;append:boolean;images?:DraftImage[]}>();
   const queuedEdit = createQueuedEdit({setRevision:setSideRevision,onError:message=>setSendError(message)});
   const editingQueued = queuedEdit.editing;
   const sendQueueFromComposer = () => {
@@ -2667,33 +2667,29 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 // Edit in place: the row updates now and keeps its id and place;
                 // the chip clears at once and a refusal reverts with a toast.
                 const queue=remoteQueue;
-                if(images.length){
-                  const saved=await queue.replaceEdited(
-                    id,
-                    ()=>sendMsg(text,images,followAttach()),
-                    async after=>{
-                      const project=mission()?.project;
-                      const attachItems=project?await loadAttachItems(project).catch(()=>[]):[];
-                      for(const r of after){
-                        const cleanText=messagePresentation(r.content).text;
-                        const chips=project?mentionedChips(cleanText,attachItems):[];
-                        await sendMsg(cleanText,[],chips,crypto.randomUUID());
-                      }
-                    },
-                  );
-                  if(saved)queuedEdit.finish(false);
-                  return saved;
-                }
                 const version=connectionVersion(), target=p.id;
+                let stagedText=text;
+                if(images.length){
+                  try{
+                    const paths=await stageRemoteImages(images,mission());
+                    if(staleMission()||p.id!==target||version!==connectionVersion())return false;
+                    stagedText=imagePrompt(text,paths,images);
+                  }catch(e){
+                    if(!staleMission()&&p.id===target&&version===connectionVersion()){
+                      setSendError(e instanceof Error?e.message:String(e));
+                    }
+                    return false;
+                  }
+                }
                 const revertFinish=queuedEdit.finish(false);
-                const result=await queue.editInPlace(id,text);
+                const result=await queue.editInPlace(id,stagedText);
                 if(staleMission()||p.id!==target||version!==connectionVersion())return false;
                 if(result==="failed"){
-                  revertFinish(text);
+                  revertFinish(text,images);
                   return false;
                 }
                 if(result!=="unsupported")return true;
-                revertFinish(text);
+                revertFinish(text,images);
                 const saved=await queue.replaceEdited(
                   id,
                   ()=>sendMsg(text,images,followAttach()),
@@ -2712,7 +2708,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               }
               return queuedEdit.saveLocal(edit=>sendMsg(text,images,followAttach(),id as ReturnType<typeof crypto.randomUUID>,edit));
             }}
-            onDraft={queuedEdit.trackDraft}
+            onDraft={(text,_hasAttach,images)=>queuedEdit.trackDraft(text,images)}
             onSendBusy={queuedEdit.setSendBusy} editingQueued={queuedEdit.composerEdit()}
             onEmptySubmit={sendQueueFromComposer}
             onEditFirstQueued={editFirstQueued}

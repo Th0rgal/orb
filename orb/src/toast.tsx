@@ -360,11 +360,11 @@ function ToastItem(p: { toast: Toast }) {
 export function Toaster() {
   toasterMounted = true;
   onCleanup(() => { toasterMounted = false; });
-  const [pos, setPos] = createSignal<{ bottom: number; left: string; width?: number }>({ bottom: 20, left: "50%" });
+  const [pos, setPos] = createSignal<{ bottom: number; left?: number; width?: number }>({ bottom: 20 });
   const place = () => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    if (vw <= 0) return setPos({ bottom: 20, left: "50%" });
+    if (vw <= 0) return setPos(prev => (prev.bottom === 20 && prev.left === undefined && prev.width === undefined ? prev : { bottom: 20 }));
     const rects = (sel: string) =>
       [...document.querySelectorAll(sel)]
         .map(el => el.getBoundingClientRect())
@@ -408,7 +408,9 @@ export function Toaster() {
         }
       }
     }
-    const half = (width ?? Math.min(580, Math.max(0, vw - 32))) / 2;
+    const maxWidth = Math.max(0, vw - 32);
+    const snappedWidth = width ? Math.min(Math.round(width), maxWidth) || undefined : undefined;
+    const half = (snappedWidth ?? Math.min(580, maxWidth)) / 2;
     const toastLeft = center - half;
     const toastRight = center + half;
     const bars = rects(".dock .composer, .composer, .btw-composer-dock, .cs-savebar")
@@ -416,7 +418,10 @@ export function Toaster() {
     const bottom = bars.length
       ? Math.max(20, ...bars.map(r => Math.round(vh - r.top + 12)))
       : 20;
-    setPos({ bottom, left: `${Math.round(center)}px`, width: width ? Math.round(width) : undefined });
+    const left = snappedWidth !== undefined
+      ? Math.max(16, Math.min(vw - snappedWidth - 16, Math.round(center - snappedWidth / 2)))
+      : undefined;
+    setPos(prev => (prev.bottom === bottom && prev.left === left && prev.width === snappedWidth ? prev : { bottom, left, width: snappedWidth }));
   };
   // Views swap and composers grow while a toast is up; re-measure cheaply
   // only while one is visible.
@@ -438,7 +443,15 @@ export function Toaster() {
     onCleanup(() => { window.removeEventListener("resize", place); window.removeEventListener("keydown", onKey); });
   });
   return <Show when={toasts().length}>
-    <div class="toaster" classList={{ fit: !!pos().width }} style={{ bottom: `${pos().bottom}px`, left: pos().left, ...(pos().width ? { width: `${pos().width}px`, "max-width": "calc(100vw - 32px)" } : {}) }}>
+    <div
+      class="toaster"
+      classList={{ fit: pos().width !== undefined }}
+      style={{
+        bottom: `${pos().bottom}px`,
+        ...(pos().left !== undefined ? { left: `${pos().left}px` } : {}),
+        ...(pos().width !== undefined ? { width: `${pos().width}px`, "max-width": "calc(100vw - 32px)" } : {}),
+      }}
+    >
       <For each={toasts()}>{t => <ToastItem toast={t} />}</For>
     </div>
   </Show>;
