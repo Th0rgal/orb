@@ -31,15 +31,16 @@ theorem replacement_usable (st : State) (a h : String) (now : Nat)
     (available : monthlyPark? st a now = none)
     (remaining : monthlyPark? (replacement st a h now) a now = none) :
     usable (replacement st a h now) a h now = true := by
-  simp only [usable, remaining]
-  simp [replacement, available, retireLogin, findLogin?, blocking, live, leased,
-    Array.find?_append]
-  intro i hi
-  split
-  · simp
-  · rename_i different
-    intro _ ha hh
-    exact (different ⟨ha, hh⟩).elim
+  have free : leased (replacement st a h now) a h now = false := by
+    simp [replacement, available, retireLogin, leased]
+    intro i hi
+    split
+    · simp
+    · rename_i different
+      intro _ ha hh
+      exact (different ⟨ha, hh⟩).elim
+  simp only [usable, remaining, free]
+  simp [replacement, available, findLogin?, blocking, live, Array.find?_append]
 
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"google ai plan accounts: {label}")
@@ -182,6 +183,20 @@ private def lendTests (root : String) : IO Unit := do
     account[0]!.fieldNat? "monthly_used_percent" == some 100 &&
     account[0]!.fieldBool? "monthly_reset_known" == some true) "shared quota projection"
   clearStatus root "acct-1" "pi" (now + 38)
+  let .ok (_, ta) ← lend root "parallel-a" "acct-1" "opencode" (pure (now + 39)) (jobId := "a")
+    | check false "first OpenCode mission"; return
+  check (usable (← load root) "acct-1" "opencode" (now + 39)) "busy OpenCode login stays selectable"
+  let .ok (_, tb) ← lend root "parallel-b" "acct-1" "opencode" (pure (now + 39)) (jobId := "b")
+    | check false "second OpenCode mission"; return
+  let some la := leaseFor? (← load root) ta (now + 39) | check false "first lease"; return
+  let some lb := leaseFor? (← load root) tb (now + 39) | check false "second lease"; return
+  check (← storeBack root la "[{\"id\":\"c1\"}]").isOk "unchanged export"
+  check (← storeBack root lb "[{\"id\":\"fresh\"}]").isOk "sibling refresh"
+  check (!(← storeBack root la "[{\"id\":\"c1\"}]").isOk) "older export cannot undo refresh"
+  discard <| finish root "parallel-a" (some monthlyErr) (now + 39) (jobId := "a")
+  discard <| finish root "parallel-b" none (now + 39) (jobId := "b")
+  check (!usable (← load root) "acct-1" "opencode" (now + 39)) "sibling success preserves monthly refusal"
+  clearStatus root "acct-1" "opencode" (now + 39)
   let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (pure (now + 40)) | check false "lend m3"; return
   check ((← lend root "m3" "acct-1" "opencode" (pure (now + 40))).isOk) "a newer turn of the same mission replaces its lease"
   let st ← load root

@@ -44,8 +44,12 @@ When a turn uses a plan model in OpenCode or Pi, Core chooses the account
 (`GoogleAiPlanAccounts.choose`, the `Orb.LaunchAdmission.chooseAccountDetailed` rule every
 Antigravity turn follows): among the mission owner's Antigravity accounts in priority order, the
 first whose sign-in for that harness is not waiting for a reconnect, not refused, not parked for
-its monthly allowance and not lent to another turn, and whose VPN route can be had now. It lends
-that sign-in to this one turn (a lease, one turn per sign-in at a time), on whatever machine runs
+its monthly allowance, and whose VPN route can be had now. Pi requires an idle sign-in.
+OpenCode missions may use the same sign-in concurrently. Each turn has its own lease.
+When one turn refreshes the login, older copies cannot overwrite it. A sibling's monthly
+refusal still counts, and its success cannot clear a refusal. A second queued dispatch
+for the same mission waits for its grant without emitting a mission failure.
+Core lends the sign-in for the turn on whatever machine runs
 it, with the account's VPN exit (Core's account relay, which speaks HTTP `CONNECT` for OpenCode
 and Pi besides SOCKS5 for `agy`). The harness talks to Google
 (`generativelanguage.googleapis.com`) itself: plan models never go through Core's router.

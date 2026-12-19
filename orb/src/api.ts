@@ -39,7 +39,6 @@ import {
   inProjectScope,
   isBtwMission,
   normalizeMissionFolder,
-  projectPageRows,
   partialList,
   resetMissionHierarchy,
   resolveLocalAckOpId,
@@ -2273,22 +2272,10 @@ async function includeAncestors(rows: Mission[], project?: string): Promise<Miss
   return all.map(stickHierarchy).filter(row => inProjectScope(row, project, ownIds.has(row.id)));
 }
 
-/** A project's recent history (archived included) plus the open missions
- * older than that page that still matter (`openBeyondPage`): a page of recent
- * history alone drops live missions that newer (often archived) ones pushed off. */
+/** Core applies the open-work budget independently to each folder. */
 async function projectRows(slug: string, priority?: RequestPriority): Promise<Mission[]> {
-  const { pageSize, openLimit } = projectHistoryRules;
   const project = encodeURIComponent(slug);
-  const [history, firstLive] = await Promise.all([
-    api<Mission[]>(`/api/control/missions?project=${project}&limit=${pageSize}&all=true`, undefined, undefined, priority),
-    api<Mission[]>(`/api/control/missions?project=${project}&limit=${pageSize}`, undefined, undefined, priority),
-  ]);
-  const live: Mission[][] = [firstLive];
-  for (let offset = pageSize; live[live.length - 1].length === pageSize && offset < openLimit; offset += pageSize)
-    live.push(await api<Mission[]>(`/api/control/missions?project=${project}&limit=${pageSize}&offset=${offset}`, undefined, undefined, priority));
-  const { pageRows, beyond } = projectPageRows(history, live.flat());
-  const at = (m: Mission) => Date.parse(m.updated_at || m.created_at || "") || 0;
-  return [...pageRows, ...beyond].sort((a, b) => at(b) - at(a));
+  return api<Mission[]>(`/api/control/missions?project=${project}&limit=${projectHistoryRules.pageSize}&sidebar=true`, undefined, undefined, priority);
 }
 function checkMissionRead(version: number): void {
   if (version !== connectionVersion()) throw new Error("The backend changed. Try again; your draft is kept.");
@@ -2533,8 +2520,9 @@ export async function listMissions(limit = 200, options?: { updatedSince?: strin
 /** `null` when Core did not answer: the caller keeps the list it shows. */
 export async function listCompletedMissions(limit = 100): Promise<Mission[] | null> {
   try {
-    const remote = await api<Mission[]>(`/api/control/missions?status=completed&limit=${limit}`);
-    return excludeBtwMissions(remote);
+    const remote = await api<Mission[]>(`/api/control/missions?status=completed&limit=${limit}&include_ancestors=true`);
+    // Project pages no longer provide the parent of a completed side question.
+    return excludeBtwMissions(remote).filter(row => row.status === "completed").slice(0, limit);
   } catch {
     return null;
   }

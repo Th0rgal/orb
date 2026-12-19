@@ -136,3 +136,13 @@ Pointer activation keeps the control quiet while preserving keyboard focus.
 When the desktop WebView omits clipboard reading or denies a read, keyboard
 paste uses the current in-app cut or copy. A refused project file move still
 shows the same actionable error as a move made through the menu.
+
+## Project expansion
+
+Core's `listMissionsJson` applies viewer and project scope before ranking
+unfinished, non-superseded rows in each folder for `sidebar=true`. Each folder
+gets up to 200 rows. Questions come first, then live work, then failed, interrupted, paused and blocked work from the last seven days. Newest updates come
+first within a tier. A flood of completions or activity in another folder
+cannot evict an active transfer. Parents may be fetched separately for context.
+A completed transfer is still completed for this query. Inbox and archive reads
+keep their own history policies. See the sidebar case in R18LivenessTests.

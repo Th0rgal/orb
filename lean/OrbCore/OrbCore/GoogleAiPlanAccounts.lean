@@ -58,6 +58,8 @@ structure Lease where
   /-- Retain enough information to clean up a running host turn, without
       blocking or changing a replacement sign-in, even within one second. -/
   retired : Bool := false
+  /-- A sibling refreshed the shared login. Still owns cleanup and quota reporting. -/
+  stale : Bool := false
   /-- A turn on Core's host: the private directory holding the lent sign-in, and the binary that
       reads it back. Empty for a turn elsewhere, which writes back itself. -/
   dir : String := ""
@@ -88,7 +90,7 @@ def Login.ofJson? (v : JVal) : Option Login := do
 def Lease.toJson (l : Lease) : JVal := .obj #[
   ("mission", .str l.mission), ("account", .str l.account), ("harness", .str l.harness),
   ("token_sha256", .str l.tokenSha), ("started_at", JVal.nat l.startedAt), ("expires", JVal.nat l.expires),
-  ("dir", .str l.dir), ("bin", .str l.bin), ("retired", .bool l.retired), ("job_id", .str l.jobId)]
+  ("dir", .str l.dir), ("bin", .str l.bin), ("stale", .bool l.stale), ("retired", .bool l.retired), ("job_id", .str l.jobId)]
 
 def Lease.ofJson? (v : JVal) : Option Lease := do
   let mission ← v.fieldStr? "mission"
@@ -98,6 +100,7 @@ def Lease.ofJson? (v : JVal) : Option Lease := do
   return { mission, account, harness, tokenSha, jobId := (v.fieldStr? "job_id").getD ""
            startedAt := (v.fieldNat? "started_at").getD 0
            expires := (v.fieldNat? "expires").getD 0, dir := (v.fieldStr? "dir").getD ""
+           stale := (v.fieldBool? "stale").getD false
            bin := (v.fieldStr? "bin").getD "", retired := (v.fieldBool? "retired").getD false }
 
 def State.toJson (st : State) : JVal :=
@@ -159,12 +162,12 @@ def monthlyPark? (st : State) (account : String) (now : Nat) : Option Login :=
         best.all (fun b => b.parkedUntil < l.parkedUntil) then some l else best) (none : Option Login)
 
 /-- The sign-in can run a turn now: it exists, nothing blocks it, its monthly allowance is not
-    parked and no other turn holds it. -/
+    parked and any existing leases permit another mission. -/
 def usable (st : State) (account harness : String) (now : Nat) : Bool :=
   match findLogin? st account harness with
   | none => false
   | some l => now < OrbBin.GoogleAiPlan.pilotEndEpoch && !blocking l.status &&
-      (monthlyPark? st account now).isNone && !leased st account harness now
+      (monthlyPark? st account now).isNone && (!leased st account harness now || harness == "opencode")
 
 /-- A sign-in after a turn whose end said `outcome` (`OrbBin.GoogleAiPlan.classify?`). -/
 def applyOutcome (l : Login) (now : Nat) : OrbBin.GoogleAiPlan.Status × String → Login
@@ -272,7 +275,7 @@ def unavailableReason (st : State) (candidates : Array String) (harness : String
     "The Google AI Ultra plan pilot has ended."
   else if ls.isEmpty then
     s!"No account has a Google AI Ultra plan sign-in for {name}. Connect one in Inference, on a Google Antigravity account."
-  else if ls.any (fun l => leased st l.account harness now && !blocking l.status && (monthlyPark? st l.account now).isNone) then
+  else if harness != "opencode" && ls.any (fun l => leased st l.account harness now && !blocking l.status && (monthlyPark? st l.account now).isNone) then
     s!"Every available Google AI Ultra plan sign-in for {name} is in use by another turn. Try again when it ends."
   else if ls.all (·.status == "not_eligible") then
     s!"None of the connected accounts is eligible for the Google AI Ultra plan in {name}. See Inference."
@@ -448,7 +451,7 @@ def lend (root mission account harness : String) (clock : IO Nat) (dir bin : Str
       return .error "google_ai_plan_login_in_use"
     let live := st.leases.filter fun l => (l.expires > now || protectedFile l) && l.mission != mission
     let view := { st with leases := live }
-    if leased view account harness now then return .error "google_ai_plan_login_in_use"
+    if harness != "opencode" && leased view account harness now then return .error "google_ai_plan_login_in_use"
     unless usable view account harness now do return .error "google_ai_plan_login_unavailable"
     let .ok login ← OrbCore.Managed.openPlanLogin root (slotOf account harness)
       | return .error "google_ai_plan_login_unavailable"
@@ -477,9 +480,20 @@ def storeBack (root : String) (lease : Lease) (raw : String) : IO (Except String
     match findLogin? st lease.account lease.harness with
     | some l =>
       unless l.connectedAt ≤ lease.startedAt && st.leases.any (fun current =>
-          !current.retired && current.tokenSha == lease.tokenSha && current.mission == lease.mission) do
+          !current.retired && !current.stale && current.tokenSha == lease.tokenSha && current.mission == lease.mission) do
         return .error "google_ai_plan_login_replaced"
-      return (← OrbCore.Managed.sealPlanLogin root (slotOf lease.account lease.harness) login)
+      let slot := slotOf lease.account lease.harness
+      if lease.harness == "opencode" then
+        let .ok previous ← OrbCore.Managed.openPlanLogin root slot
+          | return .error "google_ai_plan_login_unavailable"
+        if previous == login then return .ok ()
+        -- Fence earlier copies before replacing the sealed value. A no-op export
+        -- must not prevent a sibling from publishing a real refresh.
+        let leases := st.leases.map fun cur =>
+          if cur.account == lease.account && cur.harness == lease.harness && cur.tokenSha != lease.tokenSha
+          then { cur with stale := true } else cur
+        save root { st with leases }
+      return (← OrbCore.Managed.sealPlanLogin root slot login)
     | none => return .error "google_ai_plan_login_removed"
 
 /-- A turn of `mission` ended with `err?` (`none`: it succeeded): record what that says about the
@@ -496,7 +510,10 @@ def finish (root mission : String) (err? : Option String) (now : Nat)
     let logins := match result with
       | none => st.logins
       | some outcome => st.logins.map fun l =>
-        if l.account == lease.account && l.harness == lease.harness then applyOutcome l now outcome else l
+        if l.account != lease.account || l.harness != lease.harness then l
+        else if l.harness == "opencode" && outcome.1 != .monthly &&
+            (lease.stale || blocking l.status || l.parkedUntil > now) then l
+        else applyOutcome l now outcome
     let leases ← endGrant root st lease
     save root { logins, leases }
     return if valid then some lease else none

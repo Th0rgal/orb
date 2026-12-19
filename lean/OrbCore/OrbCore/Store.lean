@@ -2599,6 +2599,7 @@ structure MissionListFilter where
   updatedSince?    : Option String := none
   status?          : Option String := none
   statusesFilter   : Array String := #[]
+  sidebar          : Bool := false
   includeAncestors : Bool := false
   includeArchived  : Bool := true
   bootstrapAdminId : String := ""
@@ -2780,11 +2781,29 @@ def listMissionsJson
     if !wsid.isEmpty then
       params := params.push wsid
       conds := conds.push s!"COALESCE(m.workspace_id,'') = ?{params.size}"
+  -- Rank only visible, unfinished rows. A busy sibling folder cannot consume
+  -- this folder's budget, and the expensive projection runs only for winners.
+  let sidebar := filter.sidebar && !hasUpdatedSince && filter.tag?.isNone &&
+    (filter.unassignedOnly || !(filter.project?.getD "").trimAscii.toString.isEmpty)
+  if sidebar then
+    conds := conds.push "m.status NOT IN ('completed','succeeded','cancelled','canceled','acknowledged','archived','deleted')"
+    conds := conds.push "COALESCE(m.superseded_by_mission_id,'')=''"
+    -- Preserve the sidebar's seven-day recovery window for stopped work.
+    conds := conds.push "(m.status NOT IN ('failed','interrupted','paused','blocked') OR julianday(m.updated_at) >= julianday('now','-7 days'))"
   let whereClause :=
     if conds.isEmpty then ""
     else "WHERE " ++ String.intercalate " AND " conds.toList ++ " "
+  let whereClause := if sidebar then
+      let budget := max 1 (min 200 (filter.limit?.getD 200))
+      "WHERE m.id IN (SELECT id FROM (SELECT m.id,ROW_NUMBER() OVER (" ++
+        "PARTITION BY COALESCE(m.folder,'') ORDER BY " ++
+        "CASE WHEN m.status='awaiting_user' THEN 0 " ++
+        "WHEN m.status IN ('active','running','pending','queued','resuming','starting','waiting_background') THEN 1 ELSE 2 END," ++
+        "m.updated_at DESC,m.id ASC) AS position FROM missions m " ++ whereClause ++
+        s!") WHERE position <= {budget}) "
+    else whereClause
   let mut tailClause := "ORDER BY m.updated_at DESC, m.id ASC"
-  if !hasUpdatedSince && filter.tag?.isNone then
+  if !sidebar && !hasUpdatedSince && filter.tag?.isNone then
     if let some lim := filter.limit? then
       let clampedLim := max 1 (min 1000 lim)
       params := params.push s!"{clampedLim}"

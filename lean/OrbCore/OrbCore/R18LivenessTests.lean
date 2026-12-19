@@ -2231,6 +2231,18 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       check (rows.any fun r => r.fieldStr? "id" == some child && r.fieldStr? "parent_mission_id" == some "t-dst")
         s!"incremental sidebar sync includes the new parent of {child}"
     exec "UPDATE missions SET parent_mission_id='t-src',tags=?1 WHERE id='t-other';" #[forkTags]
+    -- New completions and failed workers cannot push open work out of a folder.
+    for (mid, folder, status, stamp) in #[("sb-old","a","active","2026-01-01"),
+        ("sb-failed","a","failed","now"), ("sb-stale","c","interrupted","2020-01-01"), ("sb-new","a","completed","2026-01-03"),
+        ("sb-peer","b","awaiting_user","2026-01-04")] do
+      exec ("INSERT INTO missions(id,folder,status,updated_at,owner_user_id,project) " ++
+        "VALUES(?1,?2,?3,datetime(?4),?5,'sidebar-test');") #[mid,folder,status,stamp,adminId]
+    let (sidebarCode, sidebarBody) ← sendRest app jwt "GET"
+      "/api/control/missions?project=sidebar-test&limit=1&sidebar=true" ""
+    check (sidebarCode == 200 && sidebarBody.contains "sb-old" && sidebarBody.contains "sb-peer" &&
+      !sidebarBody.contains "sb-new" && !sidebarBody.contains "sb-failed" && !sidebarBody.contains "sb-stale")
+      "sidebar filters before budgeting each folder and prioritizes running work"
+    exec "DELETE FROM missions WHERE project='sidebar-test';" #[]
     let committed ← cellOf "SELECT state_revision FROM missions WHERE id='t-src';"
     let dstRevision ← cellOf "SELECT state_revision FROM missions WHERE id='t-dst';"
     let projection := s!"\"lineage\":\{\"kind\":\"current\",\"revision\":{committed},\"path\":[\{\"id\":\"t-dst\",\"revision\":{dstRevision},\"generation\":7}]}"

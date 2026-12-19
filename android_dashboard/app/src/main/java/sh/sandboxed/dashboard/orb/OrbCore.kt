@@ -3769,12 +3769,10 @@ class OrbCore private constructor(context: Context) {
         }
     }
 
-    /** A project's recent history plus open missions beyond the page (`openBeyondPage`, M2)
-     * and any paged-out ancestors (`withAncestors`), matching desktop `listProjectMissions` and iOS `missions`. */
+    /** Core budgets unfinished work per folder. Archive browsing still pages full history. */
     suspend fun projectMissions(projectSlug: String, includeArchived: Boolean = false): List<OrbRow> = coroutineScope {
         val encoded = encodeComponent(projectSlug)
         val history = ArrayList<OrbRow>()
-        val liveRows = ArrayList<OrbRow>()
         if (includeArchived) {
             var offset = 0
             while (true) {
@@ -3785,20 +3783,11 @@ class OrbCore private constructor(context: Context) {
                 offset += page.size
             }
         } else {
-            val historyDeferred = async { fetchRows("/api/control/missions?project=$encoded&all=true&limit=100&offset=0", null) }
-            val firstLiveDeferred = async { fetchRows("/api/control/missions?project=$encoded&limit=200", null) }
-            history.addAll(historyDeferred.await())
-            val livePages = mutableListOf(firstLiveDeferred.await())
-            var offset = 200
-            while (livePages.last().size == 200 && offset < 1000) {
-                livePages.add(fetchRows("/api/control/missions?project=$encoded&limit=200&offset=$offset", null))
-                offset += 200
-            }
-            for (page in livePages) liveRows.addAll(page)
+            history.addAll(fetchRows("/api/control/missions?project=$encoded&limit=200&sidebar=true", null))
         }
 
-        val (pageRows, beyond) = OrbMissionTree.projectPageRows(history, liveRows)
-        val merged = (pageRows + beyond).sortedByDescending {
+        val (pageRows, _) = OrbMissionTree.projectPageRows(history, emptyList())
+        val merged = pageRows.sortedByDescending {
             OrbJSON.dateEpochMs(it.str("updated_at", "created_at")) ?: 0L
         }
         val ownIds = merged.mapTo(mutableSetOf()) { it.id }

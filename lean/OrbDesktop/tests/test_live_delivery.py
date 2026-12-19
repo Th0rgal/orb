@@ -1613,7 +1613,7 @@ class Delivery(unittest.TestCase):
         successor = dict(id=after['parent_mission_id'], project='p', status='active')
         rules = json.loads((PKG.parents[1] / 'orb/src/projectHistoryRules.json').read_text())
         pages = {'/api/projects': {'projects': [{'slug': 'p'}]}, '/api/machines': [],
-                 f"/api/control/missions?project=p&limit={rules['pageSize']}&all=true": [original, before],
+                 f"/api/control/missions?project=p&limit={rules['pageSize']}&sidebar=true": [original, before],
                  '/api/control/missions?limit=200&include_ancestors=true': [successor, after]}
         conn = type('Fixture', (), {'binding': 'bound', 'check': lambda _: None, 'get': lambda _, path: pages[path]})()
         rows = live.roster_rows(conn, expanded=['p'], rules=rules)
@@ -1627,10 +1627,8 @@ class Delivery(unittest.TestCase):
             return dict(id=mid, project='p', status=status, **fields)
         old = row('old', 'completed')
         child = row('child', 'active', parent_mission_id='controller')
-        history = [row('new', 'completed'), row('archived', 'acknowledged')]
-        pages = {live.INBOX_PATH: {}, query + '&all=true': history, query: [history[0], old],
-                 query + '&offset=2': [child, row('side', 'active', tags=['btw-parent:child'])],
-                 query + '&offset=4': [], '/api/control/missions/controller?include_history=false': row('controller', 'completed'),
+        pages = {live.INBOX_PATH: {}, query + '&sidebar=true': [child, row('side', 'active', tags=['btw-parent:child'])],
+                 '/api/control/missions/controller?include_history=false': row('controller', 'completed'),
                  '/api/projects': {'projects': [{'slug': 'p'}]}, '/api/machines': [],
                  '/api/control/missions?limit=200&include_ancestors=true': [old]}
         connection = type('Fixture', (), {'binding': 'bound', 'check': lambda _: None, 'get': lambda _, path: pages[path]})()
@@ -1639,19 +1637,19 @@ class Delivery(unittest.TestCase):
         initial = live.roster_rows(connection)
         self.assertEqual([r[1] for r in initial if r[0] == 'M'], ['old'])
         loaded = live.roster_rows(connection, expanded=['p'], rules=rules)
-        self.assertIn(('G', 'p', 'archived', 'child', 'controller', 'new'), loaded)
+        self.assertIn(('G', 'p', 'child', 'controller'), loaded)
         self.assertIn('old', [r[1] for r in loaded if r[0] == 'M'])
         calls = []
         def retry_page(path):
             calls.append(path)
-            if path == query + '&offset=2' and calls.count(path) == 1:
+            if path == query + '&sidebar=true' and calls.count(path) == 1:
                 raise TimeoutError()
             return pages[path]
         with patch.object(connection, 'get', side_effect=retry_page), patch.object(live.time, 'sleep'):
             self.assertEqual(live.roster_rows(connection, expanded=['p'], rules=rules), loaded)
-        self.assertEqual(calls.count(query + '&all=true'), 1)
-        self.assertEqual(calls.count(query + '&offset=2'), 2)
-        pages[query + '&offset=2'] = None
+        self.assertEqual([p for p in calls if '?project=' in p], [query + '&sidebar=true'] * 2)
+        self.assertEqual(calls.count(query + '&sidebar=true'), 2)
+        pages[query + '&sidebar=true'] = None
         with self.assertRaises(ValueError):
             live.roster_rows(connection, expanded=['p'], rules=rules)
 
@@ -1659,7 +1657,7 @@ class Delivery(unittest.TestCase):
         query = '/api/control/missions?project=now&limit=200'
         members = [dict(id=str(i), project='now', status='completed') for i in range(53)]
         members[-1]['tags'] = ['archived']
-        pages = {'/api/projects': {'projects': [{'slug': 'now'}]}, query + '&all=true': members,
+        pages = {'/api/projects': {'projects': [{'slug': 'now'}]}, query + '&sidebar=true': members,
                  query: members, '/api/control/missions?limit=200&include_ancestors=true': members[:52],
                  '/api/control/missions?status=acknowledged&limit=100': [], '/api/machines': []}
         reads = []
@@ -1674,7 +1672,7 @@ class Delivery(unittest.TestCase):
             frames.append((rows, list(reads)))
         full = live.roster_rows(c, True, ['now'], rules, publish)
         early, first_reads = frames.pop()
-        self.assertEqual(first_reads, ['/api/projects', query + '&all=true'])
+        self.assertEqual(first_reads, ['/api/projects', query + '&sidebar=true'])
         self.assertEqual([r for r in early if r[0] == 'G'], [r for r in full if r[0] == 'G'])
         self.assertEqual(len([r for r in early if r[0] == 'M']), 53)
         self.assertEqual(next(r for r in early if r[:2] == ('M', '52'))[-1], '1')

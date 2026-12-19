@@ -17,7 +17,7 @@ const mission = (id: string, title: string, minute: number, extra: Partial<Row> 
 type Answer = Row[] | Row | { status: number } | undefined;
 /** The scripted Core: `list(project)` and `get(id)` are swapped between steps. */
 class Core {
-  list: (project: string | null, all: boolean) => Answer = () => [];
+  list: (project: string | null, all: boolean, sidebar: boolean) => Answer = () => [];
   get: (id: string) => Answer = () => undefined;
   delayGet = 0;
   async install(page: Page) {
@@ -28,7 +28,7 @@ class Core {
       if (path === "/api/projects") json = { projects: [{ slug: "assistant", title: "Assistant" }, { slug: "other", title: "Other" }] } as unknown as Row;
       else if (path === "/api/control/missions") {
         const offset = Number(url.searchParams.get("offset") ?? 0);
-        json = offset ? [] : this.list(url.searchParams.get("project"), url.searchParams.get("all") === "true");
+        json = offset ? [] : this.list(url.searchParams.get("project"), url.searchParams.get("all") === "true", url.searchParams.get("sidebar") === "true");
       } else if (path.startsWith("/api/control/missions/") && path.split("/").length === 5) {
         if (this.delayGet) await new Promise(r => setTimeout(r, this.delayGet));
         json = this.get(decodeURIComponent(path.split("/")[4]));
@@ -235,7 +235,9 @@ test("long-dead open missions beyond the page stay hidden; live and recent ones 
   const shownRoots = open.filter(r => !r.parent_mission_id && !hidden(r) && (live.has(String(r.status)) || age(r) <= week));
   const children = open.filter(r => r.parent_mission_id);
   const core = new Core();
-  core.list = (project, all) => project && !all ? open : [];
+  // Core applies the recovery window only on the filtered sidebar endpoint.
+  core.list = (project, all, sidebar) => project && !all
+    ? (sidebar ? open.filter(r => live.has(String(r.status)) || age(r) <= week) : open) : [];
   // Parents are finished (completed/acknowledged) rows, as in prod.
   core.get = id => { const child = open.find(r => r.parent_mission_id === id); return child ? mission(id, `Parent ${id.slice(0, 8)}`, 0, { status: parentStatus.get(child.id) ?? "completed" }) : undefined; };
   await core.install(page); await record(page, children.map(c => c.id));

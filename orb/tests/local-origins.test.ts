@@ -78,12 +78,12 @@ it('keeps the archive when a list requested before it answers afterwards',async(
  clock.mockReturnValue(1000);
  vi.stubGlobal('fetch',vi.fn((input:any,init?:any)=>{
   const url=String(input);
-  // The project list reads its history page and its open-missions page; both answer late.
-  if(url.includes('project=test'))return new Promise<Response>(resolve=>{waiting.push(resolve);releaseList=response=>{void response.text().then(body=>{for(const r of waiting.splice(0))r(new Response(body));});};});
+  // One server-filtered request answers after the archive.
+  if(url.includes('project=test&limit=200&sidebar=true'))return new Promise<Response>(resolve=>{waiting.push(resolve);releaseList=response=>{void response.text().then(body=>{for(const r of waiting.splice(0))r(new Response(body));});};});
   return Promise.resolve(new Response(JSON.stringify(init?.method==='POST'?{}:done)));
  }));
  const stale=listProjectMissions('test');
- await vi.waitFor(()=>expect(waiting.length).toBe(2));
+ await vi.waitFor(()=>expect(waiting.length).toBe(1));
  clock.mockReturnValue(2000);
  await archiveMission('done');
  // Core answers the earlier request with the state it had before the archive.
