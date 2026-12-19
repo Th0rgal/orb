@@ -274,50 +274,8 @@ for bin in "${BINS_TO_STAGE[@]}"; do
   fi
 done
 
-ensure_lean_sys_pkg() {
-  local pkg_parent="$1"
-  local manifest="$pkg_parent/lake-manifest.json"
-  local pkg_dir="$pkg_parent/.lake/packages/lean-sys"
-  if [[ -f "$pkg_dir/lakefile.lean" ]]; then
-    return 0
-  fi
-  if [[ ! -f "$manifest" ]]; then
-    return 0
-  fi
-  local rev
-  rev="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(next((p.get("rev","") for p in m.get("packages",[]) if p.get("name","").strip("«»")=="lean-sys"), ""))' "$manifest" 2>/dev/null || true)"
-  if [[ -z "$rev" ]]; then
-    return 0
-  fi
-  mkdir -p "$pkg_parent/.lake/packages"
-  rm -rf "$pkg_dir"
-  local common_root=""
-  if command -v git >/dev/null 2>&1; then
-    local git_common
-    git_common="$(git -C "$ROOT_DIR" rev-parse --git-common-dir 2>/dev/null || true)"
-    if [[ -n "$git_common" ]]; then
-      common_root="$(cd "$ROOT_DIR" && cd "$git_common/.." 2>/dev/null && pwd || true)"
-    fi
-  fi
-  local seed=""
-  for cand in \
-    "$ROOT_DIR/lean/.lake/packages/lean-sys" \
-    "$ROOT_DIR/lean/OrbCore/.lake/packages/lean-sys" \
-    "$ROOT_DIR/lean/OrbLocald/.lake/packages/lean-sys" \
-    "${common_root:+$common_root/lean/.lake/packages/lean-sys}" \
-    "${common_root:+$common_root/lean/OrbCore/.lake/packages/lean-sys}"; do
-    if [[ -n "$cand" && -d "$cand/.git" && -f "$cand/lakefile.lean" ]]; then
-      seed="$cand"
-      break
-    fi
-  done
-  if [[ -n "$seed" ]]; then
-    git clone --quiet "$seed" "$pkg_dir"
-  else
-    git clone --quiet https://github.com/lfglabs-dev/lean-sys.git "$pkg_dir"
-  fi
-  (cd "$pkg_dir" && git checkout --quiet "$rev")
-}
+# shellcheck source=ensure_lean_sys.sh
+source "$ROOT_DIR/scripts/ensure_lean_sys.sh"
 
 # CI only. Keep the command outside any conditional so errexit still applies
 # inside package builds. A failed operation must never record a finished phase.
@@ -344,7 +302,7 @@ run_lean_pkg_build() {
 build_lean_package() {
   local pkg_dir="$1"
   shift
-  ensure_lean_sys_pkg "$pkg_dir"
+  ensure_lean_sys_pkg "$pkg_dir" "$ROOT_DIR"
   if [[ -f "$ROOT_DIR/scripts/ensure_lean_ui.py" ]]; then
     python3 "$ROOT_DIR/scripts/ensure_lean_ui.py" "$pkg_dir"
   fi

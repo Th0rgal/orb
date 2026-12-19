@@ -23,6 +23,7 @@ on:
       - 'lean/OrbCore/OrbCore/current_bubble.sql'
       - 'scripts/build_orb_bins.sh'
       - 'scripts/ensure_lean_ui.py'
+      - 'scripts/ensure_lean_sys.sh'
       - 'scripts/orb_desktop_dev.sh'
       - 'scripts/leanui_*'
       - 'scripts/test_leanui_*'

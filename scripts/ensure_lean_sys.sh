@@ -14,7 +14,7 @@ ensure_lean_sys_pkg() {
   local root_dir="${2:-$pkg_parent}"
   local manifest="$pkg_parent/lake-manifest.json"
   local pkg_dir="$pkg_parent/.lake/packages/lean-sys"
-  if [[ -f "$pkg_dir/lakefile.lean" ]]; then
+  if [[ -f "$pkg_dir/lakefile.lean" && ! -e "$pkg_dir/.git" ]]; then
     return 0
   fi
   if [[ ! -f "$manifest" ]]; then
@@ -26,7 +26,11 @@ ensure_lean_sys_pkg() {
     return 0
   fi
   mkdir -p "$pkg_parent/.lake/packages"
-  rm -rf "$pkg_dir"
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid lean-sys revision" >&2; return 1; }
+  if [[ -d "$pkg_dir/.git" && -f "$pkg_dir/lakefile.lean" ]] &&
+     [[ "$(git -C "$pkg_dir" rev-parse --verify HEAD 2>/dev/null || true)" == "$rev" ]]; then
+    return 0
+  fi
   local common_root=""
   if command -v git >/dev/null 2>&1; then
     local git_common
@@ -46,15 +50,21 @@ ensure_lean_sys_pkg() {
     "$root_dir/lean/OrbNetLeaf/.lake/packages/lean-sys" \
     "${common_root:+$common_root/lean/.lake/packages/lean-sys}" \
     "${common_root:+$common_root/lean/OrbCore/.lake/packages/lean-sys}"; do
-    if [[ -n "$cand" && -d "$cand/.git" ]]; then
+    if [[ -n "$cand" && -d "$cand/.git" ]] && git -C "$cand" cat-file -e "$rev^{commit}" 2>/dev/null; then
       seed="$cand"
       break
     fi
   done
-  if [[ -n "$seed" ]]; then
-    git clone --quiet "$seed" "$pkg_dir"
-  else
-    git clone --quiet https://github.com/lfglabs-dev/lean-sys.git "$pkg_dir"
+  # An offline Lake checkout can be detached with no advertised refs.
+  # Fetch the pinned object explicitly. A plain clone can be empty in that case.
+  local upstream=https://github.com/lfglabs-dev/lean-sys.git
+  if [[ ! -d "$pkg_dir/.git" ]]; then
+    git init --quiet "$pkg_dir"
+    git -C "$pkg_dir" remote add origin "$upstream"
   fi
-  (cd "$pkg_dir" && git checkout --quiet "$rev")
+  if ! git -C "$pkg_dir" cat-file -e "$rev^{commit}" 2>/dev/null; then
+    git -C "$pkg_dir" fetch --quiet --no-tags --depth=1 "${seed:-$upstream}" "$rev"
+  fi
+  git -C "$pkg_dir" checkout --quiet --detach "$rev"
+  test -f "$pkg_dir/lakefile.lean"
 }
