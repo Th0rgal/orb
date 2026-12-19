@@ -528,6 +528,19 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         ):
             self.assertFalse((self.root / rel).exists(), f'{rel} should be cleared for downstream adoption')
 
+    def test_audit_preserves_path_dependency_records(self):
+        self._enable_lakefiles()
+        manifest = self.root / 'lean/OrbNetLeaf/.lake/build/.turbo_verified_sources.json'
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text('{}')
+        result = self.build('--audit', '--only', 'orb-core')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(manifest.read_text(), '{}')
+        builds = [c['args'] for c in self.calls() if c['tool'] == 'turbo-lean' and 'build' in c['args']]
+        self.assertEqual(len(builds), 6)
+        for args in builds:
+            self.assertEqual(args[args.index('build') + 1], '--audit')
+
     def test_desktop_only_prebuilds_orb_spec_without_unrelated_deps(self):
         self._enable_lakefiles()
         result = self.build('--only', 'orb-desktop-native')

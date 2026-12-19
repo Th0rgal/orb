@@ -422,6 +422,9 @@ use_turbo_lean() {
 # manifests after building an upstream package lets downstream builds verify and
 # adopt the freshly emitted Lake `.trace`/`.hash` sidecars directly.
 clear_turbo_verified_manifests() {
+  # Audited 4.37 builds validate path dependencies against the producer's
+  # module records. Keep them intact for the downstream freshness check.
+  if (( AUDIT )); then return 0; fi
   local pkg_dir="$1"
   if [[ -d "$pkg_dir/.lake" ]]; then
     find "$pkg_dir/.lake" -name .turbo_verified_sources.json -delete
