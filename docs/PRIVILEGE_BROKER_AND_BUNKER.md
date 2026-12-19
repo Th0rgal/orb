@@ -76,3 +76,14 @@ Orb's host bunker controller (`src/api/bunker.rs`, `orb_bunker_step`) and `lean-
 ### Vault Mount-Namespace Invariant (`nsenter -t 1 -m`)
 - Control-plane and node services hardened with systemd `ReadWritePaths=` (e.g. `95-orb-software.conf` on `sandboxed-sh-prod.service`) run inside a **slave mount namespace** (`propagation: slave`): mounts created in PID 1 propagate *into* the service, whereas mounts created by child processes of the service do **not** propagate back to PID 1 or sibling units (`lean-mesh-heartbeat-relay.service`, `lean-mesh.service`, `sandboxed-sh-dev.service`).
 - Consequently, any host vault setup or mount inspection invoked via local `root_exec` (`scripts/security/paloma-vault-setup`) MUST run `mountpoint`, `mkdir`, `rsync`, `chmod`, and `mount` inside PID 1's mount namespace (`nsenter -t 1 -m -- ...`), and dependent units carry `RequiresMountsFor=` drop-ins (`deploy/systemd/10-paloma-vault-mounts.conf` on `agent-core`, `deploy/systemd/10-spark-vault-mounts.conf` on `dgx-spark`) so credential bind-mounts never silently diverge across namespaces.
+
+### Host and mission scope
+
+Both Core verification paths use the same grant scope parser and target check.
+A grant issued for one machine cannot authorize another machine solely because
+the caller requested self and omitted its execution host. The authenticated
+node and the issuing mission must still match. A child requires a separate
+grant. A grant can be session-scoped or time-limited, can be revoked early,
+and remains subject to the bunker and command checks. The host_admin alias
+has exactly the same restrictions as root_exec. PrivdNodeAuthTests covers
+a successful admin call, a different mission and a different node.

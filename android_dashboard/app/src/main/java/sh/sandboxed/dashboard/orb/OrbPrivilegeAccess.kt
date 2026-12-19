@@ -22,7 +22,9 @@ object OrbPrivilegeAccess {
     fun title(r: Map<String, Any?>): String = "${scopeLabel(r["scope"] as? String)} on ${host(r["target_host"] as? String)}"
 
     fun unlocks(r: Map<String, Any?>): String {
-        val unit = (r["allowed_unit"] as? String).orEmpty()
+        val units = (r["allowed_units"] as? List<*>)?.filterIsInstance<String>()
+            ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+        val unit = units.joinToString().ifEmpty { (r["allowed_unit"] as? String).orEmpty().trim() }
         return when (r["scope"]) {
             "service_deploy" -> if (unit.isNotEmpty()) "restart and deploy $unit only" else "restart and deploy services, including production"
             "ops_read" -> "logs, status and disk checks as root; no changes"

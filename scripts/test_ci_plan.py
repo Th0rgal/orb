@@ -443,9 +443,34 @@ class PlanTest(unittest.TestCase):
                   "android_dashboard/TestsSupport/orb_fixture_server.py"):
             self.assertEqual(jobs([p]), {"fmt", "wf:android-apk"}, p)
 
+    def test_offline_seed_can_be_detached_without_branches(self):
+        script = Path(__file__).with_name("ensure_lean_sys.sh").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed = root / "lean/.lake/packages/lean-sys"
+            seed.mkdir(parents=True)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", seed, *args], text=True).strip()
+            git("init", "-q", "-b", "seed")
+            (seed / "lakefile.lean").write_text("-- seed")
+            git("add", "lakefile.lean")
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.test",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "seed")
+            sha = git("rev-parse", "HEAD")
+            git("checkout", "-q", "--detach")
+            git("branch", "-D", "seed")
+            pkg = root / "consumer"
+            pkg.mkdir()
+            (pkg / "lake-manifest.json").write_text(json.dumps(
+                {"packages": [{"name": "lean-sys", "rev": sha}]}))
+            subprocess.run(["bash", "-c", 'source "$1"; ensure_lean_sys_pkg "$2" "$3"',
+                            "_", script, pkg, root], check=True,
+                           env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
+            self.assertEqual((pkg / ".lake/packages/lean-sys/lakefile.lean").read_text(), "-- seed")
+
     def test_parity_runs_only_for_leanui_desktop_and_kernel(self):
         for p in ("lean/OrbDesktop/LeanUI/Style.lean", "lean/OrbDesktop/OrbDesktop/Main.lean",
-                  "lean/Orb/Kernel.lean", "scripts/leanui_parity.py",
+                  "lean/Orb/Kernel.lean", "scripts/leanui_parity.py", "scripts/ensure_lean_sys.sh",
                   "lean/OrbDesktop/tests/test_wayland_u6_session.py",
                   "lean/OrbDesktop/tests/test_vulkan_fallback_and_parity.py",
                   "docs/ui/crops/sidebar.png", "docs/ui/leanui-parity.md"):

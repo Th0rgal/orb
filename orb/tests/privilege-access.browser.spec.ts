@@ -10,7 +10,7 @@ test('settings lists pending requests, live grants with revoke, and the command 
  const g=s.getByTestId('privilege-access-grant');
  await expect(g).toHaveCount(1);
  await expect(g).toContainText('Fleet health · Read-only ops on ashur');
- await expect(g).toContainText(/Ends with the session · [23] h/);
+ await expect(g).toContainText(/expires .+\([23] h \d+ min left\) or at session end\. Revoke to stop future use/);
  await s.getByRole('button',{name:/Show activity/}).click();
  await expect(s.getByText('ashur · mdadm --detail /dev/md0')).toBeVisible();
  await expect(s.locator('.bw-log-status.denied')).toHaveCount(1);

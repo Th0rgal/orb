@@ -62,6 +62,7 @@ def run (root : String) : IO Unit := do
     for l in #[lease "lease-nimrud" "m-nimrud" "nimrud", lease "lease-ashur" "m-ashur" "ashur",
         lease "lease-self-nimrud" "m-nimrud" "self", lease "lease-self-core" "m-core" "self",
         lease "lease-all" "m-core" "all", lease "lease-managed" "m-core" "managed-vm1",
+        { (lease "lease-admin" "m-nimrud" "nimrud") with scope := "host_admin" },
         { (lease "lease-expired" "m-nimrud" "nimrud") with expiresAtEpoch := now },
         { (lease "lease-revoked" "m-nimrud" "nimrud") with revoked := true },
         { (lease "lease-unsigned" "m-nimrud" "nimrud") with biometricSigned := false }] do
@@ -114,6 +115,15 @@ def run (root : String) : IO Unit := do
     check (allowed (← send (bearer nimrudTok) (body "m-nimrud" "lease-nimrud" "self" "some-other-hostname")))
       "a node caller's executing_host claim is ignored"
     check ((← lastAudit)[2]? == some "node:nimrud") "the audit records the authenticated node, not the claim"
+
+    check (allowed (← send (bearer nimrudTok) (body "m-nimrud" "lease-admin" "self" "nimrud")))
+      "an explicit admin grant can run on its approved node"
+    check (denied (← send (bearer nimrudTok) (body "m-child" "lease-admin" "self" "nimrud")) "lease_denied")
+      "a child mission cannot inherit its parent's administrative grant"
+    check (denied (← send (bearer ashurTok) (body "m-nimrud" "lease-admin" "self" "nimrud")) "lease_denied")
+      "a host grant cannot move with the mission"
+    check (!OrbCore.SecretAndApproval.grantTargetMatches "nimrud" "self" "")
+      "missing execution host is not evidence that a specific host is self"
 
     -- 2. The same lease presented with another node's token is refused, whatever the body claims.
     for (target, claimed) in #[("self", "ashur"), ("self", "nimrud"), ("nimrud", "nimrud"), ("self", ""), ("all", "nimrud")] do

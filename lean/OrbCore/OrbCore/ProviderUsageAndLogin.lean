@@ -23,6 +23,7 @@ import OrbCore.ProcessState
 import OrbCore.GoogleAiPlanAccounts
 import Std.Sync.Mutex
 import Orb.ProviderLogin
+import Orb.LaunchAdmission
 import Orb.HarnessCloudSpec
 import OrbCore.NativeCanary
 import OrbCore.ProviderCredentialIdentity
@@ -174,7 +175,7 @@ structure ProviderHubState where
   catalogRefreshedSec : UInt64 := 0
   discoveryRefreshing : Bool := false
   /-- Active Antigravity turns `(missionId, accountId, expiresAtSec)` for priority-order waterfilling. -/
-  antigravityActiveTurns : Array (String × String × UInt64) := #[]
+  antigravityActiveTurns : Array (String × String × UInt64 × String) := #[]
   /-- Recent per-mission Antigravity account affinity `(missionId, accountId)` to preserve prompt cache. -/
   antigravityMissionAffinity : Array (String × String) := #[]
 
@@ -200,6 +201,8 @@ structure ProviderRuntimeHub where
   mu : Std.Mutex ProviderHubState
   vibeLogins : Std.Mutex (Array VibeLogin)
   legacyClearFence : Std.Mutex LegacyClearFenceState
+  /-- Serialize load snapshot and reservation, never usage HTTP. -/
+  antigravityAdmissionMu : Std.Mutex Unit
   /-- Serializes legacy Core-owned Anthropic OAuth refreshes (`PROV10`). -/
   anthropicRefreshMu : Std.Mutex Unit
   /-- Per-account generation-fenced `AuthSidecar` rotation handles (`PROV10`). -/
@@ -223,15 +226,24 @@ structure ProviderRuntimeHub where
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)
   let legacyClearFence ← Std.Mutex.new ({} : LegacyClearFenceState)
+  let antigravityAdmissionMu ← Std.Mutex.new ()
   let anthropicRefreshMu ← Std.Mutex.new ()
   let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   let vibeLogins ← Std.Mutex.new (#[] : Array VibeLogin)
-  return { mu, vibeLogins, legacyClearFence, anthropicRefreshMu, anthropicRotations }
+  return { mu, vibeLogins, legacyClearFence, antigravityAdmissionMu, anthropicRefreshMu, anthropicRotations }
+
+/-- The soft-cap snapshot and reservation have one serial order across
+client grants, Core and node launches. Do not hold this while probing usage. -/
+def withAntigravityAdmission {α : Type} (hub? : Option ProviderRuntimeHub)
+    (action : IO α) : IO α :=
+  match hub? with
+  | none => action
+  | some hub => hub.antigravityAdmissionMu.atomically do liftM action
 
 /-- Record an active Antigravity turn for `missionId` on `accountId` (with bounded TTL so leaked
     client turns auto-expire) and update the mission's sticky account affinity. -/
 def recordAntigravityTurnStart (hub? : Option ProviderRuntimeHub) (missionId accountId : String)
-    (nowSec : UInt64) (ttlSec : UInt64 := 1800) : IO Unit := do
+    (nowSec : UInt64) (ttlSec : UInt64 := 1800) (attempt : String := "") : IO Unit := do
   let mid := missionId.trimAscii.toString
   let aid := accountId.trimAscii.toString
   if mid.isEmpty || aid.isEmpty then return
@@ -239,19 +251,19 @@ def recordAntigravityTurnStart (hub? : Option ProviderRuntimeHub) (missionId acc
   let exp := nowSec + ttlSec
   hub.mu.atomically do
     let st ← get
-    let live := st.antigravityActiveTurns.filter fun (m, _, e) => m != mid && e > nowSec
+    let live := st.antigravityActiveTurns.filter fun (m, _, e, _) => m != mid && e > nowSec
     let aff0 := st.antigravityMissionAffinity.filter fun (m, _) => m != mid
     let aff := (if aff0.size ≥ 256 then aff0.extract (aff0.size - 255) aff0.size else aff0).push (mid, aid)
-    set { st with antigravityActiveTurns := live.push (mid, aid, exp), antigravityMissionAffinity := aff }
+    set { st with antigravityActiveTurns := live.push (mid, aid, exp, attempt), antigravityMissionAffinity := aff }
 
 /-- Release `missionId`'s active Antigravity turn slot (keeping its affinity for the next turn). -/
-def clearAntigravityTurn (hub? : Option ProviderRuntimeHub) (missionId : String) : IO Unit := do
+def clearAntigravityTurn (hub? : Option ProviderRuntimeHub) (missionId : String) (attempt : String := "") : IO Unit := do
   let mid := missionId.trimAscii.toString
   if mid.isEmpty then return
   let some hub := hub? | return
   hub.mu.atomically do
     let st ← get
-    let live := st.antigravityActiveTurns.filter fun (m, _, _) => m != mid
+    let live := st.antigravityActiveTurns.filter fun (m, _, _, key) => m != mid || key != attempt
     set { st with antigravityActiveTurns := live }
 
 /-- Snapshot current in-flight turn counts per Antigravity account (excluding `excludeMissionId` so
@@ -262,14 +274,14 @@ def snapshotAntigravityLoad (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
   let mid := excludeMissionId.trimAscii.toString
   let (turns, pref?) ← hub.mu.atomically do
     let st ← get
-    let live := st.antigravityActiveTurns.filter fun (_, _, e) => e > nowSec
+    let live := st.antigravityActiveTurns.filter fun (_, _, e, _) => e > nowSec
     if live.size != st.antigravityActiveTurns.size then
       set { st with antigravityActiveTurns := live }
     let pref? := if mid.isEmpty then none
       else (st.antigravityMissionAffinity.find? fun (m, _) => m == mid).map Prod.snd
     return (live, pref?)
   let loadFn : String → Nat := fun aid =>
-    turns.foldl (fun n (m, a, _) => if a == aid && (mid.isEmpty || m != mid) then n + 1 else n) 0
+    turns.foldl (fun n (m, a, _, _) => if a == aid && (mid.isEmpty || m != mid) then n + 1 else n) 0
   return (loadFn, pref?)
 
 /-! ## Shared Helpers -/
@@ -2356,19 +2368,22 @@ private def matchingHostAgyToken? (hp : HydratedProvider) : IO (Option String) :
   if tok.isEmpty || tok == hp.oauthToken then return none
   return some tok
 
-private def usageWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
+def usageWindowAvailability (w : JVal) (nowSec : UInt64) : Orb.LaunchAdmission.Availability := Id.run do
   let rawPct := match w.field? "used_percent" with
     | some (.num raw) => raw.trimAscii.toString
     | some (.str raw) => raw.trimAscii.toString
     | _ => ""
-  unless rawPct == "100" || rawPct.startsWith "100." do return false
+  unless rawPct == "100" || rawPct.startsWith "100." do return .ready
   match (w.fieldUInt64? "reset_at").orElse (fun _ => (w.fieldStr? "resets_at").bind parseIso8601EpochU64?) with
-  | some r => nowSec == 0 || r > nowSec
-  | none => true
+  | some r => return if r > nowSec then .waitUntil r else .ready
+  | none => return .unavailable
+
+private def usageWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool :=
+  usageWindowAvailability w nowSec != .ready
 
 /-- Persist exhausted Antigravity quota windows (e.g. `"Gemini · Weekly"` at 100%) and plan tier
     (`antigravity_plan`) into the sidecar auth file's `sandboxed_gemini_windows` whenever usage is
-    read. After a Core restart, `RemoteDispatch.antigravityAccountExhaustedOrRejected?` reads
+    read. After a Core restart, `RemoteDispatch.antigravityAvailability` reads
     `sandboxed_gemini_windows` from disk before the in-memory usage cache warms up, so exhausted
     accounts are skipped immediately instead of burning failover turns. -/
 def persistAntigravityUsageWindows (oauthFile : String) (payload : JVal) (nowSec : UInt64) : IO Unit := do
@@ -3853,6 +3868,21 @@ def refreshProviderUsageOnEnable (hub : ProviderRuntimeHub) (store : CoreStore) 
   if let some hp := hps.find? (·.id == providerId) then
     if hp.enabled && (hp.hasApiKey || hp.hasOAuth) && !usageProbeOnDemandOnly hp then
       refreshProviderUsageAsync hub store workingDir hp
+
+/-- Join the existing observation-only probe for stale accounts. Never hold
+the admission mutex or the hub state lock while waiting for the vendor. -/
+def refreshStaleAntigravityUsage (hub : ProviderRuntimeHub) (store : CoreStore)
+    (workingDir : String) (accounts : Array HydratedProvider) (now : UInt64) : IO Unit := do
+  if ← isHermeticTestMode then return
+  let entries ← hub.mu.atomically do return (← get).usageEntries
+  let mut tasks := #[]
+  for hp in accounts do
+    if hp.providerType == "antigravity" && hp.enabled && !hp.boundOauthFile.isEmpty &&
+        !entries.any (fun e => e.providerId == hp.id &&
+          now < max e.fetchedSec e.lastAttemptSec + usageRefreshAfterSecs) then
+      tasks := tasks.push (← ensureUsageRefreshTask hub store workingDir hp)
+  for task in tasks do
+    discard <| IO.wait task
 
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,

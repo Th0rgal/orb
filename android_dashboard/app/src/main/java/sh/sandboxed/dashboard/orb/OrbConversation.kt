@@ -3255,7 +3255,14 @@ fun OrbConversationPage(
                 } ?: currentMission?.str("status_message")
             } else null
             val planHarness = OrbGooglePlan.recoveryHarness(failedStatusMessage, selectedBackend)
-            if (planHarness != null && missionId != null) {
+            val recovery = currentMission?.let {
+                if (!isLive) OrbMissionRecovery.interruption(it) ?: OrbMissionRecovery.quota(it) else null
+            }
+            if (recovery != null && planHarness == null) {
+                item(key = "mission_recovery") {
+                    Text(recovery, color = OrbStyle.textMuted, fontSize = 14.sp)
+                }
+            } else if (planHarness != null && missionId != null) {
                 item(key = "plan_recovery_${missionId}") {
                     OrbPlanRecovery(
                         core = core,

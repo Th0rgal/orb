@@ -394,8 +394,13 @@ def readHttpRequest
       body := body
     }
 
-private def readLogTail64K (logPath? : Option String) : IO (Option String) :=
-  readJobLogTailBounded logPath? 65536
+/-- A terminal Codex crash can leave a tail inside an encoded tool response.
+    Keep the raw log in the authenticated paged reader, out of the status summary. -/
+def jobStatusTail (rec : JobRecord) : IO (Option String) := do
+  if rec.exitCode? == some 101 then
+    let .ok payload := OrbBin.Json.parse rec.payloadJson | return none
+    if payload.fieldBool? "managed_codex" == some true then return none
+  readJobLogTailBounded rec.logPath? 65536
 
 /-- Confine a requested git workspace path strictly under `workDir` (or `workDir`'s parent `.orb-worktrees/`
     directory for Orb-managed sibling worktrees), rejecting `..` traversal and symlinks escaping `workDir`. -/
@@ -744,7 +749,7 @@ def agyTranscriptTime (home : System.FilePath) (started now : UInt64) : IO UInt6
 
 private def sampledJobStatus (rec : JobRecord) (lp? : Option LiveProc) (activity? : Option String)
     (workDir : String) : IO JVal := do
-  let status := rec.toStatusJson (← readLogTail64K rec.logPath?)
+  let status := rec.toStatusJson (← jobStatusTail rec)
   let some lp := lp? | return status
   if activity?.isNone || rec.state != .running || !lp.execUnixUser.isEmpty then return status
   let mut sample := status

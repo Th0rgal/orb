@@ -377,3 +377,16 @@ describe("a launch Core refuses for a cause that clears by itself", () => {
     expect(launchRefusal(new ApiError(502, JSON.stringify({ error: "x", message: "m" }))).message).toContain('"error":"x"');
   });
 });
+
+it("shows a timed Antigravity retry without offering manual recovery", () => {
+  const wait = mission({status:"awaiting_user",terminal_reason:"antigravity_quota_wait",
+    continuation:{count:1,items:[{id:"wake",state:"scheduled",trigger:"time",reason:"Waiting for Antigravity quota",next_at:"2030-10-30T13:30:00Z"}]}});
+  expect(missionPhase(wait,true)).toMatchObject({label:"Retry scheduled",moving:false,detail:expect.stringContaining("Waiting for Antigravity quota · retry scheduled for")});
+  expect(missionPhase({...wait,status:"active"},true).label).not.toBe("Retry scheduled");
+});
+
+it("asks for manual review only for a typed Codex process interruption", () => {
+  const crash = mission({status:"blocked",terminal_reason:"codex_exit_101",status_message:"raw output"});
+  expect(missionPhase(crash,true).detail).toContain("Review the last actions before resuming");
+  expect(missionPhase(mission({status_message:"subprocess exit 101"}),true).detail).toBe("subprocess exit 101");
+});

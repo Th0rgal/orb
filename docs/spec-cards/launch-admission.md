@@ -83,3 +83,29 @@ recheck mutable state when lending. A new sign-in must be immediately
 eligible even if a retired turn reports a failure. See the
 [plan grant tests](../../lean/OrbCore/OrbCore/GoogleAiPlanAccountsTests.lean)
 and [plan lifecycle](../harnesses/google-ai-plan.md).
+
+## Quota recovery (19 December 2026)
+
+Source baseline Th0rgal/orb e7bf49d7f. Covered files are Orb/LaunchAdmission,
+OrbCore/RemoteDispatch and OrbCore/ProviderUsageAndLogin.
+
+On mission ada99454 two Neon requests failed 54 seconds apart. A known
+exhausted candidate is diagnostic evidence only. A matching five-hour AND
+weekly limit on one login clears at the later time. Across eligible logins
+the earliest of those times wins. Missing reset times, invalid authentication
+and incompatible plans do not supply a deadline. An active login beats a
+future deadline. A route refusal must never fall back to another identity.
+
+When a running turn hits a genuine quota limit with no immediately usable
+alternative, schedule one generation-fenced continuation for that deadline.
+Keep the same model. Do not retry an identity or verification refusal as a
+quota wait. Respect Stop, supersession, and earlier mission deadlines.
+A queued wakeup is a request to check admission again, not a reservation
+or a guarantee that the provider will serve the request.
+
+Positive trace at epoch 1000: login A has windows ending at 1200 and 1600,
+login B at 1500. Wait until 1500. Excluding B changes this to 1600.
+At equality B may run. Taking the first account or the shortest single
+window breaks this example. The Lean laws cover the decision on typed
+observations. JSON decoding, remote quota correctness, and scheduler
+liveness are outside their scope. TurnOutcomeTests exercises persistence.

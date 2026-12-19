@@ -16,6 +16,7 @@ import OrbCore.AutoPlacement
 import OrbCore.ManagedReuse
 import OrbCore.MemoryAndCloud
 import OrbCore.QueueCont
+import OrbCore.MissionDependencies
 import OrbCore.R7Core
 import OrbCore.LegacyHydrate
 import OrbCore.SecretAndApproval
@@ -1243,6 +1244,17 @@ def dispatchMcpToolCall
       return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments" "schedule_wakeup requires a mission_id (or a mission-scoped MCP session)" nowIso
     if normalizeMcpRole claims.role == "executor" && !callerMid.isEmpty && reqMid != callerMid then
       return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "forbidden" "executor sessions may only schedule wakeups for their own mission" nowIso
+    if let some dep := args.field? "dependency" then
+      let some (owner, generation) := callerMission?
+        | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "forbidden" "Mission session required" nowIso
+      if claims.isExternal || callerMid.isEmpty || reqMid != callerMid || owner != callerUserId then
+        return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "forbidden" "Only the calling mission can manage its dependencies" nowIso
+      match ← MissionDependencies.manage store callerMid owner idemKeyTop generation nowEpochSec args dep with
+      | .error e => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop e "Dependency not available or invalid" nowIso
+      | .ok result =>
+        let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args result nowIso reqMid
+          | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
+        return mcpOk settled
     let prompt := ((args.fieldStr? "prompt").getD "").trimAscii.toString
     if prompt.isEmpty then
       return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments" "prompt is required" nowIso
@@ -1923,19 +1935,18 @@ def dispatchMcpToolCall
     if controller then
       if let .error e ← nominateCreatedProjectController store effProj effProj mid nowIso callerUserId then
         return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" e nowIso
-    let notifyParentReq := (args.fieldBool? "notify_parent").getD false
+    let notifyParentReq := (args.fieldBool? "notify_parent").getD (!callerMid.isEmpty && parentMid == callerMid)
     let mut notifyParentArmed := false
     let mut notifyContId? : Option String := none
     if notifyParentReq && !parentMid.isEmpty && parentMid != mid then
       let contUuid ← newUuidV4
-      let childLabel := if title.trimAscii.toString.isEmpty then mid else s!"{title} ({mid})"
       let wakePrompt :=
-        s!"Child mission `{childLabel}` has settled. Inspect its result (`get_mission` / `get_consult_result` / `get_mission_events`) and continue."
+        s!"Child mission `{mid}` has settled or is blocked. Inspect its result (`get_mission` / `get_consult_result` / `get_mission_events`) and continue."
       let wakeData : ContinuationDraft := {
         id := contUuid
         missionId := parentMid
         requestId := s!"notify-parent:{mid}"
-        dueEpoch := nowEpochSec + 86400
+        dueEpoch := 253402300799
         triggerKind := "child_mission_terminal"
         reason := "child_mission_completed"
         prompt := wakePrompt
@@ -1955,7 +1966,7 @@ def dispatchMcpToolCall
     let mut resFields : Array (String × JVal) := #[
       ("mission_id", .str mid),
       ("id", .str mid),
-      ("status", .str initStatus),
+      ("status", .str (((← getMission? store mid).map (·.status)).getD initStatus)),
       ("backend", .str backend),
       ("model_override", if modelOv.isEmpty then .null else .str modelOv),
       -- What the caller asked for and what the turn is launched with (null: harness default).
@@ -2372,7 +2383,7 @@ def dispatchMcpToolCall
           discard <| appendMissionEvent store mid "user_message"
             (renderCompact (.obj #[("content", .str effPrompt), ("source", .str "mcp_resume")])) nowIso
           let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args
-            (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str "active")]) nowIso mid
+            (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str (((← getMission? store mid).map (·.status)).getD "active"))]) nowIso mid
             | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
           return mcpOk settled
       if let some mr ← getMission? store mid then

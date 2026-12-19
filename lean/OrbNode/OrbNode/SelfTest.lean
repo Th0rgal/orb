@@ -42,6 +42,20 @@ private def assertTrue (label : String) (cond : Bool) : IO Unit := do
   if !cond then
     throw (IO.userError s!"FAIL: {label}")
 
+private def testCodexCrashPages (root : String) : IO Unit := do
+  let raw := ("{\"item\":{\"aggregated_output\":\"".pushn 'x' 70000) ++ "\"}}\n"
+  let logPath := root ++ "/large-codex-output.log"
+  IO.FS.writeFile logPath raw
+  let receipt : JobRecord := {
+    jobId := "test-101", missionId := "mission-101", state := .failed, exitCode? := some 101
+    createdAt := "", payloadJson := "{\"managed_codex\":true}", logPath? := some logPath
+  }
+  let first ← readJobLogSliceBounded receipt.logPath? 0 65536 true
+  let last ← readJobLogSliceBounded receipt.logPath? first.nextOffset 65536 true
+  unless (← jobStatusTail receipt).isNone && first.nextOffset == 65536 &&
+      last.nextOffset == last.logLen && first.data ++ last.data == raw do
+    throw (IO.userError "Codex crash log must be paged without leaking into status")
+
 /-- Use real Runner preparation, including the test privd for the member lane.
     Exercise the final login-shell argv without granting a fixture new rights. -/
 private def testManagedCodexPreparation (cfg : NodeConfig) (user missionId root : String)
@@ -2162,6 +2176,7 @@ def runTests : IO UInt32 := do
   let randN ← IO.rand 100000 999999
   let tmpRoot := s!"/tmp/orb-node-selftest-{randN}-{nowEp}"
   IO.FS.createDirAll tmpRoot
+  testCodexCrashPages tmpRoot
   do
     let accelRoot := s!"{tmpRoot}/accel-env"
     IO.FS.createDirAll accelRoot

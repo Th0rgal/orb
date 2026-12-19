@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 import { ApprovalCancelled } from "./deviceApproval";
 import * as Ic from "./icons";
 import {
+  activeGrantDetail,
   approvePrivilegeAccess,
   bunkerStateLabel,
   denyPrivilegeAccess,
@@ -25,13 +26,6 @@ import { ago, useNow } from "./time";
 
 const POLL_MS = 5000;
 
-function until(raw: string | null | undefined, now: number): string {
-  const ms = raw ? Date.parse(raw) - now : NaN;
-  if (!Number.isFinite(ms) || ms <= 0) return "expired";
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60000);
-  return h > 0 ? `${h} h ${m} min left` : `${m} min left`;
-}
 const since = (raw?: string | null) => {
   const ts = raw ? Date.parse(raw) : NaN;
   return Number.isFinite(ts) ? ago(ts, Date.now(), { round: true, days: true }) : "";
@@ -159,7 +153,7 @@ export function PrivilegeAccessPanel(p: { onError: (message: string) => void; in
             <div class="s-row" data-testid="privilege-access-grant">
               <div class="s-row-text">
                 <div class="s-row-title">{requesterLabel(g)} · {requestTitle(g)}</div>
-                <div class="s-row-desc">{g.session_scoped ? "Ends with the session" : "Fixed lifetime"} · {until(g.expires_at, now())}</div>
+                <div class="s-row-desc">{activeGrantDetail(g, now())}</div>
               </div>
               <div class="s-row-ctrl">
                 <button class="s-btn" disabled={!!busy()} onClick={() => void run(g.id, () => revokePrivilegeAccess(g.id))}>Revoke</button>

@@ -402,6 +402,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
     val grantPrefs = remember { context.getSharedPreferences(GRANTS_PREFS, Context.MODE_PRIVATE) }
     var showGrants by remember { mutableStateOf(grantPrefs.getBoolean(GRANTS_EXPANDED_KEY, false)) }
     var access by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var grantTime by remember { mutableStateOf(java.time.Instant.now()) }
     var privilege by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var privilegeCommands by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var bunkerIncidents by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
@@ -509,6 +510,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 load()
+                if (privilege.isNotEmpty() || access.isNotEmpty()) grantTime = java.time.Instant.now()
                 delay(15_000)
             }
         }
@@ -570,11 +572,11 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
     var showEnrollDialog by remember { mutableStateOf(false) }
     var selectedCommand by remember { mutableStateOf<OrbActivityCompaction.CoalescedCommand?>(null) }
 
-    val livePrivilege = remember(privilege) { privilege.filter { OrbPrivilegeAccess.isLive(it) } }
-    val liveAccess = remember(access) {
+    val livePrivilege = remember(privilege, grantTime) { privilege.filter { OrbPrivilegeAccess.isLive(it, grantTime) } }
+    val liveAccess = remember(access, grantTime) {
         val active = access.filter {
             it["state"] == "approved" && runCatching {
-                java.time.Instant.parse(it["expires_at"] as String).isAfter(java.time.Instant.now())
+                java.time.Instant.parse(it["expires_at"] as String).isAfter(grantTime)
             }.getOrDefault(false)
         }
         OrbActivityCompaction.dedupeMissionGrants(active)
@@ -869,10 +871,12 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         "${OrbPrivilegeAccess.requester(g)} · ${OrbPrivilegeAccess.title(g)}",
-                                        color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                        color = Color.White, fontSize = 13.sp
                                     )
                                     Text(
-                                        grantMinutesLeft(g["expires_at"] as? String)?.let { "${formatMinutes(it)} left" } ?: "Session grant",
+                                        OrbPrivilegeAccess.unlocks(g) + " · expires " + OrbMissionRecovery.localTime(g["expires_at"]) +
+                                            (if (g["session_scoped"] == true) " or at session end" else "") +
+                                            ". Revoke to stop future use.",
                                         color = OrbStyle.textMuted, fontSize = 12.sp
                                     )
                                 }

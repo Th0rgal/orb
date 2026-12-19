@@ -157,7 +157,9 @@ export function itemDetail(i: Pick<ApprovalItem, "kind" | "tier" | "request">, p
     return "";
   }
   if (i.kind === "privilege") {
-    const p = { scope: str(r.scope) as PrivilegeScope, allowed_unit: str(r.allowed_unit) || null, session_scoped: r.session_scoped === true, ttl_minutes: Number(r.ttl_minutes) || 0 };
+    const p = { scope: str(r.scope) as PrivilegeScope, allowed_unit: str(r.allowed_unit) || null,
+      allowed_units: Array.isArray(r.allowed_units) ? r.allowed_units.filter((unit): unit is string => typeof unit === "string") : [],
+      session_scoped: r.session_scoped === true, ttl_minutes: Number(r.ttl_minutes) || 0 };
     return `Allows ${scopeUnlocks(p)} · ${lifetimeLabel(p)}`;
   }
   if (i.kind === "mission_access") {
