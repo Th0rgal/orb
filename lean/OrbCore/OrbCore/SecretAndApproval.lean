@@ -464,7 +464,7 @@ def mcpSecretList
       let key := (s.fieldStr? "key").getD ""
       let pid := (s.fieldStr? "projectId").getD ""
       let pname := ((projMap.find? (fun (k, _) => k == pid)).map Prod.snd).getD "unassigned"
-      let readable := !isCoreReservedComputeSecret key &&
+      let readable := key != "UMBREL_ROOT_PASSWORD" && !isCoreReservedComputeSecret key &&
         missionHasBwProjectAccess broker missionId projectSlug pname pid nowEpochSec nowIso callerSubject
       JVal.obj #[
         ("name", .str key),
