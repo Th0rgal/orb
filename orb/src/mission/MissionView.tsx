@@ -51,7 +51,7 @@ const Chapters = lazy(() => import("../Chapters").then(module => ({ default: mod
 const TurnRecap = lazy(() => import("../TurnRecap").then(module => ({ default: module.TurnRecap })));
 import { Transcript, UserTurn, applyStreamEvent, applyStreamEvents, userMessageText, type StreamItem } from "../Transcript";
 import { cacheRemember } from "../pageCache";
-import { antigravityBaseModel, defaultEffortLabel, effortLabel, normalizeEffort, supportedEfforts } from "../effort";
+import { antigravityBaseModel, defaultEffortLabel, effortDisplayParts, effortLabel, normalizeEffort, supportedEfforts } from "../effort";
 import {
   applyLiveEventsToTranscriptCache,
   applyWarmMissionPatch,
@@ -612,30 +612,43 @@ export function MissionDock(p: {
         <Show when={efforts().length > 0}>
           <span class="under-sep" aria-hidden="true">·</span>
           <div class="under-effort-wrap under-model-wrap">
-            <Show
-              when={canChangeEffort()}
-              fallback={
-                <span class="under-model" title={`Effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}>
-                  <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span>
+            {(() => {
+              const label = () => effortLabel(effort(), p.mission?.backend, p.mission?.model_override);
+              const parts = () => effortDisplayParts(effort(), p.mission?.backend, p.mission?.model_override);
+              const renderLabel = () => (
+                <span class="model-label">
+                  <Show when={parts().prefix}><span class="under-verbose-prefix">{parts().prefix}</span></Show>
+                  {parts().text}
+                  <Show when={parts().suffix}><span class="under-verbose-suffix">{parts().suffix}</span></Show>
                 </span>
-              }
-            >
-              <button
-                class={`under-model ${effortOpen() ? "on" : ""}`}
-                disabled={saving()}
-                title={idle() ? "Reasoning effort for the next turn" : p.mission?.backend === "claudecode" ? "Reasoning effort · applies to the running session" : "Reasoning effort · applies from the next turn"}
-                aria-label={`Reasoning effort: ${effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}`}
-                onClick={() => setEffortOpen(!effortOpen())}
-              >
-                <span class="model-label">{effortLabel(effort(),p.mission?.backend,p.mission?.model_override)}</span> <Ic.ChevronDown size={10} />
-              </button>
-              <Show when={effortOpen()}>
-                <Picker label="Reasoning effort" searchable={false} placement="top-start" selected={effort() ?? ""}
-                  items={[{id:"",label:defaultEffortLabel(p.mission?.backend,p.mission?.model_override)},...efforts().map(e => ({id:e,label:effortLabel(e)}))]}
-                  onClose={() => setEffortOpen(false)} onSelect={value => void pickEffort(value)}/>
+              );
+              return (
+                <Show
+                  when={canChangeEffort()}
+                  fallback={
+                    <span class="under-model" title={`Effort: ${label()}`}>
+                      {renderLabel()}
+                    </span>
+                  }
+                >
+                  <button
+                    class={`under-model ${effortOpen() ? "on" : ""}`}
+                    disabled={saving()}
+                    title={idle() ? "Reasoning effort for the next turn" : p.mission?.backend === "claudecode" ? "Reasoning effort · applies to the running session" : "Reasoning effort · applies from the next turn"}
+                    aria-label={`Reasoning effort: ${label()}`}
+                    onClick={() => setEffortOpen(!effortOpen())}
+                  >
+                    {renderLabel()} <Ic.ChevronDown size={10} />
+                  </button>
+                  <Show when={effortOpen()}>
+                    <Picker label="Reasoning effort" searchable={false} placement="top-start" selected={effort() ?? ""}
+                      items={[{id:"",label:defaultEffortLabel(p.mission?.backend,p.mission?.model_override)},...efforts().map(e => ({id:e,label:effortLabel(e)}))]}
+                      onClose={() => setEffortOpen(false)} onSelect={value => void pickEffort(value)}/>
 
-              </Show>
-            </Show>
+                  </Show>
+                </Show>
+              );
+            })()}
           </div>
         </Show>
         <Show when={p.mission?.backend === "codex"}>

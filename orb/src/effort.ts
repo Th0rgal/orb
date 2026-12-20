@@ -56,6 +56,24 @@ export function effortLabel(effort: string | null | undefined, backend?: string 
 }
 
 /**
+ * Split an effort label into its compact core (`Medium`) and optional verbose
+ * wrapper (`Default (` / `)`) so narrow dock bars can hide `"Default ()"` via CSS
+ * while preserving the full accessible label.
+ */
+export function effortDisplayParts(
+  effort: string | null | undefined,
+  backend?: string | null,
+  model?: string | null,
+): { prefix?: string; text: string; suffix?: string } {
+  const value = (effort ?? "").trim().toLowerCase() as Effort;
+  if (LABELS[value]) return { text: LABELS[value] };
+  const level = defaultEffort(backend, model);
+  return level
+    ? { prefix: `${DEFAULT_EFFORT_LABEL} (`, text: LABELS[level], suffix: ")" }
+    : { text: DEFAULT_EFFORT_LABEL };
+}
+
+/**
  * The level an unset effort runs at, or null when the harness decides.
  * Antigravity bakes effort into Carbon/Argon/Neon model ids: an id that names
  * a level keeps it, a bare one (or its `-eap` / legacy `agy-*` alias) takes
