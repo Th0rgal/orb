@@ -1862,12 +1862,14 @@ private def antigravityHooksJson (remote : Bool) : String :=
   let schedule := handler "^schedule$" (deny ("Orb does not allow the schedule tool: its cron keeps this turn running " ++
     "until Orb stops it. To continue later, call the sandboxed MCP tool schedule_wakeup instead."))
   -- A maximum-sized local worker shares the parent's memory and stdout watchdog.
-  -- https://antigravity.google/docs/hooks/ specifies toolCall.args.Subagents and
-  -- fail-open command errors. Return explicit JSON even on malformed input.
+  -- https://antigravity.google/docs/hooks/ documents toolCall.args.Subagents, while
+  -- single-subagent invoke_subagent calls pass top-level toolCall.args.TypeName.
+  -- Accept either shape only when every target is read-only `research`; fail closed otherwise.
   let route := deny ("Use start_mission with notify_parent=true for each worker so Orb can track its progress " ++
     "and give it a separate resource budget. Read-only research subagents may run locally.")
-  let research := "import json,sys; a=json.load(sys.stdin)['toolCall']['args']['Subagents']; " ++
-    "sys.exit(0 if isinstance(a,list) and a and all(x.get('TypeName')=='research' for x in a) else 1)"
+  let research := "import json,sys; a=json.load(sys.stdin)['toolCall']['args']; s=a.get('Subagents'); " ++
+    "ok=(isinstance(s,list) and bool(s) and all(isinstance(x,dict) and x.get('TypeName')=='research' for x in s)) " ++
+    "if 'Subagents' in a else (a.get('TypeName')=='research'); sys.exit(0 if ok else 1)"
   let check := "if python3 -I -c " ++ shellSingleQuote research ++
     " 2>/dev/null; then echo '{}'; else " ++ route ++ "; fi"
   let handlers := if remote then

@@ -352,9 +352,15 @@ def run : IO Unit := do
            else doc.fieldStr? "decision" == none))
       let calls := fun (kinds : Array String) => renderCompact (.obj #[("toolCall", .obj #[("args", .obj #[
         ("Subagents", .arr (kinds.map fun k => .obj #[("TypeName", .str k)]))])])])
+      let singleCall := fun (kind : String) => renderCompact (.obj #[("toolCall", .obj #[("args", .obj #[
+        ("TypeName", .str kind), ("Role", .str "Researcher"), ("Prompt", .str "inspect")])])])
       checkHook "invoke_subagent" (calls #["research"]) false
+      checkHook "invoke_subagent" (singleCall "research") false
       checkHook "invoke_subagent" (calls #["self"]) true
+      checkHook "invoke_subagent" (singleCall "self") true
       checkHook "invoke_subagent" (calls #["research","self"]) true
+      checkHook "invoke_subagent" "{\"toolCall\":{\"args\":{\"Subagents\":[],\"TypeName\":\"research\"}}}" true
+      checkHook "invoke_subagent" "{\"toolCall\":{\"args\":{\"Subagents\":[\"bad\"]}}}" true
       checkHook "invoke_subagent" "{" true
       checkHook "run_workflow" "{}" true
 

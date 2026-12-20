@@ -933,6 +933,10 @@ textarea:not(:placeholder-shown)::placeholder { color: transparent; opacity: 0; 
 @container (max-width: 660px) {
   .under:has(.speed-wrap) { gap: 3px; padding-inline: 5px; }
   .under:has(.speed-wrap) .under-link-pill { padding: 0 6px; }
+  .under:has(.under-account-wrap) .under-verbose-prefix,
+  .under:has(.under-account-wrap) .under-verbose-suffix,
+  .under:has(.speed-wrap) .under-verbose-prefix,
+  .under:has(.speed-wrap) .under-verbose-suffix { display: none; }
 }
 .under-model { min-width: 0; }
 button.under-model { color: inherit; }
@@ -964,7 +968,7 @@ button.under-model { color: inherit; }
 .under-link-pill { margin-left: auto; }
 .ctx-wrap, .ctx { margin-left: auto; flex: none; }
 .ctx-wrap { position: relative; }
-.ctx { color: inherit; }
+.ctx { color: inherit; font-variant-numeric: tabular-nums; }
 @container (max-width: 520px) {
   .under { gap: 4px; padding-left: 6px; padding-right: 6px; }
   .under-verbose-prefix, .under-verbose-suffix { display: none; }
