@@ -131,7 +131,7 @@ private def privilegeBrokerToolsJson : String :=
   "\"scope\":{\"type\":\"string\",\"enum\":[\"ops_read\",\"service_deploy\",\"root_exec\",\"dev_operator\"],\"default\":\"root_exec\",\"description\":\"Privilege scope: ops_read (read-only diagnostics), service_deploy (systemctl service lifecycle), root_exec (audited root argv), or dev_operator.\"}," ++
   "\"allowed_unit\":{\"type\":\"string\",\"description\":\"Optional systemd unit name restriction for service_deploy.\"}," ++
   "\"session_scoped\":{\"type\":\"boolean\",\"default\":true,\"description\":\"Revoke automatically when the mission session ends.\"}," ++
-  "\"ttl_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":240,\"default\":240,\"description\":\"Max grant lifetime in minutes (default 240).\"}," ++
+  "\"ttl_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1440,\"default\":240,\"description\":\"Max grant lifetime in minutes (default 240, single host up to 1440, fleet and dev up to 240).\"}," ++
   "\"wait_secs\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":25,\"default\":0,\"description\":\"Optional synchronous wait in seconds (0..25) before returning pending with auto_resume.\"}," ++
   "\"reason\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":500,\"description\":\"Why root/deploy access is needed; shown on Thomas's Touch ID / Face ID prompt.\"}}}}," ++
   "{\"name\":\"list_privileged_access\"," ++

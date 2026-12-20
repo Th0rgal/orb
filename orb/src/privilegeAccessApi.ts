@@ -317,6 +317,9 @@ export const grantMissionPrivilegeAccess = async (opts: {
   });
   const reqId = String(created?.id || created?.request_id || "");
   if (!reqId) throw new Error("Core did not return a privilege request ID.");
+  if (created.ttl_minutes != null && Number(created.ttl_minutes) !== opts.ttlMinutes) {
+    throw new Error("Core adjusted the duration. Review the pending request before approving.");
+  }
   const req: PrivilegeRequest = {
     id: reqId,
     requester_mission_id: opts.missionId,

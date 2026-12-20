@@ -1148,6 +1148,15 @@ def notifyPrivilegeApprovalDecision
   if let some cb := onMissionEvent? then
     cb mid "privilege_approval_decided" evPayload
 
+/-- Single-host grants can last a day. Approval can shorten a request,
+    never extend its signed duration. Keep the separate dev and fleet limits. -/
+def privilegeTtlMinutes (scope host : String) (requested : Nat)
+    (approved? : Option Nat := none) : Nat :=
+  let single := host.trimAscii.toString.toLower
+  let limit := if single.isEmpty || single == "all" || single == "*" ||
+      !["root_exec", "host_admin", "ops_read", "service_deploy"].contains scope then 240 else 1440
+  Nat.max 1 (Nat.min limit (Nat.min requested (approved?.getD requested)))
+
 private def approveSinglePrivilegeRequest
     (st : CoreStore)
     (dataRoot reqId : String)
@@ -1176,10 +1185,6 @@ private def approveSinglePrivilegeRequest
     | return .error (500, "{\"error\":\"csprng_failed\"}")
   let leaseTok := "orb-pl-" ++ bytesToHexLower rnd
   let baseTtl := (r.fieldNat? "ttl_minutes").getD 30
-  let ttlMins := Nat.min 240 (Nat.max 1 (ttlOverride?.getD baseTtl))
-  let sessScoped := sessScopedOverride?.getD ((r.fieldBool? "session_scoped").getD true)
-  let expEpoch := nowEpochSec + (ttlMins * 60).toUInt64
-  let expIso := formatEpochIso8601Utc expEpoch
   let units := extractAllowedUnitsFromRequest r
   let unitsJson := renderCompact (.arr (units.map JVal.str))
   let mid := ((r.fieldStr? "requester_mission_id").orElse (fun _ => r.fieldStr? "mission_id") |>.getD "").trimAscii.toString
@@ -1189,6 +1194,10 @@ private def approveSinglePrivilegeRequest
   let scope :=
     let sc := ((r.fieldStr? "scope").getD "ops_read").trimAscii.toString
     if sc == "systemctl" || sc.isEmpty then "service_deploy" else sc
+  let ttlMins := privilegeTtlMinutes scope targetHost baseTtl ttlOverride?
+  let sessScoped := ((r.fieldBool? "session_scoped").getD true) || sessScopedOverride?.getD false
+  let expEpoch := nowEpochSec + (ttlMins * 60).toUInt64
+  let expIso := formatEpochIso8601Utc expEpoch
   let lease : PrivilegeLeaseRecord := {
     grantId := gid
     leaseToken := leaseTok
@@ -1250,7 +1259,6 @@ def mcpRequestPrivilegedAccess
   let doc ← readDataJsonObj dataRoot "privilege_access.json"
   let reqs := (doc.fieldArr? "requests").getD #[]
   let reqId ← newUuidV4
-  let clampedTtl := Nat.min 240 (Nat.max 1 ttlMinutes)
   let cleanMid := missionId.trimAscii.toString
   let cleanHost := if targetHost.trimAscii.toString.isEmpty then "self" else targetHost.trimAscii.toString
   let cleanScope :=
@@ -1259,6 +1267,7 @@ def mcpRequestPrivilegedAccess
     else if sc.isEmpty then "root_exec"
     else sc
   let cleanHost := if cleanScope == "dev_operator" then "dev" else cleanHost
+  let clampedTtl := privilegeTtlMinutes cleanScope cleanHost ttlMinutes
   let allowedUnits := if cleanScope == "dev_operator" then #[] else allowedUnits
   let cleanUnits := allowedUnits.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let allowedUnitField : JVal := match cleanUnits[0]? with | some u => .str u | none => .null

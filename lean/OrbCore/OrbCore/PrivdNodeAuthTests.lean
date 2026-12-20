@@ -122,6 +122,14 @@ def run (root : String) : IO Unit := do
       "a child mission cannot inherit its parent's administrative grant"
     check (denied (← send (bearer ashurTok) (body "m-nimrud" "lease-admin" "self" "nimrud")) "lease_denied")
       "a host grant cannot move with the mission"
+    let duration := OrbCore.SecretAndApproval.privilegeTtlMinutes
+    check (duration "root_exec" "ashur" 1440 none == 1440 &&
+      duration "service_deploy" "ashur" 2000 none == 1440 &&
+      duration "ops_read" "ashur" 15 (some 1440) == 15 &&
+      duration "root_exec" "ashur" 1440 (some 60) == 60 &&
+      duration "dev_operator" "dev" 1440 none == 240 &&
+      duration "root_exec" " ALL " 1440 none == 240)
+      "Single-host privileges allow one day and approval never increases duration"
     check (!OrbCore.SecretAndApproval.grantTargetMatches "nimrud" "self" "")
       "missing execution host is not evidence that a specific host is self"
 

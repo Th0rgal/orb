@@ -24,6 +24,7 @@ import {
 } from "./privilegeAccessApi";
 
 const DURATIONS = [
+  { label: "15 minutes", minutes: 15 },
   { label: "1 hour", minutes: 60 },
   { label: "4 hours", minutes: 240 },
   { label: "8 hours", minutes: 480 },
@@ -109,7 +110,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
 
       <SettingsRow
         title="Pre-authorize this mission"
-        desc={`Allows ${scopeUnlocks({scope: scope()})} on ${hostLabel(targetHost().trim()) || "the selected host"} for ${ttlMinutes() / 60} h without further prompts. Revoke here to stop future use.`}
+        desc={`Allows ${scopeUnlocks({scope: scope()})} on ${hostLabel(targetHost().trim()) || "the selected host"} for ${DURATIONS.find(d => d.minutes === ttlMinutes())?.label} without further prompts. Revoke here to stop future use.`}
       >
         <form
           style={{ display: "flex", "flex-wrap": "wrap", gap: "6px", "align-items": "center" }}
