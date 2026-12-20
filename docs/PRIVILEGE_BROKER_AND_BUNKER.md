@@ -111,3 +111,4 @@ stops execution. Retry the original operation after approval.
 Core checks the lease and bunker again after lookup. SSH requires a known
 host key. Only sudo receives the input pipe. Even if authentication is
 skipped, the payload reads EOF. An all-host lease or self target is denied.
+Core reserves this name. Direct secret_get and secret_wait delivery is refused even after approval. Recheck deployment state before retrying an approved operation.

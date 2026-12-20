@@ -122,6 +122,9 @@ def run (root : String) : IO Unit := do
       "a child mission cannot inherit its parent's administrative grant"
     check (denied (← send (bearer ashurTok) (body "m-nimrud" "lease-admin" "self" "nimrud")) "lease_denied")
       "a host grant cannot move with the mission"
+    let refused ← OrbCore.SecretAndApproval.mcpSecretGet "" "" "m" "" "UMBREL_ROOT_PASSWORD" "" false 0
+    check (refused.fieldStr? "status" == some "refused" && (refused.field? "secret_delivery").isNone)
+      "Umbrel authentication is never delivered through secret_get"
     let permit := OrbCore.SecretAndApproval.permitsUmbrelSudo
     let dest := some "umbrel"
     check (permit false "m" "umbrel" "umbrel" dest true "root_exec" #["id"] &&

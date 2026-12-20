@@ -473,7 +473,7 @@ def mcpSecretList
       ]
     return .obj #[("configured", .bool true), ("secrets", .arr items)]
 
-def mcpSecretGet
+private def brokerLookup
     (workingDir dataRoot missionId projectSlug secretName reason : String)
     (callerOnManagedNode : Bool)
     (nowEpochSec : UInt64) (callerSubject : String := "") : IO JVal := do
@@ -543,6 +543,14 @@ def mcpSecretGet
       ("project", if projectSlug.isEmpty then .null else .str projectSlug),
      ("secret_delivery", .obj #[("name", .str (if safeName.isEmpty then "secret" else safeName)), ("value", .str val)])
      ]
+
+def mcpSecretGet
+    (workingDir dataRoot missionId projectSlug secretName reason : String)
+    (callerOnManagedNode : Bool)
+    (nowEpochSec : UInt64) (callerSubject : String := "") : IO JVal := do
+  if secretName == "UMBREL_ROOT_PASSWORD" then
+    return .obj #[("status", .str "refused"), ("error", .str "Use execute_privileged_command with umbrel_sudo")]
+  brokerLookup workingDir dataRoot missionId projectSlug secretName reason callerOnManagedNode nowEpochSec callerSubject
 
 def mcpSecretWait
     (workingDir dataRoot missionId projectSlug requestId callerSubject : String)
@@ -624,7 +632,9 @@ def armSecretApprovalWakeup
   let cid ← newUuidV4
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let target := if !secretName.trimAscii.toString.isEmpty then secretName.trimAscii.toString else bwProject.trimAscii.toString
-  let prompt := s!"Secret approval update for `{target}` ({kind}, request `{rid}`). Call `secret_get` / `secret_list` and continue."
+  let prompt := if secretName == "UMBREL_ROOT_PASSWORD" then
+      "Check approval before retrying execute_privileged_command with umbrel_sudo. Never fetch the secret."
+    else s!"Secret approval update for `{target}` ({kind}, request `{rid}`). Call `secret_get` / `secret_list` and continue."
   let ins ← execParamQuery st.missionsDb
     ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
      "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'secret_approval','secret_approval',?5,?6,?7,'secret-approval','','',1,?8,?8);")
@@ -649,7 +659,9 @@ def notifySecretApprovalDecision
   let bwProj := (targetReq.fieldStr? "bitwarden_project").getD "" |>.trimAscii.toString
   let target := if !secName.isEmpty then secName else if !bwProj.isEmpty then bwProj else reqId
   let prompt :=
-    if decision == "approved" then
+    if decision == "approved" && secName == "UMBREL_ROOT_PASSWORD" then
+      "Umbrel sudo approved. Recheck deployment state and retry execute_privileged_command with umbrel_sudo if needed. Never fetch the secret."
+    else if decision == "approved" then
       s!"Secret approval granted for `{target}` (request `{reqId}`). Call `secret_get` / `secret_list` now and continue."
     else
       s!"Secret approval was denied for `{target}` (request `{reqId}`). Adjust your plan or ask the user how to proceed."
@@ -1587,7 +1599,9 @@ def mcpExecutePrivilegedCommand
     (placementNode? : Option String)
     (bunkerStateLive : UInt8)
     (args : JVal)
-    (nowEpochSec : UInt64) (fetchUmbrel : IO JVal) : IO (Except (String × String) JVal) := do
+    (nowEpochSec : UInt64) (workingDir project : String)
+    (isManaged : IO Bool) (armPending : JVal → IO Unit) : IO (Except (String × String) JVal) := do
+  let useSecret := args.fieldBool? "umbrel_sudo" == some true
   let rawTarget := ((args.fieldStr? "target_host").getD "").trimAscii.toString
   if rawTarget.isEmpty then
     return .error ("invalid_arguments", "target_host is required")
@@ -1643,9 +1657,9 @@ def mcpExecutePrivilegedCommand
     else
       let sql :=
         if !missionId.isEmpty then
-          "SELECT lease_token, target_host, expires_at_epoch FROM privilege_leases WHERE mission_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
+          "SELECT lease_token, target_host, expires_at_epoch, scope FROM privilege_leases WHERE mission_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
         else
-          "SELECT lease_token, target_host, expires_at_epoch FROM privilege_leases WHERE mission_id='' AND session_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
+          "SELECT lease_token, target_host, expires_at_epoch, scope FROM privilege_leases WHERE mission_id='' AND session_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
       let qArgs := #[if !missionId.isEmpty then missionId else sessionId]
       match ← execParamQuery st.missionsDb sql qArgs with
       | .error _ => pure none
@@ -1657,7 +1671,8 @@ def mcpExecutePrivilegedCommand
             let tok := (r[0]?).getD ""
             let lHost := canonicalPrivilegeTargetHost ((r[1]?).getD "")
             let exp := (((r[2]?).bind String.toNat?).getD 0).toUInt64
-            let hostOk := lHost == "all" || lHost == normTarget || lHost == execHost
+            let hostOk := if useSecret then lHost == "umbrel" && r[3]? == some "root_exec"
+              else lHost == "all" || lHost == normTarget || lHost == execHost
             if !tok.isEmpty && nowEpochSec < exp && hostOk then
               found := some tok
         pure found
@@ -1726,37 +1741,51 @@ def mcpExecutePrivilegedCommand
     liveLeaseEp (if lease.revoked then 0 else liveLeaseEp) nowEpochSec lease.expiresAtEpoch
     cmdDigest cmdDigest
   let allowExec := (privWord &&& 1) == 1 && toctouWord == 257
-  discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" allowExec s!"{nowEpochSec}"
+  let auditPre := fun (allowed : Bool) =>
+    appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" allowed s!"{nowEpochSec}"
   if !allowExec then
+    discard <| auditPre false
     let code := if bunkerState != 0 then "bunker_active" else "lease_denied"
     let msg := if bunkerState != 0 then "Bunker Mode is active; privileged host execution is locked"
       else "Privilege lease verification denied execution (expired, revoked, or host mismatch)"
     return .error (code, msg)
-  let useSecret := args.fieldBool? "umbrel_sudo" == some true
   if (args.field? "umbrel_sudo").isSome && (args.fieldBool? "umbrel_sudo").isNone then
+    discard <| auditPre false
     return .error ("invalid_arguments", "umbrel_sudo must be boolean")
   let mut input? : Option String := none
   if useSecret then
     if !permitsUmbrelSudo isExternal missionId normTarget normLeaseHost sshDest? needsSudo lease.scope argv then
+      discard <| auditPre false
       return .error ("scope_violation", "Umbrel sudo requires a mission's explicit Umbrel root_exec grant and unwrapped argv")
-    let .ok reply ← fetchUmbrel.toBaseIO
-      | return .error ("secret_unavailable", "Umbrel sudo authorization unavailable")
+    let managed ← isManaged
+    let .ok reply ← (brokerLookup workingDir dataRoot missionId project "UMBREL_ROOT_PASSWORD"
+      "Authenticate approved Umbrel sudo command" managed (← coreEpochSec) ("mission:" ++ missionId)).toBaseIO
+      | do
+        discard <| auditPre false
+        return .error ("secret_unavailable", "Umbrel sudo authorization unavailable")
     if reply.fieldStr? "status" == some "pending" then
+      armPending reply
+      discard <| auditPre false
       return .error ("secret_pending", "Approve Umbrel secret use in Inbox, then retry")
     let password := ((reply.field? "secret_delivery").bind (·.fieldStr? "value")).getD ""
     if reply.fieldStr? "status" != some "granted" || password.trimAscii.isEmpty ||
         password.toList.any (fun c => c == '\n' || c == '\r' || c.toNat == 0) then
+      discard <| auditPre false
       return .error ("secret_unavailable", "Umbrel sudo requires an authorized single-line secret")
     let some fresh ← lookupPrivilegeLease? st leaseTok
-      | return .error ("lease_denied", "Umbrel grant unavailable")
+      | do
+        discard <| auditPre false
+        return .error ("lease_denied", "Umbrel grant unavailable")
     let now ← coreEpochSec
     let (active, expires) ← privilegeLeaseLiveness st fresh now
     if fresh.revoked || fresh.grantId != lease.grantId || fresh.leaseEpoch != lease.leaseEpoch ||
         fresh.scope != lease.scope || fresh.targetHost != lease.targetHost || fresh.missionId != missionId ||
         !fresh.biometricSigned || active == 0 || now ≥ expires || now ≥ fresh.expiresAtEpoch ||
         (← readPersistedBunkerState st) != 0 then
+      discard <| auditPre false
       return .error ("lease_denied", "Umbrel authorization changed during secret lookup")
     input? := some (password ++ "\n")
+  discard <| auditPre true
   let stdin? := input?
   let t0Ms ← IO.monoMsNow
   let runExec : IO IO.Process.Output := do
@@ -1810,11 +1839,10 @@ def mcpExecutePrivilegedCommand
     if out.exitCode == 124 then
       discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[timeout] {cmdText}" true s!"{nowEpochSec}"
       return .error ("exec_timeout", s!"Privileged command on `{execHost}` timed out after 120s")
-    if let some line := stdin? then
+    let unsafeOutput := stdin?.any fun line =>
       let secret := (line.dropEnd 1).toString
-      if out.stdout.contains secret || out.stderr.contains secret then
-        return .error ("unsafe_output", "Umbrel command output withheld")
-    let stdoutSha := bytesToHexLower (sha256Bytes out.stdout.toUTF8)
+      out.stdout.contains secret || out.stderr.contains secret
+    let stdoutSha := if unsafeOutput then "withheld" else bytesToHexLower (sha256Bytes out.stdout.toUTF8)
     discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost cmdText true s!"{nowEpochSec}"
     let nowIso := formatEpochIso8601Utc nowEpochSec
     let doc ← readDataJsonObj dataRoot "privilege_access.json"
@@ -1835,6 +1863,8 @@ def mcpExecutePrivilegedCommand
     ]
     let cappedCmdAudits := (#[cmdAuditEntry] ++ cmdAudits).extract 0 500
     discard <| writeDataJsonObj dataRoot "privilege_access.json" (doc.setField "command_audit" (.arr cappedCmdAudits))
+    if unsafeOutput then
+      return .error ("unsafe_output", "Umbrel command output withheld")
     return .ok (.obj #[
       ("allow_exec", .bool true),
       ("grant_id", .str lease.grantId),
