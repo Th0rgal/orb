@@ -100,3 +100,15 @@ grants do not change. Revocation and expiry stop future commands.
 Desktop Mission Settings offers 15 minutes, 1 hour, 4 hours, 8 hours and
 24 hours. Both clients display the server duration and support approval and
 revocation. The shared privilege-access fixture covers a session-bound day.
+
+### Umbrel sudo
+
+With an explicit Umbrel root_exec lease, a mission can set
+`umbrel_sudo: true` on execute_privileged_command. Supply plain argv.
+Core checks the existing host and command policy before requesting
+UMBREL_ROOT_PASSWORD through the mission's secret policy. Pending approval
+stops execution. Retry the original operation after approval.
+Core checks the lease and bunker again after lookup. SSH requires a known
+host key. Only sudo receives the input pipe. Even if authentication is
+skipped, the payload reads EOF. An all-host lease or self target is denied.
+Core reserves this name. Direct secret_get and secret_wait delivery is refused even after approval. Recheck deployment state before retrying an approved operation.

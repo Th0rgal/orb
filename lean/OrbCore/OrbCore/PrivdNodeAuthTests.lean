@@ -122,6 +122,23 @@ def run (root : String) : IO Unit := do
       "a child mission cannot inherit its parent's administrative grant"
     check (denied (← send (bearer ashurTok) (body "m-nimrud" "lease-admin" "self" "nimrud")) "lease_denied")
       "a host grant cannot move with the mission"
+    let refused ← OrbCore.SecretAndApproval.mcpSecretGet "" "" "m" "" "UMBREL_ROOT_PASSWORD" "" false 0
+    check (refused.fieldStr? "status" == some "refused" && (refused.field? "secret_delivery").isNone)
+      "Umbrel authentication is never delivered through secret_get"
+    let permit := OrbCore.SecretAndApproval.permitsUmbrelSudo
+    let dest := some "umbrel"
+    check (permit false "m" "umbrel" "umbrel" dest true "root_exec" #["id"] &&
+      !permit true "m" "umbrel" "umbrel" dest true "root_exec" #["id"] &&
+      !permit false "m" "umbrel" "all" dest true "root_exec" #["id"] &&
+      !permit false "m" "self" "umbrel" dest true "root_exec" #["id"] &&
+      !permit false "m" "umbrel" "umbrel" (some "ashur") true "root_exec" #["id"] &&
+      !permit false "m" "umbrel" "umbrel" dest true "ops_read" #["id"] &&
+      !permit false "m" "umbrel" "umbrel" dest true "root_exec" #["/bin/sudo"])
+      "secret-backed sudo is specific to a mission and a named Umbrel root grant"
+    let probe ← IO.Process.output { cmd := "/bin/sh", args := #["-c",
+      OrbCore.SecretAndApproval.umbrelExecScript, "orb-sudo", "cat"] } (some "synthetic-unread-input\n")
+    check (probe.exitCode == 0 && probe.stdout.isEmpty && probe.stderr.isEmpty)
+      "passwordless execution still closes stdin before starting the payload"
     let duration := OrbCore.SecretAndApproval.privilegeTtlMinutes
     check (duration "root_exec" "ashur" 1440 none == 1440 &&
       duration "service_deploy" "ashur" 2000 none == 1440 &&
