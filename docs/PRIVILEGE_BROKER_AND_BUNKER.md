@@ -87,3 +87,16 @@ grant. A grant can be session-scoped or time-limited, can be revoked early,
 and remains subject to the bunker and command checks. The host_admin alias
 has exactly the same restrictions as root_exec. PrivdNodeAuthTests covers
 a successful admin call, a different mission and a different node.
+
+## Single-host grant duration
+
+A host privilege request can specify 1 through 1,440 minutes. The MCP default
+is still 240 minutes. Fleet-wide grants and dev operator grants retain their
+240-minute ceiling. Core records the bounded duration before signing. An
+approval can shorten the recorded duration and can require session expiry.
+It cannot extend that duration or remove a session restriction. Existing
+grants do not change. Revocation and expiry stop future commands.
+
+Desktop Mission Settings offers 15 minutes, 1 hour, 4 hours, 8 hours and
+24 hours. Both clients display the server duration and support approval and
+revocation. The shared privilege-access fixture covers a session-bound day.

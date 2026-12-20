@@ -115,25 +115,32 @@ describe('privilege access',()=>{
    expect(vi.mocked(signedApi).mock.calls[0][1]).toBe('/api/privilege-access/70d723dd-1eaa-411e-83f9-1350e448c4d7/approve');
    expect(vi.mocked(signedApi).mock.calls[1][1]).toBe('/api/privilege-access/requests/70d723dd-1eaa-411e-83f9-1350e448c4d7/approve');
   });
+  it('requires review if the server changes the duration', async () => {
+    vi.mocked(api).mockResolvedValueOnce({ id: 'shorter', ttl_minutes: 240 });
+    await expect(grantMissionPrivilegeAccess({
+      missionId: 'm', targetHost: 'agent-core', scope: 'root_exec', ttlMinutes: 1440,
+    })).rejects.toThrow('Core adjusted the duration');
+    expect(signedApi).not.toHaveBeenCalled();
+  });
   it('pre-authorizes a time-bounded mission-scoped lease with one hardware signature', async () => {
    vi.mocked(api).mockResolvedValueOnce({
     id: 'req-m1',
     requester_mission_id: 'm-123',
     target_host: 'agent-core',
     scope: 'service_deploy',
-    ttl_minutes: 240,
+    ttl_minutes: 1440,
     session_scoped: false,
     state: 'pending',
     created_at: iso(0),
    });
    vi.mocked(signedApi).mockResolvedValueOnce(
-    req({ id: 'req-m1', requester_mission_id: 'm-123', state: 'approved', session_scoped: false, ttl_minutes: 240, expires_at: iso(4 * 3600_000) }),
+    req({ id: 'req-m1', requester_mission_id: 'm-123', state: 'approved', session_scoped: false, ttl_minutes: 1440, expires_at: iso(24 * 3600_000) }),
    );
    await grantMissionPrivilegeAccess({
     missionId: 'm-123',
     scope: 'service_deploy',
     targetHost: 'agent-core',
-    ttlMinutes: 240,
+    ttlMinutes: 1440,
     allowedUnit: 'orb-core.service',
    });
    expect(vi.mocked(api)).toHaveBeenCalledWith(
@@ -146,7 +153,7 @@ describe('privilege access',()=>{
    expect(vi.mocked(signedApi).mock.calls[0].slice(0, 3)).toEqual([
     'POST',
     '/api/privilege-access/req-m1/approve',
-    { ttl_minutes: 240, session_scoped: false },
+    { ttl_minutes: 1440, session_scoped: false },
    ]);
   });
   it('MissionPermissionsCard scopes leases to the current mission and renders pre-authorize form', async () => {

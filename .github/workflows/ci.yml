@@ -167,7 +167,7 @@ jobs:
       - name: Install the module-cache transport
         id: module-cli
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
       - name: Isolate pull request module writes
         if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'pull_request'
         run: echo "TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX")" >> "$GITHUB_ENV"
@@ -422,7 +422,7 @@ jobs:
           persist-credentials: false
       - name: Install the module-cache transport
         id: module-cli
-        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
+        uses: lfglabs-dev/turbo-lean/.github/actions/install-cache-client@ad97f62b5cdbd4bd65419bbd085d650f75a6e22d
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.test.outputs.module_cache_artifact }}
