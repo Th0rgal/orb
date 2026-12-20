@@ -1151,7 +1151,7 @@ def notifyPrivilegeApprovalDecision
 /-- Single-host grants can last a day. Approval can shorten a request,
     never extend its signed duration. Keep the separate dev and fleet limits. -/
 def privilegeTtlMinutes (scope host : String) (requested : Nat)
-    (approved? : Option Nat := none) : Nat :=
+    (approved? : Option Nat) : Nat :=
   let single := host.trimAscii.toString.toLower
   let limit := if single.isEmpty || single == "all" || single == "*" ||
       !["root_exec", "host_admin", "ops_read", "service_deploy"].contains scope then 240 else 1440
@@ -1267,7 +1267,7 @@ def mcpRequestPrivilegedAccess
     else if sc.isEmpty then "root_exec"
     else sc
   let cleanHost := if cleanScope == "dev_operator" then "dev" else cleanHost
-  let clampedTtl := privilegeTtlMinutes cleanScope cleanHost ttlMinutes
+  let clampedTtl := privilegeTtlMinutes cleanScope cleanHost ttlMinutes none
   let allowedUnits := if cleanScope == "dev_operator" then #[] else allowedUnits
   let cleanUnits := allowedUnits.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let allowedUnitField : JVal := match cleanUnits[0]? with | some u => .str u | none => .null
