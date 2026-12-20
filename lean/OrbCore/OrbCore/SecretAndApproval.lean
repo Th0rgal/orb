@@ -1572,6 +1572,14 @@ private def privShellSingleQuote (s : String) : String :=
 /-- Execute an audited privileged command over Core's SSH broker (or locally for an explicit `agent-core`
     grant) after verifying the active biometric lease through `OrbBin.PrivdShared.checkScopeRestrictions`,
     `Orb.Kernel.bunkerStep`, `Orb.Kernel.privilegeStep`, and `Orb.Kernel.authToctouExecuteStep`. -/
+def permitsUmbrelSudo (external : Bool) (mission target granted : String)
+    (dest : Option String) (needsSudo : Bool) (scope : String) (argv : Array String) : Bool :=
+  !external && !mission.isEmpty && target == "umbrel" && granted == "umbrel" &&
+    dest == some "umbrel" && needsSudo && scope == "root_exec" &&
+    (argv[0]?.any fun cmd => !cmd.isEmpty && !cmd.startsWith "-" && (cmd.splitOn "/").getLast? != some "sudo")
+
+def umbrelExecScript : String := "exec \"$@\" </dev/null"
+
 def mcpExecutePrivilegedCommand
     (st : CoreStore)
     (dataRoot missionId sessionId : String)
@@ -1579,7 +1587,7 @@ def mcpExecutePrivilegedCommand
     (placementNode? : Option String)
     (bunkerStateLive : UInt8)
     (args : JVal)
-    (nowEpochSec : UInt64) : IO (Except (String × String) JVal) := do
+    (nowEpochSec : UInt64) (fetchUmbrel : IO JVal) : IO (Except (String × String) JVal) := do
   let rawTarget := ((args.fieldStr? "target_host").getD "").trimAscii.toString
   if rawTarget.isEmpty then
     return .error ("invalid_arguments", "target_host is required")
@@ -1724,6 +1732,32 @@ def mcpExecutePrivilegedCommand
     let msg := if bunkerState != 0 then "Bunker Mode is active; privileged host execution is locked"
       else "Privilege lease verification denied execution (expired, revoked, or host mismatch)"
     return .error (code, msg)
+  let useSecret := args.fieldBool? "umbrel_sudo" == some true
+  if (args.field? "umbrel_sudo").isSome && (args.fieldBool? "umbrel_sudo").isNone then
+    return .error ("invalid_arguments", "umbrel_sudo must be boolean")
+  let mut input? : Option String := none
+  if useSecret then
+    if !permitsUmbrelSudo isExternal missionId normTarget normLeaseHost sshDest? needsSudo lease.scope argv then
+      return .error ("scope_violation", "Umbrel sudo requires a mission's explicit Umbrel root_exec grant and unwrapped argv")
+    let .ok reply ← fetchUmbrel.toBaseIO
+      | return .error ("secret_unavailable", "Umbrel sudo authorization unavailable")
+    if reply.fieldStr? "status" == some "pending" then
+      return .error ("secret_pending", "Approve Umbrel secret use in Inbox, then retry")
+    let password := ((reply.field? "secret_delivery").bind (·.fieldStr? "value")).getD ""
+    if reply.fieldStr? "status" != some "granted" || password.trimAscii.isEmpty ||
+        password.toList.any (fun c => c == '\n' || c == '\r' || c.toNat == 0) then
+      return .error ("secret_unavailable", "Umbrel sudo requires an authorized single-line secret")
+    let some fresh ← lookupPrivilegeLease? st leaseTok
+      | return .error ("lease_denied", "Umbrel grant unavailable")
+    let now ← coreEpochSec
+    let (active, expires) ← privilegeLeaseLiveness st fresh now
+    if fresh.revoked || fresh.grantId != lease.grantId || fresh.leaseEpoch != lease.leaseEpoch ||
+        fresh.scope != lease.scope || fresh.targetHost != lease.targetHost || fresh.missionId != missionId ||
+        !fresh.biometricSigned || active == 0 || now ≥ expires || now ≥ fresh.expiresAtEpoch ||
+        (← readPersistedBunkerState st) != 0 then
+      return .error ("lease_denied", "Umbrel authorization changed during secret lookup")
+    input? := some (password ++ "\n")
+  let stdin? := input?
   let t0Ms ← IO.monoMsNow
   let runExec : IO IO.Process.Output := do
     match sshDest? with
@@ -1734,7 +1768,10 @@ def mcpExecutePrivilegedCommand
       else
         remoteCmd := remoteCmd ++ "&& true "
       let execPrefix :=
-        if needsSudo && (lease.scope == "root_exec" || lease.scope == "host_admin" || lease.scope == "service_deploy") &&
+        if useSecret then
+          "&& exec /usr/bin/sudo -k -S -p '' -- /bin/sh -c " ++
+            privShellSingleQuote umbrelExecScript ++ " orb-sudo"
+        else if needsSudo && (lease.scope == "root_exec" || lease.scope == "host_admin" || lease.scope == "service_deploy") &&
            argv[0]? != some "sudo" then
           "&& exec sudo -n --"
         else
@@ -1746,8 +1783,10 @@ def mcpExecutePrivilegedCommand
       let hasRootSshCfg ← System.FilePath.pathExists rootSshCfg
       let sshArgs : Array String := #["120", "ssh"] ++
         (if hasRootSshCfg then #["-F", rootSshCfg] else #[]) ++
-        #["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", dest, remoteCmd]
-      IO.Process.output { cmd := "timeout", args := sshArgs }
+        (if useSecret then #["-T", "-a", "-S", "none", "-o", "StrictHostKeyChecking=yes"] else
+          #["-o", "StrictHostKeyChecking=accept-new"]) ++
+        #["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, remoteCmd]
+      IO.Process.output { cmd := "timeout", args := sshArgs } stdin?
     | none =>
       let envClean : Array (String × Option String) :=
         if lease.scope == "ops_read" then
@@ -1765,11 +1804,16 @@ def mcpExecutePrivilegedCommand
   let durMs := (← IO.monoMsNow) - t0Ms
   match procRes with
   | .error e =>
+    if useSecret then return .error ("exec_failed", "Umbrel secure transport failed")
     return .error ("exec_failed", s!"Failed to spawn privileged command on `{execHost}`: {e}")
   | .ok out =>
     if out.exitCode == 124 then
       discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[timeout] {cmdText}" true s!"{nowEpochSec}"
       return .error ("exec_timeout", s!"Privileged command on `{execHost}` timed out after 120s")
+    if let some line := stdin? then
+      let secret := (line.dropEnd 1).toString
+      if out.stdout.contains secret || out.stderr.contains secret then
+        return .error ("unsafe_output", "Umbrel command output withheld")
     let stdoutSha := bytesToHexLower (sha256Bytes out.stdout.toUTF8)
     discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost cmdText true s!"{nowEpochSec}"
     let nowIso := formatEpochIso8601Utc nowEpochSec

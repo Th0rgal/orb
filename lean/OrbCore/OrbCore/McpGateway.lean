@@ -3212,7 +3212,18 @@ def dispatchMcpToolCall
         OrbCore.RemoteDispatch.resolveMissionRemoteNode? store mc? callerMid
       else pure none
     let bunkerState ← readPersistedBunkerState store
-    match ← mcpExecutePrivilegedCommand store store.rootDir callerMid claims.sessionId claims.isExternal placementNode? bunkerState args nowEpochSec with
+    let fetchUmbrel : IO JVal := do
+      let managed ← missionHasManagedPlacement store mc? callerMid
+      let result ← mcpSecretGet workingDir store.rootDir callerMid callerProj "UMBREL_ROOT_PASSWORD"
+        "Authenticate approved Umbrel sudo command" managed (← coreEpochSec) ("mission:" ++ callerMid)
+      if result.fieldStr? "status" == some "pending" then
+        let reqId := (result.fieldStr? "request_id").getD ""
+        let project := (result.fieldStr? "bitwarden_project").getD ""
+        if !reqId.isEmpty then
+          discard <| armSecretApprovalWakeup store callerMid reqId "execute_privileged_command"
+            "UMBREL_ROOT_PASSWORD" project (← coreEpochSec)
+      return result
+    match ← mcpExecutePrivilegedCommand store store.rootDir callerMid claims.sessionId claims.isExternal placementNode? bunkerState args nowEpochSec fetchUmbrel with
     | .ok resObj => return mcpOk resObj
     | .error (code, msg) => return mcpErr code msg
 
