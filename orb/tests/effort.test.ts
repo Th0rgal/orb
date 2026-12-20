@@ -10,6 +10,7 @@ import {
   defaultEffortLabel,
   EFFORT_BY_HARNESS,
   EFFORT_LADDER,
+  effortDisplayParts,
   effortLabel,
   harnessSupportsEffort,
   normalizeEffort,
@@ -150,4 +151,7 @@ it("Antigravity offers only native efforts and makes the required default explic
  expect(antigravityBaseModel("gemini-4-neon-eap")).toBe("gemini-4-neon");
  expect(antigravityBaseModel("gemini-4-neon-high")).toBe("gemini-4-neon");
  expect(antigravityBaseModel("gemini-4-neon-low")).toBe("gemini-4-neon");
+ expect(effortDisplayParts(null, "antigravity", "gemini-4-carbon")).toEqual({ prefix: "Default (", text: "Medium", suffix: ")" });
+ expect(effortDisplayParts("high", "antigravity", "gemini-4-carbon")).toEqual({ text: "High" });
+ expect(effortDisplayParts(null, "custom", "foo")).toEqual({ text: "Default" });
 });
