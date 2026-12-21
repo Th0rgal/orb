@@ -164,5 +164,7 @@ it("hides replaced models and upgrades new picks only on destinations offering t
   const qualified = ["anthropic/claude-opus-5", "custom/claude-opus-5-5", "builtin/fast"];
   const items = (ids: string[]) => modelPickerItems(ids.map(value => ({ value, label: value })), "opencode").map(m => m.id);
   expect(items(qualified)).toEqual(qualified);
+  expect(items([...qualified, "anthropic/claude-opus-5-6"])).toEqual([...qualified.slice(1), "anthropic/claude-opus-5-6"]);
+  expect(items(["anthropic/claude-sonnet-4-6", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5-6"])).toEqual(["anthropic/claude-sonnet-5-6"]);
   expect(items([...qualified, "anthropic/claude-opus-5-5"])).toEqual([...qualified.slice(1), "anthropic/claude-opus-5-5"]);
 });

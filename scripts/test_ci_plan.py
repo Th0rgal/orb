@@ -412,6 +412,8 @@ class PlanTest(unittest.TestCase):
         digest = ci_plan.hashlib.sha256(rules_path.read_bytes()).hexdigest()[:16]
         lifecycle_lean = (ROOT / "lean/OrbCore/OrbCore/ModelLifecycle.lean").read_text()
         self.assertIn(f"-- modelSuccessors.json sha256: {digest}", lifecycle_lean)
+        desktop = (ROOT / "lean/OrbDesktop/OrbDesktop/Core.lean").read_text()
+        self.assertIn(f"-- modelSuccessors.json sha256: {digest}", desktop)
         rules = ci_plan.json.loads(rules_path.read_text())
         for provider, mapping in rules["modelSuccessors"].items():
             for src in mapping:

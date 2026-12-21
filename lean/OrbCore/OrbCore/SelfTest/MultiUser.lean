@@ -387,7 +387,8 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
   let agyDefaultOpts := OrbBin.ClaudeControl.antigravityCliOptions "gemini-4-neon" none none
   let agyPlanOpts := OrbBin.ClaudeControl.antigravityCliOptions "gemini-4-neon" none none (skipPermissions := false)
   if custAddSt != 201 || chainAddSt != 201 || custDelSt != 200 || alDisableCustSt != 200 ||
-     bmSt != 200 || alBmSt != 200 || firstCcVal != "claude-opus-5-5" ||
+     bmSt != 200 || alBmSt != 200 || firstCcVal != "claude-opus-5-6" ||
+     !ccModels.any (fun m => m.fieldStr? "value" == some "claude-sonnet-5-6") ||
      (bmBody.splitOn "claude-fable-5-2").length < 2 ||
      (bmBody.splitOn "claude-mythos-5-2").length < 2 ||
      (bmBody.splitOn "claude-fable-5-1").length != 1 ||
