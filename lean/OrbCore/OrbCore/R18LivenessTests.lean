@@ -2284,6 +2284,10 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let (missingAgain, _) ← poll
     check (missingAgain == 409) "a poll after explicit consumption cannot re-arm a transfer"
     discard <| withTarget durable
+    exec "UPDATE mission_handoff_jobs SET failure_code=503 WHERE source_id='t-src';" #[]
+    check ((← poll).1 == 503) "polling cannot retry a transient worker failure"
+    let (retryCode, _) ← withTarget durable
+    check (retryCode == 202 && (← poll).1 == 202) "one explicit retry replaces a transient failure"
     exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
     let (replaced, _) ← withTarget durable
     check (replaced == 202) "an authenticated submission supersedes an obsolete session before its worker runs"

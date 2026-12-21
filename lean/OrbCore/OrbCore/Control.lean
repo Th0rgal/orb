@@ -5898,7 +5898,8 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
          "(session_epoch<>?3 OR failure_code<>0);")
         #[cell job 0, caller.userId, toString caller.sessionEpoch]
       | return unavailable
-    if same then return (failure, cell job 2)
+    let retryable := failure == 503 || (failure == 409 && (cell job 2).contains "\"mission_running\"")
+    if same && !retryable then return (failure, cell job 2)
   if pollOnly then return (← readReceipt).getD (409, "{\"error\":\"transfer_not_submitted\"}")
   let id ← newUuidV4
   let .ok inserted ← execParamQuery db handoffInsertSql

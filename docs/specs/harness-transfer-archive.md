@@ -278,7 +278,8 @@ Database failures back off exponentially with jitter for up to five retries.
 After acceptance, clients set `poll_only` to true. These read-only requests
 replay terminal refusals, never enqueue and return 409 `transfer_not_submitted` if no
 job or matching receipt exists. A fresh matching submission consumes a
-previous refusal and returns it. A later explicit submission may start again.
+previous refusal and immediately retries mission_running or worker 503 after revalidation.
+For other refusals it returns the saved error. A later explicit submission may start again.
 Other selections proceed independently after refusal. Only one live job per
 source can run. Commit retires all prior selections for that source.
 A new session may supersede a revoked session. Synchronous archives cannot
