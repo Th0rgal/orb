@@ -22,6 +22,36 @@ import scratch_gc as gc  # noqa: E402
 RELEASE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 
 
+def manager_resident(proc):
+    # User scope workers require lingering systemd and its PAM helper. These
+    # specific manager processes do not execute jobs. An application scope,
+    # even with the same comm, is never exempt.
+    uid = os.geteuid()
+    group = f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope"
+    return ((proc / "comm").read_text().strip() in {"systemd", "(sd-pam)"}
+            and group in (proc / "cgroup").read_text().splitlines())
+
+
+def retained_release(tools, entry, name):
+    if (entry.name == name or not entry.name.startswith("leanprover--lean4---")
+            or not RELEASE.fullmatch(entry.name.split("---")[-1])):
+        return False
+    if entry.is_dir(follow_symlinks=False):
+        return True
+    if not entry.is_symlink():
+        return False
+    # bootstrap_baremetal_worker.sh links read-only base releases here.
+    expected = Path("/opt/orb/elan/toolchains") / entry.name
+    if os.readlink(entry.name, dir_fd=tools) != str(expected):
+        return False
+    try:
+        meta = expected.lstat()
+        return (stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0
+                and not (meta.st_mode & 0o022) and (expected / "bin/lean").is_file())
+    except OSError:
+        return False
+
+
 def offline():
     status = subprocess.run(
         ["/usr/bin/systemctl", "show", "sandboxed-node.service",
@@ -33,7 +63,7 @@ def offline():
         if not proc.name.isdecimal() or int(proc.name) == os.getpid():
             continue
         try:
-            if proc.stat().st_uid == os.geteuid():
+            if proc.stat().st_uid == os.geteuid() and not manager_resident(proc):
                 raise RuntimeError("worker account still has live processes")
         except FileNotFoundError:
             continue
@@ -84,8 +114,7 @@ def retire(path, release, apply=False):
             if not stat.S_ISREG(os.stat("lean", dir_fd=binaries, follow_symlinks=False).st_mode):
                 raise RuntimeError("missing Lean executable")
         with os.scandir(tools) as entries:
-            if not any(e.name != name and e.name.startswith("leanprover--lean4---v")
-                       and e.is_dir(follow_symlinks=False) for e in entries):
+            if not any(retained_release(tools, e, name) for e in entries):
                 raise RuntimeError("preserve the last installed release")
         size = gc.walk(release_fd, time.monotonic() + 120)
         preserve_pins(path.parent if path.name == "work" else path, release)

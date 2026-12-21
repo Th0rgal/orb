@@ -1285,20 +1285,26 @@ def stopSystemdScopeVerified (sc : SystemdScope) : IO Bool := do
       return true
   return false
 
+private def scopeKey (sc : SystemdScope) : String :=
+  (if sc.mode == .system then "system" else "user:" ++ sc.userRuntimeDir.getD "") ++ ":" ++ sc.unit
+
 /-- Stop a post-restart `.lost` job's transient systemd scope outside `Std.Mutex NodeRuntime`.
-    On non-systemd hosts (`detectSystemdScopeMode == none`), returns `true`. -/
-def stopLostJobScopeOutsideLock (nodeId workDir jid : String) : IO Bool := do
+    The non-systemd fallback allows cancellation but cannot attest scratch retirement. -/
+def stopLostJobScopeOutsideLock (nodeId workDir jid : String) : IO (Bool × Option String) := do
   let some (mode, userRt?) ← detectSystemdScopeMode
-    | return true
+    | return (true, none)
   let cleanHex := (jid.splitOn "-").foldl (· ++ ·) ""
   let unit := s!"{nodeScopePrefix nodeId workDir}-job-{cleanHex}.scope"
-  stopSystemdScopeVerified { unit := unit, mode := mode, userRuntimeDir := userRt? }
+  let sc : SystemdScope := { unit := unit, mode := mode, userRuntimeDir := userRt? }
+  let stopped ← stopSystemdScopeVerified sc
+  return (stopped, if stopped then some (scopeKey sc) else none)
 
 /-- Detach `stopSystemdScope` and `cleanupIsolatedCheckout` onto a background worker so callers holding
     `Std.Mutex NodeRuntime` never block on `systemctl` D-Bus / `rm -rf` subprocess I/O! -/
 def teardownJobResourcesAsync
     (scope? : Option SystemdScope) (iso? : Option String)
-    (scratchFinalize? : Option (String × SqliteBackend × String × String × UInt64 × UInt64) := none) : IO Unit := do
+    (scratchFinalize? : Option (String × SqliteBackend × String × String × UInt64 × UInt64) := none)
+    (unused : Bool := false) (verifiedLostKey? : Option String := none) : IO Unit := do
   if scope?.isNone && iso?.isNone && scratchFinalize?.isNone then return
   discard <| IO.asTask (prio := Task.Priority.dedicated) do
     let verified ← match scope? with
@@ -1307,8 +1313,11 @@ def teardownJobResourcesAsync
     if let some dir := iso? then
       if !dir.isEmpty then
         discard <| (IO.Process.output { cmd := "rm", args := #["-rf", dir] }).toBaseIO
-    if verified then
-      if let some (workDir, backend, scratchId, scratchDir, bootEp, claimSeq) := scratchFinalize? then
+    if let some (workDir, backend, scratchId, scratchDir, bootEp, claimSeq) := scratchFinalize? then
+      let recovered ← match verifiedLostKey? with
+        | some key => scratchScopeMatches workDir backend scratchId key bootEp claimSeq
+        | none => pure false
+      if verified || unused || recovered then
         discard <| retireScratchOutsideLedger workDir backend scratchId scratchDir bootEp claimSeq
 
 /-- Reap any leftover `sandboxed-node-<prefix>-{sync,job}-*.scope` units from a previous daemon start. -/
@@ -1407,10 +1416,12 @@ structure ScratchTelemetry where
 
 /-- Keep the existing verified kernel's age tiers. Start treating free space
     below 25% as pressure even when the hard admission floor is much lower. -/
-def scratchGraceHours (available total admissionFloor aged fresh : UInt64) : UInt64 :=
+def scratchGraceHours (available total admissionFloor aged fresh : UInt64) (pendingAged : Bool := false) : UInt64 :=
   let floorBytes := max admissionFloor (total / 4)
   let emergency := min (admissionFloor / 2) (10 * 1024 * 1024 * 1024)
-  (Orb.Kernel.nodeGcStep available floorBytes emergency aged fresh 0 0) >>> 32
+  let grace := (Orb.Kernel.nodeGcStep available floorBytes emergency aged fresh 0 0) >>> 32
+  -- Partial inventory cannot prove aged scratch has been exhausted on other pages.
+  if pendingAged && available >= emergency then max grace 6 else grace
 
 def scratchPass (workDir : String) (now cursor : UInt64) (grace : Int) : IO JVal := do
   let out ← IO.Process.output {
@@ -1429,6 +1440,7 @@ def sweepNodeScratch (cfg : NodeConfig) (cursor : UInt64) : IO ScratchTelemetry 
   let aged := (inventory.fieldUInt64? "aged").getD 0
   let fresh := (inventory.fieldUInt64? "fresh").getD 0
   let grace := scratchGraceHours st.diskAvailBytes st.diskTotalBytes cfg.minFreeDiskBytes aged fresh
+    ((inventory.fieldBool? "pending_aged").getD true)
   let receipt ← scratchPass cfg.workDir now cursor (Int.ofNat grace.toNat)
   return {
     reclaimable := (receipt.fieldUInt64? "remaining").getD 0
@@ -2115,7 +2127,7 @@ def commitPreparedJob
   if cur.state != .queued then
     if let .ok spec := prepRes then
       teardownJobResourcesAsync spec.systemdScope? spec.isolatedCheckout
-        (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+        (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) (cur.state == .cancelled)
     return releaseDebt rt
   let nowTs ← nowRfc3339
   match prepRes with
@@ -2142,7 +2154,7 @@ def commitPreparedJob
           parentIdentity := pId
           directoryIdentity := dId
           retiredAt? := none
-        } ++ " "
+        } (spec.systemdScope?.map scopeKey) ++ " "
     let nowEp ← OrbNode.Posix.nowEpoch
     if !spec.execUnixUser.isEmpty then
       let argv := #[spec.prog] ++ spec.args
@@ -2151,7 +2163,7 @@ def commitPreparedJob
           spec.memMax? spec.memHigh? spec.cpuWeight? spec.cpuQuota? with
       | .error spawnErr =>
         teardownJobResourcesAsync none spec.isolatedCheckout
-          (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+          (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) true
         if let .ok (l', _) ← rt.ledger.updateJob jid (fun r => .ok {
           r with
           state := .failed
@@ -2205,7 +2217,7 @@ def commitPreparedJob
         | .error updErr =>
           discard <| controlUserJob rt.cfg.privdSocket "kill" jid spec.execUnixUser
           teardownJobResourcesAsync none spec.isolatedCheckout
-            (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+            (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) true
           let recErr := s!"post_spawn_ledger_update_failed: {updErr}"
           if let .ok (lErr, _) ← rt.ledger.updateJob jid (fun r => .ok {
             r with
@@ -2433,7 +2445,7 @@ def tickRuntimeReserve
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           collectArtifactsConfined lp.cwd lp.artifacts
       let oomKilled ← if codeInt != 0 then isSystemdScopeOomKilled lp.systemdScope? else pure false
-      teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+      teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
       let nowTs ← nowRfc3339
       let nextState : JobState := if codeInt == 0 then .succeeded else .failed
       let failErr? ← formatJobExitError codeInt (recJob?.bind (·.logPath?)) oomKilled
@@ -2459,7 +2471,7 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           discard <| OrbNode.Posix.pollPid lp.pid
-        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
         let nowTs ← nowRfc3339
         if let .ok (l', _) ← rt.ledger.updateJob jid (fun r => .ok {
           r with
@@ -2485,7 +2497,7 @@ def tickRuntimeReserve
             if lp.startTicks != 0 then
               discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
             discard <| OrbNode.Posix.pollPid lp.pid
-          teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+          teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
           let nowTs ← nowRfc3339
           let cInfo : JobCancellation := {
             actor := "core", reason := "Steered immediately after tool call completed", requestedAt := nowTs
@@ -2510,7 +2522,7 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           discard <| OrbNode.Posix.pollPid lp.pid
-        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
         let nowTs ← nowRfc3339
         let cInfo : JobCancellation := {
           actor := "core", reason := "Steered immediately after tool call completed", requestedAt := nowTs
@@ -2586,7 +2598,7 @@ def tickRuntime
 
 def cancelJob
     (rt : NodeRuntime) (jid actor reason : String)
-    (lostScopeVerified? : Option Bool := none) : IO (Except String (NodeRuntime × JobRecord × Bool)) := do
+    (lostScopeVerified? : Option Bool := none) (verifiedKey? : Option String := none) : IO (Except String (NodeRuntime × JobRecord × Bool)) := do
   let some cur := rt.ledger.jobs.get? jid
     | return .error "not_found"
   if cur.state.isTerminal then
@@ -2598,13 +2610,13 @@ def cancelJob
     else "unknown"
   let cInfo : JobCancellation := { actor := cleanActor, reason := cleanReason, requestedAt := nowTs }
   if cur.state == .lost then
-    let scopeStopped ← match lostScopeVerified? with
-      | some ok => pure ok
+    let (scopeStopped, lostKey?) ← match lostScopeVerified? with
+      | some ok => pure (ok, verifiedKey?)
       | none =>
         if !cur.execUnixUser.isEmpty then
           match ← controlUserJob rt.cfg.privdSocket "kill" jid cur.execUnixUser with
-          | .ok _ => pure true
-          | .error _ => pure false
+          | .ok _ => pure (true, none)
+          | .error _ => pure (false, none)
         else
           stopLostJobScopeOutsideLock rt.cfg.nodeId rt.cfg.workDir jid
     if !scopeStopped then
@@ -2620,6 +2632,7 @@ def cancelJob
     let lostScratch := (System.FilePath.mk rt.cfg.workDir / ".scratch" / s!"job-{jid}").toString
     teardownJobResourcesAsync none none
       (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, lostScratch, cur.nodeBootEpoch, operationIdToken lostOpStr))
+      (!cur.execUnixUser.isEmpty) lostKey?
   let curCancelOp := if cur.operationId.isEmpty then jid else cur.operationId
   let curCancelSeq := operationIdToken curCancelOp
   let mut releasedRegular := false
@@ -2634,7 +2647,7 @@ def cancelJob
       discard <| OrbNode.Posix.pollPid lp.pid
     let scratchFin : Option (String × SqliteBackend × String × String × UInt64 × UInt64) :=
       lp.scratchDir?.map (fun sd => (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, sd, cur.nodeBootEpoch, curCancelSeq))
-    teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+    teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
     if let some mName := lp.machineName? then
       if lp.startTicks != 0 && lp.pid ≤ 0xFFFFFFFF then
         cancelLeaderSql := containerLeaderUpsertSql {
@@ -2652,7 +2665,7 @@ def cancelJob
   else if cur.state == .queued then
     let qScratch := (System.FilePath.mk rt.cfg.workDir / ".scratch" / s!"job-{jid}").toString
     teardownJobResourcesAsync none none
-      (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, qScratch, cur.nodeBootEpoch, curCancelSeq))
+      (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, qScratch, cur.nodeBootEpoch, curCancelSeq)) (!rt.launching.contains jid)
   if let some sl := rt.launching.get? jid then
     if !sl.forced && !sl.sideLane && !sl.coordLane then
       releasedRegular := true

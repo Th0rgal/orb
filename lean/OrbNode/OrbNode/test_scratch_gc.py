@@ -79,6 +79,28 @@ class ScratchLifecycle(unittest.TestCase):
         self.assertTrue((tools / "leanprover--lean4---v4.37.1").exists())
         self.assertGreaterEqual(offline.call_count, 4)
 
+    def test_fresh_first_page_is_not_global_pressure_evidence(self):
+        self.claim(60)
+        self.claim(6 * 3600)
+        with patch.object(gc, "BATCH", 1):
+            first = self.sweep(-1)
+        self.assertEqual(first["aged"], 0)
+        self.assertTrue(first["pending_aged"])
+
+    def test_linger_exempts_only_manager_identity(self):
+        from retire_elan import manager_resident
+        proc = self.work / "process"
+        proc.mkdir()
+        uid = os.geteuid()
+        (proc / "comm").write_text("(sd-pam)")
+        (proc / "cgroup").write_text(f"0::/user.slice/user-{uid}.slice/user@{uid}.service/init.scope")
+        self.assertTrue(manager_resident(proc))
+        (proc / "comm").write_text("lean")
+        self.assertFalse(manager_resident(proc))
+        (proc / "comm").write_text("systemd")
+        (proc / "cgroup").write_text("0::/job.scope")
+        self.assertFalse(manager_resident(proc))
+
     def test_age_and_actual_adapter(self):
         old = self.claim(72 * 3600)
         fresh = self.claim(6 * 3600 - 1)

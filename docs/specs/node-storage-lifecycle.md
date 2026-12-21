@@ -107,8 +107,11 @@ a disposable Cargo target by default. Explicit artifact targets and outputs in
 the workspace remain the caller's responsibility. The brokered Unix-user lane
 has its own home and never borrows writable scratch from the service user.
 
-The worker first verifies systemd scope shutdown. A missing scope handle,
-ambiguous cancellation, or failed verification leaves the scratch live.
+The worker first verifies systemd scope shutdown. A missing scope handle for a running service job, ambiguous cancellation, or
+failed verification leaves the scratch live. A recovered lost job needs the
+original recorded scope identity and verified shutdown. Queued jobs never
+launched, and per-user jobs never given the service directory, may retire
+their unused directory without a service-user scope.
 A verified execution can rename its own job or exec directory to a random
 retirement name and commit that name with the existing retirement receipt.
 No other name is eligible. A crash before that commit can strand an orphan,
@@ -119,7 +122,9 @@ The background worker samples available capacity independently of the request
 mutex. At 75% use or the configured free-space floor (whichever comes first),
 it supplies measured retired candidate bytes to Orb.Kernel.nodeGcStep. Scratch
 ages are 72 hours normally, six hours under pressure and zero when aged
-candidates cannot cover the deficit. Shared dependency caches, transfers and
+candidates cannot cover the deficit. Outside emergency pressure a global
+aged-receipt check defers fresh reclamation until older pages drain.
+Shared dependency caches, transfers and
 artifacts have no scratch receipt and stay outside this controller. It never
 treats a cache name or an old mtime as sufficient proof.
 
@@ -156,7 +161,8 @@ sudo -u sandboxed-node /usr/bin/python3 -I /usr/local/lib/orb/retire_elan.py \
 Append `--apply` for exactly that reviewed release. Confirm external projects
 do not share the work-root cache. The helper never executes the worker's Elan
 or Lean binary. It rejects root execution, running or ambiguous workers, live
-worker processes, unsettled job rows, linked installations, the last version,
+worker jobs (excluding the lingering systemd user manager and PAM helper),
+unsettled job rows, linked installations, the last version,
 recent installations, pinned versions in Elan settings and version pins under
 the worker tree including dormant checkouts. Unresolvable project version
 aliases block deletion. It takes the same SQLite admission fence for the final

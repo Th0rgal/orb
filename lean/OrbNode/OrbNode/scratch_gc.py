@@ -83,6 +83,11 @@ def collect(db, parent, now, grace, cursor, deadline):
          ORDER BY rowid LIMIT ?
     """, (cursor, BATCH)).fetchall()
     result = dict(aged=0, fresh=0, remaining=0, reclaimed=0, cursor=0, refused=0)
+    # Do not let a small first batch erase fresh scratch ahead of older batches.
+    result["pending_aged"] = bool(db.execute("""
+        SELECT 1 FROM node_scratch WHERE retired_name IS NOT NULL
+          AND CAST(strftime('%s',retired_at) AS INTEGER) <= ? LIMIT 1
+    """, (now - 21600,)).fetchone())
     before = free(parent)
     removed = 0
     for rid, sid, name, pid, did, retired, epoch, seq in rows:

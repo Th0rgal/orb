@@ -2154,10 +2154,10 @@ def handleRequestConcurrent
     | .error errResp => return errResp
     | .ok (.ok fastResp) => return fastResp
     | .ok (.error (nodeId, workDir)) =>
-      let scopeStopped ← stopLostJobScopeOutsideLock nodeId workDir key
+      let (scopeStopped, scopeKey?) ← stopLostJobScopeOutsideLock nodeId workDir key
       let (resp, postLaunches) ← mtx.atomically do
         let rt ← get
-        match ← cancelJob rt key actor reason (some scopeStopped) with
+        match ← cancelJob rt key actor reason (some scopeStopped) scopeKey? with
         | .error "not_found" => return (textResp 404 s!"job {key} not found", (#[] : Array PendingAsyncLaunch))
         | .error msg => return (textResp 500 msg, #[])
         | .ok (rt', updated, cancelRequested) =>

@@ -703,6 +703,7 @@ private def legacyJobAdditiveAlters : Array String := #[
   "ALTER TABLE jobs ADD COLUMN exec_uid INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_scratch ADD COLUMN node_boot_epoch INTEGER NOT NULL DEFAULT 1;",
   "ALTER TABLE node_scratch ADD COLUMN retired_name TEXT;",
+  "ALTER TABLE node_scratch ADD COLUMN scope_key TEXT;",
   "ALTER TABLE node_scratch ADD COLUMN claim_seq INTEGER NOT NULL DEFAULT 1;"
 ]
 
@@ -794,15 +795,15 @@ def containerLeaderUpsertSql (c : ContainerLeaderRecord) : String :=
   "node_boot_epoch = excluded.node_boot_epoch, proc_phase = excluded.proc_phase, " ++
   "job_id = excluded.job_id, updated_at = excluded.updated_at;"
 
-def scratchReceiptUpsertSql (s : ScratchReceipt) : String :=
+def scratchReceiptUpsertSql (s : ScratchReceipt) (scopeKey? : Option String := none) : String :=
   let bootEp := if s.nodeBootEpoch == 0 then 1 else s.nodeBootEpoch
   let cSeq := if s.claimSeq == 0 then 1 else s.claimSeq
-  "INSERT INTO node_scratch (id, mission_id, job_id, node_boot_epoch, claim_seq, parent_identity, directory_identity, retired_at) VALUES (" ++
-  s!"{sqlEsc s.id}, {sqlEsc s.missionId}, {sqlOptStr s.jobId?}, {bootEp}, {scratchSeqSql cSeq}, {sqlEsc s.parentIdentity}, {sqlEsc s.directoryIdentity}, {sqlOptStr s.retiredAt?}) " ++
+  "INSERT INTO node_scratch (id, mission_id, job_id, node_boot_epoch, claim_seq, parent_identity, directory_identity, retired_at, scope_key) VALUES (" ++
+  s!"{sqlEsc s.id}, {sqlEsc s.missionId}, {sqlOptStr s.jobId?}, {bootEp}, {scratchSeqSql cSeq}, {sqlEsc s.parentIdentity}, {sqlEsc s.directoryIdentity}, {sqlOptStr s.retiredAt?}, {sqlOptStr scopeKey?}) " ++
   "ON CONFLICT(id) DO UPDATE SET " ++
   "node_boot_epoch = excluded.node_boot_epoch, claim_seq = excluded.claim_seq, " ++
   "parent_identity = excluded.parent_identity, directory_identity = excluded.directory_identity, " ++
-  "retired_at = excluded.retired_at, retired_name = NULL " ++
+  "retired_at = excluded.retired_at, retired_name = NULL, scope_key = excluded.scope_key " ++
   "WHERE node_scratch.retired_at IS NOT NULL OR " ++
   "(node_scratch.node_boot_epoch = excluded.node_boot_epoch AND node_scratch.claim_seq = excluded.claim_seq);"
 
@@ -1328,9 +1329,9 @@ def updateJobAuthorityCas
       pendingSqliteSync := nextPending
     }, next)
 
-def persistScratchReceipt (l : Ledger) (s : ScratchReceipt) : IO (Except String Unit) := do
+def persistScratchReceipt (l : Ledger) (s : ScratchReceipt) (scopeKey? : Option String := none) : IO (Except String Unit) := do
   let dbPath := (System.FilePath.mk l.workDir / "jobs.db").toString
-  runSqliteStdinWithRetry l.sqliteBackend dbPath ("BEGIN IMMEDIATE; " ++ scratchReceiptUpsertSql s ++ " COMMIT;") 1500 2
+  runSqliteStdinWithRetry l.sqliteBackend dbPath ("BEGIN IMMEDIATE; " ++ scratchReceiptUpsertSql s scopeKey? ++ " COMMIT;") 1500 2
 
 def retireScratchReceipt
     (l : Ledger) (scratchId expectedParent expectedDir retiredAt : String)
@@ -1444,6 +1445,14 @@ def sanitizePersistedPayload (payloadVal : JVal) : JVal :=
         else (k, v))
     else payloadVal
   | other => other
+
+def scratchScopeMatches (workDir : String) (backend : SqliteBackend)
+    (id scopeKey : String) (epoch seq : UInt64) : IO Bool := do
+  let dbPath := (System.FilePath.mk workDir / "jobs.db").toString
+  let .ok rows ← runSqliteQueryJson backend dbPath
+      s!"SELECT id FROM node_scratch WHERE id={sqlEsc id} AND scope_key={sqlEsc scopeKey} AND node_boot_epoch={epoch} AND claim_seq={scratchSeqSql seq} AND retired_at IS NULL;"
+    | return false
+  return rows.size == 1
 
 def retireScratchOutsideLedger
     (workDir : String) (backend : SqliteBackend)
