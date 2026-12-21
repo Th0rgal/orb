@@ -657,6 +657,16 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(r["full"], p)
             self.assertEqual(r["skipped"], [], p)
 
+    def test_demo_e2e_and_showcase_media_wiring(self):
+        self.assertEqual(ci_plan.claim("orb/scripts/capture-showcase.mjs", DOMAINS)["name"], "orb_web")
+        self.assertEqual(ci_plan.claim("scripts/run_demo_arm64_vm.py", DOMAINS)["name"], "policy")
+        self.assertEqual(ci_plan.claim("scripts/test_run_demo_arm64_vm.py", DOMAINS)["name"], "policy")
+        for wf_name in ("demo-e2e.yml", "showcase-media.yml"):
+            rel = f".github/workflows/{wf_name}"
+            self.assertEqual(ci_plan.claim(rel, DOMAINS)["name"], "ci")
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("\n  pull_request:", text, f"{wf_name} must remain non-blocking (no pull_request trigger)")
+
     def test_unknown_path_fails_closed(self):
         r = ci_plan.plan(["brand-new-dir/thing.bin"], DOMAINS)
         self.assertTrue(r["full"])
