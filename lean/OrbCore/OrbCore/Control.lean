@@ -5844,7 +5844,7 @@ private def applyMissionStatus
     Neither polling nor restart can create a second fork or issue another stop. -/
 private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
     (mid successorId : String) (revision generation : Nat)
-    (target? : Option TransferTarget) (now : UInt64) : IO (Nat × String) := do
+    (target? : Option TransferTarget) (now : UInt64) (pollOnly : Bool) : IO (Nat × String) := do
   let db := store.missionsDb
   let unavailable := (503, "{\"error\":\"transfer_store_unavailable\"}")
   let changed := (409, "{\"error\":\"transfer_source_changed\"}")
@@ -5860,7 +5860,8 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
          "AND r.committed_generation=m.run_generation AND m.status='acknowledged' " ++
          "AND m.superseded_by_mission_id=d.id AND d.parent_mission_id=m.id " ++
          "AND d.status NOT IN ('acknowledged','archived') AND d.superseded_by_mission_id='' " ++
-         "AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0) " ++
+         "AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0), " ++
+         "d.id<>m.id AND d.parent_mission_id=m.id AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0 " ++
          "FROM missions m JOIN missions d ON d.id=?2 AND d.owner_user_id=m.owner_user_id " ++
          "WHERE m.id=?1 AND m.owner_user_id=?3;")
         #[mid, successorId, caller.userId, toString revision, toString generation]
@@ -5872,6 +5873,7 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
       return some (200, renderCompact (.obj #[("ok", .bool true), ("status", .str "acknowledged"),
         ("mission_id", .str mid), ("successor_mission_id", .str successorId),
         ("state_revision", JVal.nat (rev.getD 0)), ("run_generation", JVal.nat (gen.getD 0))]))
+    if cell row 3 != "1" then return some (400, "{\"error\":\"successor_not_fork\"}")
     if rev != some revision || gen != some generation then return some changed
     return none
   if let some reply ← readReceipt then return reply
@@ -5879,17 +5881,26 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
     ("mission_id", .str mid), ("successor_mission_id", .str successorId), ("retry_after_ms", JVal.nat 750)]))
   let .ok jobs ← execParamQuery db
       ("SELECT id,failure_code,failure_body,successor_id=?2 AND owner_id=?3 AND session_epoch=?4 " ++
-       "AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9 " ++
+       "AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9,owner_id=?3 AND session_epoch<>?4,revision<>?5 OR generation<>?6 " ++
        "FROM mission_handoff_jobs WHERE source_id=?1;") args
     | return unavailable
   if let some job := jobs[1]? then
     let same := cell job 3 == "1"
     let failure := (cell job 1).toNat?.getD 500
-    if failure == 0 then return if same then pending else conflict
-    -- A terminal refusal is returned once. Only a later explicit request may
-    -- start a fresh operation. Never consume a different user's refusal details.
-    discard <| execParamQuery db "DELETE FROM mission_handoff_jobs WHERE id=?1 AND failure_code<>0;" #[cell job 0]
+    if same && failure == 0 then return pending
+    if pollOnly then return if same then (failure, cell job 2) else conflict
+    -- Only a fresh submission can consume its own refusal, or supersede
+    -- a job whose source versions or owner authentication are obsolete.
+    if !same && cell job 4 != "1" && cell job 5 != "1" then return conflict
+    let .ok _ ← execParamQuery db
+        ("DELETE FROM mission_handoff_jobs WHERE id=?1 AND owner_id=?2 AND " ++
+         "EXISTS(SELECT 1 FROM users WHERE id=?2 AND session_epoch=?3 AND disabled=0) AND " ++
+         "(session_epoch<>?3 OR (failure_code<>0 AND (id=?4 OR EXISTS(" ++
+         "SELECT 1 FROM missions m WHERE m.id=source_id AND (m.state_revision<>mission_handoff_jobs.revision OR m.run_generation<>mission_handoff_jobs.generation)))));")
+        #[cell job 0, caller.userId, toString caller.sessionEpoch, if same then cell job 0 else ""]
+      | return unavailable
     if same then return (failure, cell job 2)
+  if pollOnly then return (← readReceipt).getD (409, "{\"error\":\"transfer_not_submitted\"}")
   let id ← newUuidV4
   let .ok inserted ← execParamQuery db handoffInsertSql
       (args ++ #[id, toString now, toString (now + 300), "0"])
@@ -7740,10 +7751,14 @@ private def dispatchProtectedRoutes
           return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       if (jv.field? "durable").isSome && (transferArchive?.isNone || (jv.fieldBool? "durable").isNone) then
         return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
-      if jv.fieldBool? "durable" == some true && !caller.isLegacyUnscoped && !caller.isDevOperator then
+      if (jv.field? "poll_only").isSome && (jv.fieldBool? "durable" != some true || (jv.fieldBool? "poll_only").isNone) then
+        return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if jv.fieldBool? "durable" == some true then
+        if caller.isLegacyUnscoped || caller.isDevOperator then
+          return .ok (mkJson 400 "{\"error\":\"durable_owner_required\"}")
         let some rev := revision? | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
         let some gen := generation? | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
-        let (code, body) ← submitHandoff st.store caller mid successorId rev gen target? nowEpochSec
+        let (code, body) ← submitHandoff st.store caller mid successorId rev gen target? nowEpochSec ((jv.fieldBool? "poll_only").getD false)
         return .ok (mkJson code body)
       let (code, body) ← applyMissionStatus st mid nextStatus successorId nowEpochSec revision? generation? target?
       return .ok (mkJson code body)
@@ -8200,7 +8215,9 @@ private def dispatchMissionActions
             sideQ || sidePrompt?.isSome || (jv.field? "replacement").isSome ||
             (jv.field? "replace_message_id").isSome then
           return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
-        if !caller.isLegacyUnscoped && !caller.isDevOperator then
+        if caller.isLegacyUnscoped || caller.isDevOperator then
+          return .ok (mkJson 400 "{\"error\":\"durable_owner_required\"}")
+        else
           let model? := (reqModelOv?.map (·.trimAscii.toString)).filter (!·.isEmpty)
           let effort? := (rawEffort?.map (·.trimAscii.toString.toLower)).filter (!·.isEmpty)
           archive? := some { id := (← newUuidV4), sessionEpoch := caller.sessionEpoch, revision := rev,

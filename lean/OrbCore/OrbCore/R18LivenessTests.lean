@@ -2255,6 +2255,12 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
     let durable := "\"durable\":true," ++ selected
+    let poll := withTarget ("\"poll_only\":true," ++ durable)
+    let (absent, absentBody) ← poll
+    check (absent == 409 && absentBody.contains "transfer_not_submitted")
+      "a recovered poll cannot create a missing handoff"
+    let (badFork, badBody) ← sendRest app jwt "POST" transferPath ((targetBody durable).replace "t-dst" "t-src")
+    check (badFork == 400 && badBody.contains "successor_not_fork") "a durable handoff also requires a fork"
     let (accepted, acceptedBody) ← withTarget durable
     let (pending, _) ← withTarget durable
     check (accepted == 202 && pending == 202 && acceptedBody.contains "\"status\":\"pending\"" &&
@@ -2263,6 +2269,20 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "a dropped response and duplicate enqueue leave one durable request and no speculative archive"
     let (changedTarget, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
     check (changedTarget == 409) "one pending transfer cannot be retargeted"
+    let (compete, _) ← withTarget selected
+    check (compete == 409) "a synchronous transfer cannot bypass a durable selection"
+    exec "UPDATE mission_handoff_jobs SET failure_code=409,failure_body='refused' WHERE source_id='t-src';" #[]
+    let firstPoll ← poll
+    let laterPoll ← poll
+    check (firstPoll == (409, "refused") && laterPoll == firstPoll)
+      "concurrent polls replay a terminal refusal without consuming it"
+    discard <| withTarget durable
+    let (missingAgain, _) ← poll
+    check (missingAgain == 409) "a poll after explicit consumption cannot re-arm a transfer"
+    discard <| withTarget durable
+    exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
+    let (replaced, _) ← withTarget durable
+    check (replaced == 202) "an authenticated submission supersedes an obsolete session before its worker runs"
     exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
     tickHandoffs app (← coreEpochSec)
     check ((← cellOf "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='t-src';") == "409" &&

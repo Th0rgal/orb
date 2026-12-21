@@ -275,7 +275,15 @@ live session epoch, disabled flag, source ownership and five-minute deadline
 inside the archive transaction. The original source and destination checks
 above are unchanged. Any worker refusal leaves both conversations untouched.
 Database failures back off exponentially with jitter for up to five retries.
-A definitive refusal is surfaced on the next poll. No retry may stop an agent.
+After acceptance, clients set `poll_only` to true. These read-only requests
+replay terminal refusals, never enqueue and return 409 `transfer_not_submitted` if no
+job or matching receipt exists. A fresh matching submission consumes a
+previous refusal and returns it. A later explicit submission may start again.
+A new session may supersede a revoked session. Synchronous archives cannot
+override active handoffs. Durable requests require an authenticated owner.
+Job retirement and archive receipt commit together. Event fanout remains
+best effort and the periodic privilege reaper reconciles expired leases.
+No retry may stop an agent.
 A crash before commit leaves a pending request. A crash after commit leaves a
 matching receipt, so another pass cannot move new workers or reminders.
 

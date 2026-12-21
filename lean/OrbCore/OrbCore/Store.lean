@@ -4201,6 +4201,13 @@ def setMissionStatusFromClientCascade
       if row[0]? == some "1" &&
           (row[1]? != some "awaiting_user" || row[2]? != some "1" || row[3]? != some "1") then
         return .error "successor_changed"
+    else if nextStatus == "acknowledged" then
+      -- A synchronous archive cannot choose a different successor while
+      -- the durable worker still owns the source.
+      let .ok pending ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM mission_handoff_jobs WHERE source_id=?1 AND failure_code=0;" #[missionId]
+        | return .error "transfer_authority_unavailable"
+      if pending.size > 1 then return .error "transfer_lineage_conflict"
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -4304,6 +4311,9 @@ def setMissionStatusFromClientCascade
             #[missionId, successorId, (expectedRevision?.map toString).getD "",
               (expectedGeneration?.map toString).getD ""]
           if let .error e := receipt then return .error e
+          if let some job := handoffJob? then
+            if let .error e ← execParamQueryUnlocked st.missionsDb
+                "DELETE FROM mission_handoff_jobs WHERE id=?1;" #[job] then return .error e
         return .ok (toArchive, transfer)
   if !successorId.isEmpty then
     let finished ← IO.monoMsNow
