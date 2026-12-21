@@ -19,7 +19,11 @@
   <a href="https://relens.ai/community">Discord</a>
 </p>
 
-![Orb on macOS, following a Verity coding mission](screenshots/orb-desktop.webp)
+[![Orb on macOS, following a Verity coding mission](screenshots/orb-desktop.webp)](https://github.com/Th0rgal/orb/releases/tag/showcase-media)
+
+<p align="center">
+  <sub>Click the screenshot above to watch the <a href="https://github.com/Th0rgal/orb/releases/tag/showcase-media">rolling showcase tour video</a> (<code>showcase-media</code> release).</sub>
+</p>
 
 ## Choose where your agent works
 
@@ -73,6 +77,8 @@ separate service adapters; connecting a proxy account does not create a
 Cursor Cloud API account.
 
 ## Get started
+
+> **Try Demo Mode (`orb --demo`)**: Launch Orb offline with zero external network requests using `orb --demo` (or `?demo=1&preset=showcase&freeze=1` in the web client) to explore the Verity proof mission, Providers quota view, and docked `/btw` side panel without configuring a server or API keys.
 
 1. **Run Core.** Follow the [Docker guide](docs/install-docker.md) or
    [native Linux guide](docs/install-native.md). It keeps the project record,

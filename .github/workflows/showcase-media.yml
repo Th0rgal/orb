@@ -1,0 +1,124 @@
+name: Showcase Media
+
+on:
+  schedule:
+    - cron: '0 6 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  capture-showcase-media:
+    name: Capture & Publish Showcase Media
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: orb/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install ffmpeg and webp encoders
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg webp
+
+      - name: Install orb dependencies
+        run: pnpm --dir orb install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir orb exec playwright install --with-deps chromium
+
+      - name: Build orb web bundle
+        run: pnpm --dir orb build
+
+      - name: Capture deterministic showcase screenshots and tour video
+        run: |
+          node orb/scripts/capture-showcase.mjs \
+            --out-dir screenshots \
+            --docs-images-dir docs-site/public/images \
+            --video-out "${RUNNER_TEMP}/orb-showcase.mp4"
+
+      - name: Validate captured WebP screenshots and MP4 tour video
+        run: |
+          set -euo pipefail
+          for f in \
+            screenshots/orb-desktop.webp \
+            screenshots/orb-providers.webp \
+            screenshots/orb-setup.webp \
+            docs-site/public/images/orb-desktop.webp \
+            docs-site/public/images/orb-providers.webp \
+            docs-site/public/images/orb-setup.webp \
+            "${RUNNER_TEMP}/orb-showcase.mp4"; do
+            test -s "$f"
+            ls -lh "$f"
+          done
+          # Guard against ever committing MP4 artifacts into the repository.
+          test -z "$(git status --porcelain -- '*.mp4')"
+
+      - name: Publish orb-showcase.mp4 to rolling showcase-media GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="showcase-media"
+          video="${RUNNER_TEMP}/orb-showcase.mp4"
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${tag}" "${video}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${tag}" "${video}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Orb Showcase Media" \
+              --notes "Rolling automated showcase tour video captured from deterministic Demo Mode (\`?demo=1&preset=showcase&freeze=1\`)." \
+              --prerelease \
+              --latest=false \
+              --target "${GITHUB_SHA}"
+          fi
+
+      - name: Open or update PR if showcase WebP screenshots changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- screenshots/*.webp docs-site/public/images/*.webp && \
+             test -z "$(git ls-files --others --exclude-standard -- screenshots/*.webp docs-site/public/images/*.webp)"; then
+            echo "No showcase WebP screenshot changes detected."
+            exit 0
+          fi
+
+          branch="chore/refresh-showcase-media"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${branch}"
+          git add screenshots/orb-desktop.webp screenshots/orb-providers.webp screenshots/orb-setup.webp \
+            docs-site/public/images/orb-desktop.webp docs-site/public/images/orb-providers.webp docs-site/public/images/orb-setup.webp
+          git commit -m "chore: refresh deterministic showcase WebP screenshots"
+          git push --force-with-lease origin "${branch}"
+
+          existing_pr="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "${existing_pr}" ]]; then
+            gh pr create \
+              --repo "${GITHUB_REPOSITORY}" \
+              --base master \
+              --head "${branch}" \
+              --title "chore: refresh deterministic showcase screenshots" \
+              --body "Automated weekly refresh of deterministic WebP showcase screenshots captured by \`orb/scripts/capture-showcase.mjs\`. The rolling MP4 tour video is published separately to the \`showcase-media\` release."
+          else
+            echo "Updated existing showcase media PR #${existing_pr}."
+          fi
