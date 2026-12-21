@@ -3426,6 +3426,28 @@ def runTests : IO UInt32 := do
   let .ok (_l20e, recSucc) ← l20unc2.stepJobClaim sm20LiveId 7 "op-sm20-2" epochB "2026-11-07T00:02:00Z"
     | throw (IO.userError "reconcileSucceeded failed")
   let lateCancel ← _l20e.stepJobClaim sm20LiveId 4 "op-sm20-2" epochB "2026-11-07T00:02:30Z"
+  check "storage policy gives 72h healthy, 6h aged pressure, 0h fresh pressure"
+    (scratchGraceHours 50 100 5 0 0 == 72 &&
+     scratchGraceHours 20 100 5 10 0 == 6 &&
+     scratchGraceHours 20 100 5 1 5 == 0)
+  let scratchEnv ← bindExecutionScratch #[("TMPDIR", "/untrusted"), ("OPENCODE_TMPDIR", "/old")] sm20ScratchDir
+  check "runner owns temporary paths, including after payload overrides"
+    (scratchEnv.contains ("TMPDIR", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("TEMP", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("OPENCODE_TMPDIR", sm20ScratchDir ++ "/opencode") &&
+     !scratchEnv.contains ("TMPDIR", "/untrusted") &&
+     scratchEnv.contains ("CARGO_TARGET_DIR", sm20ScratchDir ++ "/cargo-target"))
+  let persistentEnv ← bindExecutionScratch #[("CARGO_TARGET_DIR", "release")] sm20ScratchDir true
+  check "explicit output location survives" (persistentEnv.contains ("CARGO_TARGET_DIR", "release"))
+  let highSeq : UInt64 := 0xFFFFFFFFFFFFFFF1
+  let wideId := "a9999999-9999-4999-8999-999999999991"
+  let .ok (wideDir, wideReceipt) ← createScratchDirAndReceipt sm20Root wideId sm20MissionId (some wideId) epochB highSeq
+    | throw (IO.userError "prepare wide receipt failed")
+  let .ok _ ← l20d.persistScratchReceipt wideReceipt | throw (IO.userError "write wide receipt failed")
+  let wideRead ← l20d.getScratchReceipt? wideId
+  check "SQLite keeps all operation token bits"
+    (wideRead.map (·.claimSeq) == some highSeq &&
+     (← retireScratchOutsideLedger sm20Root l20d.sqliteBackend wideId wideDir epochB highSeq))
   let scratchBefore ← l20d.getScratchReceipt? sm20Receipt.id
   let some parentId ← readPathIdentity? (System.FilePath.mk sm20Root / ".scratch").toString
     | throw (IO.userError "read parent identity failed")
@@ -3461,6 +3483,13 @@ def runTests : IO UInt32 := do
   let cliSecondRetire ← retireScratchOutsideLedger sm20Root .cli cliScratchId cliScratchDir epochB 77 true
   let cliRecreateKept ← (System.FilePath.mk cliRecreateMarker).pathExists
   let _ ← IO.Process.output { cmd := "rm", args := #["-rf", recreateDir, cliScratchDir] }
+  if ← (System.FilePath.mk "/proc/self/fdinfo").isDir then
+    let sweep ← scratchPass sm20Root (← OrbNode.Posix.nowEpoch) 0 0
+    check "production collector honors the claim and preserves recreated paths"
+      (sweep.fieldUInt64? "refused" == some 0 &&
+       (← (System.FilePath.mk recreateMarker).pathExists) &&
+       (← (System.FilePath.mk cliRecreateMarker).pathExists) &&
+       !(← (System.FilePath.mk sm20Root / ".scratch").readDir).any (fun entry => entry.fileName.startsWith ".retire-"))
   let scratchAfter ← l20d.getScratchReceipt? sm20Receipt.id
   let .ok () ← l20d.upsertContainerLeader {
     workspaceId := "ws-sm20"

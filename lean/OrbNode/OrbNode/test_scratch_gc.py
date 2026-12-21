@@ -1,0 +1,105 @@
+"""Replay the exact embedded storage adapter against disposable SQLite receipts."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+import scratch_gc as gc
+
+
+@unittest.skipUnless(sys.platform == "linux", "mount identity requires procfs")
+class ScratchLifecycle(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.parent = self.work / ".scratch"
+        self.parent.mkdir()
+        self.db = sqlite3.connect(self.work / "jobs.db", isolation_level=None)
+        self.addCleanup(self.db.close)
+        self.db.execute("""CREATE TABLE node_scratch(
+            id TEXT PRIMARY KEY, retired_name TEXT, parent_identity TEXT,
+            directory_identity TEXT, retired_at TEXT, node_boot_epoch INTEGER,
+            claim_seq INTEGER)""")
+        self.now = 1800000000
+
+    def claim(self, age):
+        sid = str(uuid.uuid4())
+        name = f".retire-{sid}-{uuid.uuid4()}"
+        root = self.parent / name
+        root.mkdir()
+        (root / "tmp").mkdir()
+        (root / "tmp" / "obj").write_bytes(b"x" * 8192)
+        stamp = None if age is None else time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now - age))
+        self.db.execute("INSERT INTO node_scratch VALUES (?,?,?,?,?,?,?)", (
+            sid, name, gc.ident(self.parent.stat()), gc.ident(root.stat()), stamp, 1, -5))
+        return root
+
+    def sweep(self, grace, cursor=0):
+        with gc.directory(None, str(self.parent)) as p:
+            return gc.collect(self.db, p, self.now, grace, cursor, time.monotonic() + 2)
+
+    def test_age_and_actual_adapter(self):
+        old = self.claim(72 * 3600)
+        fresh = self.claim(6 * 3600 - 1)
+        active = self.claim(None)
+        external = self.work / "saved"
+        external.write_text("persistent")
+        (old / "link").symlink_to(external)
+        untouched = self.parent / "job-new-owner"
+        untouched.mkdir()
+        stats = self.sweep(-1)
+        self.assertGreater(stats["aged"], 0)
+        self.assertGreater(stats["fresh"], 0)
+        cmd = [sys.executable, "-I", "-c", Path(gc.__file__).read_text(),
+               str(self.work), str(self.now), "72", "0"]
+        self.assertGreater(json.loads(subprocess.check_output(cmd))["remaining"], 0)
+        self.assertFalse(old.exists())
+        self.sweep(6)
+        self.assertTrue(fresh.exists())
+        self.sweep(0)
+        self.assertFalse(fresh.exists())
+        self.assertTrue(active.exists())
+        self.assertTrue(untouched.exists())
+        self.assertEqual(external.read_text(), "persistent")
+
+    def test_replacement_bad_claim_and_mount(self):
+        changed = self.claim(900000)
+        changed.rename(self.parent / "moved")
+        changed.mkdir()
+        external = self.claim(900000)
+        self.db.execute("UPDATE node_scratch SET retired_name='../escape' WHERE retired_name=?",
+                        (external.name,))
+        mount = self.claim(900000)
+        with patch.object(gc, "mount", side_effect=[1, 2]):
+            self.assertEqual(self.sweep(0)["refused"], 3)
+        self.assertTrue(changed.exists())
+        self.assertTrue(external.exists())
+        self.assertTrue(mount.exists())
+
+    def test_restart_after_remove_and_cursor(self):
+        removed = self.claim(900000)
+        (removed / "tmp" / "obj").unlink()
+        (removed / "tmp").rmdir()
+        removed.rmdir()
+        self.claim(None)
+        last = self.claim(900000)
+        with patch.object(gc, "BATCH", 2):
+            first = self.sweep(0)
+            self.assertTrue(last.exists())
+            self.sweep(0, first["cursor"])
+        self.assertFalse(last.exists())
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM node_scratch WHERE retired_name IS NOT NULL").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

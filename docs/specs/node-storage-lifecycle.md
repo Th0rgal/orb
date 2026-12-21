@@ -98,3 +98,42 @@ is a promise of reclaimable space. Missing/unreadable indexes stay unattributed.
 Tests must cover running/unretired and interrupted scratch, delayed reclamation,
 failed execution, symlinks/replacement, persisted restart recovery, and node UUID
 attribution. Only temporary test directories may be removed during validation.
+
+## Worker reclamation contract (Lean runtime)
+
+For a service-user raw command, Lean build or synchronous lease, the runner
+overrides temporary environment keys after merging payload values. It provides
+a disposable Cargo target by default. Explicit artifact targets and outputs in
+the workspace remain the caller's responsibility. The brokered Unix-user lane
+has its own home and never borrows writable scratch from the service user.
+
+The worker first verifies systemd scope shutdown. A missing scope handle,
+ambiguous cancellation, or failed verification leaves the scratch live.
+A verified execution can rename its own job or exec directory to a random
+retirement name and commit that name with the existing retirement receipt.
+No other name is eligible. A crash before that commit can strand an orphan,
+which requires inspection. Neither a legacy retired row nor a recreated job path
+confers deletion authority.
+
+The background worker samples available capacity independently of the request
+mutex. At 75% use or the configured free-space floor (whichever comes first),
+it supplies measured retired candidate bytes to Orb.Kernel.nodeGcStep. Scratch
+ages are 72 hours normally, six hours under pressure and zero when aged
+candidates cannot cover the deficit. Shared dependency caches, transfers and
+artifacts have no scratch receipt and stay outside this controller. It never
+treats a cache name or an old mtime as sufficient proof.
+
+On Linux the adapter checks the recorded identities through directory handles,
+refuses mount transitions, unlinks symlinks as leaves and acknowledges a
+successful removal after syncing the parent. Unsupported environments retain
+data. Each pass is time and batch limited, with a rotating cursor so invalid
+rows cannot permanently occupy every slot. Heartbeat values describe the
+eligible bytes remaining in the sampled batch, its observed positive free
+space delta capped at bytes processed, and the last successful sweep time.
+Concurrent writes can affect the observed delta. A failed pass retains prior
+telemetry. An interrupted pass retries the same immutable name.
+
+Regression traces exercise retirement followed by recreation, before/after
+retention cutoffs, alias substitution, refusal of a live or unowned directory,
+and a dangling link to an external marker. Run the node self tests and
+`python3 lean/OrbNode/OrbNode/test_scratch_gc.py` on Linux.

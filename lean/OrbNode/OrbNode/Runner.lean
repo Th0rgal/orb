@@ -1301,12 +1301,15 @@ def teardownJobResourcesAsync
     (scratchFinalize? : Option (String × SqliteBackend × String × String × UInt64 × UInt64) := none) : IO Unit := do
   if scope?.isNone && iso?.isNone && scratchFinalize?.isNone then return
   discard <| IO.asTask (prio := Task.Priority.dedicated) do
-    stopSystemdScope scope?
+    let verified ← match scope? with
+      | some sc => stopSystemdScopeVerified sc
+      | none => pure false
     if let some dir := iso? then
       if !dir.isEmpty then
         discard <| (IO.Process.output { cmd := "rm", args := #["-rf", dir] }).toBaseIO
-    if let some (workDir, backend, scratchId, scratchDir, bootEp, claimSeq) := scratchFinalize? then
-      discard <| retireScratchOutsideLedger workDir backend scratchId scratchDir bootEp claimSeq
+    if verified then
+      if let some (workDir, backend, scratchId, scratchDir, bootEp, claimSeq) := scratchFinalize? then
+        discard <| retireScratchOutsideLedger workDir backend scratchId scratchDir bootEp claimSeq
 
 /-- Reap any leftover `sandboxed-node-<prefix>-{sync,job}-*.scope` units from a previous daemon start. -/
 def reapPreviousScopesOnStart (cfg : NodeConfig) : IO Unit := do
@@ -1394,7 +1397,49 @@ structure PreparedJobSpec where
   pipeStdin        : Bool := false
   deriving Repr, Inhabited
 
+structure ScratchTelemetry where
+  reclaimable : UInt64 := 0
+  reclaimed : UInt64 := 0
+  lastEpoch : UInt64 := 0
+  cursor : UInt64 := 0
+  refused : UInt64 := 0
+  deriving Inhabited
+
+/-- Keep the existing verified kernel's age tiers. Start treating free space
+    below 25% as pressure even when the hard admission floor is much lower. -/
+def scratchGraceHours (available total admissionFloor aged fresh : UInt64) : UInt64 :=
+  let floorBytes := max admissionFloor (total / 4)
+  let emergency := min (admissionFloor / 2) (10 * 1024 * 1024 * 1024)
+  (Orb.Kernel.nodeGcStep available floorBytes emergency aged fresh 0 0) >>> 32
+
+def scratchPass (workDir : String) (now cursor : UInt64) (grace : Int) : IO JVal := do
+  let out ← IO.Process.output {
+    cmd := "timeout"
+    args := #["-k", "2", "30", "python3", "-I", "-c", include_str "scratch_gc.py",
+              workDir, toString now, toString grace, toString cursor] }
+  let .ok result := OrbBin.Json.parse out.stdout | throw (IO.userError "scratch adapter unavailable")
+  if out.exitCode != 0 then throw (IO.userError "scratch sweep interrupted")
+  return result
+
+def sweepNodeScratch (cfg : NodeConfig) (cursor : UInt64) : IO ScratchTelemetry := do
+  let now ← OrbNode.Posix.nowEpoch
+  let st ← OrbNode.Posix.hostStats cfg.workDir
+  if st.diskTotalBytes == 0 then throw (IO.userError "storage metrics unavailable")
+  let inventory ← scratchPass cfg.workDir now cursor (-1)
+  let aged := (inventory.fieldUInt64? "aged").getD 0
+  let fresh := (inventory.fieldUInt64? "fresh").getD 0
+  let grace := scratchGraceHours st.diskAvailBytes st.diskTotalBytes cfg.minFreeDiskBytes aged fresh
+  let receipt ← scratchPass cfg.workDir now cursor (Int.ofNat grace.toNat)
+  return {
+    reclaimable := (receipt.fieldUInt64? "remaining").getD 0
+    reclaimed := (receipt.fieldUInt64? "reclaimed").getD 0
+    refused := (receipt.fieldUInt64? "refused").getD 0
+    lastEpoch := now
+    cursor := (receipt.fieldUInt64? "cursor").getD 0
+  }
+
 structure NodeRuntime where
+  scratchTelemetry : ScratchTelemetry := {}
   cfg            : NodeConfig
   shrinkDebt     : UInt32 := 0
   activeExecMain : UInt32 := 0
@@ -1716,6 +1761,10 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ]),
     ("min_free_disk_bytes", JVal.uint64 rt.cfg.minFreeDiskBytes),
     ("disk_pressure_pinned", .bool diskPinned),
+    ("disk_reclaimable_bytes", JVal.uint64 rt.scratchTelemetry.reclaimable),
+    ("disk_reclaimed_bytes", JVal.uint64 rt.scratchTelemetry.reclaimed),
+    ("last_cleanup_epoch", JVal.uint64 rt.scratchTelemetry.lastEpoch),
+    ("scratch_refused_count", JVal.uint64 rt.scratchTelemetry.refused),
     ("admin_only", .bool rt.cfg.adminOnly),
     ("managed_auth", .arr (advAuth.map .str))
   ]
@@ -1728,6 +1777,28 @@ private def flattenEnvKv (pairs : Array (String × String)) : Array String := Id
 
 private def mergeEnvPair (pairs : Array (String × String)) (k v : String) : Array (String × String) :=
   (pairs.filter (fun (ek, _) => ek != k)).push (k, v)
+
+/-- Install these last, including after payload overrides. Never share a writable
+    service-user directory with the privileged per-user executor. -/
+def bindExecutionScratch (pairs : Array (String × String)) (dir : String)
+    (hasArtifacts : Bool := false) : IO (Array (String × String)) := do
+  let root := System.FilePath.mk dir
+  let some _ ← readPathIdentity? dir | throw (IO.userError "unsafe execution scratch")
+  let tmp := (root / "tmp").toString
+  let opencode := (root / "opencode").toString
+  IO.FS.createDirAll tmp
+  IO.FS.createDirAll opencode
+  let mut result := pairs
+  for key in #["TMPDIR", "TMP", "TEMP"] do
+    result := mergeEnvPair result key tmp
+  result := mergeEnvPair result "OPENCODE_TMPDIR" opencode
+  -- Explicit build locations and relative output manifests are persistent contracts.
+  if !hasArtifacts && !(result.any (fun kv => kv.1 == "CARGO_TARGET_DIR")) then
+    result := result.push ("CARGO_TARGET_DIR", (root / "cargo-target").toString)
+  for kv in #[("PIP_CACHE_DIR", "pip"), ("npm_config_cache", "npm")] do
+    if !(result.any (fun p => p.1 == kv.1)) then
+      result := result.push (kv.1, (root / kv.2).toString)
+  return result
 
 private def cleanupIsolatedCheckout (iso? : Option String) : IO Unit := do
   if let some dir := iso? then
@@ -1902,6 +1973,7 @@ private def prepareJobOutsideLockInner
       cpuQuota? := cpuQ?
       pipeStdin := pipeStdin
     }
+  envPairs ← bindExecutionScratch envPairs scratchCand (!artifacts.isEmpty)
   let (wrappedProg, wrappedArgs, wrappedEnvPairs, scope?) ←
     wrapWithSystemdScope cfg false jid timeoutSecs? prog args envPairs
   return .ok {
@@ -2882,6 +2954,7 @@ def execClearedLeaseCommand
     let missionDir := (System.FilePath.mk cfg.workDir / missionId).toString
     IO.FS.createDirAll missionDir
     let mut envPairs ← prepareSharedMissionEnv cfg.workDir missionDir
+    envPairs ← bindExecutionScratch envPairs scratchDir
     envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
     let hasTimeout ← do
       let r ← (IO.Process.output { cmd := "timeout", args := #["--version"] }).toBaseIO
@@ -2904,7 +2977,6 @@ def execClearedLeaseCommand
           cwd := some missionDir
           env := wrappedEnv.map (fun (k, v) => (k, some v))
         } scope? false
-        activeScopeRef.set none
         pure r
       else
         let mut envArgs : Array String := #["-i"]
@@ -2926,8 +2998,10 @@ def execClearedLeaseCommand
       ("stderr", .str out.stderr)
     ])
   finally
-    stopSystemdScope (← activeScopeRef.get)
-    releaseExecFenceReceipt cfg.workDir sqliteBackend execId missionId scratchDir nodeBootEpoch
+    let verified ← match ← activeScopeRef.get with
+      | some sc => stopSystemdScopeVerified sc
+      | none => pure false
+    releaseExecFenceReceipt cfg.workDir sqliteBackend execId missionId scratchDir nodeBootEpoch verified
 
 /-- Single-threaded synchronous `POST /execute` helper (used by direct `handleRequest` tests). -/
 def runSyncExecute
