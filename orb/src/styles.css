@@ -652,7 +652,10 @@ html[data-window-focused="false"] .user.sending {
 .md.md-compact { padding: 6px 0 10px; font-size: 13px; line-height: 21px; max-width: none; margin: 0; overflow: visible; flex: none; }
 .md.md-compact p { margin: 0 0 8px; }
 .md.md-compact p:last-child { margin-bottom: 0; }
-.md.md-compact h1, .md.md-compact h2, .md.md-compact h3 { font-size: 13px; margin: 10px 0 4px; }
+.md.md-compact h1 { font-size: 18px; line-height: 24px; margin: 14px 0 4px; }
+.md.md-compact h2 { font-size: 16px; margin: 12px 0 4px; }
+.md.md-compact h3 { font-size: 13px; margin: 10px 0 4px; }
+.md.md-compact h3[data-md-heading-level="3"] { font-size: 14px; }
 .md.md-compact pre { padding: 8px 10px; margin: 6px 0 8px; font-size: 12px; }
 .md.md-compact code { font-size: 12px; }
 .st-tool { margin: 2px 10px; }
