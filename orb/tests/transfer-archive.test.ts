@@ -338,7 +338,7 @@ it("polls a pending receipt with the same fence and never repeats the stop", asy
   const submit = vi.spyOn(api,"archiveMission").mockRejectedValueOnce(new api.ArchivePending(1)).mockResolvedValue(undefined);
   expect(await retryTransferArchive("source")).toBe(true);
   expect(submit).toHaveBeenCalledTimes(2);
-  expect(submit.mock.calls[0]).toEqual(submit.mock.calls[1]);
+  expect(submit.mock.calls[1]).toEqual(["source", "destination", api.transferFence(source), { ...intent, poll_only:true }]);
   expect(stop).not.toHaveBeenCalled();
 });
 

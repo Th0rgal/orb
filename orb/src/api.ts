@@ -3022,7 +3022,7 @@ export class ArchivePending extends Error {
   constructor(readonly delayMs: number) { super("Core is finishing the transfer."); }
 }
 
-export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string }]): Promise<void> {
+export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string; poll_only?: boolean }]): Promise<void> {
   const version = connectionVersion();
   if (handoff.length) {
     const [successor, fence, intent] = handoff;
@@ -3042,7 +3042,7 @@ export async function archiveMission(id: string, ...handoff: [] | [string, Trans
       const receipt = await api<ArchiveReply>(
         `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
           manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ durable: true, status: "acknowledged", successor_mission_id: successor, ...checked,
+          body: JSON.stringify({ durable: true, poll_only: intent.poll_only, status: "acknowledged", successor_mission_id: successor, ...checked,
             expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
             expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
         })).catch(transferRouteError);

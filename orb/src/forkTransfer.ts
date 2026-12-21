@@ -294,6 +294,7 @@ async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => v
       beforeDispatch();
       try {
         return await archiveMission(sourceId, destinationId, fence, { backend, model_override,
+          ...(poll > 0 ? { poll_only: true } : {}),
           ...(model_effort.trim() ? { model_effort } : {}) });
       } catch (e) {
         if (!(e instanceof ArchivePending) || poll >= 20) throw e;

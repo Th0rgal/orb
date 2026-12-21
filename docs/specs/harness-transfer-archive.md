@@ -267,3 +267,9 @@ A complete versioned Core receipt avoids a second round trip. Legacy success
 still requires the fresh read. Preserve the journal on uncertainty. Only the
 transfer owns a transient conversation-load timeout for its participants while
 confirmation is pending. Other errors remain visible.
+
+Presentation bursts concurrent with archive confirmation are delivered in
+order, in batches of at most 256 records per 16 ms interval. Deletion or
+placement flushes the preceding records first. Reconcile one pass per global
+or project list, preserving the per-row ordering and existing version checks.
+A poll uses poll_only after acceptance so it cannot rearm a refused operation.

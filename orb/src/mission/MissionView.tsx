@@ -34,6 +34,7 @@ import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachm
 import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
 const DaybreakHardwareKeyRecovery = lazy(() => import("../DaybreakHardwareKeyRecovery").then(m => ({ default: m.DaybreakHardwareKeyRecovery })));
+import { RequestTimeoutError } from "../api";
 import { ErrorToast, hasToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
@@ -1205,6 +1206,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       hasSettledTurnReply(curItems, { allowNonCompletedError: !isCompleted })
     );
   };
+  // Only transient background reads may defer to an in-progress archive notice.
+  // Never hide writes, manual retries, or errors on unrelated conversations.
+  const archiveOwnsTimeout = (e: unknown) => {
+    if (!(e instanceof RequestTimeoutError)) return false;
+    const access = transferAccess();
+    const t = access?.transferForSource(p.id) ?? access?.transferForDestination(p.id);
+    return t && (t.archiveState === "archiving" || hasToast(`transfer-archive:${t.sourceId}`));
+  };
   const refresh = async (fresh = false) => {
     if (!p.id) return;
     refreshCount++;
@@ -1238,7 +1247,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         resolveGap?.();
         setDetailError(null);
       } catch (e) {
-        setDetailError(e instanceof Error ? e.message : String(e));
+        if (fresh || !archiveOwnsTimeout(e)) setDetailError(e instanceof Error ? e.message : String(e));
       } finally {
         refreshInFlight = undefined;
         refreshInFlightFresh = false;
@@ -1859,13 +1868,6 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   });
   // Unified execution-derived phase label (`missionStatus.ts`): starting/transferred
   // missions say "Starting <Harness>" until execution or first output is confirmed.
-  // Keep unrelated load, queue and send errors visible.
-  const showLoadError = () => {
-    if (queueError() || !error()?.includes("The server is taking too long to answer")) return true;
-    const access = transferAccess();
-    const t = access?.transferForSource(p.id) ?? access?.transferForDestination(p.id);
-    return !t || (t.archiveState !== "archiving" && !hasToast(`transfer-archive:${t.sourceId}`));
-  };
   const transferStarting = () => Boolean(p.id && transferAccess()?.transferForDestination(p.id)?.stage === "destination_starting");
   createEffect(() => {
     transferAccess()?.observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
@@ -2748,7 +2750,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={failedDraft() ? { label: "Retry", dismiss: false, run: () => { const draft = failedDraft(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
-          <ErrorToast active={showLoadError()} error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
+          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
             setDetailError(null);
             setTranscriptError(null);
             setQueueError(null);

@@ -238,13 +238,22 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                 preview(receipt)
             }
 
+            var resumed: OrbDict? = null
             if (receipt.stage == OrbTransferReceipt.Stage.Archiving) {
                 // A lost reply can also mean the archive already committed.
                 // Replay that receipt even if the successor has since been edited.
                 val row = detail(source, request)
                 if (original(row)) {
                     if (OrbTransferVersion.read(row) != receipt.version || !OrbHarnessTransfer.sourceStopped(row)) changed()
-                    receipt = receipt.copy(stage = OrbTransferReceipt.Stage.Starting)
+                    // A worker can commit between this read and a destination check.
+                    resumed = try {
+                        post("/transfer-archive", receipt.archive() + ("poll_only" to true))
+                    } catch (e: OrbError) {
+                        val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
+                        if (e.status != 409 || reason != "transfer_not_submitted") throw e
+                        receipt = receipt.copy(stage = OrbTransferReceipt.Stage.Starting)
+                        null
+                    }
                 } else if (row["status"] != "acknowledged" || row["superseded_by_mission_id"] != id) changed()
             }
             if (receipt.stage == OrbTransferReceipt.Stage.Starting) {
@@ -278,7 +287,8 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
             suspend fun submitArchive(): OrbDict {
                 val body = receipt.archive()
                 for (poll in 0..20) {
-                    val result = post("/transfer-archive", body)
+                    val result = if (poll == 0) resumed ?: post("/transfer-archive", body)
+                        else post("/transfer-archive", body + ("poll_only" to true))
                     if (result["status"] != "pending") return result
                     if (result["ok"] != true || result["mission_id"] != source ||
                         result["successor_mission_id"] != id || poll == 20) break
@@ -291,7 +301,7 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                 submitArchive()
             } catch (e: Exception) {
                 val status = (e as? OrbError)?.status
-                if (e is java.net.SocketTimeoutException || status in setOf(502, 503, 504) ||
+                if (e is java.io.IOException || status in setOf(502, 503, 504) ||
                     (e is OrbError && status == null && (e.message.contains("timeout", true) || e.message.contains("timed out", true)))) {
                     val row = detail(source, request)
                     if (row["status"] != "acknowledged" || row["superseded_by_mission_id"] != id ||

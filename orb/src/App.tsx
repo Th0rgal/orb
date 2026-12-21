@@ -1,4 +1,4 @@
-import { streamMission } from "./stream";
+import { streamMission, type StreamEvent } from "./stream";
 import {
   markUnfocusedMissionsDirty,
   noteMissionPresentationHint,
@@ -221,6 +221,29 @@ const SETTINGS_ICONS: Record<string, () => JSX.Element> = {
 };
 const PAGES = new Set(["inbox", "cloud-agent", "machines", "providers", "resources", ...SETTINGS_PAGE_IDS]);
 export const PRESENTATION_FALLBACK_COALESCE_MS = 120;
+
+/** Fold each row's ordered stream once per paint, without dropping partial frames. */
+export function patchPresentationRows(
+  rows: Mission[], byId: ReadonlyMap<string, Record<string, unknown>[]>,
+  ambiguous: Set<string>, missing?: Set<string>,
+): Mission[] {
+  let next = rows;
+  for (let i = 0; i < rows.length; i++) {
+    let row = rows[i];
+    const updates = byId.get(row.id);
+    if (!updates) continue;
+    missing?.delete(row.id);
+    for (const data of updates) {
+      const result = evaluateInlinePresentationPatch(row, data);
+      if (result.kind === "ambiguous" || result.kind === "none") ambiguous.add(row.id);
+      if (result.kind === "applied") row = result.mission;
+    }
+    if (row === rows[i]) continue;
+    if (next === rows) next = rows.slice();
+    next[i] = row;
+  }
+  return next;
+}
 
 export type InlinePresentationPatchResult =
   | { kind: "none" }
@@ -1989,6 +2012,53 @@ export default function App() {
       for (const id of ids) void refreshPresentationPreview(id).catch(swallow("presentation.refresh"));
       if (needsList) { needsList = false; void refreshMissions(); }
     };
+    const applyPresentations = (events: StreamEvent[]) => {
+      const byId = new Map<string, Record<string, unknown>[]>();
+      const ambiguous = new Set<string>();
+      const hints = new Set<string>();
+      for (const { data } of events) {
+        const id = data.mission_id;
+        if (typeof data.btw_parent_id === "string")
+          noteBtwPresentationHint(data.btw_parent_id, typeof id === "string" ? id : undefined);
+        if (typeof id !== "string") {
+          if (data.kind !== "mission_activity") needsList = true;
+          continue;
+        }
+        noteMissionPresentationHint(id, data.kind);
+        if (data.kind === "mission_activity") {
+          recordPresentationActivity(id, data.label, true);
+          continue;
+        }
+        hints.add(id);
+        if (typeof data.status !== "string" || !data.status.trim()) {
+          ambiguous.add(id);
+          continue;
+        }
+        if (typeof data.preview === "string" && data.preview.trim()) recordPresentationActivity(id, data.preview);
+        const entries = byId.get(id);
+        if (entries) entries.push(data);
+        else byId.set(id, [data]);
+      }
+      if (hints.size) setProjectMissionHint({ id: hints.size === 1 ? [...hints][0] : null });
+      if (byId.size) {
+        const missing = new Set(byId.keys());
+        setMissions(rows => patchPresentationRows(rows, byId, ambiguous, missing));
+        setProjectMissions(cur => {
+          let next = cur;
+          for (const [slug, rows] of Object.entries(cur)) {
+            const patched = patchPresentationRows(rows, byId, ambiguous);
+            if (patched === rows) continue;
+            if (next === cur) next = { ...cur };
+            next[slug] = patched;
+          }
+          return next;
+        });
+        if (missing.size) needsList = true;
+      }
+      for (const id of ambiguous) if (changed.size < 12) changed.add(id);
+      if (ambiguous.size) needsList = true;
+      if (needsList) presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
+    };
     const connectPresentation = () => {
       stopPresentation?.(); stopPresentation = undefined;
       presentationConnected = false;
@@ -2007,13 +2077,10 @@ export default function App() {
             return;
           }
           if (event.type !== "mission_presentation") return;
-          const id = event.data.mission_id;
-          const btwParent = event.data.btw_parent_id;
-          if (typeof btwParent === "string") {
-            noteBtwPresentationHint(btwParent, typeof id === "string" ? id : undefined);
-          }
           const removedId = removedMissionId(event.data);
           if (removedId) {
+            if (typeof event.data.btw_parent_id === "string")
+              noteBtwPresentationHint(event.data.btw_parent_id, removedId);
             // A list answer requested before the removal may still carry the row: keep it out.
             setDeletingIds(prev => prev.has(removedId) ? prev : new Set(prev).add(removedId));
             forgetMissions([removedId]);
@@ -2022,80 +2089,12 @@ export default function App() {
             presentationTimer ??= setTimeout(flushPresentation, 150);
             return;
           }
-          if (typeof id === "string") {
-            noteMissionPresentationHint(id, event.data.kind);
-            if (event.data.kind !== "mission_activity") setProjectMissionHint({ id });
-          }
-          if (event.data.kind === "mission_activity") {
-            if (typeof id === "string") recordPresentationActivity(id, event.data.label, true);
-            return;
-          }
-          if (typeof id === "string" && typeof event.data.status === "string" && event.data.status.trim()) {
-            if (typeof event.data.preview === "string" && event.data.preview.trim()) {
-              recordPresentationActivity(id, event.data.preview);
-            }
-            let matchedGlobal = false;
-            let ambiguous = false;
-            batch(() => {
-              setMissions(prev => {
-                let updated = false;
-                const next = prev.map(row => {
-                  if (row.id !== id) return row;
-                  matchedGlobal = true;
-                  const result = evaluateInlinePresentationPatch(row, event.data);
-                  if (result.kind === "ambiguous" || result.kind === "none") {
-                    ambiguous = true;
-                    return row;
-                  }
-                  if (result.kind === "known_stale" || result.mission === row) return row;
-                  updated = true;
-                  return result.mission;
-                });
-                return updated ? next : prev;
-              });
-              setProjectMissions(cur => {
-                let anyChanged = false;
-                const next: Record<string, Mission[]> = { ...cur };
-                for (const [slug, rows] of Object.entries(cur)) {
-                  let slugChanged = false;
-                  const nextRows = rows.map(row => {
-                    if (row.id !== id) return row;
-                    const result = evaluateInlinePresentationPatch(row, event.data);
-                    if (result.kind === "ambiguous" || result.kind === "none") {
-                      ambiguous = true;
-                      return row;
-                    }
-                    if (result.kind === "known_stale" || result.mission === row) return row;
-                    slugChanged = true;
-                    return result.mission;
-                  });
-                  if (slugChanged) {
-                    next[slug] = nextRows;
-                    anyChanged = true;
-                  }
-                }
-                return anyChanged ? next : cur;
-              });
-            });
-            if (matchedGlobal && !ambiguous) return;
-            if (!ambiguous) {
-              // Missing from global `missions()` (even if patched in `projectMissions()`):
-              // still refresh the global list at the 120ms coalesce interval.
-              needsList = true;
-              presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
-              return;
-            }
-            // Ambiguous conflicting status: fall through to `changed.add(id)`,
-            // `needsList = true`, and the 120ms `flushPresentation` timer.
-          }
-          if (typeof id === "string" && changed.size < 12) changed.add(id);
-          if (event.data.kind !== "mission_activity") needsList = true;
-          presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
+          batch(() => applyPresentations([event]));
         },
         () => { markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); void refreshMissions(); },
         () => { presentationConnected = true; setProjectMissionHint({ id: null }); },
         "presentation",
-        undefined,
+        applyPresentations,
         () => { presentationConnected = false; markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); },
       );
     };

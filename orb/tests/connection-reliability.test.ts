@@ -330,6 +330,15 @@ describe("connection reliability transport & prefetch bounds", () => {
     expect(missionEvents).toHaveLength(1);
     expect(missionEvents[0].sequence).toBe(7);
 
+    const order: string[] = [];
+    const stopFrame = streamMission(null, ev => order.push(String(ev.data.kind)), () => {}, undefined,
+      "presentation", events => order.push(events.map(e => e.data.kind).join(",")));
+    for (const kind of ["mission_activity", "mission_updated", "mission_deleted"]) {
+      sock.onmessage?.({data: JSON.stringify({ type: "mission_presentation", mission_id: "m-1", kind })});
+    }
+    expect(order).toEqual(["mission_activity,mission_updated", "mission_deleted"]);
+    stopFrame();
+
     stopM1();
     expect(sock.sent).toContainEqual({ op: "unsubscribe", mission_id: "m-1" });
     stopPres();

@@ -44,6 +44,8 @@ class OrbTransferJournalTest {
                 "tags" to listOf("fork-of:source"), "status" to started, "superseded_by_mission_id" to "")
             suffix == "" -> throw OrbError("missing", 404)
             id == "source" && suffix == "/transfer-archive" -> {
+                if (body?.get("poll_only") == true && !committed)
+                    throw OrbError("missing", 409, """{"error":"transfer_not_submitted"}""")
                 archives.add(body!!)
                 assertEquals(expectedArchive(target!!), body)
                 committed = true
@@ -198,7 +200,7 @@ class OrbTransferJournalTest {
     @Test fun timeoutAfterCommitReconcilesWithoutAnotherWrite() = runBlocking {
         val result = send { id, suffix, body ->
             val response = core(id, suffix, body)
-            if (suffix == "/transfer-archive") throw OrbError("timeout")
+            if (suffix == "/transfer-archive") throw java.net.SocketTimeoutException("timeout")
             response
         }
         assertEquals(target, result.id)
@@ -213,6 +215,9 @@ class OrbTransferJournalTest {
             if (suffix == "/transfer-archive" && pending == null) {
                 pending = body
                 mapOf("ok" to true, "mission_id" to id, "successor_mission_id" to target, "status" to "pending")
+            } else if (suffix == "/transfer-archive") {
+                assertEquals(true, body?.get("poll_only"))
+                core(id, suffix, body!! - "poll_only")
             } else core(id, suffix, body)
         }
         assertEquals(target, result.id)
