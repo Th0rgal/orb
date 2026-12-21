@@ -7,6 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OrbManagedMachinesTest {
+    @Test fun codingIdentityCheckLabels() {
+        for (case in OrbJSON.dictList(OrbSpec.dict("fixtures/coding-identity.json")["cases"])) {
+            assertEquals(case["line"], codingIdentityLine(OrbJSON.dict(case["check"])))
+        }
+    }
+
     private val payload = """
         {"enabled":true,"provider":"boat","machines":[
           {"id":"m1","name":"small-a","node_id":"managed-m1","size":"small","cpu":2,"ram_gb":4,"disk_gb":40,"usd_per_hour":0.06,

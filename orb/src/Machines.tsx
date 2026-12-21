@@ -11,6 +11,7 @@ import { providerLabel, type ManagedProviderInfo } from "./managedMachineModel";
 import {
   MACHINES,
   MANAGED_FLEET_COLLAPSE_AFTER,
+  codingIdentityLine,
   formatNodeSlotBadge,
   groupManagedNodesByProvider,
   isAdminOnlyNode,
@@ -130,6 +131,10 @@ function FleetRow(p: {
       <Resource label="Disk" used={disk()} total={p.node?.disk_total_bytes ?? p.core?.disk_total} />
       <Show when={p.node?.resource_history?.some(s => s.gpu != null)}><Resource label="GPU" value={p.node!.resource_history!.at(-1)?.gpu != null ? `${Math.round(p.node!.resource_history!.at(-1)!.gpu!)}%` : "Unavailable"} /></Show>
     </div>
+      <Show when={p.node && !isManagedNode(p.node) && p.node}>
+        {node => <SettingsRow title="Last coding identity check"
+          desc={codingIdentityLine(node().status === "online" ? node().coding_identity : null)} />}
+      </Show>
       <Show when={p.node?.status === "online" && p.node.disk_available_bytes != null && p.node}>
         {node => <SettingsRow
           title={node().disk_pressure_pinned ? "Storage · Job admission paused"

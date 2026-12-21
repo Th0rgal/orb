@@ -629,12 +629,20 @@ def visible_model_options(backend, options, rules):
     for option in options:
         value = option.get('value') or ''
         namespace, slash, model = value.partition('/')
-        provider = namespace if backend == 'opencode' and slash else rules['harnessProvider'].get(backend)
-        successor = rules['modelSuccessors'].get(provider, {}).get(model if slash else value)
-        if successor and (not slash or namespace == provider):
-            candidate = namespace + '/' + successor if slash else successor
+        provider = namespace if backend in ('opencode', 'pi') and slash else rules['harnessProvider'].get(backend)
+        mapping = rules['modelSuccessors'].get(provider, {}) if not slash or namespace == provider else {}
+        current = model if slash else value
+        replaced = False
+        for _ in range(8):
+            current = mapping.get(current)
+            if not current:
+                break
+            candidate = namespace + '/' + current if slash else current
             if (candidate, option.get('provider_id')) in available:
-                continue
+                replaced = True
+                break
+        if replaced:
+            continue
         yield option
 
 

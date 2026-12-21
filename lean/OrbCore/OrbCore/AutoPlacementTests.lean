@@ -19,6 +19,28 @@ private def chooserTests : IO Unit := do
   check (choose fleet #["ashur", "babylon", "ur"] == none) "cordoned and reserved nodes are never a fallback"
   check (choose #[{ id := "ashur", activeJobs := 2 }, { id := "ur" }] #[] == some "ur") "fewest active jobs wins"
   check (choose #[] #[] == none) "empty fleet"
+  let ready : JVal := .obj #[("ready", .bool true), ("github", .bool true),
+    ("signing", .bool true), ("checked_at", JVal.nat 2000)]
+  let project := OrbBin.CodingHealth.project
+  check (project ready 2900 == ready && project ready 2901 == .null && project ready 1999 == .null)
+    "only recent, non-future identity checks reach the fleet"
+  let broken := (ready.setField "github" (.bool false)).setField "ready" (.bool false)
+  check (project broken 2100 == broken && project (ready.setField "signing" (.bool false)) 2100 == .null &&
+    project (ready.setField "detail" (.str "private")) 2100 == .null && project .null 2100 == .null)
+    "verified failure survives, inconsistent, missing or extended receipts do not"
+  let sample := JVal.obj #[("id", .str "a"), ("status", .str "online"), ("coding_identity", ready)]
+  let cache := NodeLiveness.updateCache (.obj #[]) #[sample] 2100
+  let offline := NodeLiveness.updateCache cache #[sample.setField "status" (.str "offline")] 2101
+  check ((cache.fieldOrNull "a").fieldOrNull "coding_identity" == ready &&
+    (offline.fieldOrNull "a").fieldOrNull "coding_identity" == .null)
+    "a silent worker loses the identity preference"
+  let workers : Array Candidate := #[{ id := "failed", codingReady? := some false },
+    { id := "unknown", activeJobs := 1 }, { id := "ready", activeJobs := 2, codingReady? := some true },
+    { id := "paused", cordoned := true, codingReady? := some true }]
+  check (choose workers #[] == some "failed" && choose workers #[] none true == some "ready" &&
+    choose workers #["ready"] none true == some "unknown" &&
+    choose workers #["ready", "unknown"] none true == some "failed")
+    "opt-in identity preference keeps exclusions, cordons and fallback"
   let disk (free : Nat) : JVal := .obj #[("disk_available_bytes", JVal.nat (free * 1073741824)),
     ("disk_reserved_bytes", JVal.nat (7 * 1073741824)), ("min_free_disk_bytes", JVal.nat (25 * 1073741824))]
   let pick (size : UInt64) := choose #[

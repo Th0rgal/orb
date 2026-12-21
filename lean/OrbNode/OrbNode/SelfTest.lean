@@ -78,6 +78,38 @@ private def testManagedCodexPreparation (cfg : NodeConfig) (user missionId root 
     assertTrue "Codex resolves managed launcher after login in shared and confined preparation"
       (job.execUnixUser == unixUser && job.args.contains "-lc" && actual == expected.toString)
 
+private def testCodingActivation (root : String) : IO Unit := do
+  let payload := JVal.obj #[("kind", .str "raw_command"), ("long_running", .bool true),
+    ("env", .obj #[("SANDBOXED_SH_MISSION_ID", .str "m"), ("HOME", .str "/workspace")])]
+  let cfg : NodeConfig := {}
+  assertTrue "Core writer harness can use an enrolled worker"
+    (allowCodingActivation cfg "admin" "" true "m" payload)
+  assertTrue "admin writer metadata cannot be substituted by a job"
+    (!allowCodingActivation cfg "member" "" true "m" payload &&
+     !allowCodingActivation cfg "admin" "orb-user" true "m" payload &&
+     !allowCodingActivation cfg "admin" "" false "m" payload &&
+     !allowCodingActivation {cfg with managedSandbox := true} "admin" "" true "m" payload &&
+     !allowCodingActivation cfg "admin" "" true "other" payload &&
+     !allowCodingActivation cfg "admin" "" true "m" (payload.setField "long_running" (.bool false)) &&
+     !allowCodingActivation cfg "admin" "" true "m" (payload.setField "kind" (.str "lean_build")))
+  let profile := System.FilePath.mk root / "worker's profile"
+  IO.FS.createDirAll profile
+  let hook := profile / "activate.sh"
+  IO.FS.writeFile hook ("export GH_TOKEN=synthetic-test-value GNUPGHOME=/synthetic/signing\n" ++
+    "export SANDBOXED_DEVELOPMENT_IDENTITY=" ++ OrbBin.PosixExt.shellSingleQuote profile.toString ++ "\n" ++
+    "export ORB_TEST_HOOK_COUNT=$((${ORB_TEST_HOOK_COUNT:-0} + 1))\n")
+  let command := bindCodingActivation profile (bindCodingActivation profile
+    "test \"$HOME\" = /workspace && test \"$ORB_TEST_HOOK_COUNT\" = 1 && bash -c 'test -n \"$GH_TOKEN\" && test \"$GNUPGHOME\" = /synthetic/signing'")
+  let path := (← IO.getEnv "PATH").getD "/usr/bin:/bin"
+  let runShell := IO.Process.output {cmd := "env", args := #["-i", "HOME=/workspace", "PATH=" ++ path,
+    "SANDBOXED_DEVELOPMENT_IDENTITY=/workspace/fake", "bash", "--noprofile", "--norc", "-xc", command]}
+  let ok ← runShell
+  assertTrue "cleared non-login harness inherits profile exactly once without logging values"
+    (ok.exitCode == 0 && !ok.stderr.contains "synthetic-test-value" && !command.contains "synthetic-test-value")
+  IO.FS.writeFile hook "false\n"
+  let bad ← runShell
+  assertTrue "failed enrolled activation stops before starting the harness" (bad.exitCode == 78)
+
 private def testNativeFileAdmission : IO Unit := do
   let grant := "orb-agy-v1_private-fixture"
   let job : JobRecord := {
@@ -2176,6 +2208,7 @@ def runTests : IO UInt32 := do
   let randN ← IO.rand 100000 999999
   let tmpRoot := s!"/tmp/orb-node-selftest-{randN}-{nowEp}"
   IO.FS.createDirAll tmpRoot
+  testCodingActivation tmpRoot
   testCodexCrashPages tmpRoot
   do
     let accelRoot := s!"{tmpRoot}/accel-env"

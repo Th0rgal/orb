@@ -19,6 +19,57 @@ class IdentityTests(unittest.TestCase):
             secrets[key] = "ssh-ed25519 Zml4dHVyZQ=="
         return dict(secrets=secrets, known_hosts="github.com fixture", ssh_hosts=[], library_revision="test", skill="skill")
 
+    def test_hook_write_preserves_shared_directory_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            parent = Path(d) / "profile.d"
+            parent.mkdir()
+            parent.chmod(0o755)
+            identity.write(parent / "hook.sh", "true", 0o644)
+            self.assertEqual(parent.stat().st_mode & 0o777, 0o755)
+            self.assertEqual((parent / "hook.sh").stat().st_mode & 0o777, 0o644)
+
+    def test_worker_probe_reports_real_shell_and_independent_failures(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "current").mkdir()
+            (root / "current/receipt.json").write_text('{"coding_only": true}')
+            with patch.object(identity, "default_root", return_value=root), \
+                 patch.object(identity, "active_profile_exists", return_value=True), \
+                 patch.object(identity.pwd, "getpwuid") as account, \
+                 patch.object(identity, "run") as run, \
+                 patch.object(identity, "verify_signature") as sign:
+                account.return_value.pw_name = "sandboxed-node"
+                for github, signing in [(False, True), (True, False), (True, True)]:
+                    run.return_value = "Th0rgal" if github else "other"
+                    sign.side_effect = None if signing else RuntimeError("private diagnostic")
+                    result = identity.probe_worker()
+                    self.assertEqual(result["ready"], github and signing)
+                    self.assertEqual((result["github"], result["signing"]), (github, signing))
+                    self.assertEqual(run.call_args.args[0][:2], ["/bin/bash", "-lc"])
+                    self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
+                    health = root / "health.json"
+                    self.assertEqual(health.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(set(json.loads(health.read_text())),
+                                     {"ready", "github", "signing", "checked_at"})
+
+    def test_reconcile_only_enrolled_workers_with_pinned_transport(self):
+        target = dict(name="node", root="/profile", ssh="ubuntu@node",
+                      user="sandboxed-node", coding_only=True)
+        config = dict(known_hosts="/pins", python="python3", script="/helper",
+                      ssh_identity="/key", targets=[target])
+        with patch.object(identity, "export_bundle", return_value=self.bundle()), \
+             patch.object(identity, "coding_only_bundle", return_value=self.bundle()), \
+             patch.object(identity, "run", return_value='{}') as run:
+            identity.sync(config, True)
+            apply, probe = run.call_args_list
+            self.assertEqual(apply.args[0][:-1], probe.args[0][:-1])
+            self.assertIn("reconcile-worker --worker sandboxed-node", probe.args[0][-1])
+            self.assertNotIn("data", probe.kwargs)
+            run.reset_mock()
+            target["user"] = "root"
+            identity.sync(config, True)
+            self.assertEqual(run.call_count, 1)
+
     def test_host_key_change_must_match_live_host(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "root"; (root / "current" / "ssh").mkdir(parents=True)

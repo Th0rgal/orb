@@ -84,8 +84,8 @@ def ModelLimits.intersect (a b : ModelLimits) : ModelLimits :=
 def defaultModelLimits (key : String) : ModelLimits :=
   match key with
   -- Direct catalog IDs, verified against https://platform.claude.com/docs/en/models/overview.
-  | "anthropic/claude-opus-5-5" | "anthropic/claude-opus-5" | "anthropic/claude-fable-5-2"
-  | "anthropic/claude-mythos-5-2" | "anthropic/claude-sonnet-5-5" | "anthropic/claude-sonnet-4-6" =>
+  | "anthropic/claude-opus-5-6" | "anthropic/claude-opus-5-5" | "anthropic/claude-opus-5" | "anthropic/claude-fable-5-2"
+  | "anthropic/claude-mythos-5-2" | "anthropic/claude-sonnet-5-6" | "anthropic/claude-sonnet-5-5" | "anthropic/claude-sonnet-4-6" =>
     ⟨1000000, 128000⟩
   | _ => if key.startsWith "openai/gpt-" || key.startsWith "gpt-" then ⟨272000, 32000⟩
          else ⟨200000, 32000⟩
@@ -185,10 +185,12 @@ def defaultPiCatalogEntries : Array (String × String) := #[
   ("builtin/fast", "Routing — Fast"),
   ("builtin/research", "Routing — Research"),
   ("builtin/best", "Routing — Best"),
+  ("anthropic/claude-opus-5-6", "Anthropic — Claude Opus 5.6"),
   ("anthropic/claude-opus-5-5", "Anthropic — Claude Opus 5.5"),
   ("anthropic/claude-opus-5", "Anthropic — Claude Opus 5"),
   ("anthropic/claude-fable-5-2", "Anthropic — Claude Fable 5.2"),
   ("anthropic/claude-mythos-5-2", "Anthropic — Claude Mythos 5.2"),
+  ("anthropic/claude-sonnet-5-6", "Anthropic — Claude Sonnet 5.6"),
   ("anthropic/claude-sonnet-5-5", "Anthropic — Claude Sonnet 5.5"),
   ("anthropic/claude-sonnet-4-6", "Anthropic — Claude Sonnet 4.6"),
   ("openai/gpt-6.3-astra", "OpenAI — GPT-6.3 Astra"),

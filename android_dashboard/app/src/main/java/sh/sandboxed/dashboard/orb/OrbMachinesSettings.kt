@@ -552,6 +552,11 @@ fun OrbMachinesSettingsPage(
                                             }
                                             OrbKeyValueLine("Memory", memStr)
                                             OrbKeyValueLine("Disk", diskStr)
+                                            if (isStaticNode) {
+                                                val identity = node.dict("coding_identity")?.takeIf { node.str("status") == "online" }
+                                                Text("Last coding identity check", fontSize = 13.sp, color = OrbStyle.textSecondary)
+                                                Text(codingIdentityLine(identity), fontSize = 13.sp, color = OrbStyle.textSecondary)
+                                            }
                                             if (node.str("status") == "online" && node.double("disk_available_bytes") != null) {
                                                 when {
                                                     node.bool("disk_pressure_pinned") == true -> OrbKeyValueLine("Storage", "Job admission paused")
@@ -623,6 +628,12 @@ fun OrbMachinesSettingsPage(
             }
         }
     }
+}
+
+internal fun codingIdentityLine(check: OrbDict?): String {
+    val github = check?.get("github") as? Boolean ?: return "Unknown"
+    val signing = check["signing"] as? Boolean ?: return "Unknown"
+    return "GitHub ${if (github) "passed" else "failed"} · Signing ${if (signing) "passed" else "failed"}"
 }
 
 @Composable

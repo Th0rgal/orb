@@ -715,11 +715,13 @@ private def loadSnapshotModelsForProvider (catalogDir : System.FilePath) (pid : 
 
 private def fallbackCatalogProviders : Array (String × String × String × String × Array (String × String × String)) := #[
   ("anthropic", "Claude (Subscription)", "subscription", "Included in Claude Max", #[
-    ("claude-opus-5-5", "Claude Opus 5.5", "Default for complex agentic coding, always-adaptive thinking, 1M context"),
+    ("claude-opus-5-6", "Claude Opus 5.6", "Complex agentic coding, 1M context"),
+    ("claude-opus-5-5", "Claude Opus 5.5", "Complex agentic coding, always-adaptive thinking, 1M context"),
     ("claude-opus-5", "Claude Opus 5", "Complex agentic coding, adaptive thinking, 1M context"),
     ("claude-fable-5-2", "Claude Fable 5.2", "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context"),
     ("claude-mythos-5-2", "Claude Mythos 5.2", "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5", "Latest Sonnet, efficient for routine tasks"),
+    ("claude-sonnet-5-6", "Claude Sonnet 5.6", "Efficient coding and everyday tasks, 1M context"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5", "Sonnet, efficient for routine tasks"),
     ("claude-sonnet-4-6", "Claude Sonnet 4.6", "Balanced speed and capability"),
     ("claude-haiku-5-5", "Claude Haiku 5.5", "Latest Haiku, fastest for quick answers")
   ]),
@@ -746,6 +748,8 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("grok-4.6", "Grok 4.6", "Previous flagship Grok model")
   ]),
   ("open-router", "OpenRouter (API Key)", "pay-per-token", "Aggregator routing through OpenRouter", #[
+    ("anthropic/claude-opus-5.6", "Claude Opus 5.6", "Anthropic Claude via OpenRouter"),
+    ("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-opus-5", "Claude Opus 5", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-fable-5.2", "Claude Fable 5.2", "Anthropic Claude Fable 5.2 via OpenRouter"),
@@ -5480,11 +5484,13 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     else
       s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl},\"description\":{jsonEscape desc}}"
   let claudeModels : Array String := #[
-    mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Default for complex agentic coding, always-adaptive thinking, 1M context",
+    mkOpt "claude-opus-5-6" "Claude (Subscription) — Claude Opus 5.6" "Complex agentic coding, 1M context",
+    mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Complex agentic coding, always-adaptive thinking, 1M context",
     mkOpt "claude-opus-5" "Claude (Subscription) — Claude Opus 5" "Complex agentic coding, adaptive thinking, 1M context",
     mkOpt "claude-fable-5-2" "Claude (Subscription) — Claude Fable 5.2" "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context",
     mkOpt "claude-mythos-5-2" "Claude (Subscription) — Claude Mythos 5.2" "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context",
-    mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Latest Sonnet, efficient for routine tasks",
+    mkOpt "claude-sonnet-5-6" "Claude (Subscription) — Claude Sonnet 5.6" "Efficient coding and everyday tasks, 1M context",
+    mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Sonnet, efficient for routine tasks",
     mkOpt "claude-sonnet-4-6" "Claude (Subscription) — Claude Sonnet 4.6" "Balanced speed and capability",
     mkOpt "claude-haiku-5-5" "Claude (Subscription) — Claude Haiku 5.5" "Latest Haiku, fastest for quick answers"
   ]
@@ -5507,10 +5513,12 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     mkOpt "grok-build-latest" "xAI — Grok Build (Latest)" "Rolling Grok Build alias"
   ]
   let mut opencodeModels : Array String := #[
+    mkOpt "anthropic/claude-opus-5-6" "Anthropic — Claude Opus 5.6" "",
     mkOpt "anthropic/claude-opus-5-5" "Anthropic — Claude Opus 5.5" "",
     mkOpt "anthropic/claude-opus-5" "Anthropic — Claude Opus 5" "",
     mkOpt "anthropic/claude-fable-5-2" "Anthropic — Claude Fable 5.2" "",
     mkOpt "anthropic/claude-mythos-5-2" "Anthropic — Claude Mythos 5.2" "",
+    mkOpt "anthropic/claude-sonnet-5-6" "Anthropic — Claude Sonnet 5.6" "",
     mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
     mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
     mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
@@ -5523,8 +5531,8 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     mkOpt "muse/muse-spark-1.3" "Meta Muse — Muse Spark 1.3" ""
   ]
   let mut seenOpenCode : Array String := #[
-    "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
-    "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
+    "anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
+    "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-6", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
     "openai/gpt-6.3-astra", "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
     "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
   ]
@@ -8836,7 +8844,7 @@ private def dispatchMissionActions
             let rnLow := rn.toLower
             if rnLow == "auto" || rnLow.startsWith "auto:" then
               let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOverride
-              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? diskGib with
+              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? diskGib baseReqTags with
               | .node chosen =>
                 let stripped := baseReqTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
                 pure (.ok (some chosen, stripped.push s!"remote-node:{chosen}"))

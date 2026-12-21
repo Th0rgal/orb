@@ -1275,6 +1275,7 @@ export interface RemoteNodeView {
   disk_auto_admissible?: boolean | null;
   min_free_disk_bytes?: number | null;
   disk_reserved_bytes?: number | null;
+  coding_identity?: { ready: boolean; github: boolean; signing: boolean; checked_at: number } | null;
   disk_reclaimable_bytes?: number | null;
   disk_reclaimed_bytes?: number | null;
   last_cleanup_epoch?: number | null;
@@ -1672,10 +1673,16 @@ export function availableModelSuccessor(backend: string, value: string, models: 
   const namespace = slash < 0 ? "" : value.slice(0, slash + 1);
   const provider = (backend === "opencode" || backend === "pi") ? namespace.slice(0, -1) : harnessProvider[backend];
   if (!provider || (namespace && namespace !== provider + "/")) return;
-  const successor = modelSuccessors[provider]?.[value.slice(namespace.length)];
-  if (typeof successor !== "string") return;
-  const candidate = namespace + successor;
-  return models.some(m => m.value === candidate && m.provider_id === providerId) ? candidate : undefined;
+  let current = value.slice(namespace.length);
+  let best: string | undefined;
+  for (let hop = 0; hop < 8; hop++) {
+    const next = modelSuccessors[provider]?.[current];
+    if (typeof next !== "string") break;
+    current = next;
+    const candidate = namespace + next;
+    if (models.some(m => m.value === candidate && m.provider_id === providerId)) best = candidate;
+  }
+  return best;
 }
 
 const isGooglePlanModelId = (value?: string | null): boolean =>

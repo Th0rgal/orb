@@ -11,7 +11,7 @@ open OrbBin.Json
 
 -- Lake does not track `include_str` inputs, so a cached `.olean` can keep stale rules.
 -- Checked by scripts/test_ci_plan.py.
--- modelSuccessors.json sha256: c9e3f5dfd25472fb
+-- modelSuccessors.json sha256: eedebe98d5bed4da
 private def rawCatalogRules : String := include_str "../../../orb/src/modelSuccessors.json"
 
 def catalogRules : JVal :=
