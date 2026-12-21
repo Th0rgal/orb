@@ -74,6 +74,26 @@ class DiskSentinelTest(unittest.TestCase):
             out = self._run_sentinel({"nippur": f"82% {80 * GIB}", "ashur": f"60% {180 * GIB}"}, state, now=6400 + 46800)
             self.assertEqual(out, [])
 
+    def test_roomy_warning_gives_cleanup_one_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            sample = {"babylon": f"86% {120 * GIB}"}
+            self.assertEqual(self._run_sentinel(sample, state, 10), [])
+            self.assertEqual(self._run_sentinel({"babylon": f"79% {174 * GIB}"}, state, 20), [])
+            self.assertEqual(self._run_sentinel(sample, state, 30), [])
+            self.assertEqual(self._run_sentinel(sample, state, 40), ["DISK WARN babylon: 86% used, 120 GiB free"])
+            self.assertEqual(self._run_sentinel({"spark": f"93% {262 * GIB}"}, state, 50),
+                             ["DISK CRITICAL spark: 93% used, 262 GiB free"])
+
+    def test_absolute_floor_and_emergency_escalation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            self.assertEqual(self._run_sentinel({"small": f"82% {2 * GIB}"}, state, 10),
+                             ["DISK CRITICAL small: 82% used, 2048 MiB free"])
+            self.assertIn("DISK EMERGENCY small", self._run_sentinel({"small": f"94% {GIB // 2}"}, state, 20)[0])
+            self.assertEqual(self._run_sentinel({"small": f"82% {5 * GIB}"}, state, 30),
+                             ["DISK RECOVERED small: 82% used, 5 GiB free"])
+
     def test_unreachable_cooldown_and_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"

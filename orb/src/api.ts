@@ -1263,6 +1263,12 @@ export interface RemoteNodeView {
   disk_total_bytes?: number | null;
   disk_available_bytes?: number | null;
   disk_pressure_pinned?: boolean;
+  disk_auto_admissible?: boolean | null;
+  min_free_disk_bytes?: number | null;
+  disk_reserved_bytes?: number | null;
+  disk_reclaimable_bytes?: number | null;
+  disk_reclaimed_bytes?: number | null;
+  last_cleanup_epoch?: number | null;
   id: string;
   /** Human name for managed machines ("small-a"); `id` stays immutable. */
   display_name?: string | null;

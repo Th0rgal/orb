@@ -72,12 +72,13 @@ export type AutoSchedulableNodeInput = {
   mem_available_bytes?: number | null;
   disk_available_bytes?: number | null;
   disk_pressure_pinned?: boolean | null;
+  disk_auto_admissible?: boolean | null;
   quarantined_harnesses?: string[] | null;
 };
 
 /** Whether a compute node may be selected automatically without an explicit pin (mirrors Core `select_node_auto`). */
 export function isAutoSchedulableNode(node: AutoSchedulableNodeInput, backend?: string | null): boolean {
-  if (node.status !== "online" || node.cordoned || node.disk_pressure_pinned) return false;
+  if (node.status !== "online" || node.cordoned || node.disk_pressure_pinned || node.disk_auto_admissible === false) return false;
   const labels = node.labels ?? [];
   if (labels.includes("manual-only") || labels.includes("managed") || labels.includes("small")) return false;
   if (node.mem_available_bytes != null && node.mem_available_bytes < MIN_AUTO_NODE_MEM_BYTES) return false;

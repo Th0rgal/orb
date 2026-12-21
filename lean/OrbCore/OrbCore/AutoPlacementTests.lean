@@ -19,6 +19,15 @@ private def chooserTests : IO Unit := do
   check (choose fleet #["ashur", "babylon", "ur"] == none) "cordoned and reserved nodes are never a fallback"
   check (choose #[{ id := "ashur", activeJobs := 2 }, { id := "ur" }] #[] == some "ur") "fewest active jobs wins"
   check (choose #[] #[] == none) "empty fleet"
+  let disk (free : Nat) : JVal := .obj #[("disk_available_bytes", JVal.nat (free * 1073741824)),
+    ("disk_reserved_bytes", JVal.nat (7 * 1073741824)), ("min_free_disk_bytes", JVal.nat (25 * 1073741824))]
+  let pick (size : UInt64) := choose #[
+    {id := "tight", diskWord? := NodeLiveness.diskAdmission? (disk 34) size},
+    {id := "roomy", diskWord? := NodeLiveness.diskAdmission? (disk 80) size}] #[]
+  check (pick 0 == some "roomy" && pick 49 == none)
+    "prefer headroom on ties and refuse an estimate that exceeds all candidates"
+  check (choose #[{ id := "full", diskWord? := NodeLiveness.diskAdmission? (disk 33) 0 }] #[] == none)
+    "the default estimate cannot consume another queued job's space"
   check (normalizeAll #[" Ashur ", "ashur", "", "UR"] == #["ashur", "ur"]) "exclusions are normalised and deduplicated"
   check (exclusionsOfTags #["remote-node:ur", "exclude-node:Ashur", "exclude-node:", "exclude-node:ashur"] == #["ashur"])
     "only exclusion tags count"
@@ -78,10 +87,13 @@ private def gatewayTests (root : String) : IO Unit := do
     -- R15: `writer:false` must be persisted as readonly at the MCP launch
     -- boundary, rather than being inferred later from a tag or prompt.
     let readonlyReply ← start "readonly-launch" #[
-      ("writer", .bool false)]
+      ("writer", .bool false), ("estimated_disk_gib", .int 17)]
     let some readonlyId := ((readonlyReply.field? "result").getD .null).fieldStr? "mission_id"
       | throw (IO.userError "R15 start_mission(writer:false) did not create a mission")
-    let readonlyRows ← sql "SELECT authority_mode FROM missions WHERE id=?1;" #[readonlyId]
+    let readonlyRows ← sql "SELECT authority_mode,reserved_disk_gib FROM missions WHERE id=?1;" #[readonlyId]
+    check (readonlyRows[1]?.bind (·[1]?) == some "17") "MCP persists the requested estimate"
+    let oversized ← start "oversized" #[("estimated_disk_gib", .int 513)]
+    check ((errorOf oversized).1 == some "invalid_arguments") "reject oversized estimates before creating a mission"
     check ((readonlyRows[1]?.bind (·[0]?)).getD "" == "readonly")
       "R15 writer:false launch is persisted readonly"
     let readonlyClaims : McpSessionClaims := {

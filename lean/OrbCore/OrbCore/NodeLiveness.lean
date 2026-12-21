@@ -1,4 +1,5 @@
 import OrbBin.Json
+import Orb.Kernel
 
 /-!
   Node liveness and capacity as evidence, not assumption.
@@ -51,16 +52,47 @@ private def fieldsOf (value : JVal) : Array (String × JVal) :=
 
 private def isOnline (item : JVal) : Bool := item.fieldStr? "status" == some "online"
 
+/-- New jobs reserve a small baseline unless the caller supplies a peak estimate.
+    This hint is advisory. The serialized node dispatcher checks the live ledger. -/
+def missionDiskGiB (requested : UInt64) : UInt64 :=
+  if requested == 0 then 2 else requested
+
+def diskAdmission? (item : JVal) (requestedGiB : UInt64) : Option UInt64 := do
+  let free ← item.fieldUInt64? "disk_available_bytes"
+  let reserved := (item.fieldUInt64? "disk_reserved_bytes").getD 0
+  let floorBytes := (item.fieldUInt64? "min_free_disk_bytes").getD 0
+  let pinned := (item.fieldBool? "disk_pressure_pinned").getD false
+  let bytes := reserved.toNat + (missionDiskGiB requestedGiB).toNat * 1073741824
+  return Orb.Kernel.nodeDiskAdmissionStep free (min 0xffffffffffffffff bytes).toUInt64
+    floorBytes 21474836480 21474836480 (if pinned then 1 else 0)
+
+/-- Forecasts expire even when the last fleet view stayed open. They never
+    replace observed capacity in offline rows. -/
+def cachedDiskAdmission? (entry : JVal) (now requestedGiB : UInt64) : Option UInt64 := do
+  let sample ← entry.field? "disk_sample"
+  let observed ← sample.fieldUInt64? "observed"
+  guard (observed ≤ now && now - observed ≤ pollWindowSecs)
+  diskAdmission? sample requestedGiB
+
 /-- Fold this round's probes into the cache: an online node replaces its entry, a
     silent one keeps it, and a node no longer configured is dropped. -/
-def updateCache (previous : JVal) (items : Array JVal) : JVal :=
+def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) : JVal :=
   .obj (items.filterMap fun item => do
     let id ← item.fieldStr? "id"
     if isOnline item then
-      some (id, .obj (cachedKeys.filterMap fun key =>
+      let capacity := cachedKeys.filterMap fun key =>
         match item.field? key with
         | some .null | none => none
-        | some value => some (key, value)))
+        | some value => some (key, value)
+      if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
+        some (id, .obj capacity)
+      else
+        let sample := JVal.obj #[("observed", JVal.uint64 observed),
+          ("disk_available_bytes", item.fieldOrNull "disk_available_bytes"),
+          ("disk_reserved_bytes", item.fieldOrNull "disk_reserved_bytes"),
+          ("min_free_disk_bytes", item.fieldOrNull "min_free_disk_bytes"),
+          ("disk_pressure_pinned", item.fieldOrNull "disk_pressure_pinned")]
+        some (id, .obj (capacity.push ("disk_sample", sample)))
     else
       (previous.field? id).map fun entry => (id, entry))
 
@@ -71,7 +103,7 @@ def applyCache (cache : JVal) (item : JVal) : JVal :=
   match item.fieldStr? "id" with
   | none => item
   | some id =>
-    let entry := fieldsOf ((cache.field? id).getD .null)
+    let entry := (fieldsOf ((cache.field? id).getD .null)).filter fun pair => cachedKeys.contains pair.1
     if entry.isEmpty then item else
     let known (key : String) : Option JVal := (entry.find? (·.1 == key)).map (·.2)
     let filled := (fieldsOf item).map fun (key, value) =>

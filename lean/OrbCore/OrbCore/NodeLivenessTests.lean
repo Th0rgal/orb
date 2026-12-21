@@ -60,6 +60,13 @@ private def pureTests : IO Unit := do
     "an offline node shows its last contact and size, and no live figures"
   check (applyCache cache (silent "nippur") == silent "nippur") "a node never seen stays unknown"
   check (applyCache cache online == online) "an online node is reported as probed"
+  let sample := online.setField "disk_available_bytes" (JVal.nat (22 * 1073741824))
+  let stored := updateCache (.obj #[]) #[sample] 100
+  let entry := stored.fieldOrNull "ashur"
+  let asleep := applyCache stored (silent "ashur")
+  check ((cachedDiskAdmission? entry 190 2).isSome && (cachedDiskAdmission? entry 191 2).isNone &&
+    (cachedDiskAdmission? entry 99 2).isNone && (asleep.field? "disk_sample").isNone &&
+    (asleep.field? "disk_available_bytes").isNone) "placement hints expire and never leak into offline live figures"
 
 /-- The fleet view over a real store: liveness comes from the persisted poll. -/
 private def fleetTests (root : String) : IO Unit := do

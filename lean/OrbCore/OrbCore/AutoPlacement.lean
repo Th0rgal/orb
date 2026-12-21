@@ -50,21 +50,30 @@ structure Candidate where
   reserved : Bool := false
   cordoned : Bool := false
   activeJobs : Nat := 0
+  diskWord? : Option UInt64 := none
   cliVersions : JVal := .obj #[]
   deriving Repr, BEq
 
 def eligible (excluded : Array String) (c : Candidate) (planHarness? : Option String := none) : Bool :=
   !c.reserved && !c.cordoned && !excluded.contains (normalize c.id) &&
+  ((c.diskWord?.getD 256) &&& 256) != 0 &&
   match planHarness? with
   | none => true
   | some h => OrbBin.GoogleAiPlan.cliVersionsSupportPlan h c.cliVersions
 
-/-- Fewest active jobs wins; configuration order breaks ties. -/
+private def diskRank (c : Candidate) : Nat :=
+  match c.diskWord? with
+  | none => 1
+  | some word => if (word &&& 512) != 0 then 2 else 0
+
+/-- Fewest active jobs wins. Prefer comfortable disk headroom on ties. -/
 def choose (candidates : Array Candidate) (excluded : Array String)
     (planHarness? : Option String := none) : Option String :=
   let best := (candidates.filter (eligible excluded · planHarness?)).foldl (init := (none : Option Candidate)) fun best c =>
     match best with
-    | some b => if c.activeJobs < b.activeJobs then some c else best
+    | some b =>
+      if c.activeJobs < b.activeJobs || (c.activeJobs == b.activeJobs && diskRank c < diskRank b)
+      then some c else best
     | none => some c
   best.map (·.id)
 
@@ -104,7 +113,7 @@ private def lookupNodeCliVersions (reports hbCache : JVal) (nodeId : String) : J
     if acc.any (·.1 == k) then acc else acc.push (k, v)
   .obj merged
 
-def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) : IO (Array Candidate) := do
+def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : UInt64 := 0) : IO (Array Candidate) := do
   let .ok hung ← execParamQuery store.missionsDb "SELECT node_id FROM node_api_hangs WHERE strikes>=2" #[] | return #[]
   let cordons := ((← loadPersistedNodeCordons store.rootDir) ++ (hung.extract 1 hung.size).map (fun r => cell r 0)).map normalize
   let canary ← NativeCanary.load
@@ -118,12 +127,14 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) : IO (Array 
     load := (rows.extract 1 rows.size).map fun row => (normalize (cell row 0), ((cell row 1).toNat?).getD 0)
   let updateReports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir
   let hbCache ← loadNodeHeartbeatCache store.rootDir
+  let now ← coreEpochSec
   return nodes.map fun node => {
     id := node.id
     reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
     cordoned := cordons.contains (normalize node.id)
     activeJobs := ((load.find? (·.1 == normalize node.id)).map (·.2)).getD 0
     cliVersions := lookupNodeCliVersions updateReports hbCache node.id
+    diskWord? := NodeLiveness.cachedDiskAdmission? (hbCache.fieldOrNull node.id) now diskGiB
   }
 
 inductive Decision where
@@ -135,10 +146,10 @@ inductive Decision where
   deriving Repr, BEq
 
 def decide (store : CoreStore) (excluded : Array String)
-    (planHarness? : Option String := none) : IO Decision := do
+    (planHarness? : Option String := none) (diskGiB : UInt64 := 0) : IO Decision := do
   let (enabled, nodes) ← loadStaticRemoteNodes
   if !enabled || nodes.isEmpty then return .noFleet
-  match choose (← candidates store nodes) (normalizeAll excluded) planHarness? with
+  match choose (← candidates store nodes diskGiB) (normalizeAll excluded) planHarness? with
   | some id => return .node id
   | none => return .noneEligible
 

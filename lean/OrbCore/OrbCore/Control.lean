@@ -8632,7 +8632,7 @@ private def dispatchMissionActions
             let rnLow := rn.toLower
             if rnLow == "auto" || rnLow.startsWith "auto:" then
               let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOverride
-              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? with
+              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? diskGib with
               | .node chosen =>
                 let stripped := baseReqTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
                 pure (.ok (some chosen, stripped.push s!"remote-node:{chosen}"))

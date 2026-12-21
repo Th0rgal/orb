@@ -4,6 +4,8 @@
 # Prints NOTHING when every host is healthy or within its repeat cooldown.
 # Emits one line per host on:
 #   - upward severity transitions: >=85% (WARN), >=92% (CRITICAL), >=95% (EMERGENCY)
+#   - below 5 GiB is critical, below 1 GiB is an emergency even on small volumes
+#   - a first WARN with >=100 GiB free gets one sample for automatic cleanup
 #   - periodic reminders every REPEAT_SECS (default 12h) while still degraded
 #   - recovery once usage drops to <= WARN - RECOVERY_MARGIN (default <=82%)
 #   - reachability loss (DISK UNKNOWN, repeated every UNKNOWN_REPEAT_SECS = 6h)
@@ -96,10 +98,13 @@ recover_pct = max(0, warn_pct - recovery_margin)
 LEVEL_NAMES = {1: "WARN", 2: "CRITICAL", 3: "EMERGENCY"}
 
 
-def raw_level(pct: int) -> int:
-    if pct >= emerg_pct:
+GIB = 1024 ** 3
+
+
+def raw_level(pct, avail) -> int:
+    if pct >= emerg_pct or (avail is not None and avail < GIB):
         return 3
-    if pct >= crit_pct:
+    if pct >= crit_pct or (avail is not None and avail < 5 * GIB):
         return 2
     if pct >= warn_pct:
         return 1
@@ -107,8 +112,10 @@ def raw_level(pct: int) -> int:
 
 
 def format_alert(level, name, pct, avail):
-    free = f", {avail // 1073741824} GiB free" if avail is not None else ""
-    suffix = " - missions on this host will stall" if level == 3 else ""
+    free = f", {avail // GIB} GiB free" if avail is not None else ""
+    if avail is not None and avail < 5 * GIB:
+        free = f", {avail // (1024 ** 2)} MiB free"
+    suffix = " - missions on this host may stall" if level == 3 else ""
     return f"DISK {LEVEL_NAMES[level]} {name}: {pct}% used{free}{suffix}"
 
 
@@ -140,7 +147,7 @@ def evaluate(hosts_state):
             if pct is None:
                 out.append(f"DISK UNKNOWN {name}: unreachable")
             else:
-                lvl = raw_level(pct)
+                lvl = raw_level(pct, avail)
                 if lvl > 0:
                     out.append(format_alert(lvl, name, pct, avail))
             continue
@@ -154,12 +161,19 @@ def evaluate(hosts_state):
             if not prev_unknown or (now - last_alert_ts) >= unknown_repeat_secs:
                 out.append(f"DISK UNKNOWN {name}: unreachable")
                 entry["last_alert_ts"] = now
+            entry.pop("warning_pending", None)
             entry["unknown"] = True
             entry["last_seen_ts"] = now
             hosts_state[name] = entry
             continue
 
-        lvl = raw_level(pct)
+        lvl = raw_level(pct, avail)
+        # Give only a spacious, first-time advisory one polling interval.
+        # Hard pressure and loss of reachability are always reported immediately.
+        if (lvl == 1 and prev_lvl == 0 and not prev_unknown
+                and avail is not None and avail >= 100 * GIB and not entry.get("warning_pending")):
+            hosts_state[name] = {"level": 0, "warning_pending": True, "last_seen_ts": now}
+            continue
         # Hysteresis: keep host armed at WARN (1) when between recover_pct+1 and warn_pct-1
         if lvl == 0 and prev_lvl > 0 and pct > recover_pct:
             effective_lvl = 1

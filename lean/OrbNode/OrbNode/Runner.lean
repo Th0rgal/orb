@@ -1671,8 +1671,9 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     if rt.cfg.capacityTotal > activeReg + rt.shrinkDebt then
       rt.cfg.capacityTotal - (activeReg + rt.shrinkDebt)
     else 0
+  let reserved := rt.ledger.reservedBytes 0
   let diskWord := Orb.Kernel.nodeDiskAdmissionStep
-    st.diskAvailBytes 0 rt.cfg.minFreeDiskBytes rt.cfg.minFreeDiskBytes (20 * 1024 * 1024 * 1024) 0
+    st.diskAvailBytes reserved rt.cfg.minFreeDiskBytes rt.cfg.minFreeDiskBytes (20 * 1024 * 1024 * 1024) 0
   let diskPinned := ((diskWord &&& 0xFFFFFFFF).toUInt32 &&& 256) == 0
   let toolchains ← listCachedToolchains rt.cfg.workDir
   let advAuth ← advertisedManagedAuth rt.cfg.managedAuth
@@ -1701,6 +1702,7 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ("mem_total_bytes", JVal.uint64 st.memTotalBytes),
     ("mem_available_bytes", JVal.uint64 st.memAvailBytes),
     ("disk_total_bytes", JVal.uint64 st.diskTotalBytes),
+    ("disk_reserved_bytes", JVal.uint64 reserved),
     ("disk_available_bytes", JVal.uint64 st.diskAvailBytes),
     ("active_jobs", JVal.nat activeAsync.toNat),
     ("queued_jobs", JVal.nat rt.queueOrder.size),

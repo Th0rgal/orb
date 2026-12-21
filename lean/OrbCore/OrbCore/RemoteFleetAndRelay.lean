@@ -738,6 +738,11 @@ def probeStaticNodeHeartbeat
         ("mem_available_bytes", optUInt64JVal (hb.fieldUInt64? "mem_available_bytes")),
         ("disk_total_bytes", optUInt64JVal (hb.fieldUInt64? "disk_total_bytes")),
         ("disk_available_bytes", optUInt64JVal (hb.fieldUInt64? "disk_available_bytes")),
+        ("disk_reserved_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reserved_bytes")),
+        ("disk_reclaimable_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimable_bytes")),
+        ("disk_reclaimed_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimed_bytes")),
+        ("last_cleanup_epoch", optUInt64JVal (hb.fieldUInt64? "last_cleanup_epoch")),
+        ("disk_auto_admissible", optBoolJVal ((NodeLiveness.diskAdmission? hb 0).map fun w => (w &&& 256) != 0)),
         ("disk_pressure_pinned", .bool ((hb.fieldBool? "disk_pressure_pinned").getD false)),
         ("cached_toolchains", .arr (toolchains.map .str)),
         ("lean_runtime_ready", optBoolJVal leanReady?),
@@ -944,7 +949,7 @@ def buildComputeFleetJVal
         if let some store := store? then
           return item.setField "launch_block" (.str (← nativeOwnerLaunchBlock store id owner))
     return item
-  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed)
+  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed nowSec)
   let jobLoad ← match store? with
     | some store => activeJobsByNode store
     | none => pure #[]

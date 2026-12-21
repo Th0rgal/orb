@@ -1407,6 +1407,13 @@ def listRecent (l : Ledger) (limit : Nat) : Array JobRecord := Id.run do
       out := out.push rec
   return out
 
+/-- Whole-job storage commitments. Terminal rows remain available for audit without
+    holding reservations. A corrupt or oversized sum must never wrap into free space. -/
+def reservedBytes (l : Ledger) (newGib : UInt64 := 0) : UInt64 :=
+  let gib := l.jobs.fold (fun acc _ job =>
+    if job.state.isTerminal then acc else acc + job.reservedDiskGib.toNat) newGib.toNat
+  (min 0xffffffffffffffff (gib * 1073741824)).toUInt64
+
 def missionHasLiveJobs (l : Ledger) (missionId : String) : Bool :=
   l.jobs.fold (fun acc _ r =>
     acc || (r.missionId == missionId && (r.state == .queued || r.state == .running))) false

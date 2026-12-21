@@ -3306,6 +3306,17 @@ def runTests : IO UInt32 := do
      reopenedJob?.map (·.supersededById) == some "m-super-post" &&
      reopenedJob?.map (·.reservedDiskGib) == some 0 &&
      reopenedJob?.map (·.stateRevision) == some 4)
+  let gib : UInt64 := 1073741824
+  let reservedFixture := { l3 with jobs := l3.jobs.insert "job-r2b-1" { jTerm with state := .queued } }
+  check "disk admission charges pending jobs, includes exact floor and releases terminal rows"
+    (reservedFixture.reservedBytes 0 == 8 * gib && l3.reservedBytes 0 == 0 &&
+     jobFitsDisk reservedFixture (30 * gib) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture (30 * gib - 1) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture gib 0 1 && jobFitsDisk l3 (22 * gib) (20 * gib) 2)
+  check "byte estimates round up and cannot be undercut by an envelope reservation"
+    (jobReservationGiB (.obj #[("reserved_disk_gib", .int 1)])
+      (.obj #[("estimated_disk_bytes", JVal.uint64 (gib + 1))]) == 2 &&
+     jobReservationGiB .null (.obj #[("kind", .str "lean_build")]) == 15)
   let httpAuthJobId := "77777777-7777-4777-8777-777777777777"
   let httpAuthBody := renderCompact (.obj #[
     ("job_id", .str httpAuthJobId),

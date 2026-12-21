@@ -4868,7 +4868,7 @@ partial def submitRemoteMissionTurn
     ("mission_id", .str spec.missionId),
     ("authority_mode", .str (if spec.authorityMode == "readonly" then "readonly" else "writer")),
     ("placement_kind", .str placeWire),
-    ("reserved_disk_gib", JVal.uint64 spec.reservedDiskGib),
+    ("reserved_disk_gib", JVal.uint64 (OrbCore.NodeLiveness.missionDiskGiB spec.reservedDiskGib)),
     ("lease_token", .str leaseTok),
     ("payload", .obj #[
       ("kind", .str "raw_command"),
