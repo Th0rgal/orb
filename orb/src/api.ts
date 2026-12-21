@@ -3019,7 +3019,16 @@ export function transferFence(mission: Pick<Mission, "state_revision" | "run_gen
 
 /** A transfer must reach Core even on an already acknowledged source. Only
  * Core can replay the handoff receipt for the original version pair. */
-export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string }]): Promise<void> {
+export function uncertainArchiveResponse(error: unknown): boolean {
+  return error instanceof RequestTimeoutError || (error instanceof InvalidApiResponseError && error.streamReadFailed) ||
+    (error instanceof ApiError && [502, 503, 504].includes(error.status));
+}
+
+export class ArchivePending extends Error {
+  constructor(readonly delayMs: number) { super("Core is finishing the transfer."); }
+}
+
+export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string; poll_only?: boolean }]): Promise<void> {
   const version = connectionVersion();
   if (handoff.length) {
     const [successor, fence, intent] = handoff;
@@ -3027,23 +3036,41 @@ export async function archiveMission(id: string, ...handoff: [] | [string, Trans
     if (!backend) throw new Error("Missing transfer backend.");
     if (!successor?.trim() || successor === id || !fence) throw new Error("Invalid transfer destination or version.");
     const checked = transferFence({ state_revision: fence.expected_state_revision, run_generation: fence.expected_run_generation });
-    const receipt = await api<{ ok: boolean; mission_id: string; status: string }>(
-      `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
-        manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "acknowledged", successor_mission_id: successor, ...checked,
-          expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
-          expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
-      })).catch(transferRouteError);
-    if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id || receipt.status !== "acknowledged") {
-      throw new Error("Core did not confirm the transfer.");
+    type ArchiveReply = {
+      ok: boolean; mission_id: string; status: string; successor_mission_id?: string;
+      run_generation?: number; state_revision?: number; retry_after_ms?: number;
+    };
+    const exact = (revision?: number, generation?: number) =>
+      revision === checked.expected_state_revision + 1 &&
+      (generation === checked.expected_run_generation || generation === checked.expected_run_generation + 1);
+    let confirmed = false;
+    try {
+      const receipt = await api<ArchiveReply>(
+        `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
+          manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ durable: true, poll_only: intent.poll_only, status: "acknowledged", successor_mission_id: successor, ...checked,
+            expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
+            expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
+        })).catch(transferRouteError);
+      if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id)
+        throw new Error("Core did not confirm the transfer.");
+      if (receipt.status === "pending" && receipt.successor_mission_id === successor)
+        throw new ArchivePending(Math.max(500, Math.min(5000, Number(receipt.retry_after_ms) || 750)));
+      if (receipt.status !== "acknowledged") throw new Error("Core did not confirm the transfer.");
+      confirmed = receipt.successor_mission_id === successor && exact(receipt.state_revision, receipt.run_generation);
+    } catch (error) {
+      // A transport timeout cannot tell us whether Core committed the write.
+      if (!uncertainArchiveResponse(error) || version !== connectionVersion()) throw error;
+      const row = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
+      if (version !== connectionVersion() || row?.id !== id || row.status !== "acknowledged" ||
+          row.superseded_by_mission_id !== successor || !exact(row.state_revision, row.run_generation)) throw error;
+      confirmed = true;
     }
-    const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
-    if (version !== connectionVersion() || source.status !== "acknowledged" || source.superseded_by_mission_id !== successor ||
-        // A first archive advances the run generation too. Linking an
-        // already acknowledged source advances just its revision.
-        (source.run_generation !== checked.expected_run_generation && source.run_generation !== checked.expected_run_generation + 1) ||
-        transferFence(source).expected_state_revision !== checked.expected_state_revision + 1) {
-      throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
+    if (!confirmed) {
+      const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+      if (version !== connectionVersion() || source.id !== id || source.status !== "acknowledged" ||
+          source.superseded_by_mission_id !== successor || !exact(source.state_revision, source.run_generation))
+        throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
     }
     await confirmCoreChange({ id, status: "acknowledged" });
     return;

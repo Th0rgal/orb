@@ -86,7 +86,7 @@ for (const target of [
     if (target.backend === "antigravity") expect(mutations[1].body.model_effort).toBe("high");
     // The transfer archive names its successor so Core keeps the new agent out of the cascade.
     expect(mutations[0].body).toEqual({ expected_state_revision: 20, expected_run_generation: 4 });
-    expect(mutations[2].body).toEqual({ status: "acknowledged", successor_mission_id: fork.id, expected_state_revision: 22, expected_run_generation: 5, expected_successor_backend: target.backend, expected_successor_model: target.model, ...(target.backend === "antigravity" ? { expected_successor_effort: "high" } : {}) });
+    expect(mutations[2].body).toEqual({ durable: true, status: "acknowledged", successor_mission_id: fork.id, expected_state_revision: 22, expected_run_generation: 5, expected_successor_backend: target.backend, expected_successor_model: target.model, ...(target.backend === "antigravity" ? { expected_successor_effort: "high" } : {}) });
     await expect(page.locator(".row.agent.active .row-label")).toHaveText("Original work");
     await expect(page.locator(".row.agent", { hasText: "Original work" })).toHaveCount(1);
   });
