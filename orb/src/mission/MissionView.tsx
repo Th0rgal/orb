@@ -34,7 +34,8 @@ import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachm
 import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
 const DaybreakHardwareKeyRecovery = lazy(() => import("../DaybreakHardwareKeyRecovery").then(m => ({ default: m.DaybreakHardwareKeyRecovery })));
-import { ErrorToast } from "../toast";
+import { RequestTimeoutError } from "../api";
+import { ErrorToast, hasToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
@@ -1205,6 +1206,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       hasSettledTurnReply(curItems, { allowNonCompletedError: !isCompleted })
     );
   };
+  // Only transient background reads may defer to an in-progress archive notice.
+  // Never hide writes, manual retries, or errors on unrelated conversations.
+  const archiveOwnsTimeout = (e: unknown) => {
+    if (!(e instanceof RequestTimeoutError)) return false;
+    const access = transferAccess();
+    const t = access?.transferForSource(p.id) ?? access?.transferForDestination(p.id);
+    return t && (t.archiveState === "archiving" || hasToast(`transfer-archive:${t.sourceId}`));
+  };
   const refresh = async (fresh = false) => {
     if (!p.id) return;
     refreshCount++;
@@ -1238,7 +1247,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         resolveGap?.();
         setDetailError(null);
       } catch (e) {
-        setDetailError(e instanceof Error ? e.message : String(e));
+        if (fresh || !archiveOwnsTimeout(e)) setDetailError(e instanceof Error ? e.message : String(e));
       } finally {
         refreshInFlight = undefined;
         refreshInFlightFresh = false;

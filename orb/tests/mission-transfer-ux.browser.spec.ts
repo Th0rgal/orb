@@ -338,7 +338,7 @@ for (const stale of [false, true]) test(stale
   phase = "thinking";
   await page.evaluate(() => window.dispatchEvent(new Event("orb:refresh")));
   await expect.poll(() => archiveCalls.length).toBe(1);
-  expect(archiveCalls[0]).toEqual({ status: "acknowledged", successor_mission_id: destination.id, expected_state_revision: 20, expected_run_generation: 4, expected_successor_backend: "opencode", expected_successor_model: "builtin/smart" });
+  expect(archiveCalls[0]).toEqual({ durable: true, status: "acknowledged", successor_mission_id: destination.id, expected_state_revision: 20, expected_run_generation: 4, expected_successor_backend: "opencode", expected_successor_model: "builtin/smart" });
 
   if (stale) {
     await expect.poll(() => readsAfterConflict).toBeGreaterThan(0);
