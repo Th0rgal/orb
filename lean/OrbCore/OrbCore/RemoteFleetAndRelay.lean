@@ -1694,6 +1694,12 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
     | .error e => return .error e
     | .ok (some current) => return .ok (managedLifecycleResult current (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     | .ok none => pure ()
+  -- Per-profile lifecycle capabilities fence ARM64 profiles before provider-wide capabilities.
+  if m.provider == "leanci" then
+    if action == "extend" && !ManagedProvider.leanciProfileSupportsExtend m.size then
+      return .error "managed_provider_extend_unsupported"
+    if (action == "stop" || action == "resume") && !ManagedProvider.leanciProfileSupportsStopResume m.size then
+      return .error "managed_provider_stop_resume_unsupported"
   -- An injected provider (tests) declares its own abilities; the registry gates real ones
   -- that cannot discover stop/resume dynamically.
   if ctx.override?.isNone then
@@ -1853,6 +1859,8 @@ def createManagedSnapshot
   ensureManagedSnapshotsTable mc
   let some (m, _) ← getManagedMachine? mc machineId
     | return .error "managed_machine_missing"
+  if m.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots m.size then
+    return .error "managed_provider_snapshots_unsupported"
   let effName :=
     let t := snapName.trimAscii.toString
     if t.isEmpty then s!"snap-{m.sandboxName}" else t
@@ -1984,14 +1992,23 @@ def dispatchRemoteFleetAndRelayRoutes?
   if method == "GET" && segs.length == 4 &&
       segs[0]? == some "api" && segs[1]? == some "managed-machines" && segs[2]? == some "bootstrap-binary" then
     let mid := segs[3]!
-    let some _ ← getManagedMachine? mc mid
+    let some (m, _) ← getManagedMachine? mc mid
       | return some (jsonErr 404 "managed_machine_not_found")
-    match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
-    | some (path, bytes) =>
-      let sha := bytesToHexLower (sha256Bytes bytes)
-      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} path={path} bytes={bytes.size} sha256={sha}"
+    let targetArch := ManagedProvider.managedMachineArch m.provider m.size
+    match ← OrbCore.NodeRelease.resolveReleaseBinaryBytes? "sandboxed-node" targetArch with
+    | some (path, bytes, sha) =>
+      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
       return some (200, "application/octet-stream", bytes)
-    | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+    | none =>
+      if targetArch == "x86_64" then
+        match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
+        | some (path, bytes) =>
+          let sha := bytesToHexLower (sha256Bytes bytes)
+          IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
+          return some (200, "application/octet-stream", bytes)
+        | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+      else
+        return some (jsonErr 404 "bootstrap_binary_unavailable")
 
   -- 2. Authenticated relay HTTP tunnel (`* /api/managed-machines/relay/tunnel/:id/*`)
   if segs.length ≥ 5 &&

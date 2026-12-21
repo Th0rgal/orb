@@ -67,7 +67,7 @@ def run : IO Unit := do
   let some entry := declaration? "leanci" | throw (IO.userError "leanci missing from registry")
   check (entry.secretName == "LEANCI_API_KEY" && entry.defaultApiBase == "https://api.lean.ci/v1" &&
     entry.readinessDeadlineSecs == 480 && !entry.supportsStopResume && entry.supportsSnapshots &&
-    !entry.supportsExtend && entry.sizes.size == 6) "declaration"
+    !entry.supportsExtend && entry.sizes.size == 8) "declaration"
   check ((declaration? "retired-provider").isNone && (leanciProfile? "retired-profile").isNone) "unknown names rejected"
   -- lean.ci is priced at its OVH engine cost per vCPU-hour, so its machines compare with Boat's.
   check (leanciMilliCentsPerVcpuHourOf none == 835 && leanciMilliCentsPerVcpuHourOf (some "0.835") == 835 &&
@@ -77,26 +77,29 @@ def run : IO Unit := do
     leanciMilliCentsPerVcpuHourOf (some "-1") == 835 && leanciMilliCentsPerVcpuHourOf (some "") == 835 &&
     leanciMilliCentsPerVcpuHourOf (some "1.2.3") == 835)
     "the vCPU-hour rate reads cents with up to three decimals; anything else keeps the OVH default"
-  check ((leanciProfilesAt 835).map (·.size.milliCentsPerHour) == #[1670, 3340, 6680, 13360, 20040, 26720] &&
-    (leanciProfilesAt 0).all (·.size.milliCentsPerHour == 0) &&
-    (leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 835) &&
+  check (((leanciProfilesAt 835).filter (·.arch == "x86_64")).map (·.size.milliCentsPerHour) == #[1670, 3340, 6680, 13360, 20040, 26720] &&
+    ((leanciProfilesAt 0).filter (·.arch == "x86_64")).all (·.size.milliCentsPerHour == 0) &&
+    ((leanciProfilesAt 835).filter (·.arch == "x86_64")).all (fun p => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 835) &&
     leanciProfiles.map (·.size) == (leanciProfilesAt leanciDefaultMilliCentsPerVcpuHour).map (·.size))
-    "every size costs its vCPUs times the rate; rate 0 is free"
-  -- Boat's list price is 0.9 cents per vCPU-hour; the default lean.ci rate sits just under it.
-  check ((leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour ≤ p.size.cpu.toUInt64 * 900)) "comparable with Boat"
+    "every OVH size costs its vCPUs times the rate; rate 0 is free"
+  -- Boat's list price is 0.9 cents per vCPU-hour; the default lean.ci OVH rate sits just under it.
+  check (((leanciProfilesAt 835).filter (·.arch == "x86_64")).all (fun p => p.size.milliCentsPerHour ≤ p.size.cpu.toUInt64 * 900)) "comparable with Boat"
   -- The configured rate is read once and kept; it is what the environment says.
   let configured ← leanciMilliCentsPerVcpuHour
   check (configured == leanciMilliCentsPerVcpuHourOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR") &&
     (← leanciMilliCentsPerVcpuHour) == configured) "the lean.ci rate comes from the environment, read once"
-  check ((leanciDeclarationAt 1000).sizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * 1000) &&
+  let ovhSizes := entry.sizes.filter (fun s => !s.name.startsWith "arm64-")
+  check (((leanciDeclarationAt 1000).sizes.filter (fun s => !s.name.startsWith "arm64-")).all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * 1000) &&
     ((leanciDeclarationAt 1000).quoteCents "small" 60).toOption == some ((2 * 1000 * 60 + 59999) / 60000) &&
     (leanciQuoteCents "small" 60 1000).toOption == some ((2 * 1000 * 60 + 59999) / 60000) &&
-    ((leanciCatalogProfiles .null 1000).all (fun (p, _) => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 1000)))
-    "a configured rate prices the declaration, quotes and catalog"
+    ((leanciCatalogProfiles .null 1000).all (fun (p, _) => p.arch == "aarch64" || p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 1000)))
+    "a configured rate prices the OVH declaration, quotes and catalog"
   let rate := leanciDefaultMilliCentsPerVcpuHour
   let expectQuote (cpu ttl : UInt64) : UInt64 := (cpu * rate * ttl + 59999) / 60000
-  check (entry.sizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * rate) &&
-    leanciProfiles.all (fun p => (quote "leanci" p.size.name 720).toOption == some (expectQuote p.size.cpu.toUInt64 720)) &&
+  check (ovhSizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * rate) &&
+    (leanciProfiles.filter (·.arch == "x86_64")).all (fun p => (quote "leanci" p.size.name 720).toOption == some (expectQuote p.size.cpu.toUInt64 720)) &&
+    (quote "leanci" "arm64-large" 60).toOption == some 314 &&
+    (quote "leanci" "arm64-2xlarge" 60).toOption == some 1226 &&
     (quote "leanci" "small" 60).toOption == some (expectQuote 2 60) &&
     (quote "leanci" "medium" 5).toOption == some (expectQuote 4 5) &&
     (rate != 835 || ((quote "leanci" "small" 60).toOption == some 2 && (quote "leanci" "2xlarge" 720).toOption == some 321)) &&
@@ -104,7 +107,7 @@ def run : IO Unit := do
     !(quote "leanci" "huge" 60).isOk) "quotes round the configured rate up to whole cents; the 720-minute cap"
   let leanciCatalog := JVal.obj (catalogFields "leanci")
   let catalogSizes := (leanciCatalog.fieldArr? "sizes").getD #[]
-  check (catalogSizes.size == 6 &&
+  check (catalogSizes.size == 8 &&
     (rate != 835 || (catalogSizes[0]!.field? "usd_per_hour").map renderCompact == some "0.01670"))
     "the catalog prices lean.ci small at 0.01670 USD per hour by default"
   -- The extend call is ready for the day `supportsExtend` is switched on.
@@ -204,7 +207,8 @@ def run : IO Unit := do
     (leanciProfile? "lean-32vcpu-ubuntu-2604").map (·.size.name) == some "2xlarge" &&
     !(leanciSpawnBody { spec with size := "3xlarge" }).isOk) "32-vCPU profile is 96 GiB; impossible size rejected"
   let live := capabilities 3 96 32 107520 4
-  check ((leanciCatalogProfiles live).size == 6 && entry.sizes.all (fun size => size.ramGb * 1024 ≤ 107520) &&
+  let ovhCatalogSizes := entry.sizes.filter (fun s => !s.name.startsWith "arm64-")
+  check ((leanciCatalogProfiles live).size == 6 && ovhCatalogSizes.all (fun size => size.ramGb * 1024 ≤ 107520) &&
     ((.obj (catalogFields "leanci" (some live)) : JVal).fieldArr? "sizes").map (·.size) == some 6 &&
     (leanciCatalogProfiles (capabilities 3 96 32 65536 4)).size == 4 &&
     (leanciCatalogProfiles (capabilities 3 8 32 107520 4)).size == 3 &&
@@ -219,12 +223,36 @@ def run : IO Unit := do
   check ((leanciCatalogProfiles managed).map (·.1.size.name) == #["xlarge"] &&
     xlarge.fieldUInt64? "memory_mib" == some 65536 && large.fieldUInt64? "memory_mib" == some 32768)
     "managed catalog takes precedence and launches with the advertised RAM"
-  -- lean.ci's runner profiles: 8 vCPU is 32 GiB, 16 vCPU 64 GiB (lfglabs-dev/lean.ci runner_profiles).
-  check (leanciProfiles.map (fun p => (p.size.cpu, p.size.ramGb)) ==
+  -- lean.ci's OVH runner profiles: 8 vCPU is 32 GiB, 16 vCPU 64 GiB (lfglabs-dev/lean.ci runner_profiles).
+  check ((leanciProfiles.filter (·.arch == "x86_64")).map (fun p => (p.size.cpu, p.size.ramGb)) ==
       #[(2, 8), (4, 16), (8, 32), (16, 64), (24, 96), (32, 96)] &&
-    leanciProfiles.all (fun p => (p.memoryMiB.getD (p.size.ramGb.toUInt64 * 1024)) == p.size.ramGb.toUInt64 * 1024 &&
+    (leanciProfiles.filter (·.arch == "x86_64")).all (fun p => (p.memoryMiB.getD (p.size.ramGb.toUInt64 * 1024)) == p.size.ramGb.toUInt64 * 1024 &&
       p.size.ramGb.toUInt64 * 1024 ≤ leanciMaxBootableMemoryMiB))
-    "every size has its label's RAM, within the bootable ceiling"
+    "every OVH size has its label's RAM, within the bootable ceiling"
+  -- ARM64 profiles reject Boat fallback, unready capabilities (even when OVH pool fits with waitable reason),
+  -- saturated ARM64 max_launchable_now=0, >43200s TTL, memory overrides, snapshots, and lifecycle flags.
+  let unreadyArm64Waitable := (live.setField "pool" (.obj #[("online_engines", .nat 3), ("total_vcpus", .nat 96)])).setField
+    "arm64_profiles" (.arr #[
+      .obj #[("size", .str "arm64-large"), ("ready", .bool false), ("unavailable_reason", .str "pool_vcpus")]])
+  check (!leanciBoatMatchable "arm64-large" && !leanciBoatMatchable "arm64-2xlarge" &&
+    managedMachineArch "leanci" "arm64-large" == "aarch64" &&
+    managedMachineArch "leanci" "large" == "x86_64" &&
+    !leanciProfileSupportsExtend "arm64-large" &&
+    !leanciProfileSupportsStopResume "arm64-large" &&
+    !leanciProfileSupportsSnapshots "arm64-2xlarge" &&
+    (leanciFitsPool? "lean-8vcpu-ubuntu-2404-arm64" 8 32768 unreadyArm64Waitable == some true) &&
+    (leanciAvailabilityNow { spec with size := "arm64-large" }
+      (.obj #[("arm64_profiles", .arr #[.obj #[("size", .str "arm64-large"), ("ready", .bool false)]])])).status == .saturated &&
+    (leanciAvailabilityOf { spec with size := "arm64-large" } unreadyArm64Waitable).status == .saturated &&
+    (leanciAvailabilityNow { spec with size := "arm64-large" }
+      (.obj #[("arm64_profiles", .arr #[.obj #[("size", .str "arm64-large"), ("ready", .bool true), ("max_launchable_now", .nat 0), ("blocking_reason", .str "quota_vcpus")]])])).status == .saturated &&
+    (leanciAvailabilityNow { spec with size := "arm64-large" }
+      (.obj #[("arm64_profiles", .arr #[.obj #[("size", .str "arm64-large"), ("ready", .bool true), ("max_launchable_now", .nat 2)]])])).status == .available &&
+    !(leanciSpawnBody { spec with size := "arm64-large", ttlSeconds := 43201 }).isOk &&
+    !(leanciSpawnBody { spec with size := "arm64-large", memoryMiB := some 65536 }).isOk &&
+    !(leanciSpawnBody { spec with size := "arm64-large", fromSnapshot := "11111111-1111-1111-1111-111111111111" }).isOk &&
+    (leanciSpawnBody { spec with size := "arm64-2xlarge", ttlSeconds := 3600 }).isOk)
+    "ARM64 profiles enforce readiness, saturation, TTL, fixed memory, snapshot, lifecycle, and Boat fallback invariants"
   -- A lean.ci whose managed_sizes still lists large at 16 GiB: the 8-vCPU profile,
   -- launchable at 32 GiB, answers for large; a full profile is still saturated.
   let staleManaged (launchable : Nat) : JVal :=

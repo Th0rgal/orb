@@ -239,12 +239,26 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
 /-- The `aarch64` builds of the default x86_64 entries (Codex, Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
     An entry a manifest override changed is left as it is. -/
 private def aarch64CliEntries : Array (String × String × JVal) := #[
+  ("claude", "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.322.tgz", JVal.obj #[
+    ("bin", .str "claude"),
+    ("version", .str "2.1.322"),
+    ("url", .str "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.322.tgz"),
+    ("sha256", .str "74da2ac1f318733a976390a48486756ed8fd99dcc4bdb0b484e3cfd63f61ae5c"),
+    ("format", .str "npm-tgz"),
+    ("entry", .str "package/claude")]),
   ("codex", "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz", JVal.obj #[
     ("bin", .str "codex"),
     ("version", .str "0.177.3"),
     ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz"),
     ("sha256", .str "b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd"),
     ("format", .str "codex-npm-tgz")]),
+  ("opencode", "https://github.com/anomalyco/opencode/releases/download/v1.19.3/opencode-linux-x64-baseline.tar.gz", JVal.obj #[
+    ("bin", .str "opencode"),
+    ("version", .str "1.19.3"),
+    ("url", .str "https://github.com/anomalyco/opencode/releases/download/v1.19.3/opencode-linux-arm64.tar.gz"),
+    ("sha256", .str "7900818a6a98881edbbadab4b7525940eff3b9750040c200481f9f56cacee405"),
+    ("format", .str "tar.gz"),
+    ("entry", .str "opencode")]),
   ("pi", "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz", JVal.obj #[
     ("bin", .str "pi"),
     ("version", .str "1.9.0"),

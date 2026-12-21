@@ -2869,6 +2869,8 @@ def dispatchMcpToolCall
     let some (machine, slice) ← getManagedMachine? mc canonicalId
       | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
     if !(← canManageMachine machine) then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
+    if machine.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots machine.size then
+      return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_provider_snapshots_unsupported" nowIso
     let project ← snapshotProject
     if project.isEmpty then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_snapshot_requires_project" nowIso
     if slice.phaseCode != 1 then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_machine_not_running" nowIso true
@@ -2923,6 +2925,8 @@ def dispatchMcpToolCall
     let some (source, slice) ← getManagedMachine? mc canonicalId
       | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
     if !(← canManageMachine source) then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
+    if source.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots source.size then
+      return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "fork_rejected" "managed_provider_fork_unsupported" nowIso
     if slice.phaseCode != 1 then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "fork_rejected" "managed_machine_not_running" nowIso true
     let spawnArgs := JVal.obj #[
       ("provider", .str source.provider), ("size", .str source.size),

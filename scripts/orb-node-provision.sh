@@ -8,7 +8,8 @@ set -euo pipefail
 cd /
 umask 077
 [[ $(id -u) == 0 ]] || { printf '%s\n' 'provisioning requires root' >&2; exit 1; }
-[[ $(uname -m) == x86_64 ]] || { printf '%s\n' 'unsupported provisioning architecture' >&2; exit 1; }
+host_arch=$(uname -m)
+[[ $host_arch == x86_64 || $host_arch == aarch64 ]] || { printf '%s\n' 'unsupported provisioning architecture' >&2; exit 1; }
 
 node_user=orbnode
 as_node() {
@@ -17,10 +18,19 @@ as_node() {
 }
 
 CODEX_VERSION=0.177.3
-CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
-CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
-CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
-CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
+if [[ $host_arch == aarch64 ]]; then
+  CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-arm64.tgz
+  CODEX_SHA256=b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd
+  CODEX_EXE_SHA256=84ca8a7c07da3efff57c517d4e7936b73c6297d6be744c2281acebcd48de82f8
+  CODEX_HOST_SHA256=0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5
+  CODEX_VENDOR_TRIPLE=aarch64-unknown-linux-musl
+else
+  CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
+  CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
+  CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
+  CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
+  CODEX_VENDOR_TRIPLE=x86_64-unknown-linux-musl
+fi
 verify_sha256() {
   local got
   got=$(sha256sum "$1" | cut -d' ' -f1)
@@ -81,7 +91,7 @@ stage_public_codex() (
         $(sha256sum "$generation/$host" | cut -d' ' -f1) != "$CODEX_HOST_SHA256" ]]; then
     fetch_pinned "$CODEX_URL" "$CODEX_SHA256" "$tmp/archive.tgz"
     tar -xzf "$tmp/archive.tgz" -C "$tmp" --strip-components=1 --no-same-owner
-    candidate=$tmp/vendor/x86_64-unknown-linux-musl
+    candidate=$tmp/vendor/$CODEX_VENDOR_TRIPLE
     chmod -R a+rX,go-w "$candidate"
     chmod 0711 "$tmp" "$tmp/vendor"
   fi
@@ -192,12 +202,15 @@ node_tmp=$(mktemp /opt/orb/bin/.sandboxed-node.XXXXXX)
 trap 'rm -f "$node_tmp"' EXIT
 curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 60 \
   "${core_url%/}/api/managed-machines/bootstrap-binary/$machine_id" -o "$node_tmp"
-# Refuse HTML/error pages and non-x86_64 binaries before replacing the live node:
-# ELF magic, 64-bit, little-endian, and e_machine 62 (x86_64) at offset 18.
+# Refuse HTML/error pages and wrong-arch binaries before replacing the live node:
+# ELF magic, 64-bit, little-endian, and e_machine matching host arch at offset 18
+# (62 / 3e00 for x86_64, 183 / b700 for aarch64).
 # coreutils only, so a minimal guest image without Python can still enrol.
 elf_header=$(od -An -tx1 -N20 "$node_tmp" | tr -d ' \n')
-[[ ${#elf_header} == 40 && ${elf_header:0:12} == 7f454c460201 && ${elf_header:36:4} == 3e00 ]] ||
-  { printf '%s\n' 'bootstrap node is not Linux x86_64 ELF' >&2; exit 1; }
+expected_machine=3e00
+[[ $host_arch == aarch64 ]] && expected_machine=b700
+[[ ${#elf_header} == 40 && ${elf_header:0:12} == 7f454c460201 && ${elf_header:36:4} == "$expected_machine" ]] ||
+  { printf 'bootstrap node is not Linux %s ELF\n' "$host_arch" >&2; exit 1; }
 chmod 0755 "$node_tmp"
 node_bytes=$(wc -c < "$node_tmp")
 node_sha256=$(sha256sum "$node_tmp" | cut -d' ' -f1)
@@ -228,18 +241,29 @@ printf '%s\n' 'd /tmp/opencode 1777 orbnode orbnode -' > /etc/tmpfiles.d/orb-ope
 # paths already exist and this block is a fast no-op.
 TOOLS_DIR=/opt/sandboxed-tools
 OPENCODE_VERSION=1.19.3
-OPENCODE_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64-baseline.tar.gz
-OPENCODE_SHA256=531cff2441129c30f0edd5878af494108ad07f5feb46d7ee29a2a5b830a5765d
 CLAUDE_VERSION=2.1.322
-CLAUDE_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-$CLAUDE_VERSION.tgz
-CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
 PI_VERSION=1.9.0
-PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
-PI_SHA256=fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
 # OpenCode 2.x beside the default 1.x, only for Google AI Ultra plan turns (docs/harnesses/google-ai-plan.md).
 OPENCODE_V2_VERSION=2.5.1
-OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-x64-baseline.tar.gz
-OPENCODE_V2_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+if [[ $host_arch == aarch64 ]]; then
+  OPENCODE_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-arm64.tar.gz
+  OPENCODE_SHA256=7900818a6a98881edbbadab4b7525940eff3b9750040c200481f9f56cacee405
+  CLAUDE_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-$CLAUDE_VERSION.tgz
+  CLAUDE_SHA256=74da2ac1f318733a976390a48486756ed8fd99dcc4bdb0b484e3cfd63f61ae5c
+  PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-arm64.tar.gz
+  PI_SHA256=e3608e828dacdfaf0e02f5fece102ce71a11659027f2c8c902818684de1e27ad
+  OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-arm64.tar.gz
+  OPENCODE_V2_SHA256=6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372
+else
+  OPENCODE_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64-baseline.tar.gz
+  OPENCODE_SHA256=531cff2441129c30f0edd5878af494108ad07f5feb46d7ee29a2a5b830a5765d
+  CLAUDE_URL=https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-$CLAUDE_VERSION.tgz
+  CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
+  PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
+  PI_SHA256=fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
+  OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-x64-baseline.tar.gz
+  OPENCODE_V2_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+fi
 
 # Minimal provider images can enroll for non-Codex work without Python.
 # Never activate an unprobed binary or permit an implicit PATH fallback.
