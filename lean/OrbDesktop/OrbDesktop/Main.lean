@@ -61,7 +61,8 @@ structure DesktopCliConfig where
 
 /-- Parse `OrbDesktop` CLI arguments, delegating shared runtime flags to `Runtime.parseRuntimeArgs`. -/
 def parseDesktopArgs (args : List String) : DesktopCliConfig :=
-  let baseRuntime := Runtime.parseRuntimeArgs args
+  let cleanArgs := WpeShell.stripDemoArgs args
+  let baseRuntime := Runtime.parseRuntimeArgs cleanArgs
   let rec loop (rem : List String) (cfg : DesktopCliConfig) : DesktopCliConfig :=
     match rem with
     | [] => cfg
@@ -88,7 +89,7 @@ def parseDesktopArgs (args : List String) : DesktopCliConfig :=
     | "--verify-repaint" :: rest => loop rest { cfg with verifyRepaint := true }
     | _ :: rest =>
       loop rest cfg
-  loop args { runtimeCfg := baseRuntime }
+  loop cleanArgs { runtimeCfg := baseRuntime }
 
 /-- Shape a single-line or word-wrapped UTF-8 string into `List InlineRun` via `LeanUI.Text`
 (updating `GlyphAtlasCache`), or synthesize deterministic fallback `InlineRun` advances when
@@ -2671,8 +2672,12 @@ private def runningBadgeDamage (rt : Runtime.RuntimeState DesktopState) : Damage
 
 /-- Main entry point for `OrbDesktop`. -/
 def main (args : List String) : IO UInt32 := do
-  if args.head? == some "--leanui-wpe" then
-    return ← WpeShell.run (Runtime.parseRuntimeArgs args.tail) shapeWidgetTree
+  if args.contains "--leanui-wpe" then
+    let wpeArgs := args.filter (· != "--leanui-wpe")
+    let envDemo? ← IO.getEnv "ORB_DEMO"
+    let demoPreset? := WpeShell.parseDemoPreset wpeArgs envDemo?
+    let runtimeArgs := WpeShell.stripDemoArgs wpeArgs
+    return ← WpeShell.run (Runtime.parseRuntimeArgs runtimeArgs) shapeWidgetTree demoPreset?
   if let ["--bench-webview", n] := args then
     return ← BenchWebView.run (n.toNat?.getD 240)
   let dcfg := parseDesktopArgs args
