@@ -3,6 +3,7 @@ import {batch} from "solid-js";
 import { ApiError, InvalidApiResponseError, api, encodeWsJwtSubprotocol, recoverSessionAfter401, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
 import { log } from "./log";
 import { nativeInvoke } from "./native";
+import { isDemoMode } from "./demo/demoMode";
 import { requestDone, streamLoad, timed } from "./diagnostics";
 import {
   SYNC_MAX_PAYLOAD_BYTES,
@@ -590,6 +591,7 @@ function endpointClassByte(url = getApiUrl()): number {
 }
 
 export function isMultiplexSyncActive(): boolean {
+  if (isDemoMode()) return false;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return false;
   if (typeof WebSocket === "undefined") return false;
   return Boolean(getJwt() || forceMultiplexSyncForTest);
@@ -626,6 +628,7 @@ function toWsUrl(httpBase: string, path: string): string {
 }
 
 function getOrCreateSyncHub(): MultiplexSyncHub | null {
+  if (isDemoMode()) return null;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return null;
   if (typeof WebSocket === "undefined") return null;
   const jwt = getJwt();

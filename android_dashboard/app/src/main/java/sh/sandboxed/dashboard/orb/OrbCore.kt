@@ -40,9 +40,11 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.sse.EventSource
@@ -1779,6 +1781,7 @@ object OrbDisk {
     }.getOrDefault(false)
 
     fun read(key: String): Any? {
+        if (OrbDemoMode.isActive) return null
         return try {
             val f = file(key)
             if (!f.exists()) return null
@@ -1811,6 +1814,7 @@ object OrbDisk {
 
     /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
+        if (OrbDemoMode.isActive) return
         writeScoped(key, value, currentScope()) { rename -> rename() }
     }
 
@@ -1819,6 +1823,7 @@ object OrbDisk {
     internal fun writeScoped(
         key: String, value: Any?, account: String, install: (() -> Boolean) -> Boolean
     ): Boolean {
+        if (OrbDemoMode.isActive) return false
         return try {
             val f = file(key, account)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
@@ -2321,6 +2326,7 @@ object OrbKeychain {
     }
 
     fun write(service: String, account: String, value: String?) {
+        if (OrbDemoMode.isActive) return
         val p = prefs ?: return
         val key = "$service|$account"
         if (value.isNullOrEmpty()) {
@@ -2410,6 +2416,13 @@ class OrbCore private constructor(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    private val _demoPreset = MutableStateFlow<OrbDemoPreset?>(null)
+    val demoPresetFlow: StateFlow<OrbDemoPreset?> = _demoPreset.asStateFlow()
+    val isDemoMode: Boolean
+        get() = _demoPreset.value != null || OrbDemoMode.isActive
+    @Volatile
+    private var demoBundle: OrbDemoBundle? = null
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -2417,6 +2430,37 @@ class OrbCore private constructor(context: Context) {
         .writeTimeout(45, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .addInterceptor { chain ->
+            val bundle = demoBundle
+            if (bundle == null && !OrbDemoMode.isActive) {
+                chain.proceed(chain.request())
+            } else {
+                val activeBundle = bundle ?: OrbDemoFixtures.create(OrbDemoMode.activePreset ?: OrbDemoPreset.SHOWCASE)
+                val req = chain.request()
+                val pathWithQuery = buildString {
+                    append(req.url.encodedPath)
+                    req.url.encodedQuery?.let { append('?').append(it) }
+                }
+                val bodyObj = req.body?.let { rb ->
+                    try {
+                        val buf = okio.Buffer()
+                        rb.writeTo(buf)
+                        val text = buf.readUtf8()
+                        if (text.isBlank()) null else OrbJSON.parse(text)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                val json = OrbJSON.stringify(activeBundle.route(req.method, pathWithQuery, bodyObj))
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK (demo)")
+                    .body(json.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            }
+        }
         .build()
 
     val sseHttpClient: OkHttpClient = httpClient.newBuilder()
@@ -2699,11 +2743,107 @@ class OrbCore private constructor(context: Context) {
 
     /** Early renewal (less than half the access token's lifetime left); a no-op otherwise. */
     fun renewSessionIfDue() {
-        if (!isConfigured || _token.value.isNullOrBlank()) return
+        if (isDemoMode || !isConfigured || _token.value.isNullOrBlank()) return
         scope.launch(Dispatchers.IO) { runCatching { sessionRefresher.renewIfDue() } }
     }
 
+    /**
+     * Boots Orb into an isolated offline demo session backed by [OrbDemoFixtures].
+     * Never writes to SharedPreferences, OrbKeychain, or OrbDisk, and never makes network calls.
+     */
+    fun enterDemoMode(preset: OrbDemoPreset) {
+        val bundle = OrbDemoFixtures.create(preset)
+        OrbDemoMode.activePreset = preset
+        demoBundle = bundle
+        _demoPreset.value = preset
+        closeSyncHub()
+        resetInMemoryAccountState()
+        OrbDisk.setAccountScope(OrbDemoFixtures.DEMO_BASE_URL, OrbDemoFixtures.DEMO_TOKEN)
+        OrbReadCache.clearMemory()
+        _baseURL.value = OrbDemoFixtures.DEMO_BASE_URL
+        _token.value = OrbDemoFixtures.DEMO_TOKEN
+        _sessionExpired.value = false
+
+        val projectRows = bundle.projects.map { OrbRow(it) }
+        val missionRows = OrbMissionTree.filterMobile(bundle.missions.map { OrbRow(it) })
+        val workspaceRows = bundle.workspaces.map { OrbRow(it) }
+        val backendRows = bundle.backends.map { OrbRow(it) }
+        val providerRows = bundle.providers.map { OrbRow(it) }
+        val nodeRows = OrbJSON.dictList(bundle.remoteNodes["nodes"]).map { OrbRow(it) }
+
+        _projects.value = projectRows
+        _missions.value = missionRows
+        _workspaces.value = workspaceRows
+        _backends.value = backendRows
+        _backendModels.value = bundle.backendModels
+        _providers.value = providerRows
+        _providerPortfolio.value = mapOf("entries" to bundle.providerUsage)
+        _nodes.value = nodeRows
+        _fleetSummary.value = OrbJSON.dict(bundle.remoteNodes["summary"]) ?: emptyMap()
+        _assistantStatus.value = bundle.assistantStatus
+        applyAuthMe(bundle.authMe)
+
+        seedMissionAndProjectCaches(missionRows, fresh = true)
+        for ((mid, events) in bundle.eventsByMission) {
+            val evRows = events.map { OrbRow(it) }
+            OrbReadCache.saveRowsMemoryOnly("mission_events_$mid", evRows)
+            val msgRows = evRows.filter {
+                (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes
+            }
+            if (msgRows.isNotEmpty()) {
+                OrbReadCache.saveRowsMemoryOnly("mission_msgs_$mid", msgRows)
+            }
+        }
+
+        _lastRefreshAtMs.value = OrbDemoFixtures.DEMO_NOW_MS
+        _hasLoadedSuccessfully.value = true
+        _isLoading.value = false
+        _lastError.value = null
+        _lastErrorLog.value = null
+        _connectionIssue.value = null
+    }
+
+    private fun applyAuthMe(res: OrbDict) {
+        OrbJSON.str(res, "auth_mode")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            _authModeFlow.value = it
+        }
+        val u = OrbJSON.dict(res["user"])
+        if (u != null) {
+            val id = OrbJSON.str(u, "id")?.trim().orEmpty()
+            val username = OrbJSON.str(u, "username")?.trim().orEmpty()
+            if (id.isNotEmpty() && username.isNotEmpty()) {
+                val role = if (OrbJSON.str(u, "role") == "admin") "admin" else "member"
+                val unix = OrbJSON.str(u, "unix_username")?.trim()?.takeIf { it.isNotEmpty() }
+                val cap = OrbJSON.double(u, "daily_spend_cap_cents")?.let { kotlin.math.round(it).toInt() }
+                val spent = OrbJSON.double(u, "spent_today_cents")?.let { maxOf(0, kotlin.math.round(it).toInt()) } ?: 0
+                _currentUserFlow.value = CurrentUser(
+                    id = id,
+                    username = username,
+                    role = role,
+                    unixUsername = unix,
+                    dailySpendCapCents = cap,
+                    spentTodayCents = spent,
+                )
+            } else {
+                _currentUserFlow.value = null
+            }
+        } else {
+            _currentUserFlow.value = null
+        }
+        val caps = OrbJSON.dict(res["capabilities"])
+        _authCapabilitiesFlow.value = if (caps != null) {
+            AuthCapabilities(
+                canManageUsers = OrbJSON.bool(caps, "can_manage_users") == true,
+                canUseCoreTarget = OrbJSON.bool(caps, "can_use_core_target") == true,
+                canManageGlobalProviders = OrbJSON.bool(caps, "can_manage_global_providers") == true,
+            )
+        } else {
+            null
+        }
+    }
+
     fun configureSession(baseURL: String, token: String?, password: String? = null, username: String? = null) {
+        if (isDemoMode) return
         val cleanBase = baseURL.trim().trimEnd('/')
         val cleanToken = token?.trim()?.takeIf { it.isNotEmpty() }
         val previousBase = _baseURL.value.trim().trimEnd('/')
@@ -2745,6 +2885,7 @@ class OrbCore private constructor(context: Context) {
 
     /** Explicit sign-out: revokes this device's session on Core (best effort), then [clearSession]. */
     suspend fun signOut() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         val credential = readRefreshCredential(cleanBase, _token.value)
         clearSession()
@@ -2756,6 +2897,7 @@ class OrbCore private constructor(context: Context) {
 
     /** Drops the credentials and the account cache. Keeps the URL and the username (spec rule 5). */
     fun clearSession() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         if (cleanBase.isNotEmpty()) {
             writeRefreshCredential(cleanBase, _token.value, null)
@@ -2877,6 +3019,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun loadCachedSnapshots() {
+        if (isDemoMode) return
         val p = OrbJSON.dictList(OrbDisk.read("projects")).map { OrbRow(it) }
         val m = OrbMissionTree.filterMobile(OrbJSON.dictList(OrbDisk.read("missions")).map { OrbRow(it) })
         val h = OrbJSON.dictList(OrbDisk.read("hermes_sessions")).map { OrbRow(it) }
@@ -2886,6 +3029,7 @@ class OrbCore private constructor(context: Context) {
         val r = OrbJSON.dictList(OrbDisk.read("repositories")).map { OrbRow(it) }
         val pr = OrbJSON.dictList(OrbDisk.read("providers")).map { OrbRow(it) }
         val n = OrbJSON.dictList(OrbDisk.read("nodes")).map { OrbRow(it) }
+        if (isDemoMode) return
         seedMissionAndProjectCaches(m)
         _projects.value = p
         _missions.value = m
@@ -2914,16 +3058,20 @@ class OrbCore private constructor(context: Context) {
     }
 
     /** GET /api/health on the default server without credentials; true when it answers. */
-    private fun probeDefaultServer(): Boolean = try {
-        val req = okhttp3.Request.Builder().url("${OrbConnection.DEFAULT_BASE_URL}/api/health").get().build()
-        httpClient.newCall(req).execute().use { it.code in 200..499 }
-    } catch (t: Throwable) {
-        OrbLog.w(OrbLog.Category.Network, "default server probe failed", t)
-        false
+    private fun probeDefaultServer(): Boolean {
+        if (isDemoMode) return false
+        return try {
+            val req = okhttp3.Request.Builder().url("${OrbConnection.DEFAULT_BASE_URL}/api/health").get().build()
+            httpClient.newCall(req).execute().use { it.code in 200..499 }
+        } catch (t: Throwable) {
+            OrbLog.w(OrbLog.Category.Network, "default server probe failed", t)
+            false
+        }
     }
 
     /** Switch to [OrbConnection.DEFAULT_BASE_URL], reusing a token saved for it, then refresh. */
     suspend fun useDefaultServer() {
+        if (isDemoMode) return
         val base = OrbConnection.DEFAULT_BASE_URL
         val saved = OrbKeychain.read(KEYCHAIN_SERVICE, base) ?: prefs.getString("$TOKEN_FALLBACK_KEY.$base", null)
         configureSession(base, saved, null)
@@ -2931,6 +3079,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun persistSession() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         val cleanToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
         OrbDisk.setAccountScope(cleanBase, cleanToken)
@@ -3029,6 +3178,7 @@ class OrbCore private constructor(context: Context) {
     fun onForeground() {
         val wasBackground = !_isForeground.value
         _isForeground.value = true
+        if (isDemoMode) return
         if (wasBackground) renewSessionIfDue()
         if (wasBackground && isConfigured && !_isLoading.value) {
             scope.launch { refreshMissionsQuietly() }
@@ -3063,6 +3213,7 @@ class OrbCore private constructor(context: Context) {
 
     fun onBackground() {
         _isForeground.value = false
+        if (isDemoMode) return
         val snapshot = dirtyMissionsSnapshot
         if (snapshot != null) {
             dirtyMissionsSnapshot = null
@@ -3082,7 +3233,7 @@ class OrbCore private constructor(context: Context) {
             while (isActive) {
                 val intervalMs = if (OrbPresentation.isConnected) 30_000L else 8_000L
                 delay(intervalMs)
-                if (!_isForeground.value || !isConfigured || _isLoading.value || _sessionExpired.value) continue
+                if (isDemoMode || !_isForeground.value || !isConfigured || _isLoading.value || _sessionExpired.value) continue
                 runCatching { sessionRefresher.renewIfDue() }
                 refreshMissionsQuietly()
             }
@@ -3090,6 +3241,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     suspend fun refreshMissionsQuietly(forceDiskFlush: Boolean = false, forceFull: Boolean = false) {
+        if (isDemoMode) return
         if (!quietRefreshMutex.tryLock()) return
         var liveRows: List<OrbRow> = emptyList()
         var prefetchTargets: List<OrbRow> = emptyList()
@@ -3164,6 +3316,11 @@ class OrbCore private constructor(context: Context) {
 
     suspend fun refreshAll() {
         if (!isConfigured) return
+        if (isDemoMode) {
+            _isLoading.value = false
+            _hasLoadedSuccessfully.value = true
+            return
+        }
         _isLoading.value = true
         _lastError.value = null
         _lastErrorLog.value = null
@@ -3419,6 +3576,11 @@ class OrbCore private constructor(context: Context) {
             if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
         }
         checkOwner()
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            val parsedBody = body ?: rawBody?.let { OrbJSON.parse(it) }
+            return@withContext activeDemo.route(method, path, parsedBody)
+        }
         val upperMethod = method.uppercase()
         val effectiveHeaders = LinkedHashMap<String, String>(headers)
         if (effectiveHeaders.keys.none { it.equals("Idempotency-Key", ignoreCase = true) } &&
@@ -3601,6 +3763,10 @@ class OrbCore private constructor(context: Context) {
         body: Map<String, Any?>?,
         bearer: String?,
     ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            return@withContext 200 to OrbJSON.stringify(activeDemo.route(method, path, body)).toByteArray(Charsets.UTF_8)
+        }
         val builder = Request.Builder().url(makeURL(path, explicitBase = baseURL)).header("Accept", "application/json")
         if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
         val requestBody = if (method.uppercase() == "GET") null
@@ -3622,6 +3788,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun adoptGrant(baseURL: String, grant: OrbAuthGrant): Boolean {
+        if (isDemoMode) return false
         val cleanBase = baseURL.trim().trimEnd('/')
         if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return false
         writeRefreshCredential(cleanBase, grant.token, grant.refreshToken)
@@ -3636,6 +3803,7 @@ class OrbCore private constructor(context: Context) {
      * username for the sign-in form, and show "Session expired — sign in again".
      */
     private fun expireSession(baseURL: String) {
+        if (isDemoMode) return
         val cleanBase = baseURL.trim().trimEnd('/')
         if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return
         OrbLog.w(OrbLog.Category.Auth, "session expired: Core refused renewal")
@@ -3687,6 +3855,10 @@ class OrbCore private constructor(context: Context) {
         explicitToken: String? = null,
         recordError: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            return@withContext OrbJSON.stringify(activeDemo.route(method, path, null)).toByteArray(Charsets.UTF_8)
+        }
         val upperMethod = method.uppercase()
         val targetBase = (explicitBaseURL ?: _baseURL.value).trim().trimEnd('/')
         val url = makeURL(path, explicitBase = targetBase)
@@ -4539,6 +4711,13 @@ class OrbCore private constructor(context: Context) {
         onEvent: (eventType: String?, data: String) -> Unit,
         onClosed: (Throwable?) -> Unit = {}
     ): EventSource {
+        if (isDemoMode) {
+            val dummyReq = Request.Builder().url("${OrbDemoFixtures.DEMO_BASE_URL}/api/control/stream").build()
+            return object : EventSource {
+                override fun request(): Request = dummyReq
+                override fun cancel() = Unit
+            }
+        }
         val cleanToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
         val primaryBase = _baseURL.value.trim().trimEnd('/')
         val queryInfo = if (cleanToken != null && primaryBase.isNotEmpty()) {
@@ -4794,7 +4973,7 @@ object OrbPresentation {
         return rows
     }
     suspend fun monitor(core: OrbCore) {
-        if (!core.isConfigured) return
+        if (!core.isConfigured || core.isDemoMode) return
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             ensureScope()
             val account = OrbDisk.currentScope()
