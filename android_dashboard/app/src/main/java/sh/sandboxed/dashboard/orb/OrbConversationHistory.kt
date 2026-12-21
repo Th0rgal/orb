@@ -80,6 +80,14 @@ object OrbConversationHistory {
         return fetched.take(splitAt) + stillPending + fetched.drop(splitAt)
     }
 
+    fun joinHistory(current: List<OrbRow>, fetched: List<OrbRow>, mission: String): List<OrbRow> {
+        val stable = current.filterNot(::isOptimisticLocal)
+        val rows = if ((stable + fetched).all { it.sequenceLong() != null } &&
+            (stable + fetched).mapNotNull { it.str("mission_id") }.distinct().size <= 1
+        ) OrbTranscriptLattice.merge(stable, fetched) else fetched
+        return preserveOptimistic(current, rows, mission)
+    }
+
     fun merge(
         history: List<OrbRow>, events: List<OrbRow>, covered: Boolean = false,
         onProjected: ((OrbRow, OrbRow) -> Unit)? = null,
@@ -113,7 +121,7 @@ object OrbConversationHistory {
         if (history.all { it.int("sequence") != null } && incoming.all { it.int("sequence") != null }) {
             // The first visible row may be a live notice beyond a covered suffix.
             val first = if (covered) 0 else history.minOf { it.int("sequence")!! }
-            return (history + incoming.filter { it.int("sequence")!! >= first }).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
+            return OrbTranscriptLattice.merge(history, incoming.filter { it.int("sequence")!! >= first })
         }
         fun key(row: OrbRow) = (row.str("role") ?: "") + "\u0000" + (row.str("content") ?: "").trim()
         val anchor = incoming.indexOfLast { key(it) == key(history.last()) }
