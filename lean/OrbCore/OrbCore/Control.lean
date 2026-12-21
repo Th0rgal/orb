@@ -4817,9 +4817,10 @@ private def dispatchMissionControlAndGitRoutes?
               let cursor := sinceSeq?.getD 0
               let boundary := pg.nextCursor.getD 0
               if boundary > cursor + 1 then
-                let .ok bridge ← gapSpine st.store mid cursor boundary
+                let .ok (bridge, continuation) ← gapSpine st.store mid cursor boundary
                   | return some (.ok (mkJson 500 "{\"error\":\"gap_spine_failed\"}"))
-                pure s!"\"gap_spine\":{bridge},\"gap\":\{\"from_seq\":{cursor + 1},\"to_seq\":{boundary - 1}},"
+                let extra := (continuation.map fun next => s!"\"gap_spine_has_more\":true,\"gap_spine_next_cursor\":{next},").getD ""
+                pure s!"{extra}\"gap_spine\":{bridge},\"gap\":\{\"from_seq\":{cursor + 1},\"to_seq\":{boundary - 1}},"
               else pure ""
             else pure ""
           let queueJson ← match ← listRemoteQueueJson st.store "core" mid with

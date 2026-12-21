@@ -2160,10 +2160,10 @@ def emitMissionEventAndBroadcastSeq
   match ← appendMissionEvent store missionId evType payloadJson nowIso with
   | .ok seq =>
     if !(← isBroadcastHubBridged broadcastHub?) then
-      publishControlEvent broadcastHub? evType payloadJson (some missionId) (some seq)
+      publishControlEvent broadcastHub? evType (stampContextVersion evType payloadJson seq) (some missionId) (some seq)
     return seq
   | .error _ =>
-    publishControlEvent broadcastHub? evType payloadJson (some missionId)
+    if evType != "context" then publishControlEvent broadcastHub? evType payloadJson (some missionId)
     return 0
 
 def emitMissionEventAndBroadcast
@@ -2813,6 +2813,14 @@ private def emitContextReading (store : CoreStore) (hub? : Option BroadcastHub)
   emitMissionEventAndBroadcast store hub? mid "context"
     (renderCompact (.obj #[("used_tokens", .nat used), ("limit_tokens", .nat capacity)])) nowIso
 
+def claudeParentContext? (frame : JVal) : Option Nat := do
+  let parent := frame.fieldOrNull "parent_tool_use_id"
+  guard (parent == .null || parent == .str "")
+  let usage := (frame.fieldOrNull "message").fieldOrNull "usage"
+  let input ← usage.fieldNat? "input_tokens"
+  return input + (usage.fieldNat? "cache_creation_input_tokens").getD 0 +
+    (usage.fieldNat? "cache_read_input_tokens").getD 0
+
 private def ingestClaudeStreamLine
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
@@ -2849,11 +2857,8 @@ private def ingestClaudeStreamLine
             (renderCompact (.obj #[("content", .str th)])) nowIso
   else if ty == "assistant" then
     let msg := jv.fieldOrNull "message"
-    let usage := msg.fieldOrNull "usage"
-    if let some input := usage.fieldNat? "input_tokens" then
+    if let some used := claudeParentContext? jv then
       let model := (msg.fieldStr? "model").getD ""
-      let used := input + (usage.fieldNat? "cache_creation_input_tokens").getD 0 +
-        (usage.fieldNat? "cache_read_input_tokens").getD 0
       emitContextReading store broadcastHub? missionId nowIso ("anthropic/" ++ model) used
     let blocks := (msg.fieldArr? "content").getD #[]
     for blk in blocks do

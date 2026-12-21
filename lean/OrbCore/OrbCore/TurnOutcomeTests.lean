@@ -2464,6 +2464,42 @@ private def replayTranscriptFixture : IO Unit := do
     context := TranscriptLattice.update context ⟨epoch, revision, used, capacity⟩
     check (some context.used == value.asNat?) "context ordering or compaction"
 
+private def verifyContextFrames (store : CoreStore) (mid : String) : IO Unit := do
+  let usage := JVal.obj #[("input_tokens", .nat 20), ("cache_read_input_tokens", .nat 3),
+    ("cache_creation_input_tokens", .nat 4)]
+  let frame := JVal.obj #[("message", .obj #[("usage", usage)])]
+  check (claudeParentContext? frame == some 27 &&
+    claudeParentContext? (frame.setField "parent_tool_use_id" .null) == some 27 &&
+    claudeParentContext? (frame.setField "parent_tool_use_id" (.str "")) == some 27 &&
+    (claudeParentContext? (frame.setField "parent_tool_use_id" (.str "tool-parent"))).isNone)
+    "subagent context escaped into parent or parent cache was omitted"
+  let payload := "{\"used_tokens\":27,\"limit_tokens\":1000}"
+  let seq ← emitMissionEventAndBroadcastSeq store none mid "context" payload "2026-01-02"
+  let .ok (frames, _, false) ← queryMissionSyncReplayFrames store mid (some (seq - 1))
+    | throw (IO.userError "context replay failed")
+  let persisted ← cellOf store.missionsDb "SELECT payload FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 1" #[mid]
+  check (seq > 0 && frames.size == 1) "context not committed"
+  for raw in #[persisted, frames[0]!, renderSyncWsEventJson mid seq "context" payload "2026-01-02"] do
+    let reading := (OrbBin.Json.parse raw).toOption.getD .null
+    check (reading.fieldNat? "epoch" == some 0 && reading.fieldNat? "revision" == some seq.toNat &&
+      reading.fieldNat? "used_tokens" == some 27 && reading.fieldNat? "limit_tokens" == some 1000)
+      "context version differed between append, live and replay"
+
+private def verifyLegacyPresentation (store : CoreStore) (mid : String) : IO Unit := do
+  let mut lastHuman := 0
+  for (body, human) in #[("{\"metadata\":{\"backgroundWake\":null}}", true),
+      ("{\"backgroundWake\":{}}", false), ("{\"resumePrompt\":true}", false),
+      ("{\"metadata\":{\"resumePrompt\":false},\"resumePrompt\":true}", true),
+      ("{\"metadata\":{\"backgroundWake\":null},\"backgroundWake\":true}", false)], pos in [1:6] do
+    let .ok _ ← execParamQuery store.missionsDb
+      "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) VALUES(?1,?2,?2,'user_message',?3);"
+      #[mid, toString pos, body] | throw (IO.userError "legacy fixture insert failed")
+    if human then lastHuman := pos
+    let event := renderStoredMissionEventJson 1 mid pos.toUInt64 "user_message" body ""
+    let metadata := ((OrbBin.Json.parse event).toOption.getD .null).fieldOrNull "metadata"
+    check (metadata.fieldStr? "presentation" == some (if human then "user" else "background_wake") &&
+      (← queryTailTurnsMinSeq? store mid 1) == some lastHuman.toUInt64) s!"legacy classification mismatch: {pos}"
+
 private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : String → IO JVal) : IO Unit := do
   replayTranscriptFixture
   check ((← queryTailTurnsMinSeq? store mid 2) == some 5) "queued turn counted"
@@ -2520,10 +2556,19 @@ private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : S
      "('side-live','active','goal-test-admin',?1,'2026-01-01'),('side-old','archived','goal-test-admin',?1,'2026-01-02')," ++
      "('side-other','active','other',?1,'2026-01-03');") #[s!"[\"extra\",\"btw-parent:{mid}\"]"]
   discard <| appendMissionEvent store "side-live" "assistant_message" "{\"content\":\"answer\"}" "2026-01-01"
+  discard <| appendMissionEvent store "side-live" "assistant_message_canonical" "{\"content\":\"canonical\"}" "2026-01-02"
   let side := (← request "").fieldOrNull "active_btw"
-  check (side.fieldStr? "mission_id" == some "side-live" && side.fieldNat? "max_seq" == some 1 &&
-    side.fieldStr? "preview" == some "answer" && side.fieldNat? "unread_count" == some 1) "side thread selection"
+  check (side.fieldStr? "mission_id" == some "side-live" && side.fieldNat? "max_seq" == some 2 &&
+    side.fieldStr? "preview" == some "canonical" && side.fieldNat? "unread_count" == some 2) "side thread selection"
+  verifyContextFrames store "side-live"
+  verifyLegacyPresentation store "side-old"
   append "user_message" (renderCompact (.obj #[("content", .str huge)]))
+  for cap in #[512, 900] do
+    let newest ← request s!"tail_turns=8&max_tail_bytes={cap}"
+    let tailEvents := (newest.fieldArr? "events").getD #[]
+    check (tailEvents.size == 1 && tailEvents[0]!.fieldStr? "content" == some huge &&
+      newest.fieldNat? "next_cursor" == some 18 && newest.fieldBool? "has_more" == some true)
+      "oversized newest message dropped or truncated"
   append "assistant_message" "{\"content\":\"small\"}"
   let bounded ← request "tail_turns=8&max_tail_bytes=512"
   check (((bounded.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[19] &&
@@ -2542,6 +2587,14 @@ private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : S
   let wide ← request "since_seq=22&tail_on_lag=1&limit=2"
   let spine := ((wide.fieldArr? "gap_spine").getD #[]).filterMap (·.fieldNat? "sequence")
   check (spine == ((Array.range 503).map (· + 23)).filter (· != 25)) "gap page lost rows or included tools"
+  discard <| execParamQuery store.missionsDb
+    ("WITH RECURSIVE numbers(pos) AS (VALUES(528) UNION ALL SELECT pos+1 FROM numbers WHERE pos<2531) " ++
+     "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) SELECT ?1,pos,pos,'assistant_message','{}' FROM numbers;") #[mid]
+  let capped ← request "since_seq=527&tail_on_lag=1&limit=2"
+  check (((capped.fieldArr? "gap_spine").getD #[]).size == 2000 &&
+    capped.fieldBool? "gap_spine_has_more" == some true && capped.fieldNat? "gap_spine_next_cursor" == some 2527 &&
+    ((capped.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[2530,2531])
+    "capped gap failed to preserve the newest tail and continuation"
 
 private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
   -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,

@@ -5757,20 +5757,30 @@ def stampPresentation (kind raw : String) : String := Id.run do
   let metadata := match doc.field? "metadata" with
     | some value@(.obj _) => value
     | _ => JVal.obj #[]
-  let source := ((metadata.fieldStr? "source").orElse fun _ => doc.fieldStr? "source").getD "user"
-  let supplied := (metadata.fieldStr? "presentation").getD ""
+  let field := fun name => match metadata.fieldOrNull name with
+    | .null => doc.fieldOrNull name
+    | value => value
+  let source := (field "source").asStr?.getD "user"
+  let supplied := (field "presentation").asStr?.getD ""
   let presentation :=
     if #["user", "automatic_reminder", "child_settled", "background_wake"].contains supplied then supplied
     else if #["child_mission", "child_mission_terminal", "child_settled"].contains source then "child_settled"
     else if #["wakeup", "scheduler", "automatic_reminder"].contains source then "automatic_reminder"
-    else if automaticSources.contains source || (metadata.field? "backgroundWake").isSome ||
-        metadata.fieldBool? "resumePrompt" == some true then "background_wake"
+    else if automaticSources.contains source || field "backgroundWake" != .null ||
+        field "resumePrompt" == .bool true || field "resumePrompt" == .nat 1 then "background_wake"
     else "user"
   let origin := ((metadata.fieldStr? "origin").orElse fun _ => doc.fieldStr? "origin").getD source
   let delay := (metadata.fieldNat? "delay_seconds").orElse fun _ => doc.fieldNat? "delay_seconds"
   let stamped := ((metadata.setField "presentation" (.str presentation)).setField "origin" (.str origin)).setField
     "delay_seconds" ((delay.map JVal.nat).getD .null)
   return renderCompact (doc.setField "metadata" stamped)
+
+def stampContextVersion (kind raw : String) (seq : UInt64) : String := Id.run do
+  if kind != "context" then return raw
+  let .ok doc := OrbBin.Json.parse raw | return raw
+  let epoch := (doc.fieldNat? "epoch").getD 0
+  let revision := (doc.fieldNat? "revision").getD seq.toNat
+  return renderCompact ((doc.setField "epoch" (.nat epoch)).setField "revision" (.nat revision))
 
 /-- Prepare domain changes and their event under a single SQLite write lock.
     Only use unlocked database operations in `prepare`. Returning no payload
@@ -5822,6 +5832,7 @@ def appendPreparedMissionEvent {α : Type}
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error e
         nextSeq := nextSeq + 1
+      let payloadJson := stampContextVersion eventType payloadJson nextSeq
       let ins ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType payloadJson createdAt clientFields?
       match ins with
       | .error e =>
@@ -6121,7 +6132,7 @@ def renderSyncWsEventJson
     (maxPayload? : Option Nat := none)
     (inboxPush : Bool := false)
     (incrementalDelta : Bool := false) : String := Id.run do
-  let rawPayload := stampPresentation evType rawPayload
+  let rawPayload := stampContextVersion evType (stampPresentation evType rawPayload) seq
   let wireType := if inboxPush then "inbox_answer_push" else evType
   let mut kvs : Array (String × JVal) := #[
     ("type", .str wireType),
@@ -6264,7 +6275,7 @@ def activeBtw (st : CoreStore) (mid : String) (viewer? : Option String) : IO (Ex
     "owner_user_id=(SELECT owner_user_id FROM missions WHERE id=?1 AND (?2='1' OR owner_user_id=?3)) " ++
     "AND status NOT IN ('acknowledged','archived','deleted') ORDER BY updated_at DESC,id DESC LIMIT 1) " ++
     "SELECT id,status,updated_at,COALESCE((SELECT count(*) FROM mission_events WHERE mission_id=child.id " ++
-    "AND event_type='assistant_message' AND COALESCE(NULLIF(created_at,''),timestamp,'')>COALESCE(child.opened_at,'')),0)," ++
+    "AND event_type IN ('assistant_message','assistant_message_canonical') AND COALESCE(NULLIF(created_at,''),timestamp,'')>COALESCE(child.opened_at,'')),0)," ++
     "(SELECT substr(COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.content') END,content,''),1,256) " ++
     "FROM mission_events WHERE mission_id=child.id AND event_type IN ('assistant_message','assistant_message_canonical') " ++
     "ORDER BY sequence DESC LIMIT 1) FROM child;"
@@ -6290,7 +6301,8 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
     s!"SELECT {eff} AS eff_seq " ++
     "FROM mission_events " ++
     "WHERE mission_id=?1 AND event_type='user_message' " ++
-    s!"AND COALESCE({field "queued"},0) NOT IN (1,'true') AND COALESCE({field "presentation"}," ++
+    s!"AND COALESCE({field "queued"},0) NOT IN (1,'true') AND COALESCE(" ++
+    s!"CASE WHEN {field "presentation"} IN ('user','automatic_reminder','child_settled','background_wake') THEN {field "presentation"} END," ++
     s!"CASE WHEN {field "source"} IN ('{String.intercalate "','" sources.toList}') OR {field "backgroundWake"} IS NOT NULL OR {field "resumePrompt"}=1 THEN 'automatic' ELSE 'user' END)='user' " ++
     "ORDER BY eff_seq DESC, id DESC LIMIT CAST(?2 AS INTEGER);"
   let .ok rows ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped + 1}"] | return none
@@ -6302,9 +6314,12 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
     "ORDER BY pos DESC,id DESC LIMIT 501;"
   let mut total := 0
   if let .ok lengths ← execParamQuery st.missionsDb sizes #[missionId, toString human] then
-    for row in lengths.extract 1 lengths.size do
+    for index in [1:lengths.size] do
+      let row := lengths[index]!
       total := total + ((row[1]?.bind String.toNat?).getD 0)
-      if total > maxTailBytes then return some (((row[0]?.bind String.toNat?).getD 0) + 1).toUInt64
+      if total > maxTailBytes then
+        let pos := (row[0]?.bind String.toNat?).getD 0
+        return some (if index == 1 then pos else pos + 1).toUInt64
   return if human > 0 then some human.toUInt64 else none
 
 /-- Query a cursor-paginated slice of `mission_events` matching `X-Orb-Events-Protocol: 1` semantics
@@ -6412,10 +6427,12 @@ def queryMissionEventsPage
     whereSql := whereSql ++ s!" AND event_type IN ({String.intercalate "," tPhs.toList})"
   params := params.push s!"{fetchLim}"
   let orderDir := if forwardOrder then "ASC" else "DESC"
+  let coldTail := sinceSeq?.isNone && beforeSeq?.isNone && effTypes.isEmpty
   let (payloadCol, contentCol, overBudget) := match byteBudget? with
     | none => (payloadExpr, contentExpr, "0")
     | some cap =>
-      let oversized := s!"event_type NOT IN ('tool_call','tool_result') AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
+      let protectNewest := if coldTail then s!"{effSeqExpr}<>{maxSeq} AND " else ""
+      let oversized := protectNewest ++ s!"event_type NOT IN ('tool_call','tool_result') AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
       (s!"CASE WHEN {oversized} THEN '' ELSE {payloadExpr} END",
        s!"CASE WHEN {oversized} THEN '' ELSE {contentExpr} END", oversized)
   let cols :=
@@ -6442,7 +6459,7 @@ def queryMissionEventsPage
     let ts := (r[4]?).getD ""
     let item := renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?
     used := used + item.utf8ByteSize + (if rawItems.isEmpty then 0 else 1)
-    if byteBudget?.any (used > ·) then
+    if byteBudget?.any (used > ·) && !(coldTail && rawItems.isEmpty) then
       overflow := true
       break
     rawItems := rawItems.push (seq, item)
@@ -6483,19 +6500,23 @@ def queryMissionEventsPage
       maxSeq := maxSeq
     }
 
-def gapSpine (st : CoreStore) (mid : String) (sinceSeq upper : UInt64) : IO (Except String String) := do
+def gapSpine (st : CoreStore) (mid : String) (sinceSeq upper : UInt64) : IO (Except String (String × Option UInt64)) := do
   let mut cursor := sinceSeq
   let mut chunks := #[]
-  while cursor < upper do
+  let mut continuation := none
+  for _ in [:4] do
     match ← queryMissionEventsPage st mid (some cursor) (some upper) 500 #[] none (some "transcript") with
     | .error err => return .error err
     | .ok page =>
       if page.eventsJson != "[]" then chunks := chunks.push ((page.eventsJson.drop 1).dropEnd 1).toString
-      if !page.hasMore then break
+      if !page.hasMore then
+        continuation := none
+        break
       let some next := page.nextCursor | return .error "missing_gap_cursor"
       if next ≤ cursor then return .error "stalled_gap_cursor"
       cursor := next
-  return .ok ("[" ++ String.intercalate "," chunks.toList ++ "]")
+      continuation := some next
+  return .ok ("[" ++ String.intercalate "," chunks.toList ++ "]", continuation)
 
 /-- Replay `mission_events` rows strictly after `sinceSeq` (`seq > sinceSeq`) as `/api/control/sync`
     WebSocket frames (`(frames, cursorSeq, lagged)` where `lagged == true` if `> maxReplay` events were missed). -/
