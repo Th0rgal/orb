@@ -39,11 +39,11 @@ Deliver a cohesive, instant, Cursor-grade desktop experience across both **pure 
   2. Files Editor Markdown code mode (`Cmd+/`) → monospace (`--mono`).
   3. Mission discussion transcript → sans (`--sans`).
 
-### Track 3 — Push More Native Lean Chrome into `--leanui-hybrid` (`linux_shell/**` + `lean/OrbDesktop/**`)
-- Keep WebKitGTK strictly for the GPU-accelerated main document/visualization pane (Conversations, Resources Sankey, Inference routing chains, Machines telemetry, Settings).
-- Audit and design/implement the next native LeanUI chrome promotions inside `--leanui-hybrid`:
-  - Native LeanUI instant Search palette (`Cmd+K`/`Ctrl+K`) and/or unified top bar chrome over the existing `EmbeddedSidebar` IPC channel, keeping a single source of truth in `OrbDesktop` and zero duplicate parsers/state.
-  - Ensure `gtk_leanui_model.c` stays `<= 220` LOC (CI C-shim limit!).
+### Track 3 — Push More Native Lean Chrome into `lean/OrbDesktop/` (`--leanui-wpe` / `--leanui`)
+- The former GTK3/WebKitGTK shell (`linux_shell/`) and `--leanui-hybrid` mode have been removed; `lean/OrbDesktop/` (Wayland + Vulkan 1.3 + WPE WebKit) is now the sole Linux desktop shell.
+- Audit and design/implement the next native LeanUI chrome promotions inside `lean/OrbDesktop/`:
+  - Native LeanUI instant Search palette (`Cmd+K`/`Ctrl+K`) and/or unified top bar chrome, keeping a single source of truth in `OrbDesktop` and zero duplicate parsers/state.
+  - Ensure any C shims stay `<= 220` LOC (CI C-shim limit!).
 
 ### Track 4 — Pure `--leanui` GPU Acceleration Scoping (`lean/OrbDesktop/c/lean_ui_vulkan.c` + `LeanUI/Vulkan.lean`)
 - Write a crisp design spec (`docs/specs/leanui-vulkan-swapchain.md`) and prototype/benchmark replacing CPU `wl_shm` blitting with a real `VK_KHR_wayland_surface` GPU swapchain (or DMABUF/Vulkan texture upload) so pure `--leanui` hits 120fps on HiDPI Retina displays without regressing `--headless-golden` determinism.
@@ -54,7 +54,7 @@ Deliver a cohesive, instant, Cursor-grade desktop experience across both **pure 
    - Place all `orb` Lean/PR/build subagents on **`uruk`**, **`ashur`**, or **`dgx-spark`** (all three have `libssl-dev`, Lean toolchains, and `gh` / `development-identity` auth).
    - **Never** place Orb build/PR workers on `babylon`, `nippur`, or `lagash`.
 2. **Parallelize across disjoint trees:**
-   - Run Track 1 (`lean/OrbDesktop/**`), Track 2 (`orb/src/**`), and Track 3 (`linux_shell/**`) concurrently with separate subagents.
+   - Run Track 1 (`lean/OrbDesktop/**`) and Track 2 (`orb/src/**`) concurrently with separate subagents (former `linux_shell/**` was removed).
    - Pre-note any shared files (`Runtime.lean`, `State.lean`) so merges/rebases take <2 minutes.
 3. **Two-tier review cadence (quality without slowdown):**
    - Run a **read-only Gemini 4 Carbon** (`pro` / `gemini-4-carbon`) first-pass architecture & security review on every non-trivial PR.

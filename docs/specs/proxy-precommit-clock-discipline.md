@@ -108,8 +108,7 @@ All Orb-managed OpenCode provider definitions set
   `cli_proxy_opencode_provider_definition`, and
   `custom_opencode_provider_definition` in `src/api/mission_runner.rs`)
 - Workspace custom/Kimi provider generation (`src/workspace/config.rs`)
-- Desktop local-agent routed OpenCode (`configuration` in
-  `orb/src-tauri/src/routed_opencode.rs`)
+- Desktop local-agent routed OpenCode (`lean/OrbLocald/OrbLocald/Rpc.lean`, replacing the retired `orb/src-tauri/` runner)
 
 This establishes a strict ordering:
 
