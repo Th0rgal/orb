@@ -2080,6 +2080,38 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let db := store.missionsDb
     let exec (sql : String) (params : Array String) : IO Unit := do
       discard <| require (← execParamQuery db sql params)
+    -- A no-prompt hosted fork can persist its archive intent in the same commit.
+    -- No client follow-up is issued between POST and the background tick.
+    let fork (source child : String) (gen : Nat) : IO (Nat × String) :=
+      sendRest app jwt "POST" s!"/api/control/missions/{source}/fork" (renderCompact (.obj #[
+        ("id", .str child), ("idempotency_key", .str child), ("backend", .str "codex"),
+        ("model_effort", .str "high"), ("archive_after_fork", .obj #[
+          ("expected_state_revision", JVal.nat 1), ("expected_run_generation", JVal.nat gen)])]))
+    for id in #["host-fork", "host-edit", "client-fork"] do
+      missionSql db id "interrupted" (if id == "client-fork" then "client" else "managed") 1
+      exec "UPDATE missions SET owner_user_id=?1 WHERE id=?2;" #[adminId, id]
+    let (clientCode, _) ← fork "client-fork" "reject-client" 1
+    let (staleCode, _) ← fork "host-fork" "reject-generation" 2
+    check (clientCode == 400 && staleCode == 409 &&
+        (← count db "SELECT COUNT(*) FROM missions WHERE id LIKE 'reject-%';") == 0)
+      "local reconnect and stale generations cannot authorize an automatic archive"
+    discard <| require (← appendMissionEvent store "host-fork" "user_message"
+      "{\"type\":\"user_message\",\"role\":\"user\",\"content\":\"first question\"}"
+      "2026-01-01T00:00:00Z")
+    let (readyCode, _) ← fork "host-fork" "ready-child" 1
+    let (otherCode, _) ← fork "host-fork" "reject-race" 1
+    let (editCode, _) ← fork "host-edit" "edited-child" 1
+    check (readyCode == 201 && editCode == 201 && otherCode == 409 &&
+        (← count db "SELECT COUNT(*) FROM missions WHERE id='reject-race';") == 0 &&
+        (← count db "SELECT COUNT(*) FROM mission_handoff_jobs WHERE from_fork=1;") == 2)
+      "only one ready fork commits per stopped source, with or without transcript events"
+    exec "UPDATE missions SET status='pending' WHERE id='edited-child';" #[]
+    tickHandoffs app (← coreEpochSec)
+    check ((← queryCell db "SELECT superseded_by_mission_id FROM missions WHERE id='host-fork';") == "ready-child" &&
+        (← queryCell db "SELECT status FROM missions WHERE id='host-edit';") == "interrupted" &&
+        (← queryCell db "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='host-edit';") == "409")
+      "a confirmed destination survives disconnect while a changed destination retains its source"
+    exec "DELETE FROM missions WHERE id IN ('host-fork','host-edit','client-fork','ready-child','edited-child');" #[]
     let forkTags := "[\"forked-from:t-src\",\"fork-of:t-src\"]"
     for (id, status) in #[("t-src", "interrupted"), ("t-dst", "active"), ("t-live", "active"),
         ("t-armed", "awaiting_user"), ("t-done", "completed"), ("t-other", "awaiting_user"),

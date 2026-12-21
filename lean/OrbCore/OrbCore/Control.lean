@@ -5847,9 +5847,7 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
   let unavailable := (503, "{\"error\":\"transfer_store_unavailable\"}")
   let changed := (409, "{\"error\":\"transfer_source_changed\"}")
   let conflict := (409, "{\"error\":\"transfer_lineage_conflict\"}")
-  let args := #[mid, successorId, caller.userId, toString caller.sessionEpoch,
-    toString revision, toString generation, (target?.map (·.backend)).getD "",
-    (target?.bind (·.model?)).getD "", (target?.bind (·.effort?)).getD ""]
+  let args := handoffArgs mid successorId caller.userId caller.sessionEpoch revision generation target?
   -- A response lost after COMMIT needs only this exact, current receipt. No new
   -- archive, no transcript or descendant scan, and no stale historical receipt.
   let .ok rows ← execParamQuery db
@@ -5888,13 +5886,8 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
     discard <| execParamQuery db "DELETE FROM mission_handoff_jobs WHERE id=?1 AND failure_code<>0;" #[cell job 0]
     if same then return (failure, cell job 2)
   let id ← newUuidV4
-  let .ok inserted ← execParamQuery db
-      ("INSERT OR IGNORE INTO mission_handoff_jobs " ++
-       "(source_id,successor_id,owner_id,session_epoch,revision,generation,backend,model,effort,id,due,deadline) " ++
-       "SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 FROM missions m JOIN missions d " ++
-       "ON d.id=?2 AND d.parent_mission_id=m.id AND d.owner_user_id=m.owner_user_id " ++
-       "WHERE m.id=?1 AND m.owner_user_id=?3 AND m.state_revision=?5 AND m.run_generation=?6 " ++
-       "RETURNING id;") (args ++ #[id, toString now, toString (now + 300)])
+  let .ok inserted ← execParamQuery db handoffInsertSql
+      (args ++ #[id, toString now, toString (now + 300), "0"])
     | return unavailable
   if inserted.size > 1 then return pending
   -- A simultaneous identical request may have won the insert.
@@ -8187,7 +8180,25 @@ private def dispatchMissionActions
       let sideQ := (jv.fieldBool? "side_question").getD false
       let sidePrompt? := jv.fieldStr? "prompt"
       let nowIso := formatEpochIso8601Utc nowEpochSec
+      let mut archive? : Option ForkArchiveIntent := none
+      if let some archive := jv.field? "archive_after_fork" then
+        let some rev := archive.fieldNat? "expected_state_revision"
+          | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let some gen := archive.fieldNat? "expected_run_generation"
+          | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let backend := (reqBackend?.getD "").trimAscii.toString.toLower
+        if newMid.trimAscii.isEmpty || newMid == srcMid || jv.fieldStr? "id" != some newMid ||
+            jv.fieldStr? "idempotency_key" != some newMid || backend.isEmpty ||
+            sideQ || sidePrompt?.isSome || (jv.field? "replacement").isSome ||
+            (jv.field? "replace_message_id").isSome then
+          return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        if !caller.isLegacyUnscoped && !caller.isDevOperator then
+          let model? := (reqModelOv?.map (·.trimAscii.toString)).filter (!·.isEmpty)
+          let effort? := (rawEffort?.map (·.trimAscii.toString.toLower)).filter (!·.isEmpty)
+          archive? := some { id := (← newUuidV4), sessionEpoch := caller.sessionEpoch, revision := rev,
+            generation := gen, target := TransferTarget.mk backend model? effort?, now := nowEpochSec }
       let forkReq : ForkMissionRequest := {
+        archive? := archive?
         sourceMissionId := srcMid
         newMissionId := newMid
         targetBackend? := reqBackend?

@@ -224,7 +224,7 @@ def missionsSchemaSql : String :=
   "session_epoch INTEGER NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL," ++
   "backend TEXT NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,due INTEGER NOT NULL," ++
   "deadline INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0," ++
-  "failure_code INTEGER NOT NULL DEFAULT 0,failure_body TEXT NOT NULL DEFAULT '');" ++
+  "from_fork INTEGER NOT NULL DEFAULT 0,failure_code INTEGER NOT NULL DEFAULT 0,failure_body TEXT NOT NULL DEFAULT '');" ++
   "CREATE INDEX IF NOT EXISTS idx_handoff_pending ON mission_handoff_jobs(due) WHERE failure_code=0;" ++
   "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
   "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
@@ -578,6 +578,7 @@ def missionsAdditiveAlters : Array String := #[
   "CREATE INDEX IF NOT EXISTS idx_mission_search_docs_mission ON mission_search_docs(mission_id);",
   "CREATE INDEX IF NOT EXISTS idx_mission_runs_mission ON mission_runs(mission_id);",
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);",
+  "ALTER TABLE mission_handoff_jobs ADD COLUMN from_fork INTEGER NOT NULL DEFAULT 0;",
   "CREATE INDEX IF NOT EXISTS idx_transfer_queue ON remote_message_queue(mission_id,phase);",
   "CREATE INDEX IF NOT EXISTS idx_transfer_outbox ON effect_outbox(mission_id,delivered,phase);"
 ]
@@ -4024,6 +4025,35 @@ structure TransferTarget where
   backend : String
   model? : Option String
   effort? : Option String
+  deriving Repr, DecidableEq
+
+/-- A confirmed stopped source may authorize the archive alongside an idle fork.
+    Keep the selection the operator actually requested, including optional defaults. -/
+structure ForkArchiveIntent where
+  id : String
+  sessionEpoch : UInt64
+  revision : Nat
+  generation : Nat
+  target : TransferTarget
+  now : UInt64
+  deriving Repr, DecidableEq
+
+def handoffArgs (source dest owner : String) (epoch : UInt64) (revision generation : Nat)
+    (target? : Option TransferTarget) : Array String :=
+  #[source, dest, owner, toString epoch, toString revision, toString generation,
+    (target?.map (·.backend)).getD "", (target?.bind (·.model?)).getD "", (target?.bind (·.effort?)).getD ""]
+
+def handoffInsertSql : String :=
+  "INSERT OR IGNORE INTO mission_handoff_jobs " ++
+  "(source_id,successor_id,owner_id,session_epoch,revision,generation,backend,model,effort,id,due,deadline,from_fork) " ++
+  "SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13 FROM missions m JOIN missions d " ++
+  "ON d.id=?2 AND d.parent_mission_id=m.id AND d.owner_user_id=m.owner_user_id " ++
+  "WHERE m.id=?1 AND m.owner_user_id=?3 AND m.state_revision=?5 AND m.run_generation=?6 " ++
+  "AND (?13='0' OR (d.status='awaiting_user' AND d.placement_kind<>'client' " ++
+  "AND m.placement_kind<>'client' AND m.superseded_by_mission_id='' AND m.status IN " ++
+  "('interrupted','cancelled','paused','completed','succeeded','failed','not_feasible','blocked','acknowledged'," ++
+  "'waiting_user','awaiting_user','waiting_for_user','needs_input','awaiting_approval','error','errored','timed_out'))) " ++
+  "RETURNING id;"
 
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
@@ -4159,13 +4189,17 @@ def setMissionStatusFromClientCascade
     -- Revalidate the durable worker's authority inside the same writer transaction as adoption.
     if let some job := handoffJob? then
       let .ok rows ← execParamQueryUnlocked st.missionsDb
-          ("SELECT 1 FROM mission_handoff_jobs j JOIN users u ON u.id=j.owner_id " ++
+          ("SELECT j.from_fork,d.status,d.state_revision,d.run_generation FROM mission_handoff_jobs j " ++
+           "JOIN users u ON u.id=j.owner_id JOIN missions d ON d.id=j.successor_id AND d.owner_user_id=j.owner_id " ++
            "JOIN missions m ON m.id=j.source_id AND m.owner_user_id=j.owner_id " ++
            "WHERE j.id=?1 AND j.source_id=?2 AND j.successor_id=?3 AND j.failure_code=0 " ++
            "AND j.deadline>=CAST(?4 AS INTEGER) AND u.disabled=0 AND u.session_epoch=j.session_epoch;")
           #[job, missionId, successorId, toString (← coreEpochSec)]
         | return .error "transfer_authority_unavailable"
-      if rows.size != 2 then return .error "transfer_source_changed"
+      let some row := rows[1]? | return .error "transfer_source_changed"
+      if row[0]? == some "1" &&
+          (row[1]? != some "awaiting_user" || row[2]? != some "1" || row[3]? != some "1") then
+        return .error "successor_changed"
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -5754,11 +5788,26 @@ def appendPreparedMissionEvent {α : Type}
 
 /-- The final message anchors the batch so all notices follow the child commit. -/
 def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : String)
-    (events : Array (String × String)) : IO (Except String Unit) := do
+    (events : Array (String × String)) (intent? : Option ForkArchiveIntent := none) :
+    IO (Except String Unit) := do
+  let insert : IO (Except String Unit) := do
+    if let .error e ← insertNewMissionUnlocked st m historyJson then return .error e
+    if let some intent := intent? then
+      let args := handoffArgs m.parentMissionId m.id m.ownerUserId intent.sessionEpoch
+        intent.revision intent.generation (some intent.target)
+      -- A previous failed selection must not prevent a new, explicit fork.
+      if let .error e ← execParamQueryUnlocked st.missionsDb
+          "DELETE FROM mission_handoff_jobs WHERE source_id=?1 AND failure_code<>0;" #[m.parentMissionId] then
+        return .error e
+      let .ok rows ← execParamQueryUnlocked st.missionsDb handoffInsertSql
+          (args ++ #[intent.id, toString intent.now, toString (intent.now + 300), "1"])
+        | return .error "handoff_insert_failed"
+      if rows.size != 2 then return .error "transfer_source_changed"
+    return .ok ()
   let some (kind, body) := events.back?
-    | return ← withImmediateTx st.missionsDb (insertNewMissionUnlocked st m historyJson)
+    | return ← withImmediateTx st.missionsDb insert
   let prepare : IO (Except String (Option String × Unit)) := do
-    match ← insertNewMissionUnlocked st m historyJson with
+    match ← insert with
     | .error e => return .error e
     | .ok () => return .ok (some body, ())
   let result ← appendPreparedMissionEvent st m.id kind m.createdAt prepare (preceding := events.pop)

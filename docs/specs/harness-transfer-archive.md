@@ -245,10 +245,20 @@ independent fork and leaves the original open.
 
 ## Durable completion after destination startup
 
-A scoped owner can set `durable: true` on the fenced `POST /transfer-archive`.
-The client still chooses when to submit. A dismissed picker, an unconfirmed
-stop or an unstarted destination cannot independently start a background
-archive. Legacy and developer-operator clients retain the synchronous path.
+A scoped owner can opt into durable completion either after confirming
+destination startup or while creating a no-prompt hosted fork. The first
+path adds `durable: true` on the fenced `POST /transfer-archive`. The second includes
+`archive_after_fork` in `POST /fork`, with the original `expected_state_revision` and `expected_run_generation` from the stopped source.
+The latter requires explicit matching destination ID and idempotency key and
+a backend. Copied transcript text never counts as readiness. Core creates
+a plain hosted destination in `awaiting_user` and atomically enqueues its archive,
+or rolls back both. A different concurrent destination cannot win admission.
+The worker rechecks that initial destination status, revision and generation.
+Do not opt in for edits, side questions, prompt launches, client-local
+reconnects or cloud continuations. Those retain explicit client readiness
+handling. Closing the picker before dispatch cannot submit anything.
+After dispatch a disconnected client cannot cancel an accepted request.
+Legacy and developer-operator clients retain the synchronous path.
 
 Core accepts a job only after recording the source, destination, selected
 settings, original version pair, owner and session epoch in `mission_handoff_jobs`.
