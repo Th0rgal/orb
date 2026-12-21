@@ -3,6 +3,7 @@
   Bounded Log Byte-Range Slicing (`<= 256 KiB` newline-cut), and Process-Group (`-pgid`)
   Zero-Orphan Execution for `/execute`, `raw_command`, and `lean_build`.
 -/
+import OrbNode.DevelopmentIdentity
 import OrbNode.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Posix
@@ -1819,11 +1820,35 @@ private def cleanupIsolatedCheckout (iso? : Option String) : IO Unit := do
     if !dir.isEmpty then
       let _ ← IO.Process.output { cmd := "rm", args := #["-rf", dir] }
 
+/-- The payload identifies a Core harness, never the account or its authority.
+    Members on managed VMs can have an empty Unix user too. -/
+def allowCodingActivation (cfg : NodeConfig) (callerRole execUnixUser : String)
+    (writer : Bool) (missionId : String) (payload : JVal) : Bool :=
+  writer && callerRole == "admin" && execUnixUser.isEmpty && !cfg.managedSandbox &&
+    cfg.dedicatedOwner?.isNone && !missionId.isEmpty &&
+    payload.fieldStr? "kind" == some "raw_command" &&
+    payload.fieldBool? "long_running" == some true &&
+    ((payload.field? "env").bind (·.fieldStr? "SANDBOXED_SH_MISSION_ID")) == some missionId
+
+/-- Run inside the final cleared shell, after login startup and before the harness.
+    Avoid duplicate Git include entries when the host login hook already ran.
+    The profile path comes solely from the worker account, never HOME or job env. -/
+def bindCodingActivation (root : System.FilePath) (command : String) : String :=
+  let managed := shellSingleQuote root.toString
+  let hook := shellSingleQuote (root / "activate.sh").toString
+  "if [ \"${SANDBOXED_DEVELOPMENT_IDENTITY-}\" != " ++ managed ++
+    " ] || [ -z \"${GH_TOKEN:+set}\" ] || [ -z \"${GNUPGHOME:+set}\" ]; then\n" ++
+    "  set +x\n" ++
+    "  PATH=/usr/bin:/bin:/run/current-system/sw/bin . " ++ hook ++ " || exit 78\n" ++
+    "  [ -n \"${GH_TOKEN:+set}\" ] && [ -n \"${GNUPGHOME:+set}\" ] || " ++
+    "{ echo 'Orb development identity unavailable' >&2; exit 78; }\n" ++
+    "fi\n" ++ command
+
 private def prepareJobOutsideLockInner
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
     (execUnixUser : String := "") (callerRole : String := "admin")
-    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
+    (codexOpt : System.FilePath := "/opt") (writer : Bool := false) : IO (Except String PreparedJobSpec) := do
   if cfg.dedicatedOwner?.isSome then return .error "native_owner_executor_unavailable"
   let kind := (payload.fieldStr? "kind").getD "raw_command"
   let isUserConfined := !execUnixUser.isEmpty
@@ -1911,7 +1936,11 @@ private def prepareJobOutsideLockInner
     match ← OrbNode.AutoUpdate.bindCodexLauncher cfg.autoUpdateStateDir cmdStr
         ((payload.fieldBool? "managed_codex").getD false) isUserConfined codexOpt with
     | .error e => return .error e
-    | .ok bound => args := #["-lc", bound]
+    | .ok bound =>
+      args := #["-lc", bound]
+      if allowCodingActivation cfg callerRole execUnixUser writer missionId payload then
+        if let some root ← OrbNode.DevelopmentIdentity.codingRoot? then
+          args := #["-lc", bindCodingActivation root bound]
     if isUserConfined then
       envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
       envPairs := mergeEnvPair envPairs "SANDBOXED_JOB_ID" jid
@@ -2029,9 +2058,9 @@ def prepareJobOutsideLock
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
     (execUnixUser : String := "") (callerRole : String := "admin")
-    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
+    (codexOpt : System.FilePath := "/opt") (writer : Bool := false) : IO (Except String PreparedJobSpec) := do
   match ← (prepareJobOutsideLockInner cfg jid missionId payload logPath forced sideLane coordLane
-      execUnixUser callerRole codexOpt).toBaseIO with
+      execUnixUser callerRole codexOpt writer).toBaseIO with
   | .ok (.ok spec) => return .ok spec
   | .ok (.error msg) =>
     cleanupPartialJobCheckout cfg.workDir jid payload
@@ -2389,6 +2418,11 @@ structure PendingAsyncLaunch where
   coordLane    : Bool
   execUnixUser : String := ""
   callerRole   : String := "admin"
+  writer       : Bool := false
+
+def PendingAsyncLaunch.prepare (item : PendingAsyncLaunch) : IO (Except String PreparedJobSpec) :=
+  prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
+    item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole (writer := item.writer)
 
 /-- Reap exited/timed-out/steered process groups (`-pgid` + detached `SIGKILL` systemd scope teardown)
     and reserve lane slots for eligible queued jobs, returning `(updatedRuntime, jobsToLaunchOutsideLock)`. -/
@@ -2581,6 +2615,7 @@ def tickRuntimeReserve
               sideLane := sideLane
               coordLane := coordLane
               execUnixUser := rec.execUnixUser
+              writer := rec.authorityMode == "writer"
               callerRole := effectiveRole
             }
           | none =>
@@ -2593,8 +2628,7 @@ def tickRuntime
   let (rtReserved, launches) ← tickRuntimeReserve rt0 payloadHints
   let mut rt := rtReserved
   for item in launches do
-    let prepRes ← prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
-      item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole
+    let prepRes ← item.prepare
     rt ← commitPreparedJob rt item.jid prepRes
   return rt
 
@@ -2741,6 +2775,7 @@ def reserveForceJob (rt : NodeRuntime) (jid : String) :
     sideLane := false
     coordLane := false
     execUnixUser := cur.execUnixUser
+    writer := cur.authorityMode == "writer"
     callerRole := effectiveRole
   }
   return (rt', launch, cur)
@@ -2749,8 +2784,7 @@ def forceJob (rt : NodeRuntime) (jid : String) : IO (Except String (NodeRuntime 
   match reserveForceJob rt jid with
   | .error e => return .error e
   | .ok (rtReserved, launch, cur) =>
-    let prepRes ← prepareJobOutsideLock launch.cfg launch.jid launch.missionId launch.payload launch.logPath
-      launch.forced launch.sideLane launch.coordLane launch.execUnixUser launch.callerRole
+    let prepRes ← launch.prepare
     let rt' ← commitPreparedJob rtReserved jid prepRes
     let updated := (rt'.ledger.jobs.get? jid).getD cur
     return .ok (rt', updated)
