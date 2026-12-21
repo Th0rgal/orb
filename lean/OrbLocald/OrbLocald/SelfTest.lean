@@ -3598,6 +3598,17 @@ def main : IO UInt32 := do
   if (← assertTrue "failover_post_without_idem_blocked" (!(canFailoverRequest "POST" false 1 defaultFailoverOrigins))) then passed := passed + 1
   total := total + 1
   if (← assertTrue "failover_post_with_idem_allowed" (canFailoverRequest "POST" true 2 defaultFailoverOrigins)) then passed := passed + 1
+  let transferPath := "/api/control/missions/source/transfer-archive"
+  let budget? := transferArchiveBudget? "POST" transferPath
+  total := total + 1
+  if (← assertTrue "transfer_archive_bounded_single_origin"
+      (budget? == some (4000, 9000) &&
+       transferArchiveBudget? "post" (transferPath ++ "?v=1") == budget? &&
+       (transferArchiveBudget? "GET" transferPath).isNone &&
+       (transferArchiveBudget? "POST" (transferPath ++ "/other")).isNone &&
+       (transferArchiveBudget? "POST" "/api/control/missions/source/fork").isNone &&
+       !canFailoverRequest "POST" budget?.isNone 1 defaultFailoverOrigins &&
+       !canRetryOriginRound "POST" budget?.isNone 0 0)) then passed := passed + 1
   -- A Core restart fails every edge at once: retry the rotation for ~20 s, then name the primary.
   total := total + 1
   if (← assertTrue "core_restart_retry_rounds_bounded"

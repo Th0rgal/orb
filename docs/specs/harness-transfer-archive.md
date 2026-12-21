@@ -300,3 +300,11 @@ and receipt replay without any duplicate presentation hints.
   the destination to start (gap already tracked in mission-transfer-ux.md).
 - A participant who forks a conversation they do not own cannot transfer-archive
   it (T1); the source stays for its owner to archive.
+
+### Proxy retry ownership
+
+For a transfer-archive POST locald forwards the idempotency key and makes one
+origin attempt. It budgets 4 seconds to connect and 9 seconds for the response,
+allowing for the H2 pool's one unprocessed retry within the client's 30 second
+window. An ambiguous timeout goes back to the caller for receipt reconciliation.
+Other writes retain their existing failover policy.

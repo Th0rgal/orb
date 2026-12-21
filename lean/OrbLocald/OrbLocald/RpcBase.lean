@@ -177,6 +177,15 @@ def isSafeHttpMethod (m : String) : Bool :=
   let u := m.toUpper
   u == "GET" || u == "HEAD" || u == "OPTIONS"
 
+/-- The caller reconciles archive receipts. Keep one origin attempt even with a
+    key. The H2 pool can retry one explicitly unprocessed stream, so budget
+    both connection + response windows inside the caller’s 30 second timeout. -/
+def transferArchiveBudget? (method path : String) : Option (UInt32 × UInt32) :=
+  match ((path.splitOn "?").headD "").splitOn "/" with
+  | ["", "api", "control", "missions", mid, "transfer-archive"] =>
+    if method.toUpper == "POST" && !mid.isEmpty then some (4000, 9000) else none
+  | _ => none
+
 /-- Decide whether a transport request may fail over to `nextOriginIdx`. -/
 def canFailoverRequest (method : String) (hasIdempotencyKey : Bool)
     (nextOriginIdx : Nat) (origins : Array String) : Bool :=
