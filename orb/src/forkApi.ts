@@ -48,7 +48,7 @@ export async function readExistingFork(id: string, sourceId: string, request: Pa
 }
 
 /** A conversation fork preserves the source workspace (or hands off a cloud conversation into a fresh workspace) and never switches the source harness. */
-export async function forkMission(id: string, body: { id?: string; backend: string; model_override: string; model_effort: string; service_tier?: CodexServiceTier; idempotency_key: string; /** Edit-and-resend: keep the history before this message and continue with `replacement`. */ replace_message_id?: string; replacement?: string; remote_node_id?: string | null; workspace_id?: string | null; working_directory?: string | null }): Promise<Mission> {
+export async function forkMission(id: string, body: { id?: string; archive_after_fork?: TransferFence; backend: string; model_override: string; model_effort: string; service_tier?: CodexServiceTier; idempotency_key: string; /** Edit-and-resend: keep the history before this message and continue with `replacement`. */ replace_message_id?: string; replacement?: string; remote_node_id?: string | null; workspace_id?: string | null; working_directory?: string | null }): Promise<Mission> {
   if (body.id !== undefined && (!body.id.trim() || body.id === id || body.id !== body.idempotency_key)) {
     throw new Error("Invalid destination identity.");
   }

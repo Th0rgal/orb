@@ -1,7 +1,7 @@
 import { cancelTransferSource, type forkMission } from "./forkApi";
 import { registerTransferAccess } from "./transferAccess";
 import { DONE_STATUSES, isArchivable, isArchived, isFailedStatus, isReady, remoteJobEnded, remoteJobFailed } from "./missionStatus";
-import { ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
+import { ArchivePending, uncertainArchiveResponse, ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
 import { flushClientLink } from "./clientLink";
 import { localBinding, localRunActive, stopLocal } from "./localAgents";
 import { createSignal } from "solid-js";
@@ -117,12 +117,16 @@ function parsePending(sourceId: string, raw: string): HarnessTransfer {
       !t.payload.idempotency_key.trim() || t.payload.id === sourceId || t.payload.id !== t.payload.idempotency_key || !t.payload.backend ||
       (t.payload.remote_node_id !== undefined && typeof t.payload.remote_node_id !== "string") ||
       (t.payload.service_tier !== undefined && !["standard", "fast", "ultrafast"].includes(t.payload.service_tier)) ||
-      Object.keys(t.payload).some(k => !["id","backend","model_override","model_effort","idempotency_key","remote_node_id","service_tier"].includes(k)) ||
+      Object.keys(t.payload).some(k => !["id","backend","model_override","model_effort","idempotency_key","remote_node_id","service_tier","archive_after_fork"].includes(k)) ||
       !t.fence || typeof t.started !== "boolean" || (t.started && !t.destinationId) ||
       (t.destinationId !== undefined && (typeof t.destinationId !== "string" || t.destinationId !== t.payload.id || t.destinationId === sourceId))) {
     throw new Error("Invalid saved transfer. Refresh the original conversation.");
   }
   const fence = transferFence({ state_revision: t.fence.expected_state_revision, run_generation: t.fence.expected_run_generation });
+  if (t.payload.archive_after_fork !== undefined) {
+    // Reconstruct from the journal's verified fence. Never replay arbitrary nested data.
+    t.payload.archive_after_fork = fence;
+  }
   return { sourceId, restoredReceipt: raw, targetSignature: t.targetSignature, payload: t.payload, fence, destinationId: t.destinationId,
     stage: t.started ? "running" : "source_stopped", archiveState: t.started ? "failed" : "idle" };
 }
@@ -285,10 +289,18 @@ async function archiveReplacedSource(t: HarnessTransfer, requireCurrent: () => v
     }
   };
   const submit = async () => {
-    beforeDispatch();
     const { backend, model_override, model_effort } = t.payload;
-    await archiveMission(sourceId, destinationId, fence, { backend, model_override,
-      ...(model_effort.trim() ? { model_effort } : {}) });
+    for (let poll = 0; ; poll++) {
+      beforeDispatch();
+      try {
+        return await archiveMission(sourceId, destinationId, fence, { backend, model_override,
+          ...(poll > 0 ? { poll_only: true } : {}),
+          ...(model_effort.trim() ? { model_effort } : {}) });
+      } catch (e) {
+        if (!(e instanceof ArchivePending) || poll >= 20) throw e;
+        await new Promise(resolve => setTimeout(resolve, Math.min(5000, e.delayMs * 2 ** Math.min(poll, 3)) + Math.random() * 200));
+      }
+    }
   };
   const source = await snapshot();
   if (!sourceStopped(source)) await guardedStop(source);
@@ -318,6 +330,10 @@ export async function retryTransferArchive(sourceId: string, canDispatch: () => 
   // Only an explicit picker retry has a UI owner. A stop already sent may
   // advance the durable fence after dismissal, but cannot trigger an archive.
   const closed = new Error("Transfer menu closed.");
+  const progress = setTimeout(() => {
+    if (active()) notify({ key: `transfer-archive:${sourceId}`, kind: "info", timeout: 10000,
+      title: "New agent running", message: "Confirming archive of the original conversation…" });
+  }, 1200);
   const beforeDispatch = () => {
     requireCurrent();
     if (!canDispatch()) throw closed;
@@ -338,6 +354,7 @@ export async function retryTransferArchive(sourceId: string, canDispatch: () => 
   } catch (e) {
     if (!active()) return false;
     if (e === closed) {
+      dismissToast(`transfer-archive:${sourceId}`);
       putTransfer({ ...attempt, archiveState: "failed", error: current.error, conflict: current.conflict });
       return false;
     }
@@ -346,18 +363,22 @@ export async function retryTransferArchive(sourceId: string, canDispatch: () => 
       await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
       if (!active()) return false;
     }
-    const message = conflict ? "The original or destination conversation changed. Review both before continuing."
+    const uncertain = uncertainArchiveResponse(e) || e instanceof ArchivePending;
+    const message = uncertain ? "The new agent is running. Check the original conversation’s archive status."
+      : conflict ? "The original or destination conversation changed. Review both before continuing."
       : archiveRefusal(e) ?? (e instanceof Error ? e.message : String(e));
     updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "failed", conflict, error: message }));
 
     notify({
       kind: "error",
       key: `transfer-archive:${sourceId}`,
-      title: "The new agent is running, but the original conversation could not be archived",
+      title: uncertain ? "Waiting for archive confirmation" : "The new agent is running, but the original conversation could not be archived",
       message,
-      actions: [{ label: "Retry archiving", primary: true, run: () => { if (transferForSource(sourceId)?.payload === current.payload) void retryTransferArchive(sourceId); } }],
+      actions: [{ label: uncertain ? "Check status" : "Retry archiving", primary: true, run: () => { if (transferForSource(sourceId)?.payload === current.payload) void retryTransferArchive(sourceId); } }],
     });
     return false;
+  } finally {
+    clearTimeout(progress);
   }
 }
 
