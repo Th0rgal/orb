@@ -82,7 +82,7 @@ export function isAutoSchedulableNode(node: AutoSchedulableNodeInput, backend?: 
   const labels = node.labels ?? [];
   if (labels.includes("manual-only") || labels.includes("managed") || labels.includes("small")) return false;
   if (node.mem_available_bytes != null && node.mem_available_bytes < MIN_AUTO_NODE_MEM_BYTES) return false;
-  if (node.disk_available_bytes != null && node.disk_available_bytes < MIN_AUTO_NODE_DISK_BYTES) return false;
+  if (node.disk_auto_admissible == null && node.disk_available_bytes != null && node.disk_available_bytes < MIN_AUTO_NODE_DISK_BYTES) return false;
   if (backend && node.quarantined_harnesses?.includes(backend)) return false;
   return true;
 }

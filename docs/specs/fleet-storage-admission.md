@@ -14,7 +14,8 @@ See [worker storage lifecycle](node-storage-lifecycle.md) for scratch ownership 
    Synchronous commands and host programs outside Orb are not reserved.
    This is a conservative budget, not a filesystem quota.
 3. For automatic placement, Core evaluates `nodeDiskAdmissionStep` with
-   the larger of the worker floor and 20 GiB. The forecast subtracts all
+   the larger of the worker floor and one eighth of the volume capped at
+   20 GiB (20 GiB when total size is unknown). The forecast subtracts all
    current reservations plus the requested estimate. When load is equal,
    prefer comfortable space over unknown space, then a soft-pressure node.
    Use only heartbeat samples aged 0–90 seconds. Missing or expired samples

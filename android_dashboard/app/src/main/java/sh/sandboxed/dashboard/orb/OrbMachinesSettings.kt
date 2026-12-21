@@ -743,7 +743,7 @@ object OrbComputePlacement {
         val mem = (node["mem_available_bytes"] as? Number)?.toLong()
         if (mem != null && mem < MIN_AUTO_NODE_MEM_BYTES) return false
         val disk = (node["disk_available_bytes"] as? Number)?.toLong()
-        if (disk != null && disk < MIN_AUTO_NODE_DISK_BYTES) return false
+        if (node["disk_auto_admissible"] !is Boolean && disk != null && disk < MIN_AUTO_NODE_DISK_BYTES) return false
         if (!backend.isNullOrEmpty()) {
             val quarantined = (node["quarantined_harnesses"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
             if (backend in quarantined) return false

@@ -57,6 +57,7 @@ collect_samples() {
   printf '%s\t%s\n' "ashur" "$(remote_df ashur)"
   printf '%s\t%s\n' "babylon" "$(remote_df babylon)"
   printf '%s\t%s\n' "nippur" "$(remote_df nippur)"
+  printf '%s\t%s\n' "lagash" "$(remote_df lagash)"
   printf '%s\t%s\n' "dgx-spark" "$(remote_df dgx-spark)"
   printf '%s\t%s\n' "uruk" "$(remote_df uruk)"
   printf '%s\t%s\n' "nimrud" "$(remote_df nimrud)"

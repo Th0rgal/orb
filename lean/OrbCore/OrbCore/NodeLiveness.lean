@@ -61,10 +61,14 @@ def diskAdmission? (item : JVal) (requestedGiB : UInt64) : Option UInt64 := do
   let free ← item.fieldUInt64? "disk_available_bytes"
   let reserved := (item.fieldUInt64? "disk_reserved_bytes").getD 0
   let floorBytes := (item.fieldUInt64? "min_free_disk_bytes").getD 0
+  -- Keep 20 GiB on builders. The same reserve would consume over half a
+  -- small volume. The worker's explicit minimum always remains binding.
+  let total := (item.fieldUInt64? "disk_total_bytes").getD 0
+  let coreFloor := if total > 0 && total >= free then min 21474836480 (total / 8) else 21474836480
   let pinned := (item.fieldBool? "disk_pressure_pinned").getD false
   let bytes := reserved.toNat + (missionDiskGiB requestedGiB).toNat * 1073741824
   return Orb.Kernel.nodeDiskAdmissionStep free (min 0xffffffffffffffff bytes).toUInt64
-    floorBytes 21474836480 21474836480 (if pinned then 1 else 0)
+    floorBytes coreFloor 21474836480 (if pinned then 1 else 0)
 
 /-- Forecasts expire even when the last fleet view stayed open. They never
     replace observed capacity in offline rows. -/
@@ -88,6 +92,7 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
         some (id, .obj capacity)
       else
         let sample := JVal.obj #[("observed", JVal.uint64 observed),
+          ("disk_total_bytes", item.fieldOrNull "disk_total_bytes"),
           ("disk_available_bytes", item.fieldOrNull "disk_available_bytes"),
           ("disk_reserved_bytes", item.fieldOrNull "disk_reserved_bytes"),
           ("min_free_disk_bytes", item.fieldOrNull "min_free_disk_bytes"),

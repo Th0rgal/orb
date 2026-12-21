@@ -74,6 +74,10 @@ class DiskSentinelTest(unittest.TestCase):
             out = self._run_sentinel({"nippur": f"82% {80 * GIB}", "ashur": f"60% {180 * GIB}"}, state, now=6400 + 46800)
             self.assertEqual(out, [])
 
+    def test_production_worker_roster(self):
+        for host in ("ashur", "babylon", "nippur", "lagash", "dgx-spark", "uruk", "nimrud"):
+            self.assertEqual(SCRIPT.read_text().count(f'"{host}" "$(remote_df {host})"'), 1)
+
     def test_roomy_warning_gives_cleanup_one_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"
