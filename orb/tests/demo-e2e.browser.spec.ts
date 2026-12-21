@@ -56,7 +56,8 @@ test.describe("Orb Demo Mode E2E", () => {
 
     // 3. Inbox tab
     await page.getByRole("button", { name: /Inbox/i }).click();
-    await expect(page.getByText(/babylon|Deploy inference router canary/i).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    await expect(page.getByText(/HiDPI fractional zoom scroll sync|Weekly fleet & quota digest/i).first()).toBeVisible();
 
     // 4. Switch to Stress preset via Demo pill
     await page.getByTestId("demo-preset-stress").click();
