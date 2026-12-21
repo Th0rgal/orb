@@ -2562,6 +2562,7 @@ def run : IO Unit := do
     let encoded := JVal.arr (entries.map (fun (p, m) => .arr #[.str p, .str m]))
     check (encoded == c.fieldOrNull "entries") s!"stock target order {id}"
   for (alias, expected) in #[
+      ("opus-5.6", some "anthropic/claude-opus-5-6"), ("sonnet-5.6", some "anthropic/claude-sonnet-5-6"),
       ("fable-5.2", some "anthropic/claude-fable-5-2"), ("opus-5.5", some "anthropic/claude-opus-5-5"),
       ("claude-fable-5-2", some "anthropic/claude-fable-5-2"), ("gpt-6-astra", some "openai/gpt-6-astra"),
       ("anthropic/claude-fable-5-2", some "anthropic/claude-fable-5-2"),
