@@ -339,6 +339,28 @@ describe("connection reliability transport & prefetch bounds", () => {
     expect(order).toEqual(["mission_activity,mission_updated", "mission_deleted"]);
     stopFrame();
 
+    const batches: number[] = [];
+    const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.useFakeTimers();
+    const stopDeltas = streamMission("m-2", () => {}, () => {}, undefined, undefined,
+      events => batches.push(events.length));
+    const delta = () => sock.onmessage?.({ data: JSON.stringify({ type: "text_delta", mission_id: "m-2", content: "x" }) });
+    try {
+      delta();
+      hidden.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(16);
+      expect(batches).toEqual([1]);
+      for (let i = 0; i < 257; i++) delta();
+      expect(batches).toEqual([1, 256]);
+      vi.advanceTimersByTime(16);
+      expect(batches).toEqual([1, 256, 1]);
+    } finally {
+      stopDeltas();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+
     stopM1();
     expect(sock.sent).toContainEqual({ op: "unsubscribe", mission_id: "m-1" });
     stopPres();
@@ -481,6 +503,7 @@ describe("connection reliability transport & prefetch bounds", () => {
       ],
       fromLog: true,
       cursor: 100,
+      rawIntervals: [[10, 100]],
       before: 10,
       hasOlder: false,
     });

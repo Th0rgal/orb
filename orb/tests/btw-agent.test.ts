@@ -1558,18 +1558,41 @@ it('defaults /btw to builtin/smart (which Core promotes to Neon on the Google AI
 it("reads the indexed active /btw thread without discovering tags or ancestors", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");
-  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValueOnce({ protocol: 1, events: [
+  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValueOnce({ protocol: 1,
+    mission: { id: "pointer-child", backend: "pi", model_override: "model-a", status: "completed",
+      title: null, history: [], created_at: "", updated_at: "" }, has_more: true, events: [
     { event_type: "user_message", content: "Question", sequence: 1, id: 1, timestamp: "" },
     { event_type: "assistant_message", content: "Reply", sequence: 2, id: 2, timestamp: "" },
   ] });
-  const result = await reconcileBtwServerHistory("pointer-parent", [], undefined, {
-    pointer: { mission_id: "pointer-child", max_seq: 2, unread_count: 1, preview: "Reply", status: "completed", updated_at: "" },
-  });
+  const pointer = { mission_id: "pointer-child", max_seq: 2, unread_count: 1, preview: "Reply", status: "completed", updated_at: "" };
+  const local = [{ question: "Earlier", answer: "Old" }, { question: " Question", answer: "Reply " }];
+  const result = await reconcileBtwServerHistory("pointer-parent", local, undefined, { pointer });
   expect(result.latest).toBe("pointer-child");
-  expect(result.history).toMatchObject([{ question: "Question", answer: "Reply" }]);
+  expect(result.authoritative).toBe(false);
+  expect(result.history).toMatchObject([local[0], { question: "Question", answer: "Reply" }]);
+  expect(btwSession("pointer-parent")).toMatchObject({ harness: "pi", model: "model-a" });
+  expect(await reconcileBtwServerHistory("pointer-parent", local, undefined, { pointer })).toEqual(result);
   expect(stream.getMissionEvents).not.toHaveBeenCalled();
   expect(open).toHaveBeenCalledExactlyOnceWith("pointer-child", expect.objectContaining({ maxPayload: 256 }));
   open.mockRestore();
   expect(api).not.toHaveBeenCalled();
   expect(getMission).not.toHaveBeenCalled();
+});
+
+it("rejects a child open for another mission without replacing local side history", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValueOnce({
+    protocol: 1, mission: { id: "wrong-child", status: "completed", title: null, history: [], created_at: "", updated_at: "" },
+    events: [],
+  });
+  const pointer = { mission_id: "right-child", max_seq: 2, unread_count: 1, preview: "Reply", status: "completed", updated_at: "" };
+  const history = [{ question: "Earlier", answer: "Old" }];
+  try {
+    expect(await reconcileBtwServerHistory("other-parent", history, undefined, { pointer }))
+      .toEqual({ history, authoritative: false });
+    expect(stream.getMissionEvents).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
 });

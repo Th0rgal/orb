@@ -89,7 +89,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     }));
     const result = await pending;
     expect(result.stream.map(e => e.data.content)).toEqual(["Saved"]);
-    expect(result.cursor).toBe(0);
+    expect(result.cursor).toBeUndefined();
   });
 
   it("preserves a cursorless live answer across an empty open and replaces its partial with history", async () => {
@@ -112,8 +112,8 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
       { id: 94, sequence: 94, event_type: "assistant_message", content: "Saved", timestamp: "" },
     ])));
     const stale = await refreshTranscript(id);
-    expect(stale.cursor).toBe(0);
-    expect(stale.stream.map(e => e.data.content)).toEqual(["question", "Preview"]);
+    expect(stale.cursor).toBeUndefined();
+    expect(stale.stream.map(e => e.data.content)).toEqual(["Preview", "question"]);
     const recovered = await refreshTranscript(id);
     expect(recovered.cursor).toBe(94);
     expect(recovered.stream.map(e => e.data.content)).toEqual(["question", "Saved"]);
@@ -132,7 +132,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
         page_max_seq: null, next_cursor: null,
       });
     }));
-    expect((await loadTranscript(id)).cursor).toBe(0);
+    expect((await loadTranscript(id)).cursor).toBeUndefined();
     const stream: StreamEvent[] = [
       { type: "assistant_message", sequence: 84, data: { content: "Earlier answer" } },
     ];

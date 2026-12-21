@@ -1644,7 +1644,7 @@ describe("warm background sync & off-mode quickness", () => {
 
   it("updates quiet live work without replacing the transcript or persisting a preview", () => {
     const id = "m-worker-progress";
-    putTranscript(id, { items: [], stream: [], fromLog: true, cursor: 9 });
+    putTranscript(id, { items: [], stream: [], fromLog: true, rawIntervals: [[1, 9]], cursor: 9 });
     const release = retainTranscript(id);
     const snapshot = peekReadyTranscript(id);
     try {
@@ -1652,7 +1652,7 @@ describe("warm background sync & off-mode quickness", () => {
       recordPresentationActivity(id, "Older preview");
       expect(livePresentationActivity(id)).toBe("Background agent active");
       expect(peekReadyTranscript(id)).toBe(snapshot);
-      putTranscript(id, { items: [], stream: [], fromLog: true, cursor: 10 });
+      putTranscript(id, { items: [], stream: [], fromLog: true, rawIntervals: [[1, 10]], cursor: 10 });
       expect(livePresentationActivity(id)).toBe("");
       recordPresentationActivity(id, "Background job using CPU", true);
       noteMissionPresentationHint(id, "mission_status_changed");

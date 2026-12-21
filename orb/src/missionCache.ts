@@ -1,4 +1,4 @@
-import { joinSnapshot, withOptimisticUsers, coverage, join as mergeStreamBySequence, joinContext, spineRows, type ActiveBtw, type ContextUsage, type Gap } from "./transcriptLattice";
+import { IntervalSet, queuedUserEvents, joinSnapshot, withOptimisticUsers, coverage, join as mergeStreamBySequence, joinContext, spineRows, type ActiveBtw, type ContextUsage, type Gap } from "./transcriptLattice";
 import { statusSummary } from "./missionStatus";
 import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import type { AnswerObservation } from "./answerRecovery";
@@ -88,6 +88,7 @@ export type TranscriptSnap = {
   stateRevision?: number;
   serverMaxSeq?: number;
   rawIntervals?: [number, number][];
+  verifiedSpine?: [number, number][];
   gaps?: Gap[];
 };
 
@@ -593,6 +594,7 @@ export function hydrateTranscriptFromDisk(
         // Upgrade persisted ordinal keys once from the original event identities.
         if (prebuiltBase && !prebuiltBase.some(i =>
           (i.kind === "user" && i.messageId && i.key !== "user:client:" + i.messageId) ||
+          (i.kind === "tool" && i.callId && i.key.startsWith("tool:seq:") && i.key !== "tool:" + i.callId) ||
           /^(user|think|text|error)-[0-9]+$/.test(i.key))) {
           const boundBase = rehydrateTranscript(prebuiltBase, session);
           const tail = [...(persisted.openTailEvents ?? []), ...(hydratedLiveTail ?? [])];
@@ -1072,8 +1074,8 @@ export function noteMissionPresentationHint(id: string, kind: unknown, data?: Re
   const snap = peekReadyTranscript(id);
   if (snap && data) {
     const context = joinContext(snap.context, data.context as ContextUsage);
-    const max = typeof data.max_seq === "number" ? data.max_seq : snap.serverMaxSeq;
-    if (context !== snap.context || max !== snap.serverMaxSeq)
+    const max = typeof data.max_seq === "number" && Number.isSafeInteger(data.max_seq) && data.max_seq >= 0 ? data.max_seq : undefined;
+    if (context !== snap.context || (max != null && max !== snap.serverMaxSeq))
       saveSnapshot(scope, { ...snap, context, serverMaxSeq: max }, false);
     if (max != null && max > (snap.cursor ?? -1)) dirtyMissions.add(scope);
     else if (max != null && max === snap.cursor && snap.stream.length && !dirtyMissions.has(scope)) return;
@@ -1674,8 +1676,10 @@ async function fetchTranscript(
       ...(openReqOpts ?? {}),
     });
     checkOpen();
-    if (bundle?.unchanged && previous && bundle.max_seq === previous.cursor) {
-      return { ...previous, serverMaxSeq: bundle.max_seq, stateRevision: bundle.state_revision };
+    if (bundle?.unchanged === true && previous) {
+      lastNetworkFetchAt.set(key(id), Date.now());
+      return { ...previous, serverMaxSeq: bundle.max_seq ?? previous.serverMaxSeq,
+        stateRevision: bundle.state_revision ?? previous.stateRevision };
     }
     const needsValidation = bundle?.recovery != null || !!bundle?.reset;
     const adapter = needsValidation ? await import("./answerRecovery").catch(() => undefined) : undefined;
@@ -1703,9 +1707,9 @@ async function fetchTranscript(
       seedMissionOpenQueue(id, queuedRows, openStartedAt);
       const tailEvents = toStream(bundle.events);
       const gap = bundle.gap;
-      const bridged = gap && Array.isArray(bundle.gap_spine) && previous?.cursor !== undefined &&
+      const bridged = gap && Number.isSafeInteger(gap.from_seq) && Number.isSafeInteger(gap.to_seq) && Array.isArray(bundle.gap_spine) && previous?.cursor !== undefined &&
         bundle.gap_spine.every(row => (!row.mission_id || row.mission_id === id) &&
-          row.sequence >= gap.from_seq && row.sequence <= gap.to_seq) &&
+          Number.isSafeInteger(row.sequence) && row.sequence >= gap.from_seq && row.sequence <= gap.to_seq) &&
         gap.from_seq === previous.cursor + 1 && gap.to_seq >= gap.from_seq &&
         bundle.events[0]?.sequence === gap.to_seq + 1;
       let stream =
@@ -1839,7 +1843,17 @@ async function fetchTranscript(
       const retainedLive = mergedLive.retainedLive;
       const openScopeKey = key(id);
       lastNetworkFetchAt.set(openScopeKey, Date.now());
+      const consumed = new IntervalSet();
+      const verified = new IntervalSet();
+      if (bridged) verified.add(gap.from_seq, gap.to_seq);
+      // The forward cursor covers condensed log entries, unlike max_seq.
+      const firstRaw = previous?.cursor == null || gap ? bundle.events[0]?.sequence : previous.cursor + 1;
+      const pageEnd = previous?.cursor == null || gap ? bundle.page_max_seq : bundle.next_cursor ?? bundle.page_max_seq;
+      if (firstRaw != null && pageEnd != null && (!gap || bridged) && bundle.events.length)
+        consumed.add(firstRaw, pageEnd);
       const openSnap: TranscriptSnap = {
+        rawIntervals: consumed.ranges,
+        verifiedSpine: verified.ranges,
         ...(answerObservation ? { answerObservation } : {}),
         ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
         ...(answerIncomplete ? { answerIncomplete } : {}),
@@ -1878,20 +1892,24 @@ async function fetchTranscript(
         if (page.reset) return fetchTranscript(id, { ...opts, forceFull: true, historyReset: true });
         openSnap.stream = mergeStreamBySequence(stream, toStream(page.events));
         openSnap.cursor = page.nextCursor ?? page.pageMax ?? cursor;
+        consumed.add(cursor + 1, openSnap.cursor);
         openSnap.items = buildTranscript([...openSnap.stream, ...retainedLive, ...queueEvents], sessionFor(id));
         if (page.hasMore) {
           const tail = await getMissionEventPage(id, requestOpts());
           checkOpen();
           const start = tail.nextCursor;
           let fresh = toStream(tail.events);
+          if (start != null && tail.pageMax != null) consumed.add(start, tail.pageMax);
           if (start != null && start > openSnap.cursor + 1) {
             const spine = await getMissionEventPage(id, { before: start, view: "transcript", ...requestOpts() });
             checkOpen();
             fresh = mergeStreamBySequence(spineRows(toStream(spine.events)), fresh);
             openSnap.gaps = [...(previous.gaps ?? []), { from_seq: openSnap.cursor + 1, to_seq: start - 1 }];
             openSnap.hasOlder = true;
-            if (!spine.hasMore || (spine.nextCursor != null && spine.nextCursor <= openSnap.cursor + 1))
+            if (!spine.hasMore || (spine.nextCursor != null && spine.nextCursor <= openSnap.cursor + 1)) {
+              verified.add(openSnap.cursor + 1, start - 1);
               openSnap.cursor = tail.pageMax ?? openSnap.cursor;
+            }
           } else if (start != null) openSnap.cursor = tail.pageMax ?? openSnap.cursor;
           openSnap.stream = mergeStreamBySequence(openSnap.stream, fresh);
           openSnap.items = buildTranscript([...openSnap.stream, ...retainedLive, ...queueEvents], sessionFor(id));
@@ -1917,13 +1935,31 @@ async function fetchTranscript(
   let diskStartIdx=previous?.diskStartIdx, serverHasOlder=previous?.serverHasOlder;
   let hasOlder=diskStartIdx&&diskStartIdx>0?true:previous?.hasOlder;
   let spineComplete=previous?.spineComplete, spineBefore=previous?.spineBefore;
+  let consumed = new IntervalSet();
+  let verified = new IntervalSet();
+  let jumpFrom: number | undefined;
   let resets=0, forwardPages=0, jumpedForwardGap=false;
   for(;;){
    check();
    const pageExtra = requestOpts() ?? {};
    const page=await getMissionEventPage(id,cursor===undefined?{...pageExtra}:{since:cursor,...pageExtra});
    check();
-   if(page.reset){if(resets++)throw Error('Event history changed repeatedly during recovery.');stream.length=0;retainedSpine=[];cursor=undefined;before=undefined;hasOlder=undefined;diskStartIdx=undefined;serverHasOlder=undefined;spineComplete=undefined;spineBefore=undefined;forwardPages=0;jumpedForwardGap=false;continue;}
+   if (page.reset) {
+    if (resets++) throw Error("Event history changed repeatedly during recovery.");
+    consumed = new IntervalSet();
+    verified = new IntervalSet();
+    jumpFrom = undefined;
+    stream = [];
+    retainedSpine = [];
+    cursor = before = diskStartIdx = spineBefore = undefined;
+    hasOlder = serverHasOlder = spineComplete = undefined;
+    forwardPages = 0;
+    jumpedForwardGap = false;
+    continue;
+   }
+   const start = cursor == null ? page.nextCursor ?? page.events[0]?.sequence : cursor + 1;
+   const end = cursor == null ? page.pageMax : page.nextCursor;
+   if (start != null && end != null) consumed.add(start, end);
    const tailEvents:StreamEvent[]=[];
    for(const row of page.events){const event=storedToStream(row);if(event)tailEvents.push(event);}
    stream = mergeStreamBySequence(stream, tailEvents);
@@ -1945,6 +1981,8 @@ async function fetchTranscript(
      const spinePage = await getMissionEventPage(id, { before, view: "transcript", ...spineExtra }).catch(() => null);
      check();
      if(spinePage){
+      if (jumpFrom != null && (!spinePage.hasMore || (spinePage.nextCursor != null && spinePage.nextCursor <= jumpFrom)))
+       verified.add(jumpFrom, before - 1);
       spineBefore = spinePage.nextCursor;
       spineComplete = !spinePage.hasMore;
       if(spinePage.events?.length){
@@ -1971,6 +2009,7 @@ async function fetchTranscript(
     // intervening conversational spine above instead of wiping scrollback.
     // Retain every loaded raw row while jumping to the newest legacy tail.
     retainedSpine = stream;
+    jumpFrom=cursor+1;
     cursor=undefined;
     before=undefined;
     hasOlder=undefined;
@@ -1992,6 +2031,7 @@ async function fetchTranscript(
   // History first puts accepted user turns at their actual transcript positions.
   lastNetworkFetchAt.set(fallbackScopeKey, Date.now());
   const fallbackSnap: TranscriptSnap = {
+    rawIntervals: consumed.ranges, verifiedSpine: verified.ranges,
     items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
     stream,
     ...(retainedLive.length ? { liveTail: retainedLive } : {}),
@@ -2030,8 +2070,7 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
   const fromDisk=wrapped&&Boolean((loaded as TranscriptJobResult).fromDisk);
   if (kind === "older") {
    const prior = peekReadyTranscript(id);
-   const queued = prior?.items.flatMap(u => u.kind === "user" && u.queued && u.messageId ?
-     [{ type: "user_message", data: { id: u.messageId, content: u.text, queued: true, source: u.source, presentation: u.presentation } }] : []);
+   const queued = prior && queuedUserEvents(prior.items);
    if (queued?.length) snapshot = {...snapshot, items: applyStreamEvents(snapshot.items, queued, sessionFor(id))};
    // Older pages say nothing about the health of the current tail.
    return saveSnapshot(scope, snapshot);
@@ -2446,9 +2485,9 @@ export function prepareTranscriptSearch(id: string, signal?: AbortSignal): Promi
       (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data.success !== false),
     );
     const spine = spineAnswers(olderRaw, firstConv?.type === "assistant_message");
-    const stream = mergeStreamBySequence(spine, current.stream);
+    const stream = mergeStreamBySequence(spineRows(spine), current.stream);
     const session = sessionFor(id);
-    const items = withOptimisticUsers(buildTranscript(stream, session), current.items, session);
+    const items = withOptimisticUsers(buildTranscript([...stream, ...(current.liveTail ?? [])], session), current.items, session);
     return {
       ...current,
       stream,
@@ -2491,7 +2530,7 @@ export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Prom
         const spinePage = await getMissionEventPage(id, { before: current.before, view: "transcript" }).catch(() => null);
         if (spinePage) {
           if (spinePage.events.length) {
-            spineStream = spineAnswers(toStream(spinePage.events));
+            spineStream = spineRows(spineAnswers(toStream(spinePage.events)));
           }
           before = spinePage.nextCursor;
           hasOlder = spinePage.hasMore;
@@ -2501,7 +2540,7 @@ export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Prom
     const mergedOlder = mergeStreamBySequence(spineStream, passageStream);
     const stream = mergeStreamBySequence(mergedOlder, current.stream);
     const session = sessionFor(id);
-    const items = withOptimisticUsers(buildTranscript(stream, session), current.items, session);
+    const items = withOptimisticUsers(buildTranscript([...stream, ...(current.liveTail ?? [])], session), current.items, session);
     return { ...current, stream, items, before, hasOlder };
   });
 }

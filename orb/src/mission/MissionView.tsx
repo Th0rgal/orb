@@ -47,6 +47,7 @@ const ForkMission = lazy(() => import("../ForkMission").then(module => ({ defaul
 import { forkSource, latestVersionId, versionLabel } from "../missionTree";
 import { lookupMissionById } from "../missionLookup";
 import { heldAfterHistory, livePresentationSocket, type StreamEvent } from "../stream";
+import { queuedUserEvents } from "../transcriptLattice";
 import { localActivitiesToStreamItems } from "../workModel";
 const Chapters = lazy(() => import("../Chapters").then(module => ({ default: module.Chapters })));
 const TurnRecap = lazy(() => import("../TurnRecap").then(module => ({ default: module.TurnRecap })));
@@ -1345,10 +1346,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       // Absence from a queue snapshot is not proof of delivery: the event
       // logger can lag dequeue. Keep known pending entries until their ID is
       // explicitly delivered, including while a reconnect replay is in flight.
-      const queuedUsers: StreamEvent[] = [];
-      for (const item of items()) if (item.kind === "user" && item.queued && item.messageId) {
-        queuedUsers.push({ type: "user_message", data: { id: item.messageId, content: item.text, source: item.source, presentation: item.presentation, queued: true, receipt: item.receipt, attached: item.attached } });
-      }
+      const queuedUsers = queuedUserEvents(items());
       let next = applyStreamEvents(baseItems, [...liveEvents, ...queuedUsers]);
       next = reuseUnchanged(items(), next);
       const curMission = mission();
@@ -1410,8 +1408,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     olderPending=(async()=>{
       const snap=await loadOlderTranscript(p.id);
       if(disposed)return;
-      const queuedUsers: StreamEvent[] = [];
-      for(const item of items())if(item.kind==='user'&&item.queued&&item.messageId)queuedUsers.push({type:'user_message',data:{id:item.messageId,content:item.text,queued:true}});
+      const queuedUsers = queuedUserEvents(items());
       pin.captureAnchor();
       const next = applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream,liveEvents), ...queuedUsers]);
       setItems(reuseUnchanged(items(), next));
@@ -1428,8 +1425,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if(!p.id||disposed||signal.aborted||!needsPrepareSearch())return;
     const snap=await prepareTranscriptSearch(p.id,signal);
     if(disposed||signal.aborted)return;
-    let next=heldAfterHistory(snap.stream,liveEvents).reduce((state,event)=>applyStreamEvent(state,event),snap.items);
-    for(const item of items())if(item.kind==='user'&&item.queued&&item.messageId)next=applyStreamEvent(next,{type:'user_message',data:{id:item.messageId,content:item.text,queued:true}});
+    const next = applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream, liveEvents), ...queuedUserEvents(items())]);
     setItems(reuseUnchanged(items(), next));
   };
   // Core rewrites a local run's reply in place and never streams it, so a

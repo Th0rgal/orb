@@ -173,3 +173,75 @@ it("continues legacy partial pages from the consumed cursor and retains expanded
   ]);
   expect(peekReadyTranscript(id)?.cursor).toBe(4);
 });
+
+it("rejects uncovered cursors and retains the prior tail and revision across a stale read", () => {
+  expect(new IntervalSet([[1, 2], [6, 8]]).through(4)).toBeUndefined();
+  const stream = fixture().slice(0, 2);
+  const liveTail = [{ type: "text_delta", data: { content: "Still working" } }];
+  putTranscript(id, { stream, cursor: 2, liveTail, stateRevision: 7, items: buildTranscript([...stream, ...liveTail]) });
+  const late = fixture().slice(5, 6);
+  const snap = putTranscript(id, { stream: late, cursor: 6, stateRevision: 4, items: buildTranscript(late) });
+  expect(snap.cursor).toBe(2);
+  expect(snap.stateRevision).toBe(7);
+  expect(snap.liveTail).toEqual(liveTail);
+  expect(snap.items.at(-1)).toMatchObject({ text: "Still working" });
+  const delivered = [...fixture().slice(0, 6), { ...liveTail[0], sequence: 7 }];
+  const caught = putTranscript(id, { stream: delivered, cursor: 7, items: buildTranscript(delivered) });
+  expect(caught.cursor).toBe(7);
+  expect(caught.liveTail).toBeUndefined();
+});
+
+it("orders anonymous rows by value after history and removes delivered client receipts", () => {
+  const anon = { type: "notice", data: { meta: { a: 1, b: 2 } } };
+  const duplicate = { type: "notice", data: { meta: { b: 2, a: 1 } } };
+  const receipt = { type: "user_message", data: { id: "client", receipt: true } };
+  const delivered = { ...receipt, sequence: 1, data: { client_message_id: "client", id: "server" } };
+  expect(join([anon, receipt], [duplicate, delivered])).toEqual([delivered, anon]);
+  const a = { ...anon, sequence: 2, data: { a: 1, b: 4 } };
+  const b = { ...anon, sequence: 2, data: { b: 3, a: 1 } };
+  expect(join([a], [b])).toEqual(join([{ ...b, data: { a: 1, b: 3 } }], [a]));
+});
+
+it("keeps live and stored call keys aligned and seals text ops until the next turn", () => {
+  const call = fixture()[1];
+  const reuse = { ...call, sequence: 3, data: { ...call.data, args: { prompt: "Again" } } };
+  const keys = (rows: transport.StreamEvent[]) => buildTranscript(rows).map(item => item.key);
+  const stored = keys([call, reuse]);
+  expect(stored[0]).toBe("tool:call1");
+  expect(stored[1]).not.toBe(stored[0]);
+  expect(keys([call, reuse].map(e => ({ ...e, sequence: undefined })))).toEqual(stored);
+  const user = { type: "user_message", data: { client_message_id: "", id: "fallback", content: "New" } };
+  expect(keys([user])).toEqual(["user:client:fallback"]);
+  const final = buildTranscript(fixture().slice(0, 14));
+  const op = { type: "text_op", data: { ops: [{ type: "snapshot", text: "Late", revision: 3 }] } };
+  expect(applyStreamEvent(final, op)).toEqual(final);
+  expect(applyStreamEvent(applyStreamEvent(final, user), op).at(-1)).toMatchObject({ text: "Late" });
+});
+
+it("validates an unchanged read without /events even when the server watermark differs", async () => {
+  const { hasFreshNetworkTranscript, noteMissionPresentationHint } = await import("../src/missionCache");
+  const stream = fixture().slice(0, 2);
+  putTranscript(id, { stream, cursor: 2, items: buildTranscript(stream), stateRevision: 1, serverMaxSeq: 2 });
+  for (const max_seq of [Infinity, NaN, -1, 3.5, Number.MAX_SAFE_INTEGER + 1])
+    noteMissionPresentationHint(id, "mission_activity", { max_seq });
+  expect(peekTranscript(id)?.serverMaxSeq).toBe(2);
+  const page = vi.spyOn(transport, "getMissionEventPage");
+  vi.spyOn(transport, "getMissionOpenBundle").mockResolvedValue({ protocol: 1, unchanged: true, events: [], max_seq: 4, state_revision: 3 });
+  expect(await refreshTranscript(id)).toMatchObject({ cursor: 2, serverMaxSeq: 4, stateRevision: 3 });
+  expect(hasFreshNetworkTranscript(id)).toBe(true);
+  expect(page).not.toHaveBeenCalled();
+});
+
+it.each(["search", "passage"])("keeps %s spine summaries out of raw coverage and retains live text", async mode => {
+  const { prepareTranscriptSearch, hydratePassageEvents } = await import("../src/missionCache");
+  const stream = [{ ...fixture()[0], sequence: 6 }];
+  const liveTail = [{ type: "text_delta", data: { content: "Live" } }];
+  putTranscript(id, { stream, cursor: 6, items: buildTranscript([...stream, ...liveTail]), liveTail, hasOlder: true, before: 6 });
+  const row = { id: 1, sequence: 1, timestamp: "", event_type: "user_message", content: "Earlier" };
+  vi.spyOn(transport, "getMissionEventPage").mockResolvedValue({ events: [row], hasMore: false });
+  const snap = mode === "search" ? await prepareTranscriptSearch(id) :
+    await hydratePassageEvents(id, [{ ...row, id: 2, sequence: 2, event_type: "assistant_message", content: "Done" }]);
+  expect(snap.stream[0]).toMatchObject({ sequence: 1, spine: true });
+  expect(snap.rawIntervals?.[0][0]).toBeGreaterThan(1);
+  expect(snap.items.at(-1)).toMatchObject({ text: "Live" });
+});

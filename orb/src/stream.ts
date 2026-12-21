@@ -1165,9 +1165,14 @@ export function streamMission(
     }
   };
   let fragments: StreamEvent[] = [], paint: number | undefined;
+  let backgroundPaint: ReturnType<typeof setTimeout> | undefined;
+  const cancelPaint = () => {
+    if (paint !== undefined) cancelAnimationFrame(paint);
+    if (backgroundPaint !== undefined) clearTimeout(backgroundPaint);
+    paint = backgroundPaint = undefined;
+  };
   const flush = () => {
-    if (paint !== undefined && paint !== -1) cancelAnimationFrame(paint);
-    paint = undefined;
+    cancelPaint();
     const pending = fragments;
     fragments = [];
     if (!pending.length) return;
@@ -1176,6 +1181,18 @@ export function streamMission(
       else for (const event of pending) onEvent(event);
     }));
   };
+  const schedulePaint = () => {
+    if (!fragments.length || backgroundPaint !== undefined) return;
+    if (typeof requestAnimationFrame !== "function" ||
+        (typeof document !== "undefined" && document.visibilityState === "hidden")) {
+      cancelPaint();
+      backgroundPaint = setTimeout(flush, 16);
+    } else if (paint === undefined) {
+      paint = requestAnimationFrame(flush);
+    }
+  };
+  // A tab can be hidden after requesting a frame and receive no more events.
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedulePaint);
   const deliver = (event: StreamEvent) => {
     if (typeof event.sequence === "number" &&
         (highestSeq == null || event.sequence === highestSeq + 1)) advanceCursor(event.sequence);
@@ -1185,11 +1202,8 @@ export function streamMission(
       event.type === "tool_call" || event.type === "tool_result" || (event.type === "thinking" && event.data.done !== true));
     if (presentation || delta) {
       fragments.push(event);
-      if (presentation && fragments.length >= 256) flush();
-      else if (paint === undefined) {
-        if (typeof requestAnimationFrame === "function") paint = requestAnimationFrame(flush);
-        else { paint = -1; queueMicrotask(flush); }
-      }
+      if (fragments.length >= 256) flush();
+      else schedulePaint();
     } else {
       flush();
       timed(`stream ${event.type}`, () => onEvent(event));
@@ -1371,7 +1385,8 @@ export function streamMission(
     stopSseFallback();
     detachSyncListener?.();
     detachSyncListener = undefined;
-    if (paint !== undefined && paint !== -1) cancelAnimationFrame(paint);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedulePaint);
+    cancelPaint();
     fragments = [];
   };
 }
@@ -1379,6 +1394,10 @@ export function streamMission(
 /** Trim only overlap proven by event identity/sequence or a tool boundary.
  * Text contents are deliberately never an identity: two real replies may match. */
 export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): StreamEvent[] {
+  const messageId = (event: StreamEvent) => {
+    const client = event.data.client_message_id;
+    return typeof client === "string" && client.length ? client : event.data.id ?? event.eventId;
+  };
   const identity = (event: StreamEvent): string | undefined => {
     // Mutable snapshots reuse a row ID; only the same revision overlaps.
     if (event.sequence != null) return `sequence:${event.sequence}:${event.type}`;
@@ -1406,7 +1425,7 @@ export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): S
   // below the newer message (the doubled "step N done" after a Send now).
   const delivered = new Set<string>();
   for (const event of history) {
-    const id = event.eventId ?? event.data.id;
+    const id = messageId(event);
     if (event.type === 'user_message' && event.data.queued !== true && id != null) delivered.add(String(id));
   }
   // The stored text_delta row is the current turn's text. When history
@@ -1420,17 +1439,17 @@ export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): S
   const historyHasTurnText = turnText.length > 0;
   // A sequenced revision newer than the stored row is newer text, not a copy.
   const storedThrough = Math.max(-1, ...turnText.map(event => event.sequence ?? -1));
-  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !delivered.has(String(event.data.id ?? event.eventId)));
+  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !delivered.has(String(messageId(event))));
   if (newTurn < 0) newTurn = held.length;
   let finalizedThrough = -1;
   held.forEach((event,index) => {
     const key=identity(event);
     if(event.type === 'assistant_message' && event.data.canonical !== true && key && known.has(key)) finalizedThrough=index;
-    if(event.type === 'user_message' && event.data.queued !== true && delivered.has(String(event.data.id ?? event.eventId))) finalizedThrough=index;
+    if(event.type === 'user_message' && event.data.queued !== true && delivered.has(String(messageId(event)))) finalizedThrough=index;
   });
   return held.filter((event,index) => {
     if (event.type === 'user_message') {
-      const id = event.eventId ?? event.data.id;
+      const id = messageId(event);
       if (id != null && delivered.has(String(id))) return false;
       return true;
     }

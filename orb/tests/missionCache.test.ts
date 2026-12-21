@@ -203,6 +203,7 @@ it("requires settled text after trailing tools and preserves dirty state across 
       stream: midTurnAt26559,
       fromLog: true,
       cursor: 26559,
+      rawIntervals: [[26479, 26559]],
       missionUpdatedAt: "2026-12-16T10:30:14Z",
     });
     // Unfocused terminal status closes the live preamble bubble (`live: false`) without advancing `cursor`.

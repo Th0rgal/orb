@@ -756,6 +756,8 @@ export function btwThreadChain(parent:string,priority?:RequestPriority):Promise<
 type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number};
 const terminalThreadCache=new Map<string,ParsedBtwThread>();
 const liveThreadEventCache=new Map<string,Map<number,StoredEvent>>();
+// Keep the verified mission and completeness attached to the event cache's lifetime.
+const indexedThreads = new WeakMap<Map<number, StoredEvent>, { mission: Mission; truncated: boolean }>();
 const liveThreadTextReducers=new Map<string,TranscriptReducer>();
 export function resetBtwThreadCache(){terminalThreadCache.clear();liveThreadEventCache.clear();liveThreadTextReducers.clear();resetWarmBtwForTest();}
 const btwActivity=(m:Mission)=>(m as Mission&{last_activity_at?:string}).last_activity_at||m.updated_at||m.created_at||'';
@@ -1622,12 +1624,29 @@ export async function reconcileBtwServerHistory(
  });
  const seen = new Set<string>();
  try {
-  const pages = pointer ? [[{
-    ...pointer, id: pointer.mission_id, tags: [`btw-parent:${parent}`],
-    created_at: pointer.updated_at, history: [], title: null,
-  } satisfies Mission]] : await Promise.all(
-   chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
-  );
+  let pages: Mission[][];
+  if (pointer) {
+   const cacheKey = version + ":" + pointer.mission_id;
+   const known = liveThreadEventCache.get(cacheKey) ?? new Map<number, StoredEvent>();
+   let indexed = indexedThreads.get(known);
+   const covered = maxDurableBtwSequence(known);
+   if (!indexed || covered == null || covered < pointer.max_seq || options?.force) {
+    const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
+    if (signal?.aborted || connectionVersion() !== version || !open?.mission || open.mission.id !== pointer.mission_id)
+     return { history: localHistory, authoritative: false };
+    if (open.reset) known.clear();
+    for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(known, ev);
+    indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more) };
+    indexedThreads.set(known, indexed);
+    setBounded(liveThreadEventCache, cacheKey, known, 64);
+   }
+   authoritative = !indexed.truncated;
+   pages = [[indexed.mission]];
+  } else {
+   pages = await Promise.all(
+    chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
+   );
+  }
   for (const res of pages) {
    if (Array.isArray(res)) {
     for (const m of res) {
@@ -1704,8 +1723,8 @@ export async function reconcileBtwServerHistory(
   m =>
    m &&
    typeof m.id === 'string' &&
-   Array.isArray(m.tags) &&
-   chain.some(id => m.tags!.includes(`btw-parent:${id}`)) &&
+   (pointer ? m.id === pointer.mission_id :
+    Array.isArray(m.tags) && chain.some(id => m.tags!.includes(`btw-parent:${id}`))) &&
    !hasTypedSuperseded(m),
  );
  if (!valid.length) return finalize({ history: localHistory });
@@ -1734,7 +1753,7 @@ export async function reconcileBtwServerHistory(
      stamp = `${btwActivity(m)}\u0000${m.status}`;
     if (!live) {
      const hit = terminalThreadCache.get(cacheKey);
-     if (hit && hit.stamp === stamp) {
+     if (!pointer && hit && hit.stamp === stamp) {
       byId.set(m.id, hit);
       continue;
      }
@@ -1748,17 +1767,15 @@ export async function reconcileBtwServerHistory(
     let events: StoredEvent[];
     try {
      const cachedKnown = liveThreadEventCache.get(cacheKey);
-     if (!keepLiveCache && !cachedKnown) {
+     if (pointer && cachedKnown) {
+      events = [...cachedKnown.values()];
+     } else if (!keepLiveCache && !cachedKnown) {
       events = await getMissionEvents(m.id, { view: 'history', types: BTW_TERMINAL_EVENT_TYPES, priority });
      } else {
       let known = cachedKnown ?? new Map<number, StoredEvent>();
       const maxKnown = maxDurableBtwSequence(known);
       const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
-      const open = pointer ? await getMissionOpenBundle(m.id, { priority, signal, maxPayload: 256 }) : null;
-      if (open) {
-       if (open.reset) known.clear();
-       for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(known, ev);
-      } else if (maxKnown !== undefined) {
+      if (maxKnown !== undefined) {
        const delta = await getMissionEvents(m.id, { view: 'history', types, since: maxKnown, priority });
        if (delta.length && Math.max(...delta.map(e => e.sequence)) < maxKnown) {
         known = new Map<number, StoredEvent>();
@@ -1770,6 +1787,7 @@ export async function reconcileBtwServerHistory(
        for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
       }
       events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
+      indexedThreads.set(known, { mission: m, truncated: indexedThreads.get(known)?.truncated ?? false });
       setBounded(liveThreadEventCache, cacheKey, known, 64);
      }
     } catch {
@@ -1867,8 +1885,9 @@ export async function reconcileBtwServerHistory(
   return cached?.attachments ? { ...turn, attachments: cached.attachments } : turn;
  });
  if (pointer) {
-  const prior = localHistory.filter(row => !row.id?.startsWith("btw:" + pointer.mission_id + ":") &&
-    !merged.some(turn => turn.question === row.question && turn.answer === row.answer));
+  const prior = localHistory.filter(row => (!authoritative || !row.id?.startsWith("btw:" + pointer.mission_id + ":")) &&
+    !merged.some(turn => (row.id && row.id === turn.id) ||
+      (turn.question.trim() === row.question.trim() && turn.answer.trim() === row.answer.trim())));
   merged.unshift(...prior);
  }
  const baseHistory = latest ? merged.filter(row => !row.id?.startsWith(`btw:${latest.id}:`)) : merged;

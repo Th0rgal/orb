@@ -291,7 +291,7 @@ export class TranscriptReducer {
         for (const part of parts) this.apply({ type: "user_message", data: { ...part, queued: d.queued === true, ...(d.queued !== true && typeof d.at === "string" ? { at: d.at } : {}) } });
         return;
       }
-      const messageId = typeof d.client_message_id === "string" ? d.client_message_id : typeof d.id === "string" ? d.id : ev.eventId;
+      const messageId = typeof d.client_message_id === "string" && d.client_message_id.length > 0 ? d.client_message_id : typeof d.id === "string" ? d.id : ev.eventId;
       const queued = d.queued === true;
       const source = typeof d.source === "string" ? d.source : undefined;
       const presentation = {
@@ -414,15 +414,14 @@ export class TranscriptReducer {
       case "text_op": {
         let index = this.bubbles.get(bubble);
         const final = this.lastFinal == null ? undefined : this.items[this.lastFinal];
-        if (final?.kind === "text" && final.sequence != null && ev.sequence != null &&
-            ev.sequence <= final.sequence && this.lastFinal! > this.lastUser) return;
-        const existing = index == null ? undefined : this.items[index];
-        if (existing?.kind === "text" && !existing.live && ev.type === "text_delta") return;
+        if (final?.kind === "text" && this.lastFinal! > this.lastUser &&
+            (ev.sequence == null || (final.sequence != null && ev.sequence <= final.sequence))) return;
         // A bubble from before the latest delivered user message belongs to an
         // earlier turn. Core reuses one text id per mission, so without this the
         // next turn's text was appended to the previous turn's reply.
         if (index != null && index < this.lastUser) { this.bubbles.delete(bubble); this.revisions.delete(bubble); index = undefined; }
         const previous = index == null ? undefined : this.items[index];
+        if (previous?.kind === "text" && !previous.live) return;
         let text = previous?.kind === "text" ? previous.text : "";
         let live = previous?.kind === "text" ? previous.live : true;
         let snapshot: string | undefined;
@@ -580,7 +579,13 @@ export class TranscriptReducer {
           if(previous?.kind === "text" && index != null){this.put(index,{...previous,text:text||previous.text,live:false,...at});this.lastFinal=index;this.suppressedFinalPrefix="";}
           else if(prevFinal?.kind === "text" && !prevFinal.live && trimmed && prevFinal.text.trim() === trimmed){this.put(this.lastFinal!,{...prevFinal,...at});this.suppressedFinalPrefix="";}
           else if(text){this.lastFinal=this.items.length;this.suppressedFinalPrefix="";this.items.push({kind:"text",key:this.key("text"),text,live:false,...at});}
-        }else if(d.at){const row=nativeLast==null?undefined:this.items[nativeLast];if(row?.kind==="text")this.put(nativeLast!,{...row,...(typeof d.at==="string"?{at:d.at}:{})});}
+        } else if (nativeLast != null) {
+          const row = this.items[nativeLast];
+          if (row?.kind === "text") {
+            this.lastFinal = nativeLast;
+            this.put(nativeLast, { ...row, ...at });
+          }
+        }
         // Settle the turn's shape only after the final text is in place.
         this.hoistTrailingThoughts();
         return;
@@ -619,7 +624,10 @@ export class TranscriptReducer {
           return;
         }
         this.tools.set(callId,this.items.length);
-        this.items.push({kind:"tool",key:ev.sequence != null || reused ? this.key("tool") : `tool:${callId}`,callId,name:name||"tool",args:d.args??null,...(ev.type==="tool_result"?{result:d.result}:{}),...trunc,...(ev.sequence!=null?{sequence:ev.sequence}:{}),done:ev.type==="tool_result"||d.done===true});return;
+        const key = !callId ? this.key("tool") : reused
+          ? `tool:${callId}:reuse:${this.items.filter(row => row.kind === "tool" && row.callId === callId).length}`
+          : `tool:${callId}`;
+        this.items.push({kind:"tool",key,callId,name:name||"tool",args:d.args??null,...(ev.type==="tool_result"?{result:d.result}:{}),...trunc,...(ev.sequence!=null?{sequence:ev.sequence}:{}),done:ev.type==="tool_result"||d.done===true});return;
       }
       case "error": {
         const message = str(d.message || d.content);

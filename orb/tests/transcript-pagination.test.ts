@@ -270,10 +270,11 @@ it('self-heals an unsettled mid-turn transcript whose cached cursor jumped ahead
   stream,
   fromLog:true,
   cursor:49380,
+  rawIntervals:[[48649,48862]],
   before:48649,
   hasOlder:true,
  });
- expect(peekTranscript('turbo-lean')?.cursor).toBe(49380);
+ expect(peekTranscript('turbo-lean')?.cursor).toBe(48862);
  mocks.page.mockResolvedValueOnce({
   events:[
    {id:17127402,event_id:'a-sum',sequence:49379,event_type:'assistant_message',content:'Here is the full summary of what has been accomplished.',timestamp:''},
