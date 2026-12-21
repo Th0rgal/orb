@@ -1357,8 +1357,7 @@ def handleNonExecRequest (rt0 : NodeRuntime) (req : HttpRequest) : IO (NodeRunti
   let (rtReserved, resp, launches, _) ← handleNonExecRequestCore rt0 req
   let mut rt := rtReserved
   for item in launches do
-    let prepRes ← prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
-      item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole
+    let prepRes ← item.prepare
     rt ← commitPreparedJob rt item.jid prepRes
   return (rt, resp)
 
@@ -1369,8 +1368,7 @@ def handleNonExecRequest (rt0 : NodeRuntime) (req : HttpRequest) : IO (NodeRunti
 private partial def spawnAsyncLaunches (mtx : Std.Mutex NodeRuntime) (launches : Array PendingAsyncLaunch) : IO Unit := do
   for item in launches do
     let _ ← IO.asTask (prio := Task.Priority.dedicated) do
-      let prepRes ← match ← (prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
-          item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole).toBaseIO with
+      let prepRes ← match ← (item.prepare).toBaseIO with
         | .ok r => pure r
         | .error e => pure (.error s!"unexpected launch exception: {e}")
       let more ← mtx.atomically do
