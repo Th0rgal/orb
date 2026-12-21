@@ -271,8 +271,14 @@ export class TranscriptReducer {
     this.items.splice(at, 0, { kind: "text", key: this.key("text"), text, live: false, ...stamp });
   }
   apply(ev: StreamEvent) {
-    this.identity = ev.sequence != null ? "seq:" + ev.sequence :
-      ev.eventId ? "event:" + ev.eventId : ev.storedId != null ? "stored:" + ev.storedId : undefined;
+    // A matched preview already has its immutable answer row ID before
+    // verification supplies a sequence. Mutable text snapshots, in contrast,
+    // can reuse a storage ID in later turns and must keep their sequence.
+    const answer = ev.type === "assistant_message";
+    this.identity = answer && ev.storedId != null ? "stored:" + ev.storedId :
+      ev.sequence != null ? "seq:" + ev.sequence : ev.eventId ? "event:" + ev.eventId :
+      ev.storedId != null ? "stored:" + ev.storedId :
+      answer && typeof ev.data.id === "string" && ev.data.id ? "event:" + ev.data.id : undefined;
     if (!this.identity) {
       let hash = 2166136261;
       for (const c of JSON.stringify(ev.data.content ?? ev.data)) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
@@ -576,7 +582,15 @@ export class TranscriptReducer {
           const prevFinal = this.lastFinal === this.items.length - 1 ||
             (prior?.kind === "text" && prior.cumulative && !prior.eventId && prior.sequence == null)
             ? prior : undefined;
-          if(previous?.kind === "text" && index != null){this.put(index,{...previous,text:text||previous.text,live:false,...at});this.lastFinal=index;this.suppressedFinalPrefix="";}
+          if (previous?.kind === "text" && index != null) {
+            // A spine renders the receipt alone. Replaying the same answer
+            // with preceding narration must produce the same keyed row.
+            const key = previous.cumulative && !this.identity.startsWith("local:")
+              ? this.key("text") : previous.key;
+            this.put(index, { ...previous, key, text: text || previous.text, live: false, ...at });
+            this.lastFinal = index;
+            this.suppressedFinalPrefix = "";
+          }
           else if(prevFinal?.kind === "text" && !prevFinal.live && trimmed && prevFinal.text.trim() === trimmed){this.put(this.lastFinal!,{...prevFinal,...at});this.suppressedFinalPrefix="";}
           else if(text){this.lastFinal=this.items.length;this.suppressedFinalPrefix="";this.items.push({kind:"text",key:this.key("text"),text,live:false,...at});}
         } else if (nativeLast != null) {

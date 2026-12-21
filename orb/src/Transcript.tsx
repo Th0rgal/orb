@@ -764,13 +764,13 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     for (let i = g.length - 1; i >= 0; i--) if (g[i].kind === "error") return g[i].key;
     return null;
   });
-  // An observer may attach after mount. Keep the input text items separate
-  // from Solid's mutable keyed store only in transcripts offering this hook.
+  // The store can promote a live row to a receipt key. Keep those mutable
+  // rows and any observed projection separate from the input transcript.
   const observed = "onTextRow" in p;
   const turns=createMemo<Array<{key:string;items:Grouped[]}>>((previous)=>{
     const cached=new Map(previous?.map(row=>[row.key,row]));
     const rows:Array<{key:string;items:Grouped[]}>=[];
-    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(observed && item.kind === "text" ? { ...item } : item);}
+    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(item.kind === "text" && (observed || item.live) ? { ...item } : item);}
     return rows.map(row=>{const old=cached.get(row.key);return old&&old.items.length===row.items.length&&old.items.every((item,index)=>item===row.items[index])?old:row;});
   },[]);
   const [turnStore,setTurns]=createStore<Array<{key:string;items:Grouped[]}>>([]);
@@ -780,7 +780,22 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
   createEffect(()=>{
     const next=turns(),prev=shownTurns;shownTurns=next;
     if(next.length<prev.length||prev.some((row,i)=>row!==next[i]&&row.key!==next[i].key)){setTurns(reconcile(next,{key:'key'}));return;}
-    batch(()=>{for(let i=0;i<next.length;i++)if(next[i]!==prev[i])setTurns(i,reconcile(next[i],{key:'key'}));});
+    batch(() => {
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] === prev[i]) continue;
+        // The cumulative bubble belongs to this user turn. Promote its
+        // existing store entry before keyed reconciliation inserts tools
+        // or replaces its provisional identity with the durable receipt.
+        const old = prev[i]?.items;
+        const live = old?.findIndex(item => item.kind === "text" && item.cumulative && item.live);
+        if (live != null && live >= 0) {
+          const receipt = next[i].items.find(item => item.kind === "text" && item.cumulative && !item.live);
+          if (receipt && !old.some(item => item.key === receipt.key))
+            setTurns(i, "items", live, "key", receipt.key);
+        }
+        setTurns(i, reconcile(next[i], { key: "key" }));
+      }
+    });
   });
   const searchText=(turn:{items:Grouped[]})=>turn.items.map(item=>item.kind==='user'?(reminderFor(item)?'':userMessageText(item.text,item.source)??''):item.kind==='text'?markdownText(remoteLog(item.text).text):'').filter(Boolean).join('\n');
   // Rough height of a turn before it is first measured, from its text: rows

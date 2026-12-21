@@ -301,3 +301,22 @@ it('sets data-turn-gap on the previous last turn immediately when a follow-up ap
  setItems(initial);
  expect(prevLast?.hasAttribute('data-turn-gap')).toBe(false);
 });
+
+it("promotes a streaming answer to its receipt key without replacing the mounted bubble", () => {
+  const events = [
+    { type: "user_message", sequence: 10, data: { id: "q", content: "Question" } },
+    { type: "text_delta", sequence: 11, data: { content: "Saving" } },
+  ];
+  const initial = buildTranscript(events);
+  const [items, setItems] = createSignal(initial);
+  const { container } = render(() => <Transcript items={items()} />);
+  const mounted = container.querySelector(".st-text");
+  expect(mounted).toBeTruthy();
+  const receipt = { type: "assistant_message", sequence: 12, storedId: 31, data: { content: "Saved" } };
+  setItems(buildTranscript([...events, receipt]));
+  expect(container.querySelector(".st-text")).toBe(mounted);
+  expect(mounted!.textContent).toContain("Saved");
+  expect(initial[1]).toMatchObject({ text: "Saving", live: true });
+  setItems(buildTranscript([events[0], receipt]));
+  expect(container.querySelector(".st-text")).toBe(mounted);
+});
