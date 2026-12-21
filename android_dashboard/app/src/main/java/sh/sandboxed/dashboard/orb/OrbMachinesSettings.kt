@@ -552,7 +552,7 @@ fun OrbMachinesSettingsPage(
                                             }
                                             OrbKeyValueLine("Memory", memStr)
                                             OrbKeyValueLine("Disk", diskStr)
-                                            if (!OrbManagedMachines.isManagedNode(nodeId, OrbManagedMachines.nodeLabels(node))) {
+                                            if (isStaticNode) {
                                                 val identity = node.dict("coding_identity")?.takeIf { node.str("status") == "online" }
                                                 Text("Last coding identity check", fontSize = 13.sp, color = OrbStyle.textSecondary)
                                                 Text(codingIdentityLine(identity), fontSize = 13.sp, color = OrbStyle.textSecondary)
