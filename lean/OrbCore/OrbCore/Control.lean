@@ -5798,13 +5798,15 @@ private def applyMissionStatus
       mgr.launchGenerations.modify (·.erase targetId)
       return true
     return if admitted then #[] else #[targetId]
-  match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) revision? generation? target? job? with
+  let revoke := fun id => revokeContinuationsUnlocked st.store id nowIso true
+  match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId
+      (some blockedRef) revision? generation? target? job? (some revoke) with
   | .ok changedIds =>
     let committed ← IO.monoMsNow
     if !changedIds.isEmpty then
       for changedId in changedIds do
         -- An archived mission must not be woken again by its own reminders.
-        if nextStatus == "acknowledged" then
+        if !transfer && nextStatus == "acknowledged" then
           discard <| revokeContinuations st.store changedId nowIso true
         let payload := renderCompact (.obj #[("status", .str nextStatus), ("mission_id", .str changedId)])
         discard <| appendMissionEvent st.store changedId "mission_status_changed" payload nowIso
@@ -5850,26 +5852,29 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
   let args := handoffArgs mid successorId caller.userId caller.sessionEpoch revision generation target?
   -- A response lost after COMMIT needs only this exact, current receipt. No new
   -- archive, no transcript or descendant scan, and no stale historical receipt.
-  let .ok rows ← execParamQuery db
-      ("SELECT m.state_revision,m.run_generation,EXISTS(" ++
-       "SELECT 1 FROM mission_handoff_receipts r WHERE r.source_id=m.id AND r.successor_id=d.id " ++
-       "AND r.request_revision=?4 AND r.request_generation=?5 AND r.committed_revision=m.state_revision " ++
-       "AND r.committed_generation=m.run_generation AND m.status='acknowledged' " ++
-       "AND m.superseded_by_mission_id=d.id AND d.parent_mission_id=m.id " ++
-       "AND d.status NOT IN ('acknowledged','archived') AND d.superseded_by_mission_id='' " ++
-       "AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0) " ++
-       "FROM missions m JOIN missions d ON d.id=?2 AND d.owner_user_id=m.owner_user_id " ++
-       "WHERE m.id=?1 AND m.owner_user_id=?3;")
-      #[mid, successorId, caller.userId, toString revision, toString generation]
-    | return unavailable
-  let some row := rows[1]? | return changed
-  let rev := (cell row 0).toNat?
-  let gen := (cell row 1).toNat?
-  if cell row 2 == "1" then
-    return (200, renderCompact (.obj #[("ok", .bool true), ("status", .str "acknowledged"),
-      ("mission_id", .str mid), ("successor_mission_id", .str successorId),
-      ("state_revision", JVal.nat (rev.getD 0)), ("run_generation", JVal.nat (gen.getD 0))]))
-  if rev != some revision || gen != some generation then return changed
+  let readReceipt : IO (Option (Nat × String)) := do
+    let .ok rows ← execParamQuery db
+        ("SELECT m.state_revision,m.run_generation,EXISTS(" ++
+         "SELECT 1 FROM mission_handoff_receipts r WHERE r.source_id=m.id AND r.successor_id=d.id " ++
+         "AND r.request_revision=?4 AND r.request_generation=?5 AND r.committed_revision=m.state_revision " ++
+         "AND r.committed_generation=m.run_generation AND m.status='acknowledged' " ++
+         "AND m.superseded_by_mission_id=d.id AND d.parent_mission_id=m.id " ++
+         "AND d.status NOT IN ('acknowledged','archived') AND d.superseded_by_mission_id='' " ++
+         "AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0) " ++
+         "FROM missions m JOIN missions d ON d.id=?2 AND d.owner_user_id=m.owner_user_id " ++
+         "WHERE m.id=?1 AND m.owner_user_id=?3;")
+        #[mid, successorId, caller.userId, toString revision, toString generation]
+      | return some unavailable
+    let some row := rows[1]? | return some changed
+    let rev := (cell row 0).toNat?
+    let gen := (cell row 1).toNat?
+    if cell row 2 == "1" then
+      return some (200, renderCompact (.obj #[("ok", .bool true), ("status", .str "acknowledged"),
+        ("mission_id", .str mid), ("successor_mission_id", .str successorId),
+        ("state_revision", JVal.nat (rev.getD 0)), ("run_generation", JVal.nat (gen.getD 0))]))
+    if rev != some revision || gen != some generation then return some changed
+    return none
+  if let some reply ← readReceipt then return reply
   let pending := (202, renderCompact (.obj #[("ok", .bool true), ("status", .str "pending"),
     ("mission_id", .str mid), ("successor_mission_id", .str successorId), ("retry_after_ms", JVal.nat 750)]))
   let .ok jobs ← execParamQuery db
@@ -5895,7 +5900,10 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
       ("SELECT id FROM mission_handoff_jobs WHERE source_id=?1 AND successor_id=?2 AND owner_id=?3 " ++
        "AND session_epoch=?4 AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9;") args
     | return unavailable
-  return if won.size > 1 then pending else conflict
+  if won.size > 1 then return pending
+  -- A worker may have committed and retired the job between the first
+  -- receipt read and INSERT. Recheck before reporting a conflict.
+  return (← readReceipt).getD conflict
 
 /-- One background owner serializes bounded batches. Restart after the archive
     but before job retirement replays the store's existing handoff receipt. -/

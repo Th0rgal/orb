@@ -2270,6 +2270,8 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "the background worker rechecks authority under the adoption lock"
     let (fresh, _) ← withTarget durable
     check (fresh == 202) "a new authenticated request replaces a stale authorization"
+    exec ("INSERT INTO effect_outbox(effect_id,mission_id,state_revision,intent_kind,payload_json) " ++
+      "VALUES('t-pending','t-src',1,'reminder','{}');") #[]
     -- Crash simulation: no HTTP request owns the worker, only persisted rows.
     exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
       "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
@@ -2279,7 +2281,13 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT attempts FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
         (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
       "a transient write failure backs off and rolls back adoption"
+    check ((← cellOf "SELECT phase FROM effect_outbox WHERE effect_id='t-pending';") == "0")
+      "receipt failure rolls back outbox cancellation too"
+    exec ("CREATE TRIGGER require_cancellation BEFORE INSERT ON mission_handoff_receipts " ++
+      "WHEN (SELECT phase FROM effect_outbox WHERE effect_id='t-pending') <> 5 " ++
+      "BEGIN SELECT RAISE(ABORT,'pending effects'); END;") #[]
     tickHandoffs app (now + 5)
+    exec "DROP TRIGGER require_cancellation;" #[]
     let (stOk, bodyOk) ← withTarget durable
     check (stOk == 200 && bodyOk.contains "\"successor_mission_id\":\"t-dst\"" &&
         bodyOk.contains "\"state_revision\":" && bodyOk.contains "\"run_generation\":" &&

@@ -308,3 +308,8 @@ origin attempt. It budgets 4 seconds to connect and 9 seconds for the response,
 allowing for the H2 pool's one unprocessed retry within the client's 30 second
 window. An ambiguous timeout goes back to the caller for receipt reconciliation.
 Other writes retain their existing failover policy.
+
+When the API commits a transfer receipt, it cancels remaining reminders,
+outbox effects and queued deliveries of archived missions in that same
+transaction. A failed receipt restores those effects. A poll that lost a
+race with successful job retirement reads the current receipt again.

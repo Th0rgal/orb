@@ -4181,7 +4181,8 @@ def setMissionStatusFromClientCascade
     (blockedBy? : Option (IO.Ref (Array String)) := none)
     (expectedRevision? expectedGeneration? : Option Nat := none)
     (target? : Option TransferTarget := none)
-    (handoffJob? : Option String := none) : IO (Except String (Array String)) := do
+    (handoffJob? : Option String := none)
+    (revokeTransfer? : Option (String → IO (Except String Nat)) := none) : IO (Except String (Array String)) := do
   let started ← IO.monoMsNow
   let entered ← IO.mkRef started
   let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
@@ -4291,6 +4292,10 @@ def setMissionStatusFromClientCascade
           -- archived missions' remaining armed continuations can never fire.
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st id updatedAt then
             return .error e
+          -- The receipt must not outlive an interrupted post-commit queue cleanup.
+          if transfer then
+            if let some revoke := revokeTransfer? then
+              if let .error e ← revoke id then return .error e
         if transfer then
           let receipt ← execParamQueryUnlocked st.missionsDb
             ("INSERT OR REPLACE INTO mission_handoff_receipts " ++
