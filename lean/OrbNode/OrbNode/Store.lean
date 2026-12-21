@@ -458,7 +458,7 @@ private def pySqliteClaimRetireScratchSnippet : String :=
   "            sys.stdout.write(json.dumps(res))\n" ++
   "            sys.exit(0)\n" ++
   "          claimed=True\n" ++
-  "      con.execute('UPDATE node_scratch SET retired_at = ? WHERE id = ? AND node_boot_epoch = ? AND claim_seq = ? AND parent_identity = ? AND directory_identity = ? AND retired_at IS NULL', (now_ts, sid, sb, ss, sp, sd))\n" ++
+  "      con.execute('UPDATE node_scratch SET retired_at = ?, retired_name = ? WHERE id = ? AND node_boot_epoch = ? AND claim_seq = ? AND parent_identity = ? AND directory_identity = ? AND retired_at IS NULL', (now_ts, os.path.basename(claim_dir) if claimed else None, sid, sb, ss, sp, sd))\n" ++
   "      con.execute('COMMIT')\n" ++
   "      res={'ok':True,'claimed':claimed,'reason':'retired'}\n" ++
   "except Exception as e:\n" ++
@@ -540,6 +540,16 @@ def readPathIdentity? (path : String) : IO (Option String) := do
   | .error _ => pure ()
   return none
 
+/-- SQLite INTEGER is signed. A decimal UInt64 above 2^63-1 would silently
+    become a rounded REAL, losing the operation fence at retirement. -/
+private def scratchSeqSql (n : UInt64) : String :=
+  if n <= 0x7FFFFFFFFFFFFFFF then toString n else "-" ++ toString (0 - n)
+
+private def scratchSeqOfRow (row : JVal) : UInt64 :=
+  match row.fieldInt? "claim_seq" with
+  | none => 0
+  | some i => if i < 0 then 0 - i.natAbs.toUInt64 else i.toNat.toUInt64
+
 private def runClaimRetireScratchTx
     (backend : SqliteBackend)
     (dbPath scratchId scratchDir claimDir expectedParent expectedDir : String)
@@ -557,7 +567,7 @@ private def runClaimRetireScratchTx
           args := #[
             "-c", pySqliteClaimRetireScratchSnippet,
             dbPath, scratchId, scratchDir, claimDir, expectedParent, expectedDir,
-            toString expectedBootEpoch, toString expectedClaimSeq, nowTs, toString timeoutMs
+            toString expectedBootEpoch, scratchSeqSql expectedClaimSeq, nowTs, toString timeoutMs
           ]
         }).toBaseIO
     match pyRes with
@@ -583,7 +593,7 @@ private def runClaimRetireScratchTx
         let some preRow := preRows[0]?
           | return .error "scratch_receipt_missing"
         let preBoot := (preRow.fieldUInt64? "node_boot_epoch").getD 0
-        let preSeq := (preRow.fieldUInt64? "claim_seq").getD 0
+        let preSeq := scratchSeqOfRow preRow
         let preParent := (preRow.fieldStr? "parent_identity").getD ""
         let preDir := (preRow.fieldStr? "directory_identity").getD ""
         if preParent.isEmpty || preDir.isEmpty ||
@@ -599,7 +609,7 @@ private def runClaimRetireScratchTx
         if liveParent != preParent || liveDir != preDir then
           return .error "scratch_identity_mismatch"
         let bootPred := if expectedBootEpoch == 0 then "" else s!" AND node_boot_epoch = {expectedBootEpoch}"
-        let seqPred := if expectedClaimSeq == 0 then "" else s!" AND claim_seq = {expectedClaimSeq}"
+        let seqPred := if expectedClaimSeq == 0 then "" else s!" AND claim_seq = {scratchSeqSql expectedClaimSeq}"
         let claimCmd :=
           if !scratchDir.isEmpty && !claimDir.isEmpty then
             let escMv (p : String) : String := "'" ++ String.intercalate "'\\''" (p.splitOn "'") ++ "'"
@@ -609,6 +619,7 @@ private def runClaimRetireScratchTx
           "BEGIN IMMEDIATE;\n" ++
           claimCmd ++
           "UPDATE node_scratch SET retired_at = " ++ sqlEsc nowTs ++
+          ", retired_name = " ++ sqlOptStr (System.FilePath.mk claimDir).fileName ++
           " WHERE id = " ++ sqlEsc scratchId ++
           bootPred ++ seqPred ++
           " AND parent_identity = " ++ sqlEsc liveParent ++
@@ -640,7 +651,7 @@ private def runClaimRetireScratchTx
                 let postDir := (← readPathIdentity? claimDir).getD ""
                 if postParent != liveParent || postDir != liveDir then
                   discard <| runSqliteStdinWithRetry .cli dbPath
-                    s!"BEGIN IMMEDIATE; UPDATE node_scratch SET retired_at = NULL WHERE id = {sqlEsc scratchId} AND node_boot_epoch = {preBoot} AND claim_seq = {preSeq} AND parent_identity = {sqlEsc liveParent} AND directory_identity = {sqlEsc liveDir}; COMMIT;"
+                    s!"BEGIN IMMEDIATE; UPDATE node_scratch SET retired_at = NULL, retired_name = NULL WHERE id = {sqlEsc scratchId} AND node_boot_epoch = {preBoot} AND claim_seq = {scratchSeqSql preSeq} AND parent_identity = {sqlEsc liveParent} AND directory_identity = {sqlEsc liveDir}; COMMIT;"
                     1500 2
                   if !(← (System.FilePath.mk scratchDir).pathExists) then
                     discard <| (IO.FS.rename claimDir scratchDir).toBaseIO
@@ -648,13 +659,13 @@ private def runClaimRetireScratchTx
                 return .ok true
               else if !scratchDir.isEmpty && !claimDir.isEmpty then
                 discard <| runSqliteStdinWithRetry .cli dbPath
-                  s!"BEGIN IMMEDIATE; UPDATE node_scratch SET retired_at = NULL WHERE id = {sqlEsc scratchId} AND node_boot_epoch = {preBoot} AND claim_seq = {preSeq} AND parent_identity = {sqlEsc liveParent} AND directory_identity = {sqlEsc liveDir}; COMMIT;"
+                  s!"BEGIN IMMEDIATE; UPDATE node_scratch SET retired_at = NULL, retired_name = NULL WHERE id = {sqlEsc scratchId} AND node_boot_epoch = {preBoot} AND claim_seq = {scratchSeqSql preSeq} AND parent_identity = {sqlEsc liveParent} AND directory_identity = {sqlEsc liveDir}; COMMIT;"
                   1500 2
                 return .error "scratch_identity_mismatch"
               else
                 return .ok false
             let rowBoot := (row.fieldUInt64? "node_boot_epoch").getD 0
-            let rowSeq := (row.fieldUInt64? "claim_seq").getD 0
+            let rowSeq := scratchSeqOfRow row
             if cliClaimed && !(← (System.FilePath.mk scratchDir).pathExists) then
               discard <| (IO.FS.rename claimDir scratchDir).toBaseIO
             if (row.fieldStr? "retired_at").isSome &&
@@ -695,6 +706,8 @@ private def legacyJobAdditiveAlters : Array String := #[
   "ALTER TABLE jobs ADD COLUMN exec_unix_user TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE jobs ADD COLUMN exec_uid INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_scratch ADD COLUMN node_boot_epoch INTEGER NOT NULL DEFAULT 1;",
+  "ALTER TABLE node_scratch ADD COLUMN retired_name TEXT;",
+  "ALTER TABLE node_scratch ADD COLUMN scope_key TEXT;",
   "ALTER TABLE node_scratch ADD COLUMN claim_seq INTEGER NOT NULL DEFAULT 1;"
 ]
 
@@ -716,6 +729,7 @@ private def ensureLegacySqliteSchema (workDir : String) (backend : SqliteBackend
       if (e.toLower.splitOn "duplicate column name").length ≤ 1 then
         return .error e
   let idxDdl :=
+    "CREATE INDEX IF NOT EXISTS idx_scratch_retired ON node_scratch(retired_name) WHERE retired_name IS NOT NULL; " ++
     "CREATE INDEX IF NOT EXISTS idx_jobs_state_rev_id ON jobs(state, state_revision, id);"
   if let .error e ← runSqliteStdinWithRetry backend dbPath idxDdl 5000 3 then
     return .error e
@@ -785,15 +799,15 @@ def containerLeaderUpsertSql (c : ContainerLeaderRecord) : String :=
   "node_boot_epoch = excluded.node_boot_epoch, proc_phase = excluded.proc_phase, " ++
   "job_id = excluded.job_id, updated_at = excluded.updated_at;"
 
-def scratchReceiptUpsertSql (s : ScratchReceipt) : String :=
+def scratchReceiptUpsertSql (s : ScratchReceipt) (scopeKey? : Option String := none) : String :=
   let bootEp := if s.nodeBootEpoch == 0 then 1 else s.nodeBootEpoch
   let cSeq := if s.claimSeq == 0 then 1 else s.claimSeq
-  "INSERT INTO node_scratch (id, mission_id, job_id, node_boot_epoch, claim_seq, parent_identity, directory_identity, retired_at) VALUES (" ++
-  s!"{sqlEsc s.id}, {sqlEsc s.missionId}, {sqlOptStr s.jobId?}, {bootEp}, {cSeq}, {sqlEsc s.parentIdentity}, {sqlEsc s.directoryIdentity}, {sqlOptStr s.retiredAt?}) " ++
+  "INSERT INTO node_scratch (id, mission_id, job_id, node_boot_epoch, claim_seq, parent_identity, directory_identity, retired_at, scope_key) VALUES (" ++
+  s!"{sqlEsc s.id}, {sqlEsc s.missionId}, {sqlOptStr s.jobId?}, {bootEp}, {scratchSeqSql cSeq}, {sqlEsc s.parentIdentity}, {sqlEsc s.directoryIdentity}, {sqlOptStr s.retiredAt?}, {sqlOptStr scopeKey?}) " ++
   "ON CONFLICT(id) DO UPDATE SET " ++
   "node_boot_epoch = excluded.node_boot_epoch, claim_seq = excluded.claim_seq, " ++
   "parent_identity = excluded.parent_identity, directory_identity = excluded.directory_identity, " ++
-  "retired_at = excluded.retired_at " ++
+  "retired_at = excluded.retired_at, retired_name = NULL, scope_key = excluded.scope_key " ++
   "WHERE node_scratch.retired_at IS NOT NULL OR " ++
   "(node_scratch.node_boot_epoch = excluded.node_boot_epoch AND node_scratch.claim_seq = excluded.claim_seq);"
 
@@ -1319,9 +1333,9 @@ def updateJobAuthorityCas
       pendingSqliteSync := nextPending
     }, next)
 
-def persistScratchReceipt (l : Ledger) (s : ScratchReceipt) : IO (Except String Unit) := do
+def persistScratchReceipt (l : Ledger) (s : ScratchReceipt) (scopeKey? : Option String := none) : IO (Except String Unit) := do
   let dbPath := (System.FilePath.mk l.workDir / "jobs.db").toString
-  runSqliteStdinWithRetry l.sqliteBackend dbPath ("BEGIN IMMEDIATE; " ++ scratchReceiptUpsertSql s ++ " COMMIT;") 1500 2
+  runSqliteStdinWithRetry l.sqliteBackend dbPath ("BEGIN IMMEDIATE; " ++ scratchReceiptUpsertSql s scopeKey? ++ " COMMIT;") 1500 2
 
 def retireScratchReceipt
     (l : Ledger) (scratchId expectedParent expectedDir retiredAt : String)
@@ -1343,10 +1357,7 @@ def retireScratchReceipt
   match ← runClaimRetireScratchTx l.sqliteBackend dbPath idClean scratchDirPath claimPath
       parentClean dirClean expectedBootEpoch expectedClaimSeq retiredAt 1500 2 with
   | .error e => return .error e
-  | .ok claimed =>
-    if claimed && !claimPath.isEmpty then
-      discard <| (IO.Process.output { cmd := "rm", args := #["-rf", claimPath] }).toBaseIO
-    return .ok ()
+  | .ok _ => return .ok ()
 
 def upsertContainerLeader (l : Ledger) (c0 : ContainerLeaderRecord) : IO (Except String Unit) := do
   let nowTs ← nowRfc3339
@@ -1393,7 +1404,7 @@ def getScratchReceipt? (l : Ledger) (scratchId : String) : IO (Option ScratchRec
     missionId := (row.fieldStr? "mission_id").getD ""
     jobId? := row.fieldStr? "job_id"
     nodeBootEpoch := (row.fieldUInt64? "node_boot_epoch").getD 1
-    claimSeq := (row.fieldUInt64? "claim_seq").getD 1
+    claimSeq := scratchSeqOfRow row
     parentIdentity := (row.fieldStr? "parent_identity").getD ""
     directoryIdentity := (row.fieldStr? "directory_identity").getD ""
     retiredAt? := row.fieldStr? "retired_at"
@@ -1446,6 +1457,14 @@ def sanitizePersistedPayload (payloadVal : JVal) : JVal :=
     else payloadVal
   | other => other
 
+def scratchScopeMatches (workDir : String) (backend : SqliteBackend)
+    (id scopeKey : String) (epoch seq : UInt64) : IO Bool := do
+  let dbPath := (System.FilePath.mk workDir / "jobs.db").toString
+  let .ok rows ← runSqliteQueryJson backend dbPath
+      s!"SELECT id FROM node_scratch WHERE id={sqlEsc id} AND scope_key={sqlEsc scopeKey} AND node_boot_epoch={epoch} AND claim_seq={scratchSeqSql seq} AND retired_at IS NULL;"
+    | return false
+  return rows.size == 1
+
 def retireScratchOutsideLedger
     (workDir : String) (backend : SqliteBackend)
     (scratchId scratchDirPath : String)
@@ -1464,10 +1483,7 @@ def retireScratchOutsideLedger
   match ← runClaimRetireScratchTx backend dbPath idClean scratchDirPath claimPath
       "" "" expectedBootEpoch expectedClaimSeq nowTs 2500 3 forceCliFallback with
   | .error _ => return false
-  | .ok claimed =>
-    if claimed then
-      discard <| (IO.Process.output { cmd := "rm", args := #["-rf", claimPath] }).toBaseIO
-    return true
+  | .ok _ => return true
 
 /-- Fence synchronous `POST /execute` admission against `rolling_upgrade_nodes.py`'s `BEGIN IMMEDIATE`
     transaction on `jobs.db`: creates a per-execute scratch directory, captures `(parent_identity, directory_identity)`
@@ -1514,11 +1530,12 @@ def acquireExecFenceReceipt
 
 def releaseExecFenceReceipt
     (workDir : String) (backend : SqliteBackend) (execId missionId : String)
-    (scratchDir : String := "") (nodeBootEpoch : UInt64 := 0) : IO Unit := do
+    (scratchDir : String := "") (nodeBootEpoch : UInt64 := 0) (verified : Bool := true) : IO Unit := do
   let effDir :=
     if scratchDir.isEmpty then (System.FilePath.mk workDir / ".scratch" / s!"exec-{execId}").toString
     else scratchDir
-  discard <| retireScratchOutsideLedger workDir backend execId effDir nodeBootEpoch (operationIdToken execId)
+  if verified then
+    discard <| retireScratchOutsideLedger workDir backend execId effDir nodeBootEpoch (operationIdToken execId)
   let dbPath := (System.FilePath.mk workDir / "jobs.db").toString
   let sql := s!"BEGIN IMMEDIATE; DELETE FROM jobs WHERE id = {sqlEsc execId} AND mission_id = {sqlEsc missionId}; COMMIT;"
   match ← runSqliteStdinWithRetry backend dbPath sql 5000 4 with

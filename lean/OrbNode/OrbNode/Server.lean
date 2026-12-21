@@ -2168,10 +2168,10 @@ def handleRequestConcurrent
     | .error errResp => return errResp
     | .ok (.ok fastResp) => return fastResp
     | .ok (.error (nodeId, workDir)) =>
-      let scopeStopped ← stopLostJobScopeOutsideLock nodeId workDir key
+      let (scopeStopped, scopeKey?) ← stopLostJobScopeOutsideLock nodeId workDir key
       let (resp, postLaunches) ← mtx.atomically do
         let rt ← get
-        match ← cancelJob rt key actor reason (some scopeStopped) with
+        match ← cancelJob rt key actor reason (some scopeStopped) scopeKey? with
         | .error "not_found" => return (textResp 404 s!"job {key} not found", (#[] : Array PendingAsyncLaunch))
         | .error msg => return (textResp 500 msg, #[])
         | .ok (rt', updated, cancelRequested) =>
@@ -2346,6 +2346,23 @@ def runServerLoop (rtInit : NodeRuntime) (dialCred? : Option OrbNode.Dial.DialCr
   let cordonedRef ← IO.mkRef false
   let _ ← startProjectContextDaemon rtInit.cfg.workDir goneRef
   let _ ← spawnAutoUpdateDaemon mtx goneRef coreUrlRef cordonedRef dialCred?
+  -- Single consumer per worker. No filesystem walk or database operation owns
+  -- the request mutex, and cleanup remains independent of auto-update settings.
+  let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    while !(← goneRef.get) do
+      let (cfg, cursor) ← mtx.atomically do
+        let rt ← get
+        return (rt.cfg, rt.scratchTelemetry.cursor)
+      let mut delay := 300
+      match ← (sweepNodeScratch cfg cursor).toBaseIO with
+      | .error _ => IO.eprintln "[storage] scratch sweep unavailable; retaining previous telemetry"
+      | .ok sample =>
+        mtx.atomically do
+          modify fun rt => { rt with scratchTelemetry := sample }
+        if sample.cursor != 0 then delay := 15
+      for _ in [:delay] do
+        if ← goneRef.get then break
+        IO.sleep 1000
   let capacityPollMs := rtInit.cfg.capacityPollMs
   let mut lastCapacityEnvMtime ← capacityEnvMtime? rtInit.cfg.envFile
   let mut nextCapacityPoll ← IO.monoMsNow
