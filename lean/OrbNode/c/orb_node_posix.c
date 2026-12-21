@@ -21,6 +21,7 @@
 #include <crt_externs.h>
 #endif
 #include "spawn_ready.h"
+#include "development_identity.h"
 
 static volatile sig_atomic_t g_node_term = 0, g_node_hup = 0;
 static void orb_node_on_term(int sig) { (void)sig; g_node_term = 1; }
