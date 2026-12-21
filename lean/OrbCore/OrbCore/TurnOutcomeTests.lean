@@ -6,6 +6,7 @@
 import OrbCore.Control
 import OrbCore.CloudHttpAndWorkerTests
 import OrbCore.Spec.SyncDelta
+import OrbCore.Spec.TranscriptLattice
 
 namespace OrbCore.TurnOutcomeTests
 open OrbBin.Json OrbBin.Sqlite OrbBin.PosixExt
@@ -2441,6 +2442,107 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
     ("SELECT COUNT(*) FROM proxy_usage WHERE mission_id='host-receipt' AND owner_user_id='alice' " ++
      "AND input_tokens=7 AND output_tokens=3 AND cache_read_tokens=2;")) == "1") "incorrect host usage"
 
+private def replayTranscriptFixture : IO Unit := do
+  let .ok fixture := OrbBin.Json.parse (include_str "../../../shared/orb-spec/fixtures/transcript-lattice.json")
+    | throw (IO.userError "invalid lattice fixture")
+  let frames := (fixture.fieldArr? "frames").getD #[]
+  let expected := (fixture.fieldArr? "expectedUsed").getD #[]
+  check (frames.size == 6 && expected.size == frames.size) "missing lattice frames"
+  let mut context : TranscriptLattice.Context := ⟨0,0,0,0⟩
+  let mut content : TranscriptLattice.Content := fun _ => 0
+  for frame in frames, value in expected do
+    let #[epoch, revision, used, capacity] := ((frame.fieldArr? "context").getD #[]).filterMap JVal.asNat?
+      | throw (IO.userError "invalid context fixture")
+    if epoch > context.epoch then
+      if context.epoch > 0 then
+        check (some (content (.row "tool:1")) == fixture.fieldNat? "expectedDetailBeforeReset") "detail shrank"
+      content := fun _ => 0
+    if epoch ≥ context.epoch then
+      content := TranscriptLattice.join content (fun key => match key with
+        | .row "tool:1" => (frame.fieldNat? "detail").getD 0
+        | _ => 0)
+    context := TranscriptLattice.update context ⟨epoch, revision, used, capacity⟩
+    check (some context.used == value.asNat?) "context ordering or compaction"
+
+private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : String → IO JVal) : IO Unit := do
+  replayTranscriptFixture
+  check ((← queryTailTurnsMinSeq? store mid 2) == some 5) "queued turn counted"
+  check ((← queryTailTurnsMinSeq? store mid 4) == some 1) "exact human boundary"
+  check ((← queryTailTurnsMinSeq? store mid 5).isNone) "header counted as data"
+  let first ← request ""
+  check (((first.fieldOrNull "mission").field? "history").isNone && first.field? "active_btw" == some .null)
+    "default history or phantom side thread"
+  let revision := (first.fieldNat? "state_revision").getD 0
+  let idle ← request s!"since_seq=9&known_revision={revision}"
+  check (idle.fieldBool? "unchanged" == some true && (idle.field? "mission").isNone &&
+    (idle.field? "events").isNone && (renderCompact idle).utf8ByteSize < 150) "idle response"
+  let stale ← request "since_seq=9&known_revision=0&include_history=true"
+  check (((stale.fieldOrNull "mission").field? "history").isSome) "revision mismatch or history opt-in"
+  let append := fun (kind body : String) => do
+    let .ok _ ← appendMissionEvent store mid kind body "2026-12-17T01:00:00Z"
+      | throw (IO.userError "fixture append failed")
+    pure ()
+  let huge := String.ofList (List.replicate 400 'λ')
+  append "tool_result" (renderCompact (.obj #[("result", .str huge)]))
+  append "assistant_message" (renderCompact (.obj #[("content", .str huge)]))
+  let lag ← request "since_seq=2&tail_on_lag=1&limit=2"
+  let gap := lag.fieldOrNull "gap"
+  let events := (lag.fieldArr? "events").getD #[]
+  check (gap.fieldNat? "from_seq" == some 3 && gap.fieldNat? "to_seq" == some 9 &&
+    ((lag.fieldArr? "gap_spine").getD #[]).filterMap (·.fieldNat? "sequence") == #[3,4,5,6,7,8,9] &&
+    events.filterMap (·.fieldNat? "sequence") == #[10,11]) "gap boundaries or order"
+  check (((events[0]!.fieldStr? "content").getD "").utf8ByteSize == 256 &&
+    events[1]!.fieldStr? "content" == some huge) "tool byte cap affected prose"
+  let exact ← request "since_seq=9&tail_on_lag=1&limit=2"
+  check ((exact.field? "gap").isNone) "lag at exact limit"
+  for (source, expected) in #[("scheduler","automatic_reminder"), ("child_mission_terminal","child_settled"),
+      ("background-task","background_wake")] do
+    append "user_message" (renderCompact (.obj #[("source",.str source),("delay_seconds",.nat 42)]))
+    let payload ← cellOf store.missionsDb "SELECT payload FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 1" #[mid]
+    let metadata := ((OrbBin.Json.parse payload).toOption.getD .null).fieldOrNull "metadata"
+    check (metadata.fieldStr? "presentation" == some expected && metadata.fieldStr? "origin" == some source &&
+      metadata.fieldNat? "delay_seconds" == some 42) "presentation not persisted"
+  discard <| execParamQuery store.missionsDb
+    "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) VALUES(?1,15,15,'user_message','{\"source\":\"wakeup\"}');" #[mid]
+  check ((← queryTailTurnsMinSeq? store mid 1) == some 8) "automatic turn counted"
+  let legacy ← request "since_seq=14"
+  check (((legacy.fieldArr? "events").getD #[]).any (fun event =>
+    (event.fieldOrNull "metadata").fieldStr? "presentation" == some "automatic_reminder")) "legacy fallback"
+  append "context" "{\"epoch\":1,\"used_tokens\":400,\"limit_tokens\":1000}"
+  let before := (← request "limit=1").fieldOrNull "context"
+  append "context" "{\"epoch\":1,\"used_tokens\":100,\"limit_tokens\":1000}"
+  let after := (← request "since_seq=1&limit=1").fieldOrNull "context"
+  check (before.fieldNat? "revision" == some 16 && after.fieldNat? "revision" == some 17 &&
+    after.fieldNat? "used_tokens" == some 100 && after.fieldNat? "limit_tokens" == some 1000 &&
+    after.fieldNat? "epoch" == some 1) "context depended on page"
+  discard <| execParamQuery store.missionsDb
+    ("INSERT INTO missions(id,status,owner_user_id,tags,updated_at) VALUES " ++
+     "('side-live','active','goal-test-admin',?1,'2026-01-01'),('side-old','archived','goal-test-admin',?1,'2026-01-02')," ++
+     "('side-other','active','other',?1,'2026-01-03');") #[s!"[\"extra\",\"btw-parent:{mid}\"]"]
+  discard <| appendMissionEvent store "side-live" "assistant_message" "{\"content\":\"answer\"}" "2026-01-01"
+  let side := (← request "").fieldOrNull "active_btw"
+  check (side.fieldStr? "mission_id" == some "side-live" && side.fieldNat? "max_seq" == some 1 &&
+    side.fieldStr? "preview" == some "answer" && side.fieldNat? "unread_count" == some 1) "side thread selection"
+  append "user_message" (renderCompact (.obj #[("content", .str huge)]))
+  append "assistant_message" "{\"content\":\"small\"}"
+  let bounded ← request "tail_turns=8&max_tail_bytes=512"
+  check (((bounded.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[19] &&
+    bounded.fieldBool? "has_more" == some true) "byte cap lost continuation"
+  append "context" "{\"epoch\":2,\"revision\":1,\"used_tokens\":9,\"limit_tokens\":2000}"
+  append "context" "{\"epoch\":1,\"revision\":100,\"used_tokens\":99,\"limit_tokens\":1000}"
+  append "context" "{\"epoch\":2,\"revision\":1,\"used_tokens\":12,\"limit_tokens\":2000}"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET tags='[]' WHERE id='side-live';" #[]
+  let refreshed ← request "since_seq=19"
+  check ((refreshed.fieldOrNull "context").fieldNat? "used_tokens" == some 9 &&
+    refreshed.field? "active_btw" == some .null) "stale/equal context or stale side index"
+  discard <| execParamQuery store.missionsDb
+    ("WITH RECURSIVE numbers(pos) AS (VALUES(23) UNION ALL SELECT pos+1 FROM numbers WHERE pos<527) " ++
+     "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) SELECT ?1,pos,pos," ++
+     "CASE WHEN pos=25 THEN 'tool_call' ELSE 'assistant_message' END,'{}' FROM numbers;") #[mid]
+  let wide ← request "since_seq=22&tail_on_lag=1&limit=2"
+  let spine := ((wide.fieldArr? "gap_spine").getD #[]).filterMap (·.fieldNat? "sequence")
+  check (spine == ((Array.range 503).map (· + 23)).filter (· != 25)) "gap page lost rows or included tools"
+
 private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
   -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,
   -- incremental vs legacy WS framing, ?tail_turns=N, POST /ack-read, and GET /bootstrap.
@@ -2657,6 +2759,11 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
   check (openJv.fieldBool? "has_more" == some true && evArr.size == 5 &&
          (evArr[0]?.bind (·.fieldStr? "content")) == some "turn-3")
     s!"/open?tail_turns=2 slices at 2nd newest non-queued user_message with has_more=true: {openBodyStr}"
+  verifyTranscriptOpen store midTail fun query => do
+    let response ← sendCtrl "GET" s!"/api/control/missions/{midTail}/open?{query}" ""
+    let body := (String.fromUTF8? response.body).getD ""
+    check (response.status == 200) s!"open failed: {body}"
+    return (OrbBin.Json.parse body).toOption.getD .null
   let ackResp ← sendCtrl "POST" s!"/api/control/missions/{midTail}/ack-read" "{}"
   check (ackResp.status == 200) s!"/ack-read status={ackResp.status}"
   let ackBodyStr := (String.fromUTF8? ackResp.body).getD ""
