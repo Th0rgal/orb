@@ -274,7 +274,7 @@ function renderBlockSlot(block: () => Block, compact?: boolean, pendingWorker: (
         }
         if (k.startsWith("h:")) {
           const h = () => block() as Extract<Block, { t: "h" }>;
-          return <h3>{inline(h().text, h().inl, pendingWorker())}</h3>;
+          return <h3 data-md-heading-level={h().n}>{inline(h().text, h().inl, pendingWorker())}</h3>;
         }
         if (k === "ul" || k === "ol") {
           return renderReactiveListItems(k, () => block() as Extract<Block, { t: "ul" | "ol" }>, compact, pendingWorker);
