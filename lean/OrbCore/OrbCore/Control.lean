@@ -8219,8 +8219,14 @@ private def dispatchMissionActions
         else
           let model? := (reqModelOv?.map (·.trimAscii.toString)).filter (!·.isEmpty)
           let effort? := (rawEffort?.map (·.trimAscii.toString.toLower)).filter (!·.isEmpty)
-          archive? := some { id := (← newUuidV4), sessionEpoch := caller.sessionEpoch, revision := rev,
-            generation := gen, target := TransferTarget.mk backend model? effort?, now := nowEpochSec }
+          archive? := some {
+            id := (← newUuidV4)
+            sessionEpoch := caller.sessionEpoch
+            revision := rev
+            generation := gen
+            target := TransferTarget.mk backend model? effort?
+            now := nowEpochSec
+          }
       let forkReq : ForkMissionRequest := {
         archive? := archive?
         sourceMissionId := srcMid
