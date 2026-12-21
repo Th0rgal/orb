@@ -2276,6 +2276,10 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let laterPoll ← poll
     check (firstPoll == (409, "refused") && laterPoll == firstPoll)
       "concurrent polls replay a terminal refusal without consuming it"
+    let (other, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
+    check (other == 202 && (← poll) == firstPoll)
+      "an independent selection is accepted and leaves the original refusal readable"
+    exec "DELETE FROM mission_handoff_jobs WHERE source_id='t-src' AND backend='pi';" #[]
     discard <| withTarget durable
     let (missingAgain, _) ← poll
     check (missingAgain == 409) "a poll after explicit consumption cannot re-arm a transfer"

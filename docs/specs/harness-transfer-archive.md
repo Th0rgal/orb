@@ -263,7 +263,7 @@ Legacy and developer-operator clients retain the synchronous path.
 Core accepts a job only after recording the source, destination, selected
 settings, original version pair, owner and session epoch in `mission_handoff_jobs`.
 A 202 response with `status: "pending"`, both mission IDs and
-`retry_after_ms` means acceptance only. Poll with the identical body. A
+`retry_after_ms` means acceptance only. Poll with the same selection and fences. A
 different outstanding selection returns 409. Never issue another fork or stop
 to poll. A matching receipt returns 200 with the acknowledged source, successor,
 committed `state_revision` and `run_generation`. Polls can continue after
@@ -279,6 +279,8 @@ After acceptance, clients set `poll_only` to true. These read-only requests
 replay terminal refusals, never enqueue and return 409 `transfer_not_submitted` if no
 job or matching receipt exists. A fresh matching submission consumes a
 previous refusal and returns it. A later explicit submission may start again.
+Other selections proceed independently after refusal. Only one live job per
+source can run. Commit retires all prior selections for that source.
 A new session may supersede a revoked session. Synchronous archives cannot
 override active handoffs. Durable requests require an authenticated owner.
 Job retirement and archive receipt commit together. Event fanout remains

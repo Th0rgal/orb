@@ -219,12 +219,16 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS mission_handoff_jobs (" ++
-  "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,id TEXT NOT NULL UNIQUE," ++
+  "source_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,id TEXT PRIMARY KEY," ++
   "successor_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,owner_id TEXT NOT NULL," ++
   "session_epoch INTEGER NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL," ++
   "backend TEXT NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,due INTEGER NOT NULL," ++
   "deadline INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0," ++
   "from_fork INTEGER NOT NULL DEFAULT 0,failure_code INTEGER NOT NULL DEFAULT 0,failure_body TEXT NOT NULL DEFAULT '');" ++
+  -- Preserve refused selections independently of the one live worker per source.
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_handoff_selection ON mission_handoff_jobs(" ++
+  "source_id,successor_id,owner_id,session_epoch,revision,generation,backend,model,effort);" ++
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_handoff_active ON mission_handoff_jobs(source_id) WHERE failure_code=0;" ++
   "CREATE INDEX IF NOT EXISTS idx_handoff_pending ON mission_handoff_jobs(due) WHERE failure_code=0;" ++
   "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
   "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
@@ -4311,9 +4315,9 @@ def setMissionStatusFromClientCascade
             #[missionId, successorId, (expectedRevision?.map toString).getD "",
               (expectedGeneration?.map toString).getD ""]
           if let .error e := receipt then return .error e
-          if let some job := handoffJob? then
-            if let .error e ← execParamQueryUnlocked st.missionsDb
-                "DELETE FROM mission_handoff_jobs WHERE id=?1;" #[job] then return .error e
+          -- The committed source version supersedes every old selection.
+          if let .error e ← execParamQueryUnlocked st.missionsDb
+              "DELETE FROM mission_handoff_jobs WHERE source_id=?1;" #[missionId] then return .error e
         return .ok (toArchive, transfer)
   if !successorId.isEmpty then
     let finished ← IO.monoMsNow
@@ -5810,10 +5814,6 @@ def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : St
     if let some intent := intent? then
       let args := handoffArgs m.parentMissionId m.id m.ownerUserId intent.sessionEpoch
         intent.revision intent.generation (some intent.target)
-      -- A previous failed selection must not prevent a new, explicit fork.
-      if let .error e ← execParamQueryUnlocked st.missionsDb
-          "DELETE FROM mission_handoff_jobs WHERE source_id=?1 AND failure_code<>0;" #[m.parentMissionId] then
-        return .error e
       let .ok rows ← execParamQueryUnlocked st.missionsDb handoffInsertSql
           (args ++ #[intent.id, toString intent.now, toString (intent.now + 300), "1"])
         | return .error "handoff_insert_failed"

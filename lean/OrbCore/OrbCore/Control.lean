@@ -5881,23 +5881,22 @@ private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
     ("mission_id", .str mid), ("successor_mission_id", .str successorId), ("retry_after_ms", JVal.nat 750)]))
   let .ok jobs ← execParamQuery db
       ("SELECT id,failure_code,failure_body,successor_id=?2 AND owner_id=?3 AND session_epoch=?4 " ++
-       "AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9,owner_id=?3 AND session_epoch<>?4,revision<>?5 OR generation<>?6 " ++
-       "FROM mission_handoff_jobs WHERE source_id=?1;") args
+       "AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9 AS matches_selection,owner_id=?3 AND session_epoch<>?4 " ++
+       "FROM mission_handoff_jobs WHERE source_id=?1 AND (failure_code=0 OR matches_selection) " ++
+       "ORDER BY matches_selection DESC LIMIT 1;") args
     | return unavailable
   if let some job := jobs[1]? then
     let same := cell job 3 == "1"
     let failure := (cell job 1).toNat?.getD 500
     if same && failure == 0 then return pending
     if pollOnly then return if same then (failure, cell job 2) else conflict
-    -- Only a fresh submission can consume its own refusal, or supersede
-    -- a job whose source versions or owner authentication are obsolete.
-    if !same && cell job 4 != "1" && cell job 5 != "1" then return conflict
+    -- A new selection cannot consume a different selection’s refusal.
+    if !same && cell job 4 != "1" then return conflict
     let .ok _ ← execParamQuery db
         ("DELETE FROM mission_handoff_jobs WHERE id=?1 AND owner_id=?2 AND " ++
          "EXISTS(SELECT 1 FROM users WHERE id=?2 AND session_epoch=?3 AND disabled=0) AND " ++
-         "(session_epoch<>?3 OR (failure_code<>0 AND (id=?4 OR EXISTS(" ++
-         "SELECT 1 FROM missions m WHERE m.id=source_id AND (m.state_revision<>mission_handoff_jobs.revision OR m.run_generation<>mission_handoff_jobs.generation)))));")
-        #[cell job 0, caller.userId, toString caller.sessionEpoch, if same then cell job 0 else ""]
+         "(session_epoch<>?3 OR failure_code<>0);")
+        #[cell job 0, caller.userId, toString caller.sessionEpoch]
       | return unavailable
     if same then return (failure, cell job 2)
   if pollOnly then return (← readReceipt).getD (409, "{\"error\":\"transfer_not_submitted\"}")
