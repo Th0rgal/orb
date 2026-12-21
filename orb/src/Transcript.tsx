@@ -3,7 +3,7 @@ import { seenTurnStart, turnStartedAt } from "./TurnStatus";
 import { toMs, turnAgo, turnDate, turnTiming, workedFor, type TurnTiming } from "./turnTiming";
 import { useTooltip } from "./Tooltip";
 import { formatElapsed, useNow } from "./time";
-import {AutomaticReminder, reminderMessages} from "./AutomaticReminder";
+import {AutomaticReminder, reminderFor} from "./AutomaticReminder";
 import { ErrorToast } from "./toast";
 import {PromptEditor} from "./PromptEditor";
 import {VirtualTurns} from "./VirtualTurns";
@@ -727,11 +727,6 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
   // Reconcile by stable keys: existing WorkFold/ToolRow instances and parsed
   // historical Markdown survive token updates and history resynchronization.
   const disclosures=new Map<string,boolean>();
-  const reminders = createMemo<Map<string, import("./AutomaticReminder").Reminder>>(
-    () => reminderMessages(p.items),
-    new Map(),
-    { equals: (a, b) => a.size === b.size && [...a].every(([k, v]) => b.get(k)?.origin === v.origin && b.get(k)?.seconds === v.seconds) },
-  );
   const checklist = createMemo(() => latestTaskList(p.items), null, { equals: sameChecklist });
   const followUps = createMemo(
     () => collectFollowUps(p.items),
@@ -757,7 +752,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     let turnIdx = 0;
     for (const item of nonQueuedItems()) {
       if (item.kind !== "user") continue;
-      if (backgroundWake(item.text, item.source) || reminders().has(item.key)) continue;
+      if (backgroundWake(item.text, item.source) || reminderFor(item)) continue;
       turnIdx += 1;
       const found = byTurn.get(turnIdx);
       if (found) map.set(item.key, found);
@@ -787,14 +782,14 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     if(next.length<prev.length||prev.some((row,i)=>row!==next[i]&&row.key!==next[i].key)){setTurns(reconcile(next,{key:'key'}));return;}
     batch(()=>{for(let i=0;i<next.length;i++)if(next[i]!==prev[i])setTurns(i,reconcile(next[i],{key:'key'}));});
   });
-  const searchText=(turn:{items:Grouped[]})=>turn.items.map(item=>item.kind==='user'?(reminders().has(item.key)?'':userMessageText(item.text,item.source)??''):item.kind==='text'?markdownText(remoteLog(item.text).text):'').filter(Boolean).join('\n');
+  const searchText=(turn:{items:Grouped[]})=>turn.items.map(item=>item.kind==='user'?(reminderFor(item)?'':userMessageText(item.text,item.source)??''):item.kind==='text'?markdownText(remoteLog(item.text).text):'').filter(Boolean).join('\n');
   // Rough height of a turn before it is first measured, from its text: rows
   // paged in above the reader start close to their real size, so the scroll
   // correction when they are measured is small instead of hundreds of px.
   const wrapped=(text:string,width:number)=>text.split('\n').reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/width)),0);
   const estimateTurn=(turn:{items:Grouped[]})=>turn.items.reduce((h,item)=>{
     if (item.kind === 'user') {
-      if (reminders().has(item.key)) return h + 32;
+      if (reminderFor(item)) return h + 32;
       const visible = userMessageText(item.text, item.source);
       return visible ? h + 54 + 21 * wrapped(visible, 92) : h;
     }
@@ -822,7 +817,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
             case "user":
               // Only the turn still waiting for a reply animates: once anything
               // has been said or done after it, the work is visible on its own.
-              return <Show when={backgroundWake(item.text, item.source)} fallback={<Show when={reminders().get(item.key)} fallback={<UserTurn messageKey={item.key} text={item.text} images={item.images} source={item.source} senderUsername={item.senderUsername} attached={item.attached} onSend={p.onSend ? text => p.onSend!(text, item.messageId ?? (item.sequence !== undefined ? `seq:${item.sequence}` : undefined)) : undefined} pending={p.pending && item.key === lastUserKey()} sending={!!p.sending && item.messageId === p.sending} checkpoint={checkpointByUserKey().get(item.key)} onRestoreCheckpoint={p.onRestoreCheckpoint} />}>{reminder => <AutomaticReminder text={item.text} reminder={reminder()} />}</Show>}>
+              return <Show when={item.presentation !== "user" && backgroundWake(item.text, item.source)} fallback={<Show when={reminderFor(item)} fallback={<UserTurn messageKey={item.key} text={item.text} images={item.images} source={item.source} senderUsername={item.senderUsername} attached={item.attached} onSend={p.onSend ? text => p.onSend!(text, item.messageId ?? (item.sequence !== undefined ? `seq:${item.sequence}` : undefined)) : undefined} pending={p.pending && item.key === lastUserKey()} sending={!!p.sending && item.messageId === p.sending} checkpoint={checkpointByUserKey().get(item.key)} onRestoreCheckpoint={p.onRestoreCheckpoint} />}>{reminder => <AutomaticReminder text={item.text} reminder={reminder()} />}</Show>}>
                 {wake => <BackgroundWakeRow wake={wake()} />}
               </Show>;
             case "think":

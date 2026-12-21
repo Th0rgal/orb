@@ -13,7 +13,7 @@ import { parseAccountAction, type AccountAction } from "./accountAction";
 import { isCancellationRequestedNotice, isGeneratedRemoteJobStatus, transientNoticeNodeId, type StreamEvent } from "./stream";
 
 export type StreamItem =
-  | { kind: "user"; key: string; text: string; images?: DraftImage[]; messageId?: string; eventId?: string; sequence?: number; source?: string; senderUsername?: string; queued?: boolean; attached?: boolean; receipt?: boolean; /** Server time the message was stored (ISO), when known. */ at?: string }
+  | { kind: "user"; key: string; text: string; images?: DraftImage[]; messageId?: string; eventId?: string; sequence?: number; source?: string; presentation?: string; origin?: string; delaySeconds?: number; senderUsername?: string; queued?: boolean; attached?: boolean; receipt?: boolean; /** Server time the message was stored (ISO), when known. */ at?: string }
   | { kind: "think"; key: string; text: string; done: boolean }
   | { kind: "text"; key: string; text: string; live: boolean; goalMarkedText?: string; eventId?: string; sequence?: number; /** When the turn this text closes completed (ISO), when known. */ at?: string; /** The producer's one bubble for a whole response (text_delta_latest), across tool boundaries: it holds the answer, never only narration. */ cumulative?: boolean }
   | { kind: "error"; key: string; text: string; terminal?: boolean; cancelled?: boolean; title?: string; /** Account the owner must verify (Core's `account_action`). */ accountAction?: AccountAction }
@@ -84,7 +84,6 @@ export class TranscriptReducer {
   private foldSeq = new Map<string, bigint>();
   private foldEntries = 0;
   private revisions = new Map<string, number>();
-  private next = 0;
   /** Index of the last delivered (not queued) user message, or -1. */
   private lastUser = -1;
   /** Antigravity bubble ids, kept in transcript order as they are placed. */
@@ -96,9 +95,14 @@ export class TranscriptReducer {
   private glued = new Map<string, string>();
   /** Suppressed replayed live text accumulated against lastFinal across suffix inserts. */
   private suppressedFinalPrefix = "";
-  private identity:string|undefined;
-  private key(kind: string) { return this.identity ? `${kind}:${this.identity}:${++this.nextForEvent}` : `${kind}-${++this.next}`; }
-  private nextForEvent=0;
+  private identity?: string;
+  private key(kind: string) {
+    const base = kind + ":" + this.identity;
+    if (!this.identity?.startsWith("local:")) return base;
+    let key = base, n = 1;
+    while (this.items.some(item => item.key === key)) key = base + ":" + n++;
+    return key;
+  }
   clone(): TranscriptReducer {
     const copy = new TranscriptReducer();
     copy.items = this.items.slice();
@@ -110,7 +114,6 @@ export class TranscriptReducer {
     copy.foldSeq = new Map(this.foldSeq);
     copy.foldEntries = this.foldEntries;
     copy.revisions = new Map(this.revisions);
-    copy.next = this.next;
     copy.lastUser = this.lastUser;
     copy.native = this.native.slice();
     copy.lastFinal = this.lastFinal;
@@ -118,17 +121,13 @@ export class TranscriptReducer {
     copy.glued = new Map(this.glued);
     copy.suppressedFinalPrefix = this.suppressedFinalPrefix;
     copy.identity = this.identity;
-    copy.nextForEvent = this.nextForEvent;
     return copy;
   }
   reindexFromItems(items: StreamItem[]): TranscriptReducer {
     const copy = new TranscriptReducer();
     copy.items = items.slice();
-    let maxGenerated = 0;
     for (let i = 0; i < copy.items.length; i++) {
       const item = copy.items[i];
-      const genMatch = /^(?:user|think|text|error)-(\d+)$/.exec(item.key);
-      if (genMatch) maxGenerated = Math.max(maxGenerated, Number(genMatch[1]));
       if (item.kind === "user") {
         if (item.messageId) copy.users.set(item.messageId, i);
         else if (item.sequence !== undefined) copy.seen.add(`user:${item.sequence}:${Boolean(item.queued)}`);
@@ -157,7 +156,6 @@ export class TranscriptReducer {
         }
       }
     }
-    copy.next = maxGenerated;
     copy.foldEntries = copy.items.length;
     return copy;
   }
@@ -273,10 +271,13 @@ export class TranscriptReducer {
     this.items.splice(at, 0, { kind: "text", key: this.key("text"), text, live: false, ...stamp });
   }
   apply(ev: StreamEvent) {
-    this.identity=ev.eventId??(ev.storedId!==undefined?`stored:${ev.storedId}`:ev.sequence!==undefined?`seq:${ev.sequence}`:undefined);this.nextForEvent=0;
-    // The persisted text snapshot keeps its row/event ID as its sequence advances.
-    // Each revision must replay; the same row can also serve a later user turn.
-    if (ev.type === "text_delta" && ev.sequence != null) this.identity = `text-revision:${ev.sequence}`;
+    this.identity = ev.sequence != null ? "seq:" + ev.sequence :
+      ev.eventId ? "event:" + ev.eventId : ev.storedId != null ? "stored:" + ev.storedId : undefined;
+    if (!this.identity) {
+      let hash = 2166136261;
+      for (const c of JSON.stringify(ev.data.content ?? ev.data)) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+      this.identity = "local:" + (hash >>> 0);
+    }
     const d = ev.data;
     // Status notifications are not assistant completions: do not close live text/tools.
     if (ev.type === "assistant_message" && d.success !== false && isGeneratedRemoteJobStatus({content: str(d.content), metadata: d})) return;
@@ -290,9 +291,14 @@ export class TranscriptReducer {
         for (const part of parts) this.apply({ type: "user_message", data: { ...part, queued: d.queued === true, ...(d.queued !== true && typeof d.at === "string" ? { at: d.at } : {}) } });
         return;
       }
-      const messageId = typeof d.id === "string" ? d.id : ev.eventId;
+      const messageId = typeof d.client_message_id === "string" ? d.client_message_id : typeof d.id === "string" ? d.id : ev.eventId;
       const queued = d.queued === true;
       const source = typeof d.source === "string" ? d.source : undefined;
+      const presentation = {
+        ...(typeof d.presentation === "string" ? { presentation: d.presentation } : {}),
+        ...(typeof d.origin === "string" ? { origin: d.origin } : {}),
+        ...(typeof d.delay_seconds === "number" ? { delaySeconds: d.delay_seconds } : {}),
+      };
       if (!messageId && ev.sequence != null) {
         const legacyIdentity = `user:${ev.sequence}:${queued}`;
         if (this.seen.has(legacyIdentity)) return;
@@ -306,14 +312,14 @@ export class TranscriptReducer {
           const text = str(d.content) || previous.text;
           const nextSource = source ?? previous.source;
           const nextSender = senderUsername ?? previous.senderUsername;
-          if (text !== previous.text || nextSource !== previous.source || nextSender !== previous.senderUsername) {
-            this.put(index, { ...previous, text, source: nextSource, ...(nextSender ? { senderUsername: nextSender } : {}) });
+          if (presentation.presentation || text !== previous.text || nextSource !== previous.source || nextSender !== previous.senderUsername) {
+            this.put(index, { ...previous, ...presentation, text, source: nextSource, ...(nextSender ? { senderUsername: nextSender } : {}) });
           }
           return;
         }
-        if ((source && source !== previous.source) || (senderUsername && senderUsername !== previous.senderUsername)) {
+        if (presentation.presentation && !previous.presentation || (source && source !== previous.source) || (senderUsername && senderUsername !== previous.senderUsername)) {
           this.put(index, {
-            ...previous,
+            ...previous, ...presentation,
             ...(source ? { source } : {}),
             ...(senderUsername ? { senderUsername } : {}),
           });
@@ -321,7 +327,7 @@ export class TranscriptReducer {
         if (!previous.queued || queued) {
           const nextAt = !queued && typeof d.at === "string" ? d.at : previous.at;
           if ((previous.receipt && d.receipt !== true) || nextAt !== previous.at || (senderUsername && senderUsername !== previous.senderUsername)) {
-            this.put(index, { ...previous, source: source ?? previous.source, ...(senderUsername || previous.senderUsername ? { senderUsername: senderUsername ?? previous.senderUsername } : {}), text: str(d.content) || previous.text, ...(previous.receipt && d.receipt !== true ? { receipt: false } : {}), ...(nextAt ? { at: nextAt } : {}) });
+            this.put(index, { ...previous, ...presentation, source: source ?? previous.source, ...(senderUsername || previous.senderUsername ? { senderUsername: senderUsername ?? previous.senderUsername } : {}), text: str(d.content) || previous.text, ...(previous.receipt && d.receipt !== true ? { receipt: false } : {}), ...(nextAt ? { at: nextAt } : {}) });
           }
           return;
         }
@@ -335,13 +341,13 @@ export class TranscriptReducer {
         if (this.lastFinal != null && this.lastFinal > index) this.lastFinal--;
         this.lastUser = this.items.length;
         this.users.set(messageId!, this.items.length);
-        this.items.push({ ...previous, source: source ?? previous.source, ...(senderUsername || previous.senderUsername ? { senderUsername: senderUsername ?? previous.senderUsername } : {}), text: str(d.content) || previous.text, queued: false, receipt: d.receipt === true, ...(ev.sequence != null ? { sequence: ev.sequence } : {}), at: typeof d.at === "string" ? d.at : undefined });
+        this.items.push({ ...previous, ...presentation, source: source ?? previous.source, ...(senderUsername || previous.senderUsername ? { senderUsername: senderUsername ?? previous.senderUsername } : {}), text: str(d.content) || previous.text, queued: false, receipt: d.receipt === true, ...(ev.sequence != null ? { sequence: ev.sequence } : {}), at: typeof d.at === "string" ? d.at : undefined });
         return;
       }
       if (!queued) { this.close(); this.lastFinal = undefined; this.suppressedFinalPrefix = ""; }
       if (messageId) this.users.set(messageId, this.items.length);
       if (!queued) this.lastUser = this.items.length;
-      this.items.push({ kind: "user", key: messageId ? `user:${messageId}` : this.key("user"), text: str(d.content), messageId, eventId: messageId, ...(ev.sequence != null ? { sequence: ev.sequence } : {}), source, ...(senderUsername ? { senderUsername } : {}), queued, attached: d.attached === true, receipt: d.receipt === true, ...(!queued && typeof d.at === "string" ? { at: d.at } : {}) });
+      this.items.push({ kind: "user", ...presentation, key: messageId ? `user:client:${messageId}` : this.key("user"), text: str(d.content), messageId, eventId: messageId, ...(ev.sequence != null ? { sequence: ev.sequence } : {}), source, ...(senderUsername ? { senderUsername } : {}), queued, attached: d.attached === true, receipt: d.receipt === true, ...(!queued && typeof d.at === "string" ? { at: d.at } : {}) });
       return;
     }
     const id = ev.eventId ?? (typeof d.id === "string" ? d.id : undefined);
@@ -407,6 +413,11 @@ export class TranscriptReducer {
       case "text_delta":
       case "text_op": {
         let index = this.bubbles.get(bubble);
+        const final = this.lastFinal == null ? undefined : this.items[this.lastFinal];
+        if (final?.kind === "text" && final.sequence != null && ev.sequence != null &&
+            ev.sequence <= final.sequence && this.lastFinal! > this.lastUser) return;
+        const existing = index == null ? undefined : this.items[index];
+        if (existing?.kind === "text" && !existing.live && ev.type === "text_delta") return;
         // A bubble from before the latest delivered user message belongs to an
         // earlier turn. Core reuses one text id per mission, so without this the
         // next turn's text was appended to the previous turn's reply.
@@ -608,7 +619,7 @@ export class TranscriptReducer {
           return;
         }
         this.tools.set(callId,this.items.length);
-        this.items.push({kind:"tool",key:reused?`tool:${callId}:${this.items.length}`:`tool:${callId}`,callId,name:name||"tool",args:d.args??null,...(ev.type==="tool_result"?{result:d.result}:{}),...trunc,...(ev.sequence!=null?{sequence:ev.sequence}:{}),done:ev.type==="tool_result"||d.done===true});return;
+        this.items.push({kind:"tool",key:ev.sequence != null || reused ? this.key("tool") : `tool:${callId}`,callId,name:name||"tool",args:d.args??null,...(ev.type==="tool_result"?{result:d.result}:{}),...trunc,...(ev.sequence!=null?{sequence:ev.sequence}:{}),done:ev.type==="tool_result"||d.done===true});return;
       }
       case "error": {
         const message = str(d.message || d.content);

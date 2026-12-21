@@ -2,22 +2,21 @@ import {UserTurn} from "../src/Transcript";
 import {describe,it,expect} from 'vitest';
 import {render,screen,cleanup,fireEvent} from '@solidjs/testing-library';
 import {afterEach} from 'vitest';
-import {AutomaticReminder,reminderMessages,nextReminder} from '../src/AutomaticReminder';
+import {AutomaticReminder,reminderFor,nextReminder} from '../src/AutomaticReminder';
 import type {StreamItem} from '../src/transcriptModel';
 afterEach(cleanup);
 const tool:StreamItem={kind:'tool',key:'t',callId:'t',name:'ScheduleWakeup',args:{prompt:'Check workers',delaySeconds:1800},result:{noop:true},done:true};
 describe('automatic reminders',()=>{
- it('attributes legacy reminders only to successful preceding exact tool prompts',()=>{
+ it('never infers reminder presentation from neighboring tools',()=>{
   const rows:StreamItem[]=[tool,{kind:'user',key:'u',text:'Check workers'},{kind:'user',key:'v',text:'Check workers'}];
-  expect(reminderMessages(rows).get('u')).toEqual({origin:'Scheduled by Claude',seconds:1800});
-  expect(reminderMessages(rows).has('v')).toBe(false);
-  expect(reminderMessages([{...tool,result:{error:'failed'}},rows[1]]).size).toBe(0);
-  expect(reminderMessages([tool,{...rows[1],source:'api:user'} as StreamItem]).size).toBe(0);
+  expect(rows.map(reminderFor)).toEqual([undefined, undefined, undefined]);
  });
- it('shows scheduled messages without guessing the author',()=>{
-  expect(reminderMessages([{kind:'user',key:'u',text:'Check',source:'scheduler'}]).get('u')).toEqual({origin:'Mission scheduler'});
-  // Lean Core stamps a mission's own wakeups with source `wakeup` (ldgr, 2026-11-13).
-  expect(reminderMessages([{kind:'user',key:'w',text:'Continuer T7.',source:'wakeup'}]).get('w')).toEqual({origin:'Mission scheduler'});
+ it('honors explicit presentation before the legacy source',()=>{
+  const user = {kind:'user',key:'u',text:'Check'} as const;
+  expect(reminderFor({...user,source:'scheduler'})).toEqual({origin:'Mission scheduler'});
+  expect(reminderFor({...user,source:'wakeup'})).toEqual({origin:'Mission scheduler'});
+  expect(reminderFor({...user,source:'scheduler',presentation:'user'})).toBeUndefined();
+  expect(reminderFor({...user,presentation:'child_settled',origin:'Worker',delaySeconds:60})).toEqual({origin:'Worker',seconds:60});
  });
  it('keeps instructions collapsed in a single-line summary without editing or resend controls',()=>{
   const {container}=render(()=><AutomaticReminder text="Full instructions" reminder={{origin:'Scheduled by Claude',seconds:1800}}/>);

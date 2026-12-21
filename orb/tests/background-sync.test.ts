@@ -179,7 +179,7 @@ describe("warm background sync & off-mode quickness", () => {
     setMultiplexSyncEnabledForTest(true);
     vi.stubGlobal("WebSocket", FakeSyncSocket);
     const id = "warm-goal";
-    putTranscript(id, { items: [], stream: [], cursor: 1 });
+    putTranscript(id, { items: [], stream: [{type:"user_message",sequence:1,data:{content:"Goal"}}], cursor: 1 });
     const detach = attachMissionStream(id, {
       onEvent: vi.fn(), onBatch: vi.fn(), onReady: vi.fn(), onDisconnected: vi.fn(), onLagged: vi.fn(),
     }, { initialSinceSeq: 1 });
@@ -1681,7 +1681,7 @@ describe("warm background sync & off-mode quickness", () => {
     setBackgroundSyncMode("on");
     putTranscript("m-live-recover", {
       items: [{ kind: "user", key: "u2", text: "[Automatic recovery] Resume your work" }],
-      stream: [],
+      stream: [{type:"user_message",sequence:82,data:{content:"Resume"}}],
       fromLog: true,
       cursor: 82,
     });
@@ -1696,7 +1696,7 @@ describe("warm background sync & off-mode quickness", () => {
     setBackgroundSyncMode("on");
     putTranscript("m-evicted-tx", {
       items: [{ kind: "user", key: "u3", text: "run report" }],
-      stream: [],
+      stream: [{type:"user_message",sequence:10,data:{content:"run report"}}],
       fromLog: true,
       cursor: 10,
     });

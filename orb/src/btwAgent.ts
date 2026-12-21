@@ -11,7 +11,7 @@ import {forkSource} from './missionTree';
 import {localBinding,restoreLocalBindings,localAgentForLaunch,resolveLocalHarnessModel,rememberBinding,startLocal,followLocal,stopLocal,localActivities,reconcileLocalRun,recoverLocalLaunch} from './localAgents';
 import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
 import {extractBtwAttachmentPaths,extractBtwUserQuestion as extractBtwQuestion,isAutomaticUserEvent,replaceBtwUserQuestion as replaceBtwQuestion} from './messagePresentation';
-import {getMissionEvents,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
+import {getMissionEvents,getMissionOpenBundle,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
 import {isBackgroundSyncActive,onBackgroundSyncActiveChange} from './backgroundSync';
 import {attachMissionStream,reconcileWarmSubscriptions,registerWarmBtwTargets,warmRecentMissionIds} from './missionCache';
 import {TranscriptReducer,type StreamItem} from './transcriptModel';
@@ -1597,12 +1597,12 @@ export async function reconcileBtwServerHistory(
  parent: string,
  localHistory: SideExchange[],
  signal?: AbortSignal,
- options?: { force?: boolean; priority?: RequestPriority },
+ options?: { force?: boolean; priority?: RequestPriority; pointer?: import("./transcriptLattice").ActiveBtw },
 ): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean }> {
  const version = connectionVersion();
  const k = `${version}:${parent}`;
  const priority = options?.priority;
- if (!options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !btwSession(parent)?.active) {
+ if (!options?.pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !btwSession(parent)?.active) {
   const cached = warmBtwByParent.get(k);
   if (cached && !cached.dirty && !cached.activeSession) {
    return {
@@ -1615,13 +1615,17 @@ export async function reconcileBtwServerHistory(
  }
  let authoritative = true;
  let rows: Mission[] = [];
- const chain = await btwThreadChain(parent, priority).catch(() => {
+ const pointer = options?.pointer;
+ const chain = pointer ? [parent] : await btwThreadChain(parent, priority).catch(() => {
   authoritative = false;
   return [parent];
  });
  const seen = new Set<string>();
  try {
-  const pages = await Promise.all(
+  const pages = pointer ? [[{
+    ...pointer, id: pointer.mission_id, tags: [`btw-parent:${parent}`],
+    created_at: pointer.updated_at, history: [], title: null,
+  } satisfies Mission]] : await Promise.all(
    chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
   );
   for (const res of pages) {
@@ -1640,7 +1644,7 @@ export async function reconcileBtwServerHistory(
   return { history: existingWarm?.history.length ? existingWarm.history : localHistory, authoritative: false };
  }
  const knownSession = btwSession(parent);
- if (knownSession?.id && !seen.has(knownSession.id)) {
+ if (!pointer && knownSession?.id && !seen.has(knownSession.id)) {
   try {
    let direct = await getMission(knownSession.id, { coreOnly: true, includeHistory: false, priority });
    const visited = new Set<string>();
@@ -1750,7 +1754,11 @@ export async function reconcileBtwServerHistory(
       let known = cachedKnown ?? new Map<number, StoredEvent>();
       const maxKnown = maxDurableBtwSequence(known);
       const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
-      if (maxKnown !== undefined) {
+      const open = pointer ? await getMissionOpenBundle(m.id, { priority, signal, maxPayload: 256 }) : null;
+      if (open) {
+       if (open.reset) known.clear();
+       for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(known, ev);
+      } else if (maxKnown !== undefined) {
        const delta = await getMissionEvents(m.id, { view: 'history', types, since: maxKnown, priority });
        if (delta.length && Math.max(...delta.map(e => e.sequence)) < maxKnown) {
         known = new Map<number, StoredEvent>();
@@ -1858,6 +1866,11 @@ export async function reconcileBtwServerHistory(
   const cached = local.get(turn.question.trim() + '\u0000' + turn.answer.trim());
   return cached?.attachments ? { ...turn, attachments: cached.attachments } : turn;
  });
+ if (pointer) {
+  const prior = localHistory.filter(row => !row.id?.startsWith("btw:" + pointer.mission_id + ":") &&
+    !merged.some(turn => turn.question === row.question && turn.answer === row.answer));
+  merged.unshift(...prior);
+ }
  const baseHistory = latest ? merged.filter(row => !row.id?.startsWith(`btw:${latest.id}:`)) : merged;
  return finalize({
   history: merged.slice(-BTW_HISTORY_LIMIT),

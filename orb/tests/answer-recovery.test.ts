@@ -1,10 +1,14 @@
+import { cacheReset as resetFixture } from "../src/pageCache";
 import { page, raw, ref } from "./answerFixture";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { kernelAbi } from "../src/orbKernelAbi";
 import { observeAnswer, recoverAnswer } from "../src/answerRecovery";
 import { storedToStream, type MissionOpenBundle } from "../src/stream";
 import { flushPendingPersistedTranscripts, putTranscript } from "../src/missionCache";
 import * as persistence from "../src/persistentCache";
+
+// Each fixture seeds a separate history for the same mission ID.
+beforeEach(() => resetFixture());
 
 const exactBody = (event: typeof raw) => ({
   ...page, events: [event], page_max_seq: 93, next_cursor: 93,
@@ -307,6 +311,7 @@ it("guards the first /open and forced retry before either can overwrite an overl
       [earlier, { ...earlier, content: "Conflict" }],
     ] as const) {
       const row = storedToStream(cached)!;
+      resetFixture();
       putTranscript("m", { cursor: 84, items: [], stream: [row], answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockReset().mockResolvedValueOnce({ ...suffix, events: [incoming] }).mockResolvedValueOnce({ ...full, events: [incoming] });
       for (const force of [false, true]) {
@@ -332,6 +337,7 @@ it("allows a replacement identity after a fresh epoch or explicit server reset",
   try {
     for (const reset of [false, true]) {
       const changed = { ...suffix, reset, recovery: { ...suffix.recovery, epoch: reset ? ref.epoch : "42" } };
+      resetFixture();
       putTranscript("m", { cursor: 84, items: [], stream: [storedToStream({ ...raw, id: 5, content: "Old" })!],
         answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockReset().mockResolvedValueOnce(changed).mockResolvedValueOnce({
@@ -394,6 +400,7 @@ it("can attest a live answer missing its storage ID, but never a conflicting one
     const earlier = storedToStream({ ...raw, id: 1, sequence: 84, content: "Earlier" })!;
     const event = { ...raw, event_id: "known" };
     for (const eventId of ["other", "known"]) {
+      resetFixture();
       putTranscript("m", { cursor: 84, items: [], stream: [earlier],
         answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockResolvedValueOnce({ ...suffix, events: [] }).mockImplementationOnce(async () => {
@@ -612,6 +619,7 @@ it("resumes a validated suffix after a failed range read, including terminal non
   const mid = { ...raw, sequence: 90, id: 8, content: "Progress" };
   try {
     for (const [outcome, action] of [["no_output", "noOutput"], ["failed", "failed"], ["cancelled", "cancelled"]]) {
+      resetFixture();
       putTranscript("m", { items: [], stream: [] });
       open.mockReset().mockResolvedValueOnce(page)
         .mockResolvedValueOnce({ ...suffix, events: [mid], page_max_seq: 90,
@@ -753,6 +761,7 @@ it("reanchors after a retry conflict or rollback instead of replaying the reject
   try {
     for (const rollback of [true, false]) {
       sessionStorage.setItem("orb.answerRecovery.canary", "m");
+      resetFixture();
       putTranscript("m", { items: [], stream: [] });
       open.mockReset().mockResolvedValueOnce({ ...page, events: [mid], page_max_seq: 90,
         recovery: { ...ref, through: "90" } }).mockResolvedValueOnce(null);

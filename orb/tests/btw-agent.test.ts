@@ -1554,3 +1554,22 @@ it('defaults /btw to builtin/smart (which Core promotes to Neon on the Google AI
  localStorage.setItem(sideQuestionKey('settings:btw'),JSON.stringify({harness:'pi',model:'anthropic/claude-opus-5-5'}));
  expect(btwConfig(withPlan)).toEqual({harness:'pi',model:'anthropic/claude-opus-5-5'});
 });
+
+it("reads the indexed active /btw thread without discovering tags or ancestors", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValueOnce({ protocol: 1, events: [
+    { event_type: "user_message", content: "Question", sequence: 1, id: 1, timestamp: "" },
+    { event_type: "assistant_message", content: "Reply", sequence: 2, id: 2, timestamp: "" },
+  ] });
+  const result = await reconcileBtwServerHistory("pointer-parent", [], undefined, {
+    pointer: { mission_id: "pointer-child", max_seq: 2, unread_count: 1, preview: "Reply", status: "completed", updated_at: "" },
+  });
+  expect(result.latest).toBe("pointer-child");
+  expect(result.history).toMatchObject([{ question: "Question", answer: "Reply" }]);
+  expect(stream.getMissionEvents).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledExactlyOnceWith("pointer-child", expect.objectContaining({ maxPayload: 256 }));
+  open.mockRestore();
+  expect(api).not.toHaveBeenCalled();
+  expect(getMission).not.toHaveBeenCalled();
+});

@@ -299,7 +299,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toBe(origin + "/api/health");
   });
 
-  it("hydrates pre-digested settled turns synchronously (syncBump) and consolidates desktop_bootstrap into 1 IPC", async () => {
+  it("hydrates pre-digested settled turns synchronously and consolidates desktop_bootstrap into 1 IPC", async () => {
     const invoked: string[] = [];
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
       invoke: vi.fn(async (cmd: string) => {
@@ -325,7 +325,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(getJwt()).toBe("tok-boot");
     expect(localStorage.getItem("orb.theme")).toBe("dark");
 
-    // Persist a settled transcript and verify O(1) `settledItems` + `syncBump` frame-0 hydration!
+    // Persist a settled transcript and verify O(1) `settledItems` frame-0 hydration!
     vi.useFakeTimers();
     putTranscript("m-settled", {
       fromLog: true,
@@ -345,7 +345,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     forgetPrefetchPauses();
     cacheReset();
     const vBefore = transcriptVersion();
-    const hydrated = await hydrateTranscriptFromDisk("m-settled", { syncBump: true });
+    const hydrated = await hydrateTranscriptFromDisk("m-settled");
     expect(transcriptVersion()).toBeGreaterThan(vBefore);
     expect(hydrated?.items).toHaveLength(2);
     expect(hydrated?.settledItems).toHaveLength(2);

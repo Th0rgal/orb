@@ -1,6 +1,6 @@
 import {beforeEach, expect, it, vi} from 'vitest';
 vi.mock('../src/api',()=>({connectionVersion:()=>0,listQueuedMessages:vi.fn(async()=>[])}));
-vi.mock('../src/stream',async original=>({...await original<typeof import('../src/stream')>(),getMissionEventPreview:vi.fn(async()=>null),getMissionEventPage:vi.fn()}));
+vi.mock('../src/stream',async original=>({...await original<typeof import('../src/stream')>(),getMissionEventPage:vi.fn()}));
 import {getMissionEventPage, type StoredEvent} from '../src/stream';
 import {loadTranscript,loadOlderTranscript,putTranscript,refreshTranscript,prefetchTranscript,forgetPrefetchPauses} from '../src/missionCache';
 import {applyStreamEvent} from '../src/transcriptModel';
@@ -43,13 +43,13 @@ it('bounds speculative reads while an opened conversation loads immediately',asy
  const pending=new Map<string,(value:any)=>void>();
  vi.mocked(getMissionEventPage).mockImplementation(id=>new Promise(done=>pending.set(id,done)));
  for(const id of ['prefetch-a','prefetch-b','prefetch-c','prefetch-d','prefetch-e'])prefetchTranscript(id);
- await vi.waitFor(()=>expect(pending.size).toBe(4));
+ await vi.waitFor(()=>expect(pending.size).toBe(2));
  const opened=loadTranscript('opened');
  await vi.waitFor(()=>expect(pending.has('opened')).toBe(true));
  const empty={events:[],hasMore:false,pageMax:0};
  pending.get('opened')!(empty);await opened;
  pending.get('prefetch-a')!(empty);
- await vi.waitFor(()=>expect(pending.has('prefetch-e')).toBe(true));
- for(const id of ['prefetch-b','prefetch-c','prefetch-d','prefetch-e'])pending.get(id)!(empty);
+ await vi.waitFor(()=>expect(pending.has('prefetch-c')).toBe(true));
+ for(const id of ['prefetch-b','prefetch-c','prefetch-d','prefetch-e']){await vi.waitFor(()=>expect(pending.has(id)).toBe(true));pending.get(id)!(empty);}
  await vi.waitFor(()=>expect(getMissionEventPage).toHaveBeenCalledTimes(6));
 });
