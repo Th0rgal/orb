@@ -139,7 +139,136 @@ def stream_long_answer():
         k+=1
     return body+'\n\nSTREAM_LONG_END'
 
+PRESET = 'default'
+PROVIDER_USAGE = {}
+ROUTING_HEALTH = []
+INBOX_DIGESTS = {}
+DEMO_NOW_MS = 1797849000000  # 2026-12-21T10:30:00Z
 RESET_AT = 0
+def _demo_iso(offset_ms=0):
+    return iso((DEMO_NOW_MS + offset_ms) / 1000.0)
+
+SHOWCASE_VERITY_ANSWER = """Verified the ERC-20 `transfer` invariant and patched the TypeScript harness to enforce strict post-condition checks.
+
+### Lean 4 Proof (`Verity/Contracts/ERC20.lean`)
+
+```lean
+theorem transfer_preserves_total_supply
+    (s : LedgerState) (sender recipient : Address) (amount : Nat)
+    (h_bal : amount ≤ s.balanceOf sender) :
+    (s.transfer sender recipient amount).totalSupply = s.totalSupply := by
+  by_cases h_eq : sender = recipient
+  · subst h_eq
+    simp [LedgerState.transfer, LedgerState.totalSupply]
+  · simp [LedgerState.transfer, LedgerState.totalSupply, h_eq,
+      Nat.sub_add_cancel h_bal]
+```
+
+### TypeScript Harness Diff (`packages/verity-ts/src/erc20.ts`)
+
+```diff
+@@ -42,8 +42,11 @@ export function applyTransfer(
+   if (amount < 0n) throw new Error("negative_amount");
+-  const nextSender = state.balances.get(from) ?? 0n - amount;
++  const prevSender = state.balances.get(from) ?? 0n;
++  if (prevSender < amount) throw new Error("insufficient_balance");
++  const nextSender = prevSender - amount;
+   const nextRecipient = (state.balances.get(to) ?? 0n) + amount;
+   state.balances.set(from, nextSender);
+   state.balances.set(to, nextRecipient);
++  assertTotalSupplyConserved(state);
+ }
+```
+
+All 4 checks passed, including the nested subagent overflow lemma audit on `ashur`."""
+
+def reset_showcase(include_stress=False):
+    global PROJECTS
+    PROJECTS = [
+        dict(slug='verity', id='verity', title='Verity', name='Verity', objective='Formal verification of EVM & kernel contracts in Lean 4', status='active', color='purple', updated_at=_demo_iso(-60_000), controller_mission_id='demo-verity-001'),
+        dict(slug='leanui', id='leanui', title='LeanUI', name='LeanUI', objective='Native Wayland & macOS shell for Orb', status='active', color='blue', updated_at=_demo_iso(-180_000)),
+        dict(slug='core', id='core', title='Core', name='Core', objective='Multi-agent control plane, durable job ledger & inference router', status='active', color='green', updated_at=_demo_iso(-300_000)),
+        dict(slug='paloma', id='paloma', title='Paloma', name='Paloma', objective='Autonomous research & personal chief-of-staff workflows', status='active', color='amber', updated_at=_demo_iso(-420_000)),
+    ]
+    PROVIDERS.update({
+        'prov-anthropic-opus': dict(id='prov-anthropic-opus', provider_type='anthropic', provider_type_name='Anthropic', name='Claude Opus 5.5', label='Claude Max · Opus 5.5', enabled=True, globally_enabled=True, user_enabled=True, effective_enabled=True, uses_oauth=True, has_oauth=True, account_email='thomas@orb.demo', priority=1, status={'type':'connected'}),
+        'prov-openai-astra': dict(id='prov-openai-astra', provider_type='openai', provider_type_name='OpenAI', name='OpenAI GPT-6.3 Astra', label='ChatGPT Pro · GPT-6.3 Astra', enabled=True, globally_enabled=True, user_enabled=True, effective_enabled=True, uses_oauth=True, has_oauth=True, account_email='thomas+codex@orb.demo', priority=2, status={'type':'connected'}),
+        'prov-google-neon': dict(id='prov-google-neon', provider_type='google', provider_type_name='Google', name='Gemini 4 Neon', label='Google AI Ultra · Gemini 4 Neon', enabled=True, globally_enabled=True, user_enabled=True, effective_enabled=True, uses_oauth=True, has_oauth=True, account_email='thomas@google.demo', priority=3, status={'type':'connected'}),
+        'prov-xai-grok': dict(id='prov-xai-grok', provider_type='xai', provider_type_name='xAI', name='xAI Grok 4.7', label='SuperGrok · Grok 4.7', enabled=True, globally_enabled=True, user_enabled=True, effective_enabled=True, uses_oauth=True, has_oauth=True, account_email='thomas@xai.demo', priority=4, status={'type':'connected'}),
+        'prov-spark-gpu': dict(id='prov-spark-gpu', provider_type='custom', provider_type_name='Custom', name='Spark local GPU', label='Spark RTX PRO 6000 · Local vLLM', base_url='https://spark.internal:8000/v1', enabled=True, globally_enabled=True, user_enabled=True, effective_enabled=True, uses_oauth=False, has_api_key=True, priority=5, status={'type':'connected'}),
+    })
+    PROVIDER_USAGE.clear()
+    PROVIDER_USAGE.update({
+        'prov-anthropic-opus': dict(provider_type='anthropic', status='connected', account_email='thomas@orb.demo', unified_status='allowed', unified_5h_utilization=34, unified_5h_reset=_demo_iso(3*3_600_000), unified_7d_utilization=19, unified_7d_reset=_demo_iso(4*86_400_000), anthropic_model_windows=[dict(label='Claude Opus 5.5 (5h)', used_percent=34, reset_at=(DEMO_NOW_MS+3*3_600_000)//1000), dict(label='Claude Opus 5.5 (7d)', used_percent=19, reset_at=(DEMO_NOW_MS+4*86_400_000)//1000)]),
+        'prov-openai-astra': dict(provider_type='openai', status='connected', account_email='thomas+codex@orb.demo', codex_plan_type='pro', codex_primary_used_percent=42, codex_primary_reset_at=(DEMO_NOW_MS+9_000_000)//1000, codex_primary_window_minutes=300, codex_primary_window_label='5h window', codex_secondary_used_percent=28, codex_secondary_reset_at=(DEMO_NOW_MS+5*86_400_000)//1000, codex_secondary_window_minutes=10080, codex_secondary_window_label='7d window'),
+        'prov-google-neon': dict(provider_type='google', status='connected', account_email='thomas@google.demo', antigravity_plan='Google AI Ultra', antigravity_windows=[dict(label='Gemini 4 Neon', used_percent=16, reset_at=(DEMO_NOW_MS+5*3_600_000)//1000), dict(label='Gemini 4 Carbon', used_percent=9, reset_at=(DEMO_NOW_MS+5*3_600_000)//1000)]),
+        'prov-xai-grok': dict(provider_type='xai', status='connected', account_email='thomas@xai.demo', xai_plan='SuperGrok', xai_credit_label='SuperGrok quota', xai_credit_used_percent=23, xai_credit_remaining_percent=77, xai_credit_reset=(DEMO_NOW_MS+18*3_600_000)//1000, xai_credit_window_seconds=86400),
+        'prov-spark-gpu': dict(provider_type='custom', status='connected', usage_note='Spark local GPU · 96 GB VRAM · 41% KV cache', requests_limit=120, requests_remaining=104, requests_reset=_demo_iso(60_000), tokens_limit=2_000_000, tokens_remaining=1_780_000, tokens_reset=_demo_iso(60_000)),
+    })
+    ROUTING_HEALTH.clear()
+    ROUTING_HEALTH.extend([
+        dict(account_id='prov-anthropic-opus', provider_id='anthropic', is_healthy=True, total_requests=412, total_successes=410, total_rate_limits=1, total_errors=1, avg_latency_ms=820, account_state='available'),
+        dict(account_id='prov-openai-astra', provider_id='openai', is_healthy=True, total_requests=295, total_successes=294, total_rate_limits=0, total_errors=1, avg_latency_ms=690, account_state='available'),
+        dict(account_id='prov-google-neon', provider_id='google', is_healthy=True, total_requests=518, total_successes=518, total_rate_limits=0, total_errors=0, avg_latency_ms=510, account_state='available'),
+        dict(account_id='prov-xai-grok', provider_id='xai', is_healthy=True, total_requests=134, total_successes=134, total_rate_limits=0, total_errors=0, avg_latency_ms=610, account_state='available'),
+        dict(account_id='prov-spark-gpu', provider_id='custom', provider_type='custom', is_healthy=True, total_requests=890, total_successes=890, total_rate_limits=0, total_errors=0, avg_latency_ms=190, account_state='available'),
+    ])
+    MISSIONS['demo-verity-001'] = dict(id='demo-verity-001', title='Verify ERC-20 transfer invariants', status='awaiting_user', project='verity', backend='claudecode', model_override='claude-opus-5-5', remote_node_id='ashur', working_directory='/workspace/verity', tags=[], folder='', placement_revision=0, state_revision=12, created_at=_demo_iso(-600_000), updated_at=_demo_iso(-20_000), last_output_at=_demo_iso(-20_000), history=[dict(role='user', content='Prove that ERC-20 transfer preserves totalSupply in Lean 4 and fix the TypeScript reference check.'), dict(role='assistant', content=SHOWCASE_VERITY_ANSWER)])
+    MISSIONS['demo-verity-001-sub'] = dict(id='demo-verity-001-sub', parent_mission_id='demo-verity-001', title='Audit overflow guard lemma', status='completed', project='verity', backend='codex', model_override='gpt-6.3-astra', remote_node_id='ashur', working_directory='/workspace/verity', tags=[], folder='', placement_revision=0, state_revision=4, created_at=_demo_iso(-540_000), updated_at=_demo_iso(-510_000), last_output_at=_demo_iso(-510_000), history=[dict(role='user', content='Check whether sender == recipient causes double-credit in LedgerState.transfer.'), dict(role='assistant', content='Confirmed: self-transfer short-circuits cleanly and preserves totalSupply without overflow.')])
+    MISSIONS['demo-leanui-001'] = dict(id='demo-leanui-001', title='HiDPI fractional zoom scroll sync', status='awaiting_user', project='leanui', backend='claudecode', model_override='claude-opus-5-5', remote_node_id='spark', working_directory='/workspace/leanui', tags=[], folder='', placement_revision=0, state_revision=6, created_at=_demo_iso(-1_200_000), updated_at=_demo_iso(-180_000), last_output_at=_demo_iso(-180_000), history=[dict(role='user', content='Verify scrollTop alignment under 1.6x Wayland scale factor.'), dict(role='assistant', content='Subpixel remainder accumulator keeps paint layer and hit-testing aligned across 1.25x, 1.5x, and 1.6x.')])
+    MISSIONS['demo-core-approval'] = dict(id='demo-core-approval', title='Deploy inference router canary to babylon', status='waiting_for_input', project='core', backend='opencode', model_override='google-ai-ultra/gemini-4-neon', remote_node_id='babylon', working_directory='/workspace/core', tags=[], folder='', placement_revision=0, state_revision=5, created_at=_demo_iso(-900_000), updated_at=_demo_iso(-45_000), last_output_at=_demo_iso(-45_000), history=[dict(role='user', content='Prepare canary rollout of model-routing v2 on babylon and ask before promoting.')])
+    MISSIONS['demo-paloma-001'] = dict(id='demo-paloma-001', title='Weekly fleet & quota digest', status='completed', project='paloma', backend='pi', model_override='google-ai-ultra/gemini-4-neon', working_directory='/workspace/paloma', tags=[], folder='', placement_revision=0, state_revision=3, created_at=_demo_iso(-1_800_000), updated_at=_demo_iso(-360_000), last_output_at=_demo_iso(-360_000), history=[dict(role='user', content='Summarize quota utilization across Claude, Codex, Gemini, Grok, and Spark.'), dict(role='assistant', content='All 5 providers are healthy. Spark local GPU handled 39% of total tokens with 190ms median latency.')])
+    QUEUE_EVENTS['demo-verity-001'] = [
+        dict(id=1001, mission_id='demo-verity-001', sequence=1, event_type='user_message', timestamp=_demo_iso(-60_000), event_id='ev-verity-u1', content='Prove that ERC-20 transfer preserves totalSupply in Lean 4 and fix the TypeScript reference check.', metadata={}),
+        dict(id=1002, mission_id='demo-verity-001', sequence=2, event_type='tool_call', timestamp=_demo_iso(-58_200), tool_call_id='tc-verity-1', tool_name='read_file', content=json.dumps({'path':'Verity/Contracts/ERC20.lean','start_line':1,'end_line':120}), metadata={}),
+        dict(id=1003, mission_id='demo-verity-001', sequence=3, event_type='tool_result', timestamp=_demo_iso(-56_400), tool_call_id='tc-verity-1', tool_name='read_file', content=json.dumps({'lines':118,'status':'ok'}), metadata={}),
+        dict(id=1004, mission_id='demo-verity-001', sequence=4, event_type='tool_call', timestamp=_demo_iso(-56_200), tool_call_id='tc-verity-2', tool_name='grep_search', content=json.dumps({'query':'applyTransfer','path':'packages/verity-ts/src'}), metadata={}),
+        dict(id=1005, mission_id='demo-verity-001', sequence=5, event_type='tool_result', timestamp=_demo_iso(-54_800), tool_call_id='tc-verity-2', tool_name='grep_search', content=json.dumps({'matches':['packages/verity-ts/src/erc20.ts:42']}), metadata={}),
+        dict(id=1006, mission_id='demo-verity-001', sequence=6, event_type='tool_call', timestamp=_demo_iso(-54_500), tool_call_id='tc-verity-3', tool_name='invoke_subagent', content=json.dumps({'role':'Overflow Auditor','child_mission_id':'demo-verity-001-sub','prompt':'Audit self-transfer overflow guard lemma in LedgerState.transfer'}), metadata={}),
+        dict(id=1007, mission_id='demo-verity-001', sequence=7, event_type='tool_result', timestamp=_demo_iso(-52_100), tool_call_id='tc-verity-3', tool_name='invoke_subagent', content=json.dumps({'mission_id':'demo-verity-001-sub','status':'completed','summary':'Self-transfer short-circuit verified; no double-credit possible.'}), metadata={}),
+        dict(id=1008, mission_id='demo-verity-001', sequence=8, event_type='tool_call', timestamp=_demo_iso(-52_000), tool_call_id='tc-verity-4', tool_name='run_command', content=json.dumps({'command':'lake build Verity.Contracts.ERC20 && pnpm test'}), metadata={}),
+        dict(id=1009, mission_id='demo-verity-001', sequence=9, event_type='tool_result', timestamp=_demo_iso(-50_000), tool_call_id='tc-verity-4', tool_name='run_command', content=json.dumps({'exit_code':0,'output':'Build completed successfully (0 warnings). 24 tests passed.'}), metadata={}),
+        dict(id=1010, mission_id='demo-verity-001', sequence=10, event_type='assistant_message', timestamp=_demo_iso(-50_000), event_id='ev-verity-a1', content=SHOWCASE_VERITY_ANSWER, metadata={'success':True,'duration_ms':8200}),
+    ]
+    QUEUE_EVENTS['demo-core-approval'] = [
+        dict(id=2001, mission_id='demo-core-approval', sequence=1, event_type='user_message', timestamp=_demo_iso(-120_000), event_id='ev-core-u1', content='Prepare canary rollout of model-routing v2 on babylon and ask before promoting.', metadata={}),
+        dict(id=2002, mission_id='demo-core-approval', sequence=2, event_type='tool_call', timestamp=_demo_iso(-45_000), tool_call_id='tc-approval-babylon-1', tool_name='request_user_decision', content=json.dumps({'question':'Promote model-routing v2 canary on babylon to 100% traffic?','options':[{'label':'Approve rollout','action':'accept'},{'label':'Hold canary','action':'reject'}],'detail':'Canary error rate: 0.00% over 1,420 requests (p95 latency -18%).'}), metadata={}),
+    ]
+    QUEUE_EVENTS['demo-verity-001-sub'] = [
+        dict(id=3001, mission_id='demo-verity-001-sub', sequence=1, event_type='user_message', timestamp=_demo_iso(-540_000), content='Check whether sender == recipient causes double-credit in LedgerState.transfer.', metadata={}),
+        dict(id=3002, mission_id='demo-verity-001-sub', sequence=2, event_type='assistant_message', timestamp=_demo_iso(-510_000), content='Confirmed: self-transfer short-circuits cleanly and preserves totalSupply without overflow.', metadata={'success':True}),
+    ]
+    QUEUE_EVENTS['demo-leanui-001'] = [
+        dict(id=4001, mission_id='demo-leanui-001', sequence=1, event_type='user_message', timestamp=_demo_iso(-240_000), content='Verify scrollTop alignment under 1.6x Wayland scale factor.', metadata={}),
+        dict(id=4002, mission_id='demo-leanui-001', sequence=2, event_type='assistant_message', timestamp=_demo_iso(-180_000), content='Subpixel remainder accumulator keeps paint layer and hit-testing aligned across 1.25x, 1.5x, and 1.6x.', metadata={'success':True}),
+    ]
+    QUEUE_EVENTS['demo-paloma-001'] = [
+        dict(id=5001, mission_id='demo-paloma-001', sequence=1, event_type='user_message', timestamp=_demo_iso(-420_000), content='Summarize quota utilization across Claude, Codex, Gemini, Grok, and Spark.', metadata={}),
+        dict(id=5002, mission_id='demo-paloma-001', sequence=2, event_type='assistant_message', timestamp=_demo_iso(-360_000), content='All 5 providers are healthy. Spark local GPU handled 39% of total tokens with 190ms median latency.', metadata={'success':True}),
+    ]
+    QUEUE.append(dict(id='q-verity-followup-1', mission_id='demo-verity-001', content='Also check mint/burn totalSupply conservation and add a regression test.', inflight=False, revision=1, deliver_at=float('inf')))
+    if include_stress:
+        events = []
+        seq = 1; eid = 10_000
+        for turn in range(1, 41):
+            off = -(45 - turn) * 30_000
+            events.append(dict(id=eid, mission_id='demo-stress-scroll', sequence=seq, event_type='user_message', timestamp=_demo_iso(off), event_id=f'ev-stress-u-{turn}', content=f'Scroll-lock stress turn #{turn}: verify transcript viewport stays anchored when reading older output.', metadata={}))
+            eid += 1; seq += 1
+            events.append(dict(id=eid, mission_id='demo-stress-scroll', sequence=seq, event_type='assistant_message', timestamp=_demo_iso(off+4_000), event_id=f'ev-stress-a-{turn}', content=f'Turn #{turn} result: verified invariant batch {turn}/40.\n\n```ts\nexport const checkpoint_{turn} = {{ turn: {turn}, ok: true, latencyMs: {120+(turn%7)*11} }};\n```', metadata={'success':True}))
+            eid += 1; seq += 1
+        events.append(dict(id=eid, mission_id='demo-stress-scroll', sequence=seq, event_type='error', timestamp=_demo_iso(-15_000), event_id='ev-stress-err-1', content='Upstream rate limit exceeded (429) on provider prov-openai-astra — retrying with fallback chain.', metadata={}))
+        eid += 1; seq += 1
+        events.append(dict(id=eid, mission_id='demo-stress-scroll', sequence=seq, event_type='error', timestamp=_demo_iso(-14_500), event_id='ev-stress-err-2', content='Upstream rate limit exceeded (429) on provider prov-openai-astra — retrying with fallback chain.', metadata={}))
+        MISSIONS['demo-stress-scroll'] = dict(id='demo-stress-scroll', title='Stress: Scroll-lock, Error Dedup & Queued Image', status='running', project='verity', backend='claudecode', model_override='claude-opus-5-5', remote_node_id='spark', working_directory='/workspace/verity', tags=[], folder='', placement_revision=0, state_revision=48, created_at=_demo_iso(-1_800_000), updated_at=_demo_iso(-2_000), last_output_at=_demo_iso(-2_000), history=[dict(role='user', content='Run 40-turn scroll-lock & error-dedup stress harness.'), dict(role='assistant', content='Streaming rapid deltas while verifying queued image attachment edit.')])
+        QUEUE_EVENTS['demo-stress-scroll'] = events
+        QUEUE.append(dict(id='q-stress-img-1', mission_id='demo-stress-scroll', content='Inspect the attached screenshot diff and verify pixel bounds.\n\n![stress-capture.png](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==)', inflight=False, revision=1, deliver_at=float('inf')))
+    INBOX_STATE['preferences'] = dict(inboxEnabled=True, aiSummary=True, includeAutonomous=True, model='builtin/smart')
+    INBOX_STATE['_versions'] = dict(preferences=1)
+    INBOX_DIGESTS.clear()
+    INBOX_DIGESTS['demo-core-approval'] = dict(schemaVersion=7, context='Canary ready for promotion on babylon', contextDetails='model-routing v2 ran 1,420 requests with 0% errors and -18% p95 latency.', outcome='Awaiting approval to promote model-routing v2 canary to 100% traffic on babylon.', unresolved='Canary promotion approval required.', decision='Approve rollout or hold canary.', suggestions=['Approve rollout', 'Hold canary'], sources=[dict(quote='Promote model-routing v2 canary on babylon to 100% traffic?', eventSequence=2)], model='builtin/smart', sourceRevision='demo-showcase-v7', sourceUpdatedAt=_demo_iso(-45_000), generatedAt=_demo_iso(-40_000))
+    INBOX_DIGESTS['demo-verity-001'] = dict(schemaVersion=7, context='ERC-20 transfer proof & TS diff ready', contextDetails='Lean 4 invariant proved and TypeScript harness patched; 1 queued follow-up waiting.', outcome='All 4 checks passed including the self-transfer overflow lemma audit.', unresolved='1 queued follow-up waiting for mint/burn conservation check.', decision='Review proof & diff or run the queued follow-up.', suggestions=['Also check mint/burn totalSupply conservation and add a regression test.'], sources=[dict(quote='All 4 checks passed, including the nested subagent overflow lemma audit on ashur.', eventSequence=10)], model='builtin/smart', sourceRevision='demo-showcase-v7', sourceUpdatedAt=_demo_iso(-20_000), generatedAt=_demo_iso(-18_000))
+    ACCESS.append(dict(id='demo-acc-1', requester_mission_id='demo-paloma-001', requester_title='Weekly fleet & quota digest', target_mission_id='demo-verity-001', target_title='Verify ERC-20 transfer invariants', scope='read', reason='Include ERC-20 verification status in the weekly digest.', ttl_hours=24, state='pending', created_at=_demo_iso(-120_000)))
+
 def reset():
     global CORDONED, HEALTH_DELAY, FAIL_MISSIONS, RESET_AT
     RESET_AT = time.time()
@@ -147,6 +276,9 @@ def reset():
     CORDONED = False; HEALTH_DELAY = 0
     QUEUE.clear(); RECEIVED.clear(); QUEUE_EVENTS.clear(); SCHEDULE.clear(); MISSIONS.clear(); RECEIPTS.clear(); COUNTS.clear(); PROVIDERS.clear(); INBOX_STATE.clear()
     ACCESS.clear()
+    if PRESET in ('showcase', 'stress'):
+        reset_showcase(include_stress=(PRESET == 'stress'))
+        return
     ACCESS.append(dict(id='acc-1', requester_mission_id='7c1d2e3f-0000-4000-8000-000000000001', requester_title='Benchmark report', target_mission_id='9a8b7c6d-0000-4000-8000-000000000002', target_title='Lean eval run #42', scope='read', reason='Compare its pass rate with mine before writing the report.', ttl_hours=24, state='pending', created_at=iso(time.time()-60)))
     ACCESS.append(dict(id='acc-2', requester_mission_id='7c1d2e3f-0000-4000-8000-000000000005', requester_title='Supervisor', target_mission_id='9a8b7c6d-0000-4000-8000-000000000006', target_title='DGX Spark setup', scope='read', reason='Check progress', ttl_hours=24, state='approved', created_at=iso(time.time()-7200), decided_at=iso(time.time()-3600), expires_at=iso(time.time()+23*3600)))
     PROVIDERS['fixture-provider'] = dict(id='fixture-provider', name='Fixture provider', provider_type='openai', uses_oauth=False, enabled=True, status={'type':'connected'})
@@ -472,7 +604,10 @@ class Handler(BaseHTTPRequestHandler):
             # The shared approval queue over the fixture's mission access requests.
             return self.send({'items':[dict(kind='mission_access',id=r['id'],requester_mission_id=r['requester_mission_id'],requester_title=r['requester_title'],tier='read_mission',target=r['target_mission_id'],risk='elevated',reason=r['reason'],created_at=r['created_at'],digest='d-'+r['id'],request=r) for r in reversed(ACCESS) if r['state']=='pending']})
         if p=='/api/ai/providers': return self.send(list(PROVIDERS.values()))
-        if p=='/api/ai/providers/usage': return self.send({'entries': {'fixture-provider': {'provider_type':'openai', 'codex_primary_used_percent':25}}})
+        if p=='/api/ai/providers/usage':
+            if PRESET in ('showcase', 'stress'): return self.send({'entries': PROVIDER_USAGE})
+            return self.send({'entries': {'fixture-provider': {'provider_type':'openai', 'codex_primary_used_percent':25}}})
+        if p=='/api/model-routing/health': return self.send(ROUTING_HEALTH)
         if p=='/api/cloud/usage': return self.send({'accounts':{}})
         if p=='/api/projects': return self.send({'projects':PROJECTS})
         if p=='/api/resources/overview':
@@ -499,6 +634,8 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith('/api/control/missions/'):
             mid=p.split('/')[4]; m=MISSIONS.get(mid)
             if not m: return self.send({'error':'Not found'},404)
+            if p.endswith('/open'):
+                return self.send({'protocol':1,'mission':m,'events':QUEUE_EVENTS.get(mid,[]),'spine':[],'has_more':False,'spine_has_more':False})
             if p.endswith('/cloud/artifact'):
                 name=parse_qs(u.query).get('path',[''])[0].split('/')[-1]
                 if name=='chart.png': data=Path(__file__).with_name('fixtures').joinpath('chart.png').read_bytes()
@@ -620,6 +757,7 @@ class Handler(BaseHTTPRequestHandler):
             INBOX_STATE['seen:' + p.split('/')[-1]] = body['stamp']; return self.send({})
         if p.endswith('/inbox-digest'):
             mid=p.split('/')[4]; mission=MISSIONS[mid]
+            if mid in INBOX_DIGESTS: return self.send(INBOX_DIGESTS[mid])
             return self.send(dict(schemaVersion=7, context='Restore the interrupted conversation safely.', contextDetails='Keep the original conversation and unsent drafts.', outcome='The account must be reconnected before continuing.', unresolved='Account reconnection is still required.', decision='Reconnect the account, then resume.', suggestions=['The account is reconnected; continue checking.'], sources=[dict(quote='Reconnect your Grok account in Orb on your Mac.',eventSequence=None)], model=body.get('model','builtin/smart'), sourceRevision='fixture-shared-v7', sourceUpdatedAt=mission['updated_at'], generatedAt='2026-10-09T10:02:00Z'))
         if p.startswith('/api/nodes/test-node/'):
             CORDONED = p.endswith('/cordon'); return self.send({'cordoned':CORDONED})
@@ -724,7 +862,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(m)
         return self.send({'error':'Unknown route'},404)
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('--port',type=int,default=18766); parser.add_argument('--require-auth',action='store_true'); parser.add_argument('--expire-session',action='store_true'); parser.add_argument('--list-delay',type=float,default=0); parser.add_argument('--access-log',action='store_true'); parser.add_argument('--replay',action='append',default=[],metavar='MISSION_ID=EVENTS.json'); args=parser.parse_args()
+    parser=argparse.ArgumentParser(); parser.add_argument('--port',type=int,default=18766); parser.add_argument('--require-auth',action='store_true'); parser.add_argument('--expire-session',action='store_true'); parser.add_argument('--list-delay',type=float,default=0); parser.add_argument('--access-log',action='store_true'); parser.add_argument('--preset',choices=['default','showcase','stress'],default='default'); parser.add_argument('--replay',action='append',default=[],metavar='MISSION_ID=EVENTS.json'); args=parser.parse_args()
+    PRESET = args.preset
     ACCESS_LOG = args.access_log
     for spec in args.replay: load_replay(*spec.split('=',1))
     def replay_ticker():
