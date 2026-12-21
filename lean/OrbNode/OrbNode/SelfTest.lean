@@ -3323,7 +3323,8 @@ def runTests : IO UInt32 := do
   let uncertain := { l3 with jobs := l3.jobs.insert lost.jobId lost }
   let rebooted := { uncertain with nodeBootEpoch := uncertain.nodeBootEpoch + 1 }
   check "same-boot uncertain claims retain budgets, prior-boot lost claims never leak reservations"
-    (uncertain.reservedBytes 0 == 8 * gib && rebooted.reservedBytes 0 == 0 &&
+    (Ledger.reservedBytes uncertain (0 : UInt64) == 8 * gib &&
+     Ledger.reservedBytes rebooted (0 : UInt64) == (0 : UInt64) &&
      !lost.state.confirmsTermination)
   let httpAuthJobId := "77777777-7777-4777-8777-777777777777"
   let httpAuthBody := renderCompact (.obj #[
