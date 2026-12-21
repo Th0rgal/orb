@@ -27,7 +27,7 @@ internal data class OrbTransferVersion(val revision: Long, val generation: Long)
 
 internal data class OrbTransferReceipt(
     val version: OrbTransferVersion, val backend: String, val model: String, val id: String,
-    val stage: Stage = Stage.Prepared
+    val stage: Stage = Stage.Prepared, val durableFork: Boolean = false
 ) {
     enum class Stage { Stopping, WaitingForExit, Prepared, Starting, Archiving, Failed, Changed, Refused }
     val retry get() = stage !in setOf(Stage.Failed, Stage.Changed, Stage.Refused)
@@ -48,7 +48,13 @@ internal data class OrbTransferReceipt(
 
     // Core's fork endpoint accepts an explicit primary key. Reusing the
     // idempotency header alone does not prevent duplicate forks there.
-    fun fork(): OrbDict = mapOf("id" to id, "backend" to backend, "model_override" to model, "idempotency_key" to id)
+    fun fork(): OrbDict = buildMap {
+        put("id", id)
+        put("backend", backend)
+        put("model_override", model)
+        put("idempotency_key", id)
+        if (durableFork) put("archive_after_fork", version.fences())
+    }
 }
 
 internal typealias TransferRequest = suspend (id: String, suffix: String, body: OrbDict?) -> OrbDict
@@ -77,7 +83,7 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
         check(UUID.fromString(id).toString() == id && id != source)
         val backend = (row["backend"] as String).also { check(it.isNotBlank()) }
         return OrbTransferReceipt(OrbTransferVersion.read(row), backend, row["model_override"] as String,
-            id, OrbTransferReceipt.Stage.valueOf(row["stage"] as String))
+            id, OrbTransferReceipt.Stage.valueOf(row["stage"] as String), row.containsKey("archive_after_fork"))
     }
 
     suspend fun load(): OrbTransferReceipt? = withContext(Dispatchers.IO) {
@@ -139,7 +145,9 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
         if (!original(row)) throw OrbError("The original conversation changed. Reopen it before transferring.")
         val stage = if (OrbHarnessTransfer.sourceStopped(row)) OrbTransferReceipt.Stage.Prepared
             else OrbTransferReceipt.Stage.Stopping
-        return save(OrbTransferReceipt(OrbTransferVersion.read(row), backend, model, UUID.randomUUID().toString(), stage))
+        return save(OrbTransferReceipt(OrbTransferVersion.read(row), backend, model, UUID.randomUUID().toString(), stage,
+            durableFork = row["placement_kind"] != "client" && row["origin"] != "client" &&
+                (row["backend"] as? String)?.startsWith("cloud_") != true))
     }
 
     suspend fun transfer(

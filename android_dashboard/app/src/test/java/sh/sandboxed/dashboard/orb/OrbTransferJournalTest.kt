@@ -248,6 +248,7 @@ class OrbTransferJournalTest {
         assertEquals(target, send().id)
         assertEquals(1, forks.size)
         assertEquals(forks.single()["id"], forks.single()["idempotency_key"])
+        assertEquals(version.fences(), forks.single()["archive_after_fork"])
         assertTrue(OrbTransferReceipt.Stage.Starting in previews)
     }
 

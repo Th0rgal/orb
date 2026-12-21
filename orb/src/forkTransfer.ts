@@ -117,12 +117,16 @@ function parsePending(sourceId: string, raw: string): HarnessTransfer {
       !t.payload.idempotency_key.trim() || t.payload.id === sourceId || t.payload.id !== t.payload.idempotency_key || !t.payload.backend ||
       (t.payload.remote_node_id !== undefined && typeof t.payload.remote_node_id !== "string") ||
       (t.payload.service_tier !== undefined && !["standard", "fast", "ultrafast"].includes(t.payload.service_tier)) ||
-      Object.keys(t.payload).some(k => !["id","backend","model_override","model_effort","idempotency_key","remote_node_id","service_tier"].includes(k)) ||
+      Object.keys(t.payload).some(k => !["id","backend","model_override","model_effort","idempotency_key","remote_node_id","service_tier","archive_after_fork"].includes(k)) ||
       !t.fence || typeof t.started !== "boolean" || (t.started && !t.destinationId) ||
       (t.destinationId !== undefined && (typeof t.destinationId !== "string" || t.destinationId !== t.payload.id || t.destinationId === sourceId))) {
     throw new Error("Invalid saved transfer. Refresh the original conversation.");
   }
   const fence = transferFence({ state_revision: t.fence.expected_state_revision, run_generation: t.fence.expected_run_generation });
+  if (t.payload.archive_after_fork !== undefined) {
+    // Reconstruct from the journal's verified fence. Never replay arbitrary nested data.
+    t.payload.archive_after_fork = fence;
+  }
   return { sourceId, restoredReceipt: raw, targetSignature: t.targetSignature, payload: t.payload, fence, destinationId: t.destinationId,
     stage: t.started ? "running" : "source_stopped", archiveState: t.started ? "failed" : "idle" };
 }
