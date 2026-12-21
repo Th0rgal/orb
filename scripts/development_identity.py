@@ -139,8 +139,8 @@ def write(path, value, mode=0o600):
         packed = orb_ssh_identity_step(1, 0, 1, 1, 1)
         assert (packed & 256) == 0
         raise ValueError("symlinked parent directory rejected")
-    with contextlib.suppress(PermissionError):
-        path.parent.chmod(0o700)
+    # Never chmod an existing shared parent (profile.d, bin, or a home).
+    # install() explicitly hardens the private profile root.
     tmp = path.with_name(path.name + ".new-" + uuid.uuid4().hex)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
@@ -388,7 +388,7 @@ def install_hooks(root, local=False, companion=None, container=False):
             companion = Path("/usr/local/bin/sandboxed-mcp")
     elif os.geteuid() == 0:
         block = "# Only fleet execution accounts; no operator shell takeover.\n"
-        for username in ["sandboxed-node", "spark-admin"]:
+        for username in WORKERS:
             try:
                 node = pwd.getpwnam(username)
             except KeyError:
@@ -415,17 +415,64 @@ def install_hooks(root, local=False, companion=None, container=False):
     return {"hooks_installed": True, "local": local, "companion": str(companion) if companion else None}
 
 
+def verify_signature(env, prefix=()):
+    with tempfile.TemporaryDirectory(prefix="identity-verify-") as d:
+        run([*prefix, "git", "init", "-q", d], env=env)
+        run([*prefix, "git", "commit", "-q", "--allow-empty", "-m", "Development identity verification"], env=env, cwd=d)
+        signature = run([*prefix, "git", "log", "-1", "--format=%G? %GF %an <%ae>"], env=env, cwd=d).strip()
+        if FINGERPRINT not in signature or "agent@thomas.md" not in signature or signature[0] not in "GU":
+            raise RuntimeError("commit signature/identity verification failed")
+        run([*prefix, "git", "verify-commit", "HEAD"], env=env, cwd=d)
+
+
+WORKERS = ("sandboxed-node", "spark-admin")
+
+
+def probe_worker():
+    """Probe the real login environment, without profile_env masking a broken hook."""
+    account = pwd.getpwuid(os.getuid())
+    root = default_root()
+    if account.pw_name not in WORKERS or not active_profile_exists(root):
+        raise ValueError("not a provisioned worker")
+    receipt = json.loads((root / "current/receipt.json").read_text())
+    if receipt.get("coding_only") is not True:
+        raise ValueError("worker requires coding-only profile")
+    # Match the runner's replacement HOME. No credential in argv or output.
+    result = {"github": False, "signing": False}
+    with tempfile.TemporaryDirectory(prefix="identity-home-") as home:
+        env = {"HOME": home, "PATH": "/usr/local/bin:/usr/bin:/bin",
+               "USER": account.pw_name, "LOGNAME": account.pw_name}
+        shell = ("/bin/bash", "-lc", 'exec "$@"', "identity-probe")
+        try:
+            result["github"] = run([*shell, "gh", "api", "user", "--jq", ".login"],
+                                   env=env, cwd=home, timeout=20).strip() == "Th0rgal"
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            verify_signature(env, shell)
+            result["signing"] = True
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass
+    result.update(ready=all(result.values()), checked_at=int(time.time()))
+    atomic_json(root / "health.json", result)
+    return result
+
+
+def reconcile_worker(username):
+    if username not in WORKERS or os.geteuid() != 0:
+        raise ValueError("expected enrolled worker")
+    install_hooks(default_root())
+    # No worker output is trusted by root or forwarded to logs.
+    run(["sudo", "-n", "-H", "-u", username, sys.executable, "-I",
+         str(Path(__file__).resolve()), "probe-worker"], cwd="/", timeout=90)
+    return {"ready": True}
+
+
 def verify(root, network=True):
     env = profile_env(root)
     generation = (Path(root) / "current").resolve()
     login = github_login(env["GH_TOKEN"]) if network else "not-probed"
-    with tempfile.TemporaryDirectory(prefix="identity-verify-") as d:
-        run(["git", "init", "-q", d], env=env)
-        run(["git", "commit", "-q", "--allow-empty", "-m", "Development identity verification"], env=env, cwd=d)
-        signature = run(["git", "log", "-1", "--format=%G? %GF %an <%ae>"], env=env, cwd=d).strip()
-        if FINGERPRINT not in signature or "agent@thomas.md" not in signature or signature[0] not in "GU":
-            raise RuntimeError("commit signature/identity verification failed")
-        run(["git", "verify-commit", "HEAD"], env=env, cwd=d)
+    verify_signature(env)
     if network:
         r = subprocess.run(["ssh", "-F", str(generation / "ssh/config"), "-T", "git@github.com"], capture_output=True, text=True, timeout=25)
         if "Hi Th0rgal! You've successfully authenticated" not in r.stdout + r.stderr:
@@ -871,11 +918,19 @@ def sync(config, apply):
         command = [config["python"], config["script"], "apply", "--root", t["root"]]
         if t.get("user"):
             command = ["sudo", "-n", "-u", t["user"], "-H"] + command
+        transport = []
         if t.get("ssh"):
             ssh_id = t.get("ssh_identity", config["ssh_identity"])
-            command = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + config["known_hosts"], "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-i", ssh_id, t["ssh"], shlex.join(command)]
+            transport = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                         "-o", "UserKnownHostsFile=" + config["known_hosts"], "-o", "GlobalKnownHostsFile=/dev/null",
+                         "-o", "ConnectTimeout=10", "-i", ssh_id, t["ssh"]]
+            command = transport + [shlex.join(command)]
         try:
             out = run(command, data=json.dumps(target_bundle), timeout=180)
+            if t.get("coding_only") and t.get("user") in WORKERS:
+                check = ["sudo", "-n", config["python"], "-I", config["script"],
+                         "reconcile-worker", "--worker", t["user"]]
+                run(transport + [shlex.join(check)] if transport else check, timeout=105)
             reports.append({"target": t["name"], **json.loads(out)})
         except Exception as error:
             failed.append({"target": t["name"], "error": type(error).__name__})
@@ -915,7 +970,8 @@ def pull(config, root):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["apply", "check", "verify", "run", "sync", "export", "hooks", "prepare", "pull"])
+    p.add_argument("action", choices=["probe-worker", "reconcile-worker", "apply", "check", "verify", "run", "sync", "export", "hooks", "prepare", "pull"])
+    p.add_argument("--worker", choices=WORKERS)
     p.add_argument("--root", type=Path, default=default_root())
     p.add_argument("--config", type=Path)
     p.add_argument("--apply", action="store_true")
@@ -930,6 +986,12 @@ def main():
         apply_pending(args.root)
         prepare_skills(args.root, Path.cwd())
         os.execvpe(command[0], command, profile_env(args.root))
+    elif args.action == "probe-worker":
+        report = probe_worker()
+        if not report["ready"]:
+            raise RuntimeError("worker login probe failed")
+    elif args.action == "reconcile-worker":
+        report = reconcile_worker(args.worker)
     elif args.action == "hooks":
         report = install_hooks(args.root, args.local, args.companion, args.container)
     elif args.action == "prepare":
