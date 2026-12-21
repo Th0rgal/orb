@@ -504,7 +504,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, terminate)
     manifest = load_manifest(ORB / "shared/orb-spec/kernel_abi.json")
     functions = public_export_functions(manifest)
-    if run(["git", "rev-parse", "HEAD"], SYS).strip() != "09a718d9358fd8ee6ecd39b891464867589c160f":
+    if run(["git", "rev-parse", "HEAD"], SYS).strip() != "b90a82f2842152d48eb4f1d6680f7b865e6288a6":
         raise ValueError("unexpected LeanSys revision")
     sources = [(ORB / "lean/Orb/Kernel.lean", "Orb.Kernel"),
                (SYS / "LeanSys/Spec.lean", "LeanSys.Spec")]

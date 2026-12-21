@@ -106,7 +106,7 @@
     owner = "lfglabs-dev";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
-    hash = "sha256-IbGfMiMb4GzYjWtiMUMbpsDxSTbkkq9K1JhSTsYUcPs=";
+    hash = "sha256-kkVucC6ixMEaylD2LehuHFnXvRYWfxxHEBZVICjP+8k=";
   };
 
   pinnedLeanUi = import ./lean-ui-source.nix {inherit lib fetchFromGitHub;};
