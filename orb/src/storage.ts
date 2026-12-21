@@ -9,6 +9,7 @@
  */
 import { createSignal, getListener, onCleanup, type Accessor } from "solid-js";
 import { log } from "./log";
+import { isDemoMode } from "./demo/demoMode";
 
 type Entry = { raw: string | null; value: unknown; unsaved?: boolean };
 const memory = new Map<string, Entry>();
@@ -37,7 +38,18 @@ export function notifyExternalStorageChange(key: string): void {
   bumpKey(key);
 }
 
+const demoMemoryStorage = new Map<string, string>();
+const demoStorageShim: Storage = {
+  get length() { return demoMemoryStorage.size; },
+  clear() { demoMemoryStorage.clear(); },
+  getItem(key: string) { return demoMemoryStorage.has(key) ? demoMemoryStorage.get(key)! : null; },
+  key(index: number) { return Array.from(demoMemoryStorage.keys())[index] ?? null; },
+  removeItem(key: string) { demoMemoryStorage.delete(key); },
+  setItem(key: string, value: string) { demoMemoryStorage.set(key, String(value)); },
+};
+
 function storage(): Storage | undefined {
+  if (isDemoMode()) return demoStorageShim;
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }
 }
 

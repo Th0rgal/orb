@@ -1,4 +1,5 @@
 import { accountHandoff, bootstrapDesktopRuntime, connectionVersion, refreshCurrentUser, getJwt, setTransportBridgeEnabled } from "./api";
+import { getDemoConfig, initDemoMode, isDemoMode } from "./demo/demoMode";
 import { Show, Suspense, createEffect, lazy, on } from "solid-js";
 import { render } from "solid-js/web";
 import App from "./App";
@@ -141,6 +142,19 @@ async function preloadFrameZeroCache(): Promise<void> {
 export async function mountApp(root: HTMLElement): Promise<void> {
   guardViewportPinchZoom();
   startDiagnostics();
+  initDemoMode();
+  if (isDemoMode()) {
+    const cfg = getDemoConfig();
+    await import("./demo/demoTransport");
+    if (cfg.btw) {
+      const { hintSideQuestionOpen, sideQuestionKey } = await import("./sideQuestionStorage");
+      const defaultId = cfg.preset === "stress" ? "demo-stress-scroll" : "demo-verity-001";
+      hintSideQuestionOpen(sideQuestionKey(defaultId));
+    }
+    root.replaceChildren();
+    render(() => <><App /><Suspense><FindBar /></Suspense><Toaster /></>, root);
+    return;
+  }
   setTransportBridgeEnabled(true);
   if (accountHandoff()) {
     await bootstrapDesktopRuntime();

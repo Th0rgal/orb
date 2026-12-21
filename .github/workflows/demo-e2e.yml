@@ -1,0 +1,52 @@
+name: Demo E2E
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  demo-e2e:
+    name: Demo E2E (showcase + stress)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: orb/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install orb dependencies
+        run: pnpm --dir orb install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir orb exec playwright install --with-deps chromium
+
+      - name: Run deterministic Demo E2E suite
+        run: pnpm --dir orb test:demo
+
+      - name: Upload Playwright traces and screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-e2e-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            orb/test-results
+            orb/playwright-report
+          if-no-files-found: ignore
+          retention-days: 14

@@ -19,6 +19,15 @@ private def chooserTests : IO Unit := do
   check (choose fleet #["ashur", "babylon", "ur"] == none) "cordoned and reserved nodes are never a fallback"
   check (choose #[{ id := "ashur", activeJobs := 2 }, { id := "ur" }] #[] == some "ur") "fewest active jobs wins"
   check (choose #[] #[] == none) "empty fleet"
+  let disk (free : Nat) : JVal := .obj #[("disk_available_bytes", JVal.nat (free * 1073741824)),
+    ("disk_reserved_bytes", JVal.nat (7 * 1073741824)), ("min_free_disk_bytes", JVal.nat (25 * 1073741824))]
+  let pick (size : UInt64) := choose #[
+    {id := "tight", diskWord? := NodeLiveness.diskAdmission? (disk 34) size},
+    {id := "roomy", diskWord? := NodeLiveness.diskAdmission? (disk 80) size}] #[]
+  check (pick 0 == some "roomy" && pick 49 == none)
+    "prefer headroom on ties and refuse an estimate that exceeds all candidates"
+  check (choose #[{ id := "full", diskWord? := NodeLiveness.diskAdmission? (disk 33) 0 }] #[] == none)
+    "the default estimate cannot consume another queued job's space"
   check (normalizeAll #[" Ashur ", "ashur", "", "UR"] == #["ashur", "ur"]) "exclusions are normalised and deduplicated"
   check (exclusionsOfTags #["remote-node:ur", "exclude-node:Ashur", "exclude-node:", "exclude-node:ashur"] == #["ashur"])
     "only exclusion tags count"
@@ -54,6 +63,19 @@ private def gatewayTests (root : String) : IO Unit := do
         ("j4", "ashur", "completed"), ("j5", "babylon", "lost")] do
       discard <| sql "INSERT INTO remote_node_jobs(job_id,node_id,state) VALUES(?1,?2,?3);" #[job, nodeId, state]
     check (← setPersistedNodeCordoned store.rootDir "nippur" true) "cordon fixture"
+    let sample : JVal := .obj #[("id", .str "babylon"), ("status", .str "online"),
+      ("disk_available_bytes", JVal.nat (24 * 1073741824))]
+    let (_, staticNodes) ← loadStaticRemoteNodes
+    let fresh := NodeLiveness.updateCache (.obj #[]) #[sample] (← coreEpochSec)
+    saveNodeHeartbeatCache store.rootDir (.obj #[]) fresh
+    let room ← candidates store staticNodes 2
+    let over ← candidates store staticNodes 3
+    let canFit (cs : Array Candidate) := (cs.find? (·.id == "babylon")).any (fun c => eligible #[] c)
+    check (canFit room && !canFit over) "Core accounts for active commitments between heartbeats"
+    let stale := NodeLiveness.updateCache (.obj #[]) #[sample] 1
+    saveNodeHeartbeatCache store.rootDir fresh stale
+    check (!canFit (← candidates store staticNodes)) "expired measurements never reopen a full worker"
+    saveNodeHeartbeatCache store.rootDir stale (.obj #[])
     check ((← lineageExclusions store "worker") == #["ashur"]) "an ancestor's exclusion binds a descendant"
     check ((← lineageExclusions store "free").isEmpty && (← lineageExclusions store "").isEmpty) "no exclusion by default"
     let start (mission : String) (extra : Array (String × JVal) := #[]) : IO JVal := do
@@ -78,10 +100,13 @@ private def gatewayTests (root : String) : IO Unit := do
     -- R15: `writer:false` must be persisted as readonly at the MCP launch
     -- boundary, rather than being inferred later from a tag or prompt.
     let readonlyReply ← start "readonly-launch" #[
-      ("writer", .bool false)]
+      ("writer", .bool false), ("estimated_disk_gib", .int 17)]
     let some readonlyId := ((readonlyReply.field? "result").getD .null).fieldStr? "mission_id"
       | throw (IO.userError "R15 start_mission(writer:false) did not create a mission")
-    let readonlyRows ← sql "SELECT authority_mode FROM missions WHERE id=?1;" #[readonlyId]
+    let readonlyRows ← sql "SELECT authority_mode,reserved_disk_gib FROM missions WHERE id=?1;" #[readonlyId]
+    check (readonlyRows[1]?.bind (·[1]?) == some "17") "MCP persists the requested estimate"
+    let oversized ← start "oversized" #[("estimated_disk_gib", .int 513)]
+    check ((errorOf oversized).1 == some "invalid_arguments") "reject oversized estimates before creating a mission"
     check ((readonlyRows[1]?.bind (·[0]?)).getD "" == "readonly")
       "R15 writer:false launch is persisted readonly"
     let readonlyClaims : McpSessionClaims := {

@@ -3306,6 +3306,26 @@ def runTests : IO UInt32 := do
      reopenedJob?.map (·.supersededById) == some "m-super-post" &&
      reopenedJob?.map (·.reservedDiskGib) == some 0 &&
      reopenedJob?.map (·.stateRevision) == some 4)
+  let gib : UInt64 := 1073741824
+  let reservedFixture := { l3 with jobs := l3.jobs.insert "job-r2b-1" { jTerm with state := .queued } }
+  check "disk admission charges pending jobs, includes exact floor and releases terminal rows"
+    (reservedFixture.reservedBytes 0 == 8 * gib && l3.reservedBytes 0 == 0 &&
+     jobFitsDisk reservedFixture (30 * gib) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture (30 * gib - 1) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture gib 0 1 && jobFitsDisk l3 (22 * gib) (20 * gib) 2)
+  check "byte estimates round up and cannot be undercut by an envelope reservation"
+    (jobReservationGiB? (.obj #[("reserved_disk_gib", .int 1)])
+      (.obj #[("estimated_disk_bytes", JVal.uint64 (gib + 1))]) == some 2 &&
+     jobReservationGiB? .null (.obj #[("kind", .str "lean_build")]) == some 15 &&
+     (jobReservationGiB? .null (.obj #[("estimated_disk_bytes", .num "1.6e10")])).isNone &&
+     (jobReservationGiB? (.obj #[("reserved_disk_gib", .str "1")]) .null).isNone)
+  let lost := { jTerm with state := JobState.lost, nodeBootEpoch := l3.nodeBootEpoch }
+  let uncertain := { l3 with jobs := l3.jobs.insert lost.jobId lost }
+  let rebooted := { uncertain with nodeBootEpoch := uncertain.nodeBootEpoch + 1 }
+  check "same-boot uncertain claims retain budgets, prior-boot lost claims never leak reservations"
+    (Ledger.reservedBytes uncertain (0 : UInt64) == 8 * gib &&
+     Ledger.reservedBytes rebooted (0 : UInt64) == (0 : UInt64) &&
+     !lost.state.confirmsTermination)
   let httpAuthJobId := "77777777-7777-4777-8777-777777777777"
   let httpAuthBody := renderCompact (.obj #[
     ("job_id", .str httpAuthJobId),
@@ -3426,6 +3446,34 @@ def runTests : IO UInt32 := do
   let .ok (_l20e, recSucc) ← l20unc2.stepJobClaim sm20LiveId 7 "op-sm20-2" epochB "2026-11-07T00:02:00Z"
     | throw (IO.userError "reconcileSucceeded failed")
   let lateCancel ← _l20e.stepJobClaim sm20LiveId 4 "op-sm20-2" epochB "2026-11-07T00:02:30Z"
+  check "storage policy gives 72h healthy, 6h aged pressure, 0h fresh pressure"
+    (scratchGraceHours 50 100 5 0 0 == 72 &&
+     scratchGraceHours 20 100 5 10 0 == 6 &&
+     scratchGraceHours 20 100 5 1 5 == 0 &&
+     scratchGraceHours 20 100 5 1 5 true == 6 &&
+     scratchGraceHours 1 100 5 1 5 true == 0)
+  let scratchEnv ← bindExecutionScratch #[("TMPDIR", "/untrusted"), ("OPENCODE_TMPDIR", "/old")] sm20ScratchDir
+  check "runner owns temporary paths, including after payload overrides"
+    (scratchEnv.contains ("TMPDIR", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("TEMP", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("OPENCODE_TMPDIR", sm20ScratchDir ++ "/opencode") &&
+     !scratchEnv.contains ("TMPDIR", "/untrusted") &&
+     scratchEnv.contains ("CARGO_TARGET_DIR", sm20ScratchDir ++ "/cargo-target"))
+  let persistentEnv ← bindExecutionScratch #[("CARGO_TARGET_DIR", "release")] sm20ScratchDir true
+  check "explicit output location survives" (persistentEnv.contains ("CARGO_TARGET_DIR", "release"))
+  let highSeq : UInt64 := 0xFFFFFFFFFFFFFFF1
+  let wideId := "a9999999-9999-4999-8999-999999999991"
+  let .ok (wideDir, wideReceipt) ← createScratchDirAndReceipt sm20Root wideId sm20MissionId (some wideId) epochB highSeq
+    | throw (IO.userError "prepare wide receipt failed")
+  let .ok _ ← l20d.persistScratchReceipt wideReceipt (some "verified.scope") | throw (IO.userError "write wide receipt failed")
+  check "lost scratch requires the original scope, epoch and sequence"
+    ((← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "verified.scope" epochB highSeq) &&
+     !(← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "other.scope" epochB highSeq) &&
+     !(← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "verified.scope" (epochB + 1) highSeq))
+  let wideRead ← l20d.getScratchReceipt? wideId
+  check "SQLite keeps all operation token bits"
+    (wideRead.map (·.claimSeq) == some highSeq &&
+     (← retireScratchOutsideLedger sm20Root l20d.sqliteBackend wideId wideDir epochB highSeq))
   let scratchBefore ← l20d.getScratchReceipt? sm20Receipt.id
   let some parentId ← readPathIdentity? (System.FilePath.mk sm20Root / ".scratch").toString
     | throw (IO.userError "read parent identity failed")
@@ -3460,6 +3508,13 @@ def runTests : IO UInt32 := do
   IO.FS.writeFile cliRecreateMarker "kept"
   let cliSecondRetire ← retireScratchOutsideLedger sm20Root .cli cliScratchId cliScratchDir epochB 77 true
   let cliRecreateKept ← (System.FilePath.mk cliRecreateMarker).pathExists
+  if ← (System.FilePath.mk "/proc/self/fdinfo").isDir then
+    let sweep ← scratchPass sm20Root (← OrbNode.Posix.nowEpoch) 0 0
+    check "production collector honors the claim and preserves recreated paths"
+      (sweep.fieldUInt64? "refused" == some 0 &&
+       (← (System.FilePath.mk recreateMarker).pathExists) &&
+       (← (System.FilePath.mk cliRecreateMarker).pathExists) &&
+       !(← (System.FilePath.mk sm20Root / ".scratch").readDir).any (fun entry => entry.fileName.startsWith ".retire-"))
   let _ ← IO.Process.output { cmd := "rm", args := #["-rf", recreateDir, cliScratchDir] }
   let scratchAfter ← l20d.getScratchReceipt? sm20Receipt.id
   let .ok () ← l20d.upsertContainerLeader {

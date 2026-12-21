@@ -19,7 +19,11 @@
   <a href="https://relens.ai/community">Discord</a>
 </p>
 
-![Orb on macOS, following a Verity coding mission](screenshots/orb-desktop.webp)
+[![Orb on macOS, following a Verity coding mission](screenshots/orb-desktop.webp)](https://github.com/Th0rgal/orb/releases/tag/showcase-media)
+
+<p align="center">
+  <sub>Click the screenshot above to watch the <a href="https://github.com/Th0rgal/orb/releases/tag/showcase-media">rolling showcase tour video</a> (<code>showcase-media</code> release).</sub>
+</p>
 
 ## Choose where your agent works
 
@@ -74,6 +78,8 @@ Cursor Cloud API account.
 
 ## Get started
 
+> **Try Demo Mode (`orb --demo`)**: Launch Orb offline with zero external network requests using `orb --demo` (or `?demo=1&preset=showcase&freeze=1` in the web client) to explore the Verity proof mission, Providers quota view, and docked `/btw` side panel without configuring a server or API keys.
+
 1. **Run Core.** Follow the [Docker guide](docs/install-docker.md) or
    [native Linux guide](docs/install-native.md). It keeps the project record,
    mission history and remote execution services.
@@ -88,7 +94,7 @@ Cursor Cloud API account.
 ## Under the hood
 
 **Orb is the client; Core is its backend.**
-Desktop is built with SolidJS, a thin native WebKit shell (`macos_shell/` on macOS, `linux_shell/` on Linux), and the Lean 4 `orb-locald` daemon; Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
+Desktop is built with SolidJS, a thin native shell (`macos_shell/` on macOS, `lean/OrbDesktop/` Wayland + Vulkan 1.3 + WPE WebKit shell on Linux), and the Lean 4 `orb-locald` daemon; Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
 projects, missions, event history and remote-node coordination, backed by the
 formal Lean 4 decision kernel (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`) for orchestration, proxy and mission lifecycle, and
 cross-client projections. The
@@ -103,7 +109,7 @@ and mission records as Orb.
 
 ### Lightweight by default
 
-Orb Desktop avoids bundling Chromium or Node.js, pairing a native WebKit shell (`macos_shell/`, `linux_shell/`) with the compiled Lean 4 `orb-locald` daemon and SQLite tail-slice hydration:
+Orb Desktop avoids bundling Chromium or Node.js, pairing a native shell (`macos_shell/`, `lean/OrbDesktop/` Wayland + Vulkan 1.3 + WPE WebKit shell) with the compiled Lean 4 `orb-locald` daemon and SQLite tail-slice hydration:
 
 | Metric *(ARM64 Linux, Wayland)* | Orb Desktop | Electron Agent IDE *(Antigravity 2.25)* | Difference |
 | --- | ---: | ---: | --- |

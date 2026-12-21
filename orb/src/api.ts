@@ -1,4 +1,5 @@
 import { confirmsSend } from "./sendReconciliation";
+import { DEMO_API_URL, DEMO_JWT, isDemoMode } from "./demo/demoMode";
 import { observeCoreMissionTitle } from "./renames";
 import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
@@ -75,6 +76,7 @@ const ENDPOINT_COOLDOWN_MS = 20_000;
 const DELTA_CURSOR_OVERLAP_MS = 2_000;
 
 export function getApiUrl(): string {
+  if (isDemoMode()) return DEMO_API_URL;
   return localStorage.getItem(URL_KEY) ?? DEFAULT_URL;
 }
 
@@ -308,6 +310,9 @@ export function transportFetch(
   explicitPriority?: RequestPriority,
   defaultWireTimeoutMs?: number,
 ): Promise<Response> {
+  if (isDemoMode()) {
+    return import("./demo/demoTransport").then((m) => m.handleDemoRequest(path, init));
+  }
   const target = (explicitBase ?? getApiUrl()).trim().replace(/\/+$/, "");
   const streaming = isStreamingFetch(path, init);
   const rawPrio = headerValue(init?.headers, "X-Orb-Priority") as RequestPriority | undefined;
@@ -432,12 +437,14 @@ async function transportFetchDirect(target: string, path: string, init?: Request
 }
 
 export function setApiUrl(url: string) {
+  if (isDemoMode()) return;
   const clean = url.trim().replace(/\/+$/, "");
   if (clean !== getApiUrl()) resetTransportState();
   quotaSafeStorage.setItem(URL_KEY, clean);
 }
 
 export function getJwt(): string | null {
+  if (isDemoMode()) return DEMO_JWT;
   return localStorage.getItem(JWT_KEY);
 }
 
@@ -488,7 +495,7 @@ export function sanitizeWsErrorText(error: unknown): string {
 }
 
 const [connected, setConnected] = createSignal(!!getJwt());
-export const isConnected = connected;
+export const isConnected = (): boolean => isDemoMode() || connected();
 const [sessionExpired, setSessionExpired] = createSignal(false);
 /** Core refused to renew the session: the sign-in form says so and keeps URL and username. */
 export const isSessionExpired = sessionExpired;
@@ -596,6 +603,7 @@ function desktopCredential(url: string, token: string, options?: ConnectionOptio
 }
 
 export function setConnection(url: string, token: string, options?: ConnectionOptions): void | Promise<void> {
+  if (isDemoMode()) return;
   if (options?.persist !== false && accountHandoff()) {
     return persistDesktopConnection(desktopCredential(url, token, options))
       .then(() => setConnection(url, token, { persist: false, username: options?.username }));
@@ -635,6 +643,7 @@ export function setConnection(url: string, token: string, options?: ConnectionOp
  * An expired session keeps local missions bound to this endpoint, ready for the next sign-in.
  */
 export function clearConnection(options?: { persist?: boolean; expired?: boolean }): void | Promise<void> {
+  if (isDemoMode()) return;
   const token = getJwt();
   const expected = token ? { api_url: getApiUrl(), token } : undefined;
   if (expected && options?.persist !== false && accountHandoff()) {
@@ -1263,6 +1272,12 @@ export interface RemoteNodeView {
   disk_total_bytes?: number | null;
   disk_available_bytes?: number | null;
   disk_pressure_pinned?: boolean;
+  disk_auto_admissible?: boolean | null;
+  min_free_disk_bytes?: number | null;
+  disk_reserved_bytes?: number | null;
+  disk_reclaimable_bytes?: number | null;
+  disk_reclaimed_bytes?: number | null;
+  last_cleanup_epoch?: number | null;
   id: string;
   /** Human name for managed machines ("small-a"); `id` stays immutable. */
   display_name?: string | null;
@@ -1563,6 +1578,7 @@ function catalogStorageKey(path: string, token = getJwt()): string {
 }
 
 function pruneStaleCatalogKeys(keepKey: string, path: string): void {
+  if (isDemoMode()) return;
   const suffix = `:${path}`;
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -1590,7 +1606,7 @@ export function lastBackendModels(): Record<string, BackendModelOption[]> | unde
 async function cachedCatalog<T>(path:string, valid?: (value: unknown) => boolean, force = false, allowCachedFallback = true):Promise<T>{
  const version=connectionVersion(),token=getJwt();
  const key=catalogStorageKey(path,token);
- try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}return value;}
+ try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);if(!isDemoMode()){pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}}return value;}
  catch(error){
   if(!allowCachedFallback||version!==connectionVersion()||getJwt()!==token||error instanceof ApiError)throw error;
   if(catalogMemory.has(key)){const mem=catalogMemory.get(key);if(!valid || valid(mem))return mem as T;}
@@ -1811,7 +1827,9 @@ export async function listProviders(
   if (version === connectionVersion() && token === getJwt() && isConnected() && isAIProviderArray(list)) {
     const key = catalogStorageKey("/api/ai/providers", token);
     catalogMemory.set(key, list);
-    try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    if (!isDemoMode()) {
+      try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    }
   }
   return list;
 }
@@ -2483,9 +2501,11 @@ export function recordMissionSyncCursor(rows: readonly Mission[], fullSync: bool
     syncedAt: fullSync ? Date.now() : (prev?.syncedAt ?? Date.now()),
     polls: fullSync ? 0 : ((prev?.polls ?? 0) + 1),
   };
-  try {
-    localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
-  } catch { /* ignore storage errors */ }
+  if (!isDemoMode()) {
+    try {
+      localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
+    } catch { /* ignore storage errors */ }
+  }
 }
 
 export async function listMissions(limit = 200, options?: { updatedSince?: string }): Promise<Mission[]> {
@@ -3013,7 +3033,16 @@ export function transferFence(mission: Pick<Mission, "state_revision" | "run_gen
 
 /** A transfer must reach Core even on an already acknowledged source. Only
  * Core can replay the handoff receipt for the original version pair. */
-export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string }]): Promise<void> {
+export function uncertainArchiveResponse(error: unknown): boolean {
+  return error instanceof RequestTimeoutError || (error instanceof InvalidApiResponseError && error.streamReadFailed) ||
+    (error instanceof ApiError && [502, 503, 504].includes(error.status));
+}
+
+export class ArchivePending extends Error {
+  constructor(readonly delayMs: number) { super("Core is finishing the transfer."); }
+}
+
+export async function archiveMission(id: string, ...handoff: [] | [string, TransferFence, { backend: string; model_override: string; model_effort?: string; poll_only?: boolean }]): Promise<void> {
   const version = connectionVersion();
   if (handoff.length) {
     const [successor, fence, intent] = handoff;
@@ -3021,23 +3050,41 @@ export async function archiveMission(id: string, ...handoff: [] | [string, Trans
     if (!backend) throw new Error("Missing transfer backend.");
     if (!successor?.trim() || successor === id || !fence) throw new Error("Invalid transfer destination or version.");
     const checked = transferFence({ state_revision: fence.expected_state_revision, run_generation: fence.expected_run_generation });
-    const receipt = await api<{ ok: boolean; mission_id: string; status: string }>(
-      `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
-        manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "acknowledged", successor_mission_id: successor, ...checked,
-          expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
-          expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
-      })).catch(transferRouteError);
-    if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id || receipt.status !== "acknowledged") {
-      throw new Error("Core did not confirm the transfer.");
+    type ArchiveReply = {
+      ok: boolean; mission_id: string; status: string; successor_mission_id?: string;
+      run_generation?: number; state_revision?: number; retry_after_ms?: number;
+    };
+    const exact = (revision?: number, generation?: number) =>
+      revision === checked.expected_state_revision + 1 &&
+      (generation === checked.expected_run_generation || generation === checked.expected_run_generation + 1);
+    let confirmed = false;
+    try {
+      const receipt = await api<ArchiveReply>(
+        `/api/control/missions/${encodeURIComponent(id)}/transfer-archive`, withIdempotencyKey({
+          manualTransferRetry: true, method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ durable: true, poll_only: intent.poll_only, status: "acknowledged", successor_mission_id: successor, ...checked,
+            expected_successor_backend: backend, expected_successor_model: intent.model_override.trim() || undefined,
+            expected_successor_effort: intent.model_effort?.trim().toLowerCase() || undefined }),
+        })).catch(transferRouteError);
+      if (version !== connectionVersion() || receipt?.ok !== true || receipt.mission_id !== id)
+        throw new Error("Core did not confirm the transfer.");
+      if (receipt.status === "pending" && receipt.successor_mission_id === successor)
+        throw new ArchivePending(Math.max(500, Math.min(5000, Number(receipt.retry_after_ms) || 750)));
+      if (receipt.status !== "acknowledged") throw new Error("Core did not confirm the transfer.");
+      confirmed = receipt.successor_mission_id === successor && exact(receipt.state_revision, receipt.run_generation);
+    } catch (error) {
+      // A transport timeout cannot tell us whether Core committed the write.
+      if (!uncertainArchiveResponse(error) || version !== connectionVersion()) throw error;
+      const row = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
+      if (version !== connectionVersion() || row?.id !== id || row.status !== "acknowledged" ||
+          row.superseded_by_mission_id !== successor || !exact(row.state_revision, row.run_generation)) throw error;
+      confirmed = true;
     }
-    const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
-    if (version !== connectionVersion() || source.status !== "acknowledged" || source.superseded_by_mission_id !== successor ||
-        // A first archive advances the run generation too. Linking an
-        // already acknowledged source advances just its revision.
-        (source.run_generation !== checked.expected_run_generation && source.run_generation !== checked.expected_run_generation + 1) ||
-        transferFence(source).expected_state_revision !== checked.expected_state_revision + 1) {
-      throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
+    if (!confirmed) {
+      const source = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+      if (version !== connectionVersion() || source.id !== id || source.status !== "acknowledged" ||
+          source.superseded_by_mission_id !== successor || !exact(source.state_revision, source.run_generation))
+        throw new Error("The original conversation has no matching handoff. Refresh before continuing.");
     }
     await confirmCoreChange({ id, status: "acknowledged" });
     return;

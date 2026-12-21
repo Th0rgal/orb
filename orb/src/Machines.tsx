@@ -1,4 +1,5 @@
 import { AgentSoftware } from "./AgentSoftware";
+import { isDemoMode } from "./demo/demoMode";
 import { ErrorToast } from "./toast";
 import { ResourceIcon } from "./ResourceIcon";
 import { readHistory, saveHistory, freshSamples, historyScope } from "./resourceCache";
@@ -129,6 +130,22 @@ function FleetRow(p: {
       <Resource label="Disk" used={disk()} total={p.node?.disk_total_bytes ?? p.core?.disk_total} />
       <Show when={p.node?.resource_history?.some(s => s.gpu != null)}><Resource label="GPU" value={p.node!.resource_history!.at(-1)?.gpu != null ? `${Math.round(p.node!.resource_history!.at(-1)!.gpu!)}%` : "Unavailable"} /></Show>
     </div>
+      <Show when={p.node?.status === "online" && p.node.disk_available_bytes != null && p.node}>
+        {node => <SettingsRow
+          title={node().disk_pressure_pinned ? "Storage · Job admission paused"
+            : node().disk_auto_admissible === false ? "Storage · Automatic placement paused" : "Storage"}
+          desc={[
+            [node().disk_available_bytes, "free"],
+            [node().disk_reserved_bytes, "reserved for jobs"],
+            [node().min_free_disk_bytes, "minimum free"],
+            [node().disk_reclaimable_bytes, "reclaimable scratch"],
+            [node().disk_reclaimed_bytes, "freed on last sweep"],
+          ].map(([value, name]) => typeof value === "number" ? gib(value) + " " + name : null)
+            .concat((node().last_cleanup_epoch ?? 0) > 0
+              ? "Last sweep " + new Date(node().last_cleanup_epoch! * 1000).toLocaleString() : null)
+            .filter(Boolean).join(" · ")}
+        />}
+      </Show>
       <Show when={isAdminUser() && p.node && !isManagedNode(p.node)}>
         <div class="machine-capacity-editor">
           <SettingsRow
@@ -264,6 +281,7 @@ function MachinesPage() {
   });
 
   onMount(() => {
+    if (isDemoMode()) return;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;

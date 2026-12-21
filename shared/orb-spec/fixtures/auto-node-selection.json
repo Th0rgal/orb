@@ -3,6 +3,40 @@
   "minDiskBytes": 21474836480,
   "cases": [
     {
+      "name": "a small volume honors the Core disk decision instead of applying the legacy floor twice",
+      "backend": "opencode",
+      "nodes": [
+        {
+          "id": "small-volume",
+          "status": "online",
+          "disk_total_bytes": 40802189312,
+          "disk_available_bytes": 9234179686,
+          "min_free_disk_bytes": 5368709120,
+          "disk_auto_admissible": true
+        }
+      ],
+      "expected": "small-volume"
+    },
+    {
+      "name": "a fresh reservation blocks auto placement despite ample physical space",
+      "backend": "opencode",
+      "nodes": [
+        {
+          "id": "babylon",
+          "status": "online",
+          "disk_available_bytes": 107374182400,
+          "disk_auto_admissible": false
+        },
+        {
+          "id": "ashur",
+          "status": "online",
+          "disk_available_bytes": 107374182400,
+          "disk_auto_admissible": true
+        }
+      ],
+      "expected": "ashur"
+    },
+    {
       "name": "excludes small label even when idle and main nodes are busy (incident 4a2512c8)",
       "backend": "antigravity",
       "nodes": [

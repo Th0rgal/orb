@@ -37,6 +37,25 @@ open OrbNode.ProjectContext
 open OrbNode.PrivdClient
 open OrbNode.Runner
 
+/-- Round byte estimates up. No smaller field may override a larger estimate.
+    Default Lean builds reserve 15 GiB. Ordinary missions receive their estimate
+    from Core, including its 2 GiB default. -/
+def jobReservationGiB? (jv payload : JVal) : Option Nat := do
+  let readSize (input : JVal) (field : String) : Option Nat :=
+    match input.fieldOrNull field with
+    | .null => some 0
+    | value => value.asNat?
+  let envelope ← readSize jv "reserved_disk_gib"
+  let declared ← readSize payload "reserved_disk_gib"
+  let bytes ← readSize payload "estimated_disk_bytes"
+  let estimate := max (max envelope declared) ((bytes + 1073741823) / 1073741824)
+  return if estimate == 0 && payload.fieldStr? "kind" == some "lean_build" then 15 else estimate
+
+def jobFitsDisk (ledger : Ledger) (free floorBytes requestedGiB : UInt64) : Bool :=
+  let committed := ledger.reservedBytes requestedGiB
+  free >= committed &&
+    (Orb.Kernel.nodeDiskAdmissionStep free committed floorBytes 0 0 0 &&& 256) != 0
+
 structure HttpRequest where
   method        : String
   rawPath       : String
@@ -840,13 +859,6 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
           return (rt, textResp 403 "lean_build jobs are reserved for shared admin builder lanes", preLaunches, #[])
         if let .error err := validateLeanBuildPayload payloadVal rt.cfg.envAllowlist then
           return (rt, textResp 422 err, preLaunches, #[])
-        let st ← OrbNode.Posix.hostStats rt.cfg.workDir
-        let estDiskNat := (payloadVal.fieldNat? "estimated_disk_bytes").getD 0
-        let estDisk : UInt64 :=
-          if estDiskNat > 0xFFFFFFFFFFFFFFFF then 0xFFFFFFFFFFFFFFFF else estDiskNat.toUInt64
-        let availAfterEst := if st.diskAvailBytes > estDisk then st.diskAvailBytes - estDisk else 0
-        if verifyNodeCapacityDisk rt.cfg.capacityTotal rt.cfg.coordinatorCapacity availAfterEst rt.cfg.minFreeDiskBytes 0 0 != 1 then
-          return (rt, textResp 422 "insufficient free disk space below min_free_disk_bytes floor", preLaunches, #[])
       else if kind == "raw_command" then
         let longRunning := (payloadVal.fieldBool? "long_running").getD false
         if !longRunning && claims.callerRole != "member" && claims.unixUsername.isNone then
@@ -870,13 +882,15 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       if rawAuthMode != "readonly" && rawAuthMode != "writer" then
         return (rt, textResp 422 s!"invalid authority_mode '{rawAuthMode}'", preLaunches, #[])
       let placeKind := ((jv.fieldStr? "placement_kind").orElse (fun _ => payloadVal.fieldStr? "placement_kind")).getD "managed"
-      let rawDiskGibNat ← do
-        match (jv.fieldNat? "reserved_disk_gib").orElse (fun _ => payloadVal.fieldNat? "reserved_disk_gib") with
-        | some g => pure g
-        | none => pure (((payloadVal.fieldNat? "estimated_disk_bytes").getD 0) / 1073741824)
+      let some rawDiskGibNat := jobReservationGiB? jv payloadVal
+        | return (rt, textResp 422 "disk estimates must be non-negative integers", preLaunches, #[])
       if rawDiskGibNat > Ledger.maxReservedDiskGib.toNat then
         return (rt, textResp 422 s!"invalid reserved_disk_gib '{rawDiskGibNat}' (max {Ledger.maxReservedDiskGib})", preLaunches, #[])
       let diskGib := rawDiskGibNat.toUInt64
+      -- This check and insertQueued run in the serialized jobs dispatcher.
+      let stats ← OrbNode.Posix.hostStats rt.cfg.workDir
+      if !jobFitsDisk rt.ledger stats.diskAvailBytes rt.cfg.minFreeDiskBytes diskGib then
+        return (rt, textResp 422 "insufficient free disk space below min_free_disk_bytes floor", preLaunches, #[])
       let rawOpId := ((jv.fieldStr? "operation_id").orElse (fun _ => payloadVal.fieldStr? "operation_id")).getD jobId
       let opBoot := ((jv.fieldUInt64? "node_boot_epoch").orElse (fun _ => payloadVal.fieldUInt64? "node_boot_epoch")).getD rt.ledger.nodeBootEpoch
       let rawWsId := ((jv.fieldStr? "workspace_id").orElse (fun _ => payloadVal.fieldStr? "workspace_id")).getD missionId
@@ -2154,10 +2168,10 @@ def handleRequestConcurrent
     | .error errResp => return errResp
     | .ok (.ok fastResp) => return fastResp
     | .ok (.error (nodeId, workDir)) =>
-      let scopeStopped ← stopLostJobScopeOutsideLock nodeId workDir key
+      let (scopeStopped, scopeKey?) ← stopLostJobScopeOutsideLock nodeId workDir key
       let (resp, postLaunches) ← mtx.atomically do
         let rt ← get
-        match ← cancelJob rt key actor reason (some scopeStopped) with
+        match ← cancelJob rt key actor reason (some scopeStopped) scopeKey? with
         | .error "not_found" => return (textResp 404 s!"job {key} not found", (#[] : Array PendingAsyncLaunch))
         | .error msg => return (textResp 500 msg, #[])
         | .ok (rt', updated, cancelRequested) =>
@@ -2332,6 +2346,23 @@ def runServerLoop (rtInit : NodeRuntime) (dialCred? : Option OrbNode.Dial.DialCr
   let cordonedRef ← IO.mkRef false
   let _ ← startProjectContextDaemon rtInit.cfg.workDir goneRef
   let _ ← spawnAutoUpdateDaemon mtx goneRef coreUrlRef cordonedRef dialCred?
+  -- Single consumer per worker. No filesystem walk or database operation owns
+  -- the request mutex, and cleanup remains independent of auto-update settings.
+  let _ ← IO.asTask (prio := Task.Priority.dedicated) do
+    while !(← goneRef.get) do
+      let (cfg, cursor) ← mtx.atomically do
+        let rt ← get
+        return (rt.cfg, rt.scratchTelemetry.cursor)
+      let mut delay := 300
+      match ← (sweepNodeScratch cfg cursor).toBaseIO with
+      | .error _ => IO.eprintln "[storage] scratch sweep unavailable; retaining previous telemetry"
+      | .ok sample =>
+        mtx.atomically do
+          modify fun rt => { rt with scratchTelemetry := sample }
+        if sample.cursor != 0 then delay := 15
+      for _ in [:delay] do
+        if ← goneRef.get then break
+        IO.sleep 1000
   let capacityPollMs := rtInit.cfg.capacityPollMs
   let mut lastCapacityEnvMtime ← capacityEnvMtime? rtInit.cfg.envFile
   let mut nextCapacityPoll ← IO.monoMsNow

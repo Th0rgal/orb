@@ -608,6 +608,12 @@ jobs:
         run: |
           python3 -m unittest discover -v -s scripts -p 'test_*.py'
 
+      - name: Check regression ledger
+        run: |
+          if [[ -f scripts/check_regression_ledger.py ]]; then
+            python3 scripts/check_regression_ledger.py
+          fi
+
   orb-build:
     name: Orb build
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).

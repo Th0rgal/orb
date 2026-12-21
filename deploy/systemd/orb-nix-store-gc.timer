@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Orb build host's Nix store pressure twice daily
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=12h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

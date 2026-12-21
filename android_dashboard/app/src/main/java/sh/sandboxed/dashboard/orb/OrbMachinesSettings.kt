@@ -552,6 +552,24 @@ fun OrbMachinesSettingsPage(
                                             }
                                             OrbKeyValueLine("Memory", memStr)
                                             OrbKeyValueLine("Disk", diskStr)
+                                            if (node.str("status") == "online" && node.double("disk_available_bytes") != null) {
+                                                when {
+                                                    node.bool("disk_pressure_pinned") == true -> OrbKeyValueLine("Storage", "Job admission paused")
+                                                    node.bool("disk_auto_admissible") == false -> OrbKeyValueLine("Storage", "Automatic placement paused")
+                                                }
+                                                for ((key, label) in listOf(
+                                                    "disk_available_bytes" to "Free",
+                                                    "disk_reserved_bytes" to "Reserved for jobs",
+                                                    "min_free_disk_bytes" to "Minimum free",
+                                                    "disk_reclaimable_bytes" to "Reclaimable scratch",
+                                                    "disk_reclaimed_bytes" to "Freed on last sweep"
+                                                )) {
+                                                    node.double(key)?.let { OrbKeyValueLine(label, String.format("%.1f GiB", it / 1073741824.0)) }
+                                                }
+                                                node.double("last_cleanup_epoch")?.takeIf { it > 0 }?.let {
+                                                    OrbKeyValueLine("Last sweep", java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.toLong() * 1000L)))
+                                                }
+                                            }
                                             if (cpuVal != null) {
                                                 OrbKeyValueLine("CPU", cpuVal)
                                             }
@@ -719,13 +737,13 @@ object OrbComputePlacement {
     }
 
     fun isAutoSchedulableNode(node: OrbDict, backend: String? = null): Boolean {
-        if (OrbJSON.str(node, "status") != "online" || node["cordoned"] == true || node["disk_pressure_pinned"] == true) return false
+        if (OrbJSON.str(node, "status") != "online" || node["cordoned"] == true || node["disk_pressure_pinned"] == true || node["disk_auto_admissible"] == false) return false
         val labels = (node["labels"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
         if ("manual-only" in labels || "managed" in labels || "small" in labels) return false
         val mem = (node["mem_available_bytes"] as? Number)?.toLong()
         if (mem != null && mem < MIN_AUTO_NODE_MEM_BYTES) return false
         val disk = (node["disk_available_bytes"] as? Number)?.toLong()
-        if (disk != null && disk < MIN_AUTO_NODE_DISK_BYTES) return false
+        if (node["disk_auto_admissible"] !is Boolean && disk != null && disk < MIN_AUTO_NODE_DISK_BYTES) return false
         if (!backend.isNullOrEmpty()) {
             val quarantined = (node["quarantined_harnesses"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
             if (backend in quarantined) return false

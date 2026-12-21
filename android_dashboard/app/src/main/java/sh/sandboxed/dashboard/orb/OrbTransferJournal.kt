@@ -27,7 +27,7 @@ internal data class OrbTransferVersion(val revision: Long, val generation: Long)
 
 internal data class OrbTransferReceipt(
     val version: OrbTransferVersion, val backend: String, val model: String, val id: String,
-    val stage: Stage = Stage.Prepared
+    val stage: Stage = Stage.Prepared, val durableFork: Boolean = false
 ) {
     enum class Stage { Stopping, WaitingForExit, Prepared, Starting, Archiving, Failed, Changed, Refused }
     val retry get() = stage !in setOf(Stage.Failed, Stage.Changed, Stage.Refused)
@@ -39,6 +39,7 @@ internal data class OrbTransferReceipt(
 
     fun archive(): OrbDict = buildMap {
         putAll(version.fences())
+        put("durable", true)
         put("status", "acknowledged")
         put("successor_mission_id", id)
         put("expected_successor_backend", expectedBackend)
@@ -47,7 +48,13 @@ internal data class OrbTransferReceipt(
 
     // Core's fork endpoint accepts an explicit primary key. Reusing the
     // idempotency header alone does not prevent duplicate forks there.
-    fun fork(): OrbDict = mapOf("id" to id, "backend" to backend, "model_override" to model, "idempotency_key" to id)
+    fun fork(): OrbDict = buildMap {
+        put("id", id)
+        put("backend", backend)
+        put("model_override", model)
+        put("idempotency_key", id)
+        if (durableFork) put("archive_after_fork", version.fences())
+    }
 }
 
 internal typealias TransferRequest = suspend (id: String, suffix: String, body: OrbDict?) -> OrbDict
@@ -76,7 +83,7 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
         check(UUID.fromString(id).toString() == id && id != source)
         val backend = (row["backend"] as String).also { check(it.isNotBlank()) }
         return OrbTransferReceipt(OrbTransferVersion.read(row), backend, row["model_override"] as String,
-            id, OrbTransferReceipt.Stage.valueOf(row["stage"] as String))
+            id, OrbTransferReceipt.Stage.valueOf(row["stage"] as String), row.containsKey("archive_after_fork"))
     }
 
     suspend fun load(): OrbTransferReceipt? = withContext(Dispatchers.IO) {
@@ -138,7 +145,9 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
         if (!original(row)) throw OrbError("The original conversation changed. Reopen it before transferring.")
         val stage = if (OrbHarnessTransfer.sourceStopped(row)) OrbTransferReceipt.Stage.Prepared
             else OrbTransferReceipt.Stage.Stopping
-        return save(OrbTransferReceipt(OrbTransferVersion.read(row), backend, model, UUID.randomUUID().toString(), stage))
+        return save(OrbTransferReceipt(OrbTransferVersion.read(row), backend, model, UUID.randomUUID().toString(), stage,
+            durableFork = row["placement_kind"] != "client" && row["origin"] != "client" &&
+                (row["backend"] as? String)?.startsWith("cloud_") != true))
     }
 
     suspend fun transfer(
@@ -229,13 +238,24 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                 preview(receipt)
             }
 
+            var resumed: OrbDict? = null
             if (receipt.stage == OrbTransferReceipt.Stage.Archiving) {
                 // A lost reply can also mean the archive already committed.
                 // Replay that receipt even if the successor has since been edited.
                 val row = detail(source, request)
                 if (original(row)) {
                     if (OrbTransferVersion.read(row) != receipt.version || !OrbHarnessTransfer.sourceStopped(row)) changed()
-                    receipt = receipt.copy(stage = OrbTransferReceipt.Stage.Starting)
+                    // A worker can commit between this read and a destination check.
+                    resumed = try {
+                        post("/transfer-archive", receipt.archive() + ("poll_only" to true))
+                    } catch (e: OrbError) {
+                        val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
+                        val canRetry = (e.status == 409 && (reason == "transfer_not_submitted" || reason == "mission_running")) ||
+                            (e.status == 503 && reason == "transfer_store_unavailable")
+                        if (!canRetry) throw e
+                        receipt = receipt.copy(stage = OrbTransferReceipt.Stage.Starting)
+                        null
+                    }
                 } else if (row["status"] != "acknowledged" || row["superseded_by_mission_id"] != id) changed()
             }
             if (receipt.stage == OrbTransferReceipt.Stage.Starting) {
@@ -265,26 +285,53 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                     throw OrbError("Waiting for the destination to become ready. Retry to check startup.")
             }
 
-            val response = try {
-                post("/transfer-archive", receipt.archive())
-            } catch (e: OrbError) {
-                if (e.status == 409) {
-                    val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
-                    if (reason != "mission_running") changed()
-                    val row = detail(source, request)
-                    if (!original(row) || !OrbHarnessTransfer.sourceStopped(row) ||
-                        OrbTransferVersion.read(row) != receipt.version) changed()
+            val expected = OrbTransferVersion(receipt.version.revision + 1, receipt.version.generation + 1)
+            suspend fun submitArchive(): OrbDict {
+                val body = receipt.archive()
+                for (poll in 0..20) {
+                    val result = if (poll == 0) resumed ?: post("/transfer-archive", body)
+                        else post("/transfer-archive", body + ("poll_only" to true))
+                    if (result["status"] != "pending") return result
+                    if (result["ok"] != true || result["mission_id"] != source ||
+                        result["successor_mission_id"] != id || poll == 20) break
+                    val base = (result["retry_after_ms"] as? Number)?.toLong()?.coerceIn(500L, 5000L) ?: 750L
+                    delay((base shl minOf(poll, 3)).coerceAtMost(5000L) + kotlin.random.Random.nextLong(200L))
                 }
-                throw e
+                throw OrbError("Waiting for archive confirmation. Check status again.")
+            }
+            val response = try {
+                submitArchive()
+            } catch (e: Exception) {
+                val status = (e as? OrbError)?.status
+                if (e is java.io.IOException || status in setOf(502, 503, 504) ||
+                    (e is OrbError && status == null && (e.message.contains("timeout", true) || e.message.contains("timed out", true)))) {
+                    val row = detail(source, request)
+                    if (row["status"] != "acknowledged" || row["superseded_by_mission_id"] != id ||
+                        OrbTransferVersion.read(row) != expected) throw e
+                    row + mapOf("ok" to true, "mission_id" to source, "successor_mission_id" to id)
+                } else {
+                    if (e is OrbError && e.status == 409) {
+                        val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
+                        if (reason != "mission_running") changed()
+                        val row = detail(source, request)
+                        if (!original(row) || !OrbHarnessTransfer.sourceStopped(row) ||
+                            OrbTransferVersion.read(row) != receipt.version) changed()
+                    }
+                    throw e
+                }
             }
             if (response["ok"] != true || response["mission_id"] != source || response["status"] != "acknowledged")
                 throw OrbError("The archive was not confirmed. Retry to check it.")
             val next = destinationOrNull() ?: changed()
-            val confirmed = detail(source, request)
-            if (confirmed["status"] != "acknowledged" || confirmed["superseded_by_mission_id"] != id)
-                throw OrbError("The replacement is not confirmed. Refresh the original conversation.")
-            if (OrbTransferVersion.read(confirmed) != OrbTransferVersion(
-                    receipt.version.revision + 1, receipt.version.generation + 1)) changed()
+            if (response["successor_mission_id"] == id && response.containsKey("state_revision") &&
+                response.containsKey("run_generation")) {
+                if (OrbTransferVersion.read(response) != expected) changed()
+            } else {
+                val confirmed = detail(source, request)
+                if (confirmed["status"] != "acknowledged" || confirmed["superseded_by_mission_id"] != id)
+                    throw OrbError("The replacement is not confirmed. Refresh the original conversation.")
+                if (OrbTransferVersion.read(confirmed) != expected) changed()
+            }
             withContext(Dispatchers.IO) { file.delete() }
             return OrbRow(id, next)
         } finally {

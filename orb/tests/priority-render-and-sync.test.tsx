@@ -4,6 +4,7 @@ import { createSignal } from "solid-js";
 import type { Mission } from "../src/api";
 import {
   applyInlinePresentationPatch,
+  patchPresentationRows,
   evaluateInlinePresentationPatch,
   PRESENTATION_FALLBACK_COALESCE_MS,
 } from "../src/App";
@@ -117,6 +118,26 @@ describe("1. Sidebar badge lag & presentation poll storm (App.tsx)", () => {
     updated_at: "2026-12-17T10:05:00Z",
     metadata_updated_at: "2026-12-17T10:04:00Z",
     ...overrides,
+  });
+
+  it("applies a burst in one list pass and retains newer fields, ambiguity and missing IDs", () => {
+    const rows = Array.from({length: 1000}, (_, i) => baseMission({id: String(i)}));
+    const frames = Array.from({length: 401}, (_, i) => ({
+      status: "active", state_revision: i + 6, metadata_updated_at: "2026-12-19T10:00:00Z", title: "title-" + i,
+    }));
+    const events = new Map<string, Record<string, unknown>[]>([
+      ["0", [...frames, {status:"interrupted", state_revision: 3}]],
+      ["1", [{status:"cancelled"}]], ["unknown", frames],
+    ]);
+    const missing = new Set(events.keys()), ambiguous = new Set<string>();
+    const lookup = vi.spyOn(events, "get");
+    const result = patchPresentationRows(rows, events, ambiguous, missing);
+    expect(lookup).toHaveBeenCalledTimes(rows.length);
+    expect(result[0]).toMatchObject({ title: "title-400", state_revision: 406 });
+    expect(result[1]).toBe(rows[1]);
+    expect(result[999]).toBe(rows[999]);
+    expect([...ambiguous]).toEqual(["1"]);
+    expect([...missing]).toEqual(["unknown"]);
   });
 
   it("coalesces legacy presentation hints without inline status at 120ms instead of 1500ms", () => {

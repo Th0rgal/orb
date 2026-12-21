@@ -3,6 +3,7 @@ import {batch} from "solid-js";
 import { ApiError, InvalidApiResponseError, api, encodeWsJwtSubprotocol, recoverSessionAfter401, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
 import { log } from "./log";
 import { nativeInvoke } from "./native";
+import { isDemoMode } from "./demo/demoMode";
 import { requestDone, streamLoad, timed } from "./diagnostics";
 import {
   SYNC_MAX_PAYLOAD_BYTES,
@@ -590,6 +591,7 @@ function endpointClassByte(url = getApiUrl()): number {
 }
 
 export function isMultiplexSyncActive(): boolean {
+  if (isDemoMode()) return false;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return false;
   if (typeof WebSocket === "undefined") return false;
   return Boolean(getJwt() || forceMultiplexSyncForTest);
@@ -626,6 +628,7 @@ function toWsUrl(httpBase: string, path: string): string {
 }
 
 function getOrCreateSyncHub(): MultiplexSyncHub | null {
+  if (isDemoMode()) return null;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return null;
   if (typeof WebSocket === "undefined") return null;
   const jwt = getJwt();
@@ -1155,11 +1158,33 @@ export function streamMission(
       highestSeq = Number(stepped.state.seq);
     }
   };
-  let fragments:StreamEvent[]=[],paint:ReturnType<typeof setTimeout>|undefined;
-  const flush=()=>{clearTimeout(paint);paint=undefined;const pending=fragments;fragments=[];if(pending.length)timed('stream text',()=>batch(()=>{if(onBatch)onBatch(pending);else for(const event of pending)onEvent(event);}));};
-  // Thinking deltas and rapid tool_call/tool_result bursts are coalesced into
-  // the 16 ms frame batch so parallel tool waves run a single reconciliation pass.
-  const deliver=(event:StreamEvent)=>{if(typeof event.sequence==="number")advanceCursor(event.sequence);if(event.type==='text_delta'||event.type==='text_op'||event.type==='tool_call'||event.type==='tool_result'||(event.type==='thinking'&&event.data.done!==true)){fragments.push(event);paint??=setTimeout(flush,16);}else{flush();timed(`stream ${event.type}`,()=>onEvent(event));}};
+  let fragments: StreamEvent[] = [], paint: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    clearTimeout(paint);
+    paint = undefined;
+    const pending = fragments;
+    fragments = [];
+    if (!pending.length) return;
+    timed(profile === "presentation" ? "stream presentation batch" : "stream text", () => batch(() => {
+      if (onBatch) onBatch(pending);
+      else for (const event of pending) onEvent(event);
+    }));
+  };
+  const deliver = (event: StreamEvent) => {
+    if (typeof event.sequence === "number") advanceCursor(event.sequence);
+    const presentation = profile === "presentation" && onBatch && event.type === "mission_presentation" &&
+      event.data.kind !== "mission_deleted";
+    const delta = profile !== "presentation" && (event.type === "text_delta" || event.type === "text_op" ||
+      event.type === "tool_call" || event.type === "tool_result" || (event.type === "thinking" && event.data.done !== true));
+    if (presentation || delta) {
+      fragments.push(event);
+      if (presentation && fragments.length >= 256) flush();
+      else paint ??= setTimeout(flush, 16);
+    } else {
+      flush();
+      timed(`stream ${event.type}`, () => onEvent(event));
+    }
+  };
   const handleCaughtUp = (cursor: number | null, replayed: number) => {
     flush();
     if (typeof cursor === "number") {
