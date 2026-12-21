@@ -20,6 +20,7 @@ class OrbTransferJournalTest {
     private val previews = mutableListOf<OrbTransferReceipt.Stage>()
 
     private fun expectedArchive(id: String) = mapOf(
+        "durable" to true,
         "expected_state_revision" to version.revision, "expected_run_generation" to version.generation,
         "successor_mission_id" to id, "status" to "acknowledged",
         "expected_successor_backend" to "codex", "expected_successor_model" to "model"
@@ -43,6 +44,8 @@ class OrbTransferJournalTest {
                 "tags" to listOf("fork-of:source"), "status" to started, "superseded_by_mission_id" to "")
             suffix == "" -> throw OrbError("missing", 404)
             id == "source" && suffix == "/transfer-archive" -> {
+                if (body?.get("poll_only") == true && !committed)
+                    throw OrbError("missing", 409, """{"error":"transfer_not_submitted"}""")
                 archives.add(body!!)
                 assertEquals(expectedArchive(target!!), body)
                 committed = true
@@ -194,8 +197,37 @@ class OrbTransferJournalTest {
         assertTrue(OrbHarnessTransfer.sourceStopped(source() + ("remote_job" to mapOf("node_state" to "cancelled"))))
     }
 
+    @Test fun timeoutAfterCommitReconcilesWithoutAnotherWrite() = runBlocking {
+        val result = send { id, suffix, body ->
+            val response = core(id, suffix, body)
+            if (suffix == "/transfer-archive") throw java.net.SocketTimeoutException("timeout")
+            response
+        }
+        assertEquals(target, result.id)
+        assertEquals(1, forks.size)
+        assertEquals(1, archives.size)
+        assertNull(open().load())
+    }
+
+    @Test fun pendingArchivePollsOnlyTheOriginalReceipt() = runBlocking {
+        var pending: OrbDict? = null
+        val result = send { id, suffix, body ->
+            if (suffix == "/transfer-archive" && pending == null) {
+                pending = body
+                mapOf("ok" to true, "mission_id" to id, "successor_mission_id" to target, "status" to "pending")
+            } else if (suffix == "/transfer-archive") {
+                assertEquals(true, body?.get("poll_only"))
+                core(id, suffix, body!! - "poll_only")
+            } else core(id, suffix, body)
+        }
+        assertEquals(target, result.id)
+        assertEquals(1, forks.size)
+        assertEquals(pending, archives.single())
+    }
+
     @Test fun exactStoppedVersionSurvivesProcessRestartAndLostCommit() = runBlocking {
         val lost = runCatching { send { id, suffix, body ->
+            if (committed && id == "source" && suffix == "") throw OrbError("offline")
             val response = core(id, suffix, body)
             if (suffix == "/transfer-archive") throw OrbError("timeout")
             response
@@ -221,6 +253,7 @@ class OrbTransferJournalTest {
         assertEquals(target, send().id)
         assertEquals(1, forks.size)
         assertEquals(forks.single()["id"], forks.single()["idempotency_key"])
+        assertEquals(version.fences(), forks.single()["archive_after_fork"])
         assertTrue(OrbTransferReceipt.Stage.Starting in previews)
     }
 
