@@ -4781,30 +4781,55 @@ private def dispatchMissionControlAndGitRoutes?
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return some (.ok (mkJson cCode cBody))
       let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-      let includeHistory := missionHistoryRequested rawTarget
+      let qParams := parseQueryParams rawTarget
+      let number := fun (name : String) => (qParams.find? (·.1 == name)).bind (·.2.toNat?)
+      let includeHistory := qParams.any (fun pair => pair.1 == "include_history" && #["true","1"].contains pair.2)
+      let (stateRevision, head) ← match ← openHead st.store mid with
+        | .error err => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape err}}"))
+        | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
+        | .ok (some pair) => pure pair
+      if number "since_seq" == some head && number "known_revision" == some stateRevision then
+        return some (.ok (mkJson 200 s!"\{\"protocol\":1,\"unchanged\":true,\"max_seq\":{head},\"state_revision\":{stateRevision}}"))
       match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
       | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
       | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
       | .ok (some mJson) =>
-        let qParams := parseQueryParams rawTarget
-        let limNat := ((qParams.find? (fun p => p.1 == "limit")).bind (fun p => p.2.toNat?)).getD 200
-        let sinceSeq? := ((qParams.find? (fun p => p.1 == "since_seq")).bind (fun p => p.2.toNat?)).map Nat.toUInt64
-        let maxPayload := ((qParams.find? (fun p => p.1 == "max_payload")).bind (fun p => p.2.toNat?)).getD 4096
-        let spineLim := ((qParams.find? (fun p => p.1 == "spine_limit")).bind (fun p => p.2.toNat?)).getD 80
-        let tailTurns? := ((qParams.find? (fun p => p.1 == "tail_turns")).bind (fun p => p.2.toNat?)).map (fun n => max 1 (min 20 n))
+        let limNat := max 1 (min 500 ((number "limit").getD 200))
+        let sinceSeq? := (number "since_seq").map Nat.toUInt64
+        let maxPayload := (number "max_payload").getD 256
+        let spineLim := (number "spine_limit").getD 80
+        let tailTurns? := number "tail_turns"
+        let lag := number "tail_on_lag" == some 1 && sinceSeq?.any (fun cursor => head - cursor.toNat > limNat)
+        let budget := max 2 (min 131072 ((number "max_tail_bytes").getD 131072))
+        let coldBudget := if sinceSeq?.isNone && tailTurns?.isSome then some budget else none
         let minSeq? ←
           match sinceSeq?, tailTurns? with
-          | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns
+          | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns budget
           | _, _ => pure none
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? with
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
+          let .ok context ← openContext st.store mid pg.maxSeq
+            | return some (.ok (mkJson 500 "{\"error\":\"context_failed\"}"))
+          let .ok btw ← activeBtw st.store mid callerOpt
+            | return some (.ok (mkJson 500 "{\"error\":\"btw_failed\"}"))
+          let gap ← if lag then do
+              let cursor := sinceSeq?.getD 0
+              let boundary := pg.nextCursor.getD 0
+              if boundary > cursor + 1 then
+                let .ok (bridge, continuation) ← gapSpine st.store mid cursor boundary
+                  | return some (.ok (mkJson 500 "{\"error\":\"gap_spine_failed\"}"))
+                let extra := (continuation.map fun next => s!"\"gap_spine_has_more\":true,\"gap_spine_next_cursor\":{next},").getD ""
+                pure s!"{extra}\"gap_spine\":{bridge},\"gap\":\{\"from_seq\":{cursor + 1},\"to_seq\":{boundary - 1}},"
+              else pure ""
+            else pure ""
           let queueJson ← match ← listRemoteQueueJson st.store "core" mid with
             | .ok qj => pure qj
             | .error _ => pure "[]"
           let (spineJson, spineHasMore, spineNextCursor?) ←
             if sinceSeq?.isNone && pg.hasMore && spineLim > 0 then
-              match ← queryMissionEventsPage st.store mid none pg.nextCursor spineLim #[] (some maxPayload) (some "transcript") with
+              let remaining := coldBudget.map (fun cap => cap - pg.eventsJson.utf8ByteSize)
+              match ← queryMissionEventsPage st.store mid none pg.nextCursor spineLim #[] (some maxPayload) (some "transcript") none remaining with
               | .ok spg => pure (spg.eventsJson, spg.hasMore, spg.nextCursor)
               | .error _ => pure ("[]", false, none)
             else
@@ -4825,6 +4850,7 @@ private def dispatchMissionControlAndGitRoutes?
             else pure ""
           let bundle :=
             s!"\{\"protocol\":1,\"mission\":{mJson},\"events\":{pg.eventsJson},\"spine\":{spineJson}," ++
+            s!"{gap}\"state_revision\":{stateRevision},\"context\":{renderCompact context},\"active_btw\":{renderCompact btw}," ++
             s!"\"queue\":{queueJson},\"max_seq\":{pg.maxSeq},\"has_more\":{hmJson}," ++
             s!"\"spine_has_more\":{shmJson},\"spine_next_cursor\":{sncJson}," ++
             s!"\"next_cursor\":{ncJson},\"page_max_seq\":{pmJson},\"reset\":{resetJson}{recovery}}"
@@ -5273,7 +5299,7 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
   let cRows ← execParamQuery st.store.missionsDb
     ("SELECT c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
      "COALESCE(c.trigger_kind,'time'), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
-     "COALESCE(m.placement_kind,''), COALESCE(m.status,'awaiting_user') " ++
+     "COALESCE(m.placement_kind,''), COALESCE(m.status,'awaiting_user'), CASE WHEN c.trigger_kind='time' THEN max(0,c.due_epoch-unixepoch(c.created_at)) END " ++
      "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1 LIMIT 1;") #[cid]
   match cRows with
   | .error e => return mkJson 500 s!"\{\"error\":{jsonEscape e}}"
@@ -5330,6 +5356,7 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
         ("type", .str "user_message"),
         ("content", .str effPrompt),
         ("source", .str "wakeup"),
+        ("metadata", wakeupMetadata trigKind (cell r 9).toNat?),
         ("continuation_id", .str cid)
       ])
       discard <| appendMissionEvent st.store cMid "user_message" payload nowIso

@@ -2156,13 +2156,14 @@ def emitMissionEventAndBroadcastSeq
     if !msg.isEmpty then
       if let .ok rows ← execParamQuery store.missionsDb latestEventSql #[missionId] then
         if repeatsError rows msg then return 0
+  let payloadJson := stampPresentation evType payloadJson
   match ← appendMissionEvent store missionId evType payloadJson nowIso with
   | .ok seq =>
     if !(← isBroadcastHubBridged broadcastHub?) then
-      publishControlEvent broadcastHub? evType payloadJson (some missionId) (some seq)
+      publishControlEvent broadcastHub? evType (stampContextVersion evType payloadJson seq) (some missionId) (some seq)
     return seq
   | .error _ =>
-    publishControlEvent broadcastHub? evType payloadJson (some missionId)
+    if evType != "context" then publishControlEvent broadcastHub? evType payloadJson (some missionId)
     return 0
 
 def emitMissionEventAndBroadcast
@@ -2806,6 +2807,20 @@ private def persistDiscoveredSessionId (store : CoreStore) (missionId sid : Stri
       "UPDATE missions SET session_id=?2, resumable=1 WHERE id=?1 AND COALESCE(session_id,'')<>?2;"
       #[missionId, clean]
 
+private def emitContextReading (store : CoreStore) (hub? : Option BroadcastHub)
+    (mid nowIso model : String) (used : Nat) : IO Unit := do
+  let capacity := (OrbBin.HarnessProxy.defaultModelLimits model).context
+  emitMissionEventAndBroadcast store hub? mid "context"
+    (renderCompact (.obj #[("used_tokens", .nat used), ("limit_tokens", .nat capacity)])) nowIso
+
+def claudeParentContext? (frame : JVal) : Option Nat := do
+  let parent := frame.fieldOrNull "parent_tool_use_id"
+  guard (parent == .null || parent == .str "")
+  let usage := (frame.fieldOrNull "message").fieldOrNull "usage"
+  let input ← usage.fieldNat? "input_tokens"
+  return input + (usage.fieldNat? "cache_creation_input_tokens").getD 0 +
+    (usage.fieldNat? "cache_read_input_tokens").getD 0
+
 private def ingestClaudeStreamLine
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
@@ -2842,6 +2857,9 @@ private def ingestClaudeStreamLine
             (renderCompact (.obj #[("content", .str th)])) nowIso
   else if ty == "assistant" then
     let msg := jv.fieldOrNull "message"
+    if let some used := claudeParentContext? jv then
+      let model := (msg.fieldStr? "model").getD ""
+      emitContextReading store broadcastHub? missionId nowIso ("anthropic/" ++ model) used
     let blocks := (msg.fieldArr? "content").getD #[]
     for blk in blocks do
       let bty := (blk.fieldStr? "type").getD ""
@@ -2918,6 +2936,10 @@ private def ingestRemoteHarnessLine
   else
     let parsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent harness rawLine
     let mut next := acc
+    if let some input := parsed.inputTokens? then
+      let model := (parsed.model?.orElse fun _ => acc.model?).getD (if harness == "codex" then "gpt-" else "")
+      emitContextReading store broadcastHub? missionId nowIso model
+        (input.toNat + (parsed.cacheReadTokens?.getD 0).toNat)
     if let some sid := parsed.sessionId?.filter (!·.isEmpty) then
       if next.sessionId? != some sid then
         next := { next with sessionId? := some sid }
@@ -4983,7 +5005,8 @@ partial def submitRemoteMissionTurn
     if !cid.isEmpty then
       emitMissionEventAndBroadcast store broadcastHub? spec.missionId "user_message"
         (renderCompact (.obj #[("type", .str "user_message"), ("content", .str spec.prompt),
-          ("source", .str "wakeup"), ("continuation_id", .str cid)])) submitNowIso
+          ("source", .str "wakeup"), ("metadata", wakeupMetadata "remote_goal" none),
+          ("continuation_id", .str cid)])) submitNowIso
   match ← callRemoteNodeHttpOpt relayHub? mc? effTarget "POST" "/jobs" (some submitBody) #[] 20000 with
   | .error e =>
     -- The request may have been accepted before the transport failed. Keep the
@@ -5995,7 +6018,7 @@ def interruptHungRemoteTurns
 private def schedulerColumnsSql : String :=
   "SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
   "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
-  schedulerSavedPromptSql ++ " AS saved_prompt "
+  schedulerSavedPromptSql ++ " AS saved_prompt, CASE WHEN c.trigger_kind='time' THEN max(0,c.due_epoch-unixepoch(c.created_at)) END "
 
 private def dueChildSql : String :=
   "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
@@ -6284,6 +6307,7 @@ def tickContinuationScheduler
                   ("type", .str "user_message"),
                   ("content", .str effPrompt),
                   ("source", .str "wakeup"),
+                  ("metadata", wakeupMetadata (if reason == "remote_goal" then reason else trigKind) (cell r 12).toNat?),
                   ("continuation_id", .str cid), ("wakeup_request_id", .str requestId),
                   ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1)),
                   ("coalesced_request_ids", .arr (companions.map fun c => JVal.str c.2.1))

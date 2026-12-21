@@ -1622,8 +1622,9 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
     "UPDATE missions SET history_json='[{\"content\":\"history-sentinel\"}]' WHERE id='m-zw-fast-new';" #[]
   for suffix in #["", "/open?since_seq=2"] do
     let path := "/api/control/missions/m-zw-fast-new" ++ suffix
-    let (fullStatus, fullBytes, _) ← sendReqHdr "GET" path adminTok ""
-    let lightPath := path ++ (if suffix.isEmpty then "?" else "&") ++ "include_history=false"
+    let fullPath := if suffix.isEmpty then path else path ++ "&include_history=true"
+    let (fullStatus, fullBytes, _) ← sendReqHdr "GET" fullPath adminTok ""
+    let lightPath := if suffix.isEmpty then path ++ "?include_history=false" else path
     let (lightStatus, lightBytes, _) ← sendReqHdr "GET" lightPath adminTok ""
     let full := (String.fromUTF8? fullBytes).getD ""
     let light := (String.fromUTF8? lightBytes).getD ""
