@@ -12,7 +12,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "check:bundle": "node scripts/check-bundle.mjs",
-    "test:browser": "node scripts/test-browser.mjs"
+    "test:browser": "node scripts/test-browser.mjs",
+    "test:demo": "playwright test --config playwright.demo.config.ts"
   },
   "dependencies": {
     "dompurify": "3.4.17",

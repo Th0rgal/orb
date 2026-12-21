@@ -1,4 +1,5 @@
 import { confirmsSend } from "./sendReconciliation";
+import { DEMO_API_URL, DEMO_JWT, isDemoMode } from "./demo/demoMode";
 import { observeCoreMissionTitle } from "./renames";
 import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
@@ -75,6 +76,7 @@ const ENDPOINT_COOLDOWN_MS = 20_000;
 const DELTA_CURSOR_OVERLAP_MS = 2_000;
 
 export function getApiUrl(): string {
+  if (isDemoMode()) return DEMO_API_URL;
   return localStorage.getItem(URL_KEY) ?? DEFAULT_URL;
 }
 
@@ -308,6 +310,9 @@ export function transportFetch(
   explicitPriority?: RequestPriority,
   defaultWireTimeoutMs?: number,
 ): Promise<Response> {
+  if (isDemoMode()) {
+    return import("./demo/demoTransport").then((m) => m.handleDemoRequest(path, init));
+  }
   const target = (explicitBase ?? getApiUrl()).trim().replace(/\/+$/, "");
   const streaming = isStreamingFetch(path, init);
   const rawPrio = headerValue(init?.headers, "X-Orb-Priority") as RequestPriority | undefined;
@@ -432,12 +437,14 @@ async function transportFetchDirect(target: string, path: string, init?: Request
 }
 
 export function setApiUrl(url: string) {
+  if (isDemoMode()) return;
   const clean = url.trim().replace(/\/+$/, "");
   if (clean !== getApiUrl()) resetTransportState();
   quotaSafeStorage.setItem(URL_KEY, clean);
 }
 
 export function getJwt(): string | null {
+  if (isDemoMode()) return DEMO_JWT;
   return localStorage.getItem(JWT_KEY);
 }
 
@@ -488,7 +495,7 @@ export function sanitizeWsErrorText(error: unknown): string {
 }
 
 const [connected, setConnected] = createSignal(!!getJwt());
-export const isConnected = connected;
+export const isConnected = (): boolean => isDemoMode() || connected();
 const [sessionExpired, setSessionExpired] = createSignal(false);
 /** Core refused to renew the session: the sign-in form says so and keeps URL and username. */
 export const isSessionExpired = sessionExpired;
@@ -596,6 +603,7 @@ function desktopCredential(url: string, token: string, options?: ConnectionOptio
 }
 
 export function setConnection(url: string, token: string, options?: ConnectionOptions): void | Promise<void> {
+  if (isDemoMode()) return;
   if (options?.persist !== false && accountHandoff()) {
     return persistDesktopConnection(desktopCredential(url, token, options))
       .then(() => setConnection(url, token, { persist: false, username: options?.username }));
@@ -635,6 +643,7 @@ export function setConnection(url: string, token: string, options?: ConnectionOp
  * An expired session keeps local missions bound to this endpoint, ready for the next sign-in.
  */
 export function clearConnection(options?: { persist?: boolean; expired?: boolean }): void | Promise<void> {
+  if (isDemoMode()) return;
   const token = getJwt();
   const expected = token ? { api_url: getApiUrl(), token } : undefined;
   if (expected && options?.persist !== false && accountHandoff()) {
@@ -1569,6 +1578,7 @@ function catalogStorageKey(path: string, token = getJwt()): string {
 }
 
 function pruneStaleCatalogKeys(keepKey: string, path: string): void {
+  if (isDemoMode()) return;
   const suffix = `:${path}`;
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -1596,7 +1606,7 @@ export function lastBackendModels(): Record<string, BackendModelOption[]> | unde
 async function cachedCatalog<T>(path:string, valid?: (value: unknown) => boolean, force = false, allowCachedFallback = true):Promise<T>{
  const version=connectionVersion(),token=getJwt();
  const key=catalogStorageKey(path,token);
- try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}return value;}
+ try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);if(!isDemoMode()){pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}}return value;}
  catch(error){
   if(!allowCachedFallback||version!==connectionVersion()||getJwt()!==token||error instanceof ApiError)throw error;
   if(catalogMemory.has(key)){const mem=catalogMemory.get(key);if(!valid || valid(mem))return mem as T;}
@@ -1817,7 +1827,9 @@ export async function listProviders(
   if (version === connectionVersion() && token === getJwt() && isConnected() && isAIProviderArray(list)) {
     const key = catalogStorageKey("/api/ai/providers", token);
     catalogMemory.set(key, list);
-    try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    if (!isDemoMode()) {
+      try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    }
   }
   return list;
 }
@@ -2489,9 +2501,11 @@ export function recordMissionSyncCursor(rows: readonly Mission[], fullSync: bool
     syncedAt: fullSync ? Date.now() : (prev?.syncedAt ?? Date.now()),
     polls: fullSync ? 0 : ((prev?.polls ?? 0) + 1),
   };
-  try {
-    localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
-  } catch { /* ignore storage errors */ }
+  if (!isDemoMode()) {
+    try {
+      localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
+    } catch { /* ignore storage errors */ }
+  }
 }
 
 export async function listMissions(limit = 200, options?: { updatedSince?: string }): Promise<Mission[]> {
