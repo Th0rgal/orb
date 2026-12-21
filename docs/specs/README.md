@@ -1,6 +1,6 @@
 # Specification & Spec Card Index
 
-Categorized index of all behavioral specifications under `docs/specs/` (41 specs) and formal Spec Cards under `docs/spec-cards/` (9 cards), grouped by domain.
+Categorized index of all behavioral specifications under `docs/specs/` (42 specs) and formal Spec Cards under `docs/spec-cards/` (9 cards), grouped by domain.
 
 ## Quick Governance Links
 
@@ -75,6 +75,7 @@ Categorized index of all behavioral specifications under `docs/specs/` (41 specs
 | [mission-stats.md](mission-stats.md) | Mission spend statistics |
 | [poor-network-transport.md](poor-network-transport.md) | Poor-network transport, priority scheduling & local-first continuity |
 | [side-questions.md](side-questions.md) | Side question (`/btw`) client state & reconciliation |
+| [transcript-monotonicity.md](transcript-monotonicity.md) | Monotonic transcript join-semilattice, 1-RTT `/open` wire contract & two-tier streaming |
 | [version-skew.md](version-skew.md) | Version skew detection across desktop and Android |
 
 ### Spec Cards (`docs/spec-cards/`)
