@@ -12,7 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -114,7 +112,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -181,7 +178,8 @@ data class OrbWorkStep(
     val kind: Kind,
     val title: String,
     val detail: String?,
-    val filePath: String?
+    val filePath: String?,
+    val callId: String? = null
 ) {
     enum class Kind {
         Thinking,
@@ -290,7 +288,7 @@ object OrbTimelineBuilder {
                 val data = ev.dict("data") ?: ev.raw
                 val meta = ev.dict("metadata") ?: OrbJSON.dict(data["metadata"]) ?: emptyMap()
                 val queued = OrbJSON.bool(meta, "queued") == true || OrbJSON.bool(data, "queued") == true
-                val itemKey = "ev-$evIdx-${ev.id}"
+                val itemKey = OrbTranscriptLattice.identity(ev)
                 when {
                     (type == "user_message" || type == "user") && !queued -> streamItems.add(OrbStreamItem.User(itemKey))
                     type.contains("think") || type == "reasoning" -> streamItems.add(OrbStreamItem.Think(itemKey))
@@ -325,7 +323,8 @@ object OrbTimelineBuilder {
                     }
                     type.contains("tool_call") || type == "tool_use" || type == "tool" || type == "action" -> {
                         val step = parseToolStep(ev, data)
-                        if (step != null) pendingWork.add(step)
+                        if (step != null) pendingWork.add(step.copy(callId = OrbJSON.str(data, "tool_call_id", "call_id")
+                            ?: ev.str("tool_call_id", "call_id") ?: OrbJSON.str(meta, "tool_call_id", "call_id")))
                     }
                 }
             }
@@ -377,12 +376,13 @@ object OrbTimelineBuilder {
                 val ts = msg.str("created_at", "timestamp", "updated_at")
                 if (role == "user" || role == "operator" || role == "human") {
                     if (text.isNotEmpty()) {
-                        if (isControllerWake(text)) {
-                            turns.add(OrbTurn.Wake("wake-$idx-${msg.id}", text, ts))
+                        val presentation = OrbJSON.str(msg.dict("metadata"), "presentation")
+                        if (presentation?.let { it != "user" } ?: isControllerWake(text)) {
+                            turns.add(OrbTurn.Wake("wake-${OrbTranscriptLattice.identity(msg)}", text, ts))
                         } else {
                             val sender = (msg.str("sender_username") ?: OrbJSON.str(msg.dict("metadata"), "sender_username"))
                                 ?.trim()?.takeIf { it.isNotEmpty() }
-                            turns.add(OrbTurn.User("u-$idx-${msg.id}", text, ts, senderUsername = sender))
+                            turns.add(OrbTurn.User("u-${OrbTranscriptLattice.identity(msg)}", text, ts, senderUsername = sender))
                         }
                     }
                 } else if (role == "assistant" || role == "agent") {
@@ -397,7 +397,7 @@ object OrbTimelineBuilder {
                     val displayText = goalStripped ?: text
                     if (displayText.trim().isNotEmpty() && !OrbActivityCompaction.isPlaceholderTurn(displayText) && !foldedInCurrentTurn) {
                         lastAssistantTurnIndex = turns.size
-                        val turn = OrbTurn.Assistant("a-$idx-${msg.id}", displayText, ts)
+                        val turn = OrbTurn.Assistant("a-${OrbTranscriptLattice.identity(msg)}", displayText, ts)
                         turns.add(turn)
                         sources?.get(msg)?.let { onAssistant?.invoke(it, turn) }
                     }
@@ -683,11 +683,18 @@ fun OrbConversationPage(
     val messagesCacheKey = remember(missionId) { "mission_msgs_${missionId ?: "new"}" }
     val eventsCacheKey = remember(missionId) { "mission_events_${missionId ?: "new"}" }
 
+    val telemetry = remember(missionId) { OrbTranscriptLattice() }
+    var contextUsage by remember(missionId) { mutableStateOf<OrbDict?>(null) }
+    var rawGap by remember(missionId) { mutableStateOf<LongRange?>(null) }
+    var appliedThrough by remember(missionId) { mutableStateOf<Long?>(null) }
     var messages by remember(missionId) {
         val cached = if (missionId != null) OrbReadCache.readMemoryRows(messagesCacheKey) else emptyList()
-        val seeded = if (cached.isNotEmpty()) cached
+        val tail = if (cached.isEmpty() && missionId != null) {
+            OrbJSON.dictList(OrbDisk.read("mission_tail_$missionId")).map { OrbRow(it) }
+        } else emptyList()
+        val seeded = if (cached.isNotEmpty()) cached else if (tail.isNotEmpty()) tail
             else (currentMission?.rows("history")?.takeIf { it.isNotEmpty() } ?: initialMission?.rows("history") ?: emptyList())
-        if (cached.isEmpty() && seeded.isNotEmpty() && missionId != null) {
+        if (cached.isEmpty() && tail.isEmpty() && seeded.isNotEmpty() && missionId != null) {
             OrbReadCache.saveRowsMemoryOnly(messagesCacheKey, seeded)
         }
         mutableStateOf(seeded)
@@ -708,7 +715,7 @@ fun OrbConversationPage(
         verifiableAccount = OrbAccountAction.verifiableAccount(action, providers, isAdmin)
     }
     // Streamed reply: deltas coalesce to one state change per frame (OrbStreamText.kt).
-    val live = remember(missionId) { OrbLiveText(scope) }
+    val live = remember(missionId) { OrbLiveText(scope, frameDispatcher = Dispatchers.Default) }
     // False until the first history fetch for this mission settles, so an existing
     // conversation shows a loading row instead of the "Start a conversation" empty state.
     val fastReopen = remember(missionId) {
@@ -1080,12 +1087,7 @@ fun OrbConversationPage(
 
     fun mergeMissionEvents(existing: List<OrbRow>, incoming: List<OrbRow>): List<OrbRow> {
         if (incoming.isEmpty()) return existing
-        val byKey = LinkedHashMap<Any, OrbRow>(existing.size + incoming.size)
-        for (row in existing + incoming) {
-            val key: Any = row.int("sequence", "seq") ?: row.id
-            byKey[key] = row
-        }
-        var sorted = byKey.values.sortedWith(compareBy { it.int("sequence", "seq") ?: Int.MAX_VALUE })
+        var sorted = OrbTranscriptLattice.merge(existing, incoming)
         val latestDeltaSeq = sorted.lastOrNull { ev ->
             val t = (ev.str("event_type", "type") ?: "").lowercase()
             val eid = ev.str("event_id")
@@ -1097,18 +1099,6 @@ fun OrbConversationPage(
                 val eid = ev.str("event_id")
                 val seq = ev.int("sequence", "seq") ?: Int.MAX_VALUE
                 t == "text_delta" && (eid == null || eid == "text_delta_latest") && seq < latestDeltaSeq
-            }
-        }
-        if (sorted.size > 600) {
-            val tailStartSeq = sorted[sorted.size - 400].int("sequence", "seq") ?: 0
-            val lastUserSeq = sorted.lastOrNull { ev ->
-                (ev.str("event_type", "type") ?: "").lowercase() == "user_message" && OrbJSON.bool(ev.dict("metadata"), "queued") != true
-            }?.int("sequence", "seq") ?: 0
-            sorted = sorted.filter { ev ->
-                val seq = ev.int("sequence", "seq") ?: Int.MAX_VALUE
-                val t = (ev.str("event_type", "type") ?: "").lowercase()
-                val tool = (ev.str("tool_name", "name", "tool") ?: "").lowercase()
-                seq >= tailStartSeq || (seq >= lastUserSeq && (t == "user_message" || tool in setOf("todowrite", "todo_write", "update_plan")))
             }
         }
         return sorted
@@ -1191,6 +1181,9 @@ fun OrbConversationPage(
         val settingsRemoteRevBefore = mState.settingsRemoteRevision
         var anyFetchOk = false
         var latestDetailForTarget: OrbRow? = null
+        var unchanged = false
+        var reset = false
+        var pageCoverage: Long? = null
         var bundledQueuePresent = false
         var bundledQueueForTarget: Any? = null
         var bundledQueueFetchedAtMs = Long.MIN_VALUE
@@ -1203,7 +1196,7 @@ fun OrbConversationPage(
             kotlinx.coroutines.coroutineScope {
                 val jobs = idsToLoad.map { cid ->
                     async(Dispatchers.IO) {
-                        val maxPayload = OrbReadCache.RESULT_KEEP_CHARS
+                        val maxPayload = 256
                         val savedHistory = OrbConversationHistory.forMission(OrbReadCache.loadRowsAsync("mission_msgs_$cid"), cid)
                             .filter { it.raw["inbox_preview"] != true }
                         val conversationCursor = savedHistory.takeIf { it.isNotEmpty() && it.all { row -> row.int("sequence") != null } }?.maxOf { it.int("sequence")!! }
@@ -1226,10 +1219,19 @@ fun OrbConversationPage(
                         val requested = if (canary) {
                             OrbAnswerRecovery.requestCursor(account, cid, previous, lastSeq, retryAnswer)
                         } else lastSeq?.toLong()?.takeIf { it > 0 }
-                        val initial = if (!knownCloudHint) {
+                        val firstPage = if (!knownCloudHint) {
                             core.fetchMissionOpenBundle(cid, requested, limit = 150, maxPayload = maxPayload)
                         } else null
+                        val initial = if (firstPage?.get("reset") == true && requested != null) {
+                            if (cid == targetId) reset = true
+                            core.fetchMissionOpenBundle(cid) ?: firstPage
+                        } else firstPage
                         fun stillEnabled() = current() && OrbAnswerRecovery.enabled(context.filesDir, cid)
+                        if (initial?.get("unchanged") == true) {
+                            anyFetchOk = true
+                            if (cid == targetId) unchanged = true
+                            return@async Triple(cid, savedHistory, existingForCid)
+                        }
                         val recovering = canary && initial?.get("recovery") != null
                         if (recovering) recoveryStarted = true
                         val anchor = if (canary && initial != null) {
@@ -1241,7 +1243,7 @@ fun OrbConversationPage(
                             }
                         } else null
                         val openBundle = anchor?.page ?: initial
-                        val since = if (anchor != null) anchor.since else requested
+                        val since = if (firstPage?.get("reset") == true) null else if (anchor != null) anchor.since else requested
 
                         val detail: Map<String, Any?>?
                         val conversation: List<OrbRow>?
@@ -1251,7 +1253,17 @@ fun OrbConversationPage(
                         if (openBundle != null) {
                             anyFetchOk = true
                             detail = OrbJSON.dict(openBundle["mission"])
-                            val spineRows = OrbJSON.dictList(openBundle["spine"]).map { OrbRow(it) }
+                            val spineRows = OrbTranscriptLattice.spine(openBundle)
+                            if (cid == targetId && account == OrbDisk.currentScope() && clearEpoch == OrbReadCache.clearEpoch()) {
+                                val page = OrbTranscriptLattice().open(openBundle)
+                                pageCoverage = page.appliedThrough(since)
+                                telemetry.observeContext(page.context)
+                                contextUsage = telemetry.context
+                                val gap = OrbJSON.dict(openBundle["gap"])
+                                val from = (gap?.get("from_seq") as? Number)?.toLong()
+                                val to = (gap?.get("to_seq") as? Number)?.toLong()
+                                if (from != null && to != null && from <= to) rawGap = from..to
+                            }
                             val tailRows = OrbJSON.dictList(openBundle["events"]).map { OrbRow(it) }
                             // A pre-terminal page must clear the previous run's witness.
                             if (cid == targetId && (!canary || openBundle["recovery"] == null) && account == OrbDisk.currentScope()) {
@@ -1275,9 +1287,9 @@ fun OrbConversationPage(
                             val bundledMsgs = (spineRows + tailRows).filter {
                                 (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes
                             }
-                            val needConversationBackfill =
+                            val needConversationBackfill = openBundle["gap_spine"] == null && (
                                 (!recovering && since != null && (hasMore || conversationCursor == null)) ||
-                                    (since == null && coldSpineTruncated)
+                                    (since == null && coldSpineTruncated))
                             conversation = if (needConversationBackfill) {
                                 orbTry(OrbLog.Category.Network, "conversation messages") {
                                     core.fetchRows("/api/control/missions/${core.encodeComponent(cid)}/events?types=user_message,assistant_message,assistant_message_canonical&limit=400&max_payload=$maxPayload$conversationSuffix", "events")
@@ -1343,7 +1355,7 @@ fun OrbConversationPage(
                             cloudHistRows
                         } else if (!conversation.isNullOrEmpty()) {
                             OrbConversationHistory.merge(
-                                if (conversationCursor == null) emptyList() else savedHistory,
+                                if (conversationCursor == null || firstPage?.get("reset") == true) emptyList() else savedHistory,
                                 conversation, covered = recovering && since != null
                             )
                         } else if (conversationCursor != null) {
@@ -1353,7 +1365,7 @@ fun OrbConversationPage(
                         } else {
                             allMissions.firstOrNull { it.id == cid }?.rows("history") ?: emptyList()
                         }
-                        if (!recovering && since != null && lastSeq != null && tailCount >= 150) {
+                        if (!recovering && openBundle?.get("gap") == null && since != null && lastSeq != null && tailCount >= 150) {
                             var cursor = collectedEvs.lastOrNull()?.int("sequence", "seq") ?: lastSeq
                             var fullPage = true
                             for (page in 0 until 2) {
@@ -1378,7 +1390,9 @@ fun OrbConversationPage(
                                 if (tail.isNotEmpty()) collectedEvs.addAll(tail)
                             }
                         }
-                        var mergedEvs = if (lastSeq != null && lastSeq > 0 && existingForCid.isNotEmpty()) {
+                        var mergedEvs = if (firstPage?.get("reset") == true) {
+                            collectedEvs.toList()
+                        } else if (lastSeq != null && lastSeq > 0 && existingForCid.isNotEmpty()) {
                             mergeMissionEvents(existingForCid, collectedEvs)
                         } else if (collectedEvs.isNotEmpty()) {
                             mergeMissionEvents(emptyList(), collectedEvs)
@@ -1526,9 +1540,17 @@ fun OrbConversationPage(
             }
 
             if (recoveryStarted && (delivery == null || !current())) return@withLock
+            if (reset) {
+                messages = messages.filter(OrbConversationHistory::isOptimisticLocal)
+                events = emptyList()
+                appliedThrough = null
+                rawGap = null
+                live.resetTurn()
+                OrbWarmSyncCoordinator.resetCursor(core, targetId)
+            }
             if (allMsgs.isNotEmpty()) {
-                messages = OrbConversationHistory.preserveOptimistic(messages, allMsgs, targetId)
-                OrbReadCache.saveRows(messagesCacheKey, allMsgs)
+                messages = OrbConversationHistory.joinHistory(messages, allMsgs, targetId)
+                OrbReadCache.saveRows(messagesCacheKey, messages.filterNot(OrbConversationHistory::isOptimisticLocal))
             }
             if (allEvs.isNotEmpty()) {
                 if (targetId == missionId && currentEditor()) {
@@ -1536,7 +1558,7 @@ fun OrbConversationPage(
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { errorMessage = "Could not reconcile saved sends." }
                 }
-                events = OrbReadCache.compactEvents(allEvs)
+                events = if (chainIds.size == 1) mergeMissionEvents(events, allEvs) else OrbReadCache.compactEvents(allEvs)
                 if (!committed) OrbReadCache.saveRows(eventsCacheKey, events)
             }
             delivery?.let {
@@ -1563,9 +1585,11 @@ fun OrbConversationPage(
                 mState.followUps = mState.followUps.reconciled(deliveredMessagesFrom(messages, events, targetId))
             }
             live.reconcileStored(targetEvents, working = effectiveWorking, streamAdvanced = live.streamEpoch != streamEpochBefore)
-            OrbWarmSyncCoordinator.markMissionSynced(core, targetId, targetEvents.lastOrNull()?.int("sequence", "seq")?.toLong())
+            val covered = pageCoverage ?: OrbTranscriptLattice().join(targetEvents).appliedThrough(appliedThrough)
+            appliedThrough = listOfNotNull(appliedThrough, covered).maxOrNull()
+            OrbWarmSyncCoordinator.markMissionSynced(core, targetId, appliedThrough)
             liveRow?.let { OrbMissionUnreadStore.markSeen(it) }
-            if (targetId == missionId && !bundledQueuePresent) {
+            if (targetId == missionId && !bundledQueuePresent && !unchanged) {
                 refreshFollowUps(targetId)
             }
         } catch (t: Throwable) {
@@ -1634,7 +1658,7 @@ fun OrbConversationPage(
     LaunchedEffect(missionId, lifecycleOwner) {
         val id = missionId ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val sinceSeq = events.lastOrNull()?.int("sequence", "seq")?.toLong()
+            val sinceSeq = appliedThrough ?: OrbTranscriptLattice().join(targetMissionEvents(events, id)).appliedThrough(null)
             val token = OrbWarmSyncCoordinator.attachMissionListener(
                 core = core,
                 missionId = id,
@@ -1653,9 +1677,7 @@ fun OrbConversationPage(
                     evType == "sync_caught_up" -> {
                         mState.streamConnected = true
                     }
-                    evType == "text_delta" || evType == "delta" -> {
-                        live.applyTextDelta(parsed)
-                    }
+                    evType == "text_delta" || evType == "delta" -> live.enqueueTextDelta(parsed)
                     evType == "text_op" -> {
                         live.applyTextOp(parsed)
                     }
@@ -1763,9 +1785,9 @@ fun OrbConversationPage(
         } else null
         if (id != missionId || account != OrbDisk.currentScope() || clearEpoch != OrbReadCache.clearEpoch()) return@LaunchedEffect
         // An SSE response or optimistic send may have populated these during the read.
-        if (messages.isEmpty() && cachedMessages.isNotEmpty()) messages = cachedMessages
-        if (events.isEmpty() && cachedEvents.isNotEmpty()) {
-            events = cachedEvents
+        if (cachedMessages.isNotEmpty()) messages = OrbConversationHistory.joinHistory(messages, cachedMessages, id)
+        if (cachedEvents.isNotEmpty()) {
+            events = if (events.isEmpty()) cachedEvents else mergeMissionEvents(cachedEvents, events)
             val targetEvents = OrbConversationHistory.forMission(cachedEvents, id).ifEmpty { cachedEvents }
             live.reconcileStored(targetEvents, working = isLive, streamAdvanced = false)
         }
@@ -2916,65 +2938,38 @@ fun OrbConversationPage(
         liveRow?.str("pr_url", "pull_request_url")
     }
 
-    val initialBottomIdx = remember(missionId) {
-        if (turns.isEmpty()) 0 else {
-            val preCount = (if (errorMessage != null) 1 else 0) +
-                (if (todos.isNotEmpty()) 1 else 0) +
-                (if (allTurns.size > mState.visibleTurnLimit) 1 else 0)
-            val postCount = (if (!isLive && changedFiles.isNotEmpty()) 1 else 0) +
-                (if (activeQuestion != null || completedPlanTurnKey != null) 1 else 0)
-            maxOf(0, preCount + turns.size + postCount - 1)
-        }
-    }
-    val listState = remember(missionId) {
-        androidx.compose.foundation.lazy.LazyListState(
-            firstVisibleItemIndex = initialBottomIdx,
-            firstVisibleItemScrollOffset = if (turns.isEmpty()) 0 else 100_000
-        )
-    }
-    var hasAnchoredInitial by remember(missionId) { mutableStateOf(turns.isNotEmpty()) }
-    val workStepCount = remember(turns) {
-        turns.filterIsInstance<OrbTurn.WorkFold>().sumOf { it.steps.size }
-    }
-
-    suspend fun scrollToAbsoluteBottom() {
-        val layout = listState.layoutInfo
-        val totalItems = layout.totalItemsCount
-        val targetIdx = maxOf(0, (if (totalItems > 0) totalItems else turns.size) - 1)
-        val currentTopPx = listState.firstVisibleItemIndex * 64 + listState.firstVisibleItemScrollOffset
-        val targetTopPx = maxOf(currentTopPx + 1, (targetIdx + 1) * 64)
-        if (hasAnchoredInitial && !transcriptFollow.shouldCorrectInEpoch(targetTopPx, currentTopPx)) {
-            return
-        }
-        listState.scrollToItem(targetIdx, scrollOffset = 0)
-        val postLayout = listState.layoutInfo
-        val lastInfo = postLayout.visibleItemsInfo.lastOrNull()
-        if (lastInfo != null) {
-            val overflow = (lastInfo.offset + lastInfo.size) - postLayout.viewportEndOffset
-            if (overflow > 0) {
-                listState.scrollBy(overflow.toFloat())
+    val listState = remember(missionId) { androidx.compose.foundation.lazy.LazyListState() }
+    val toolDetails = remember(missionId) { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    LaunchedEffect(missionId, listState) {
+        val id = missionId ?: return@LaunchedEffect
+        snapshotFlow { listState.isScrollInProgress && listState.firstVisibleItemIndex > 0 }.collect { upward ->
+            val gap = rawGap ?: return@collect
+            if (upward && gap.last < Long.MAX_VALUE) {
+                val before = gap.last + 1
+                val page = orbTry(OrbLog.Category.Network, "transcript gap") {
+                    core.fetchRows("/api/control/missions/${core.encodeComponent(id)}/events?before_seq=$before&limit=150&max_payload=256", "events")
+                }.getOrNull() ?: return@collect
+                if (rawGap != gap) return@collect
+                val filled = page.filter { (it.sequenceLong() ?: -1L) in gap }
+                events = mergeMissionEvents(events, filled)
+                val oldest = filled.mapNotNull { it.sequenceLong() }.minOrNull()
+                rawGap = if (oldest != null && oldest > gap.first && page.size == 150) gap.first until oldest else null
             }
         }
     }
-
-    // Streaming growth follows the bottom without recomposing the screen.
-    LaunchedEffect(live) {
-        androidx.compose.runtime.snapshotFlow { live.text.length }.collect { length ->
-            if (length > 0 && hasAnchoredInitial && transcriptFollow.shouldFollow(true)) scrollToAbsoluteBottom()
+    val streamBlocks = remember(missionId) { OrbStreamBlocks() }
+    val staticItems = remember(turns) {
+        turns.asReversed().filterNot { it is OrbTurn.Assistant && it.isStreaming }.flatMap { transcriptItems(it) }
+    }
+    LaunchedEffect(listState, live) {
+        snapshotFlow { live.text.length to listState.layoutInfo.totalItemsCount }.collect {
+            if (transcriptFollow.shouldFollow(true) && listState.canScrollBackward) listState.scrollToItem(0)
         }
     }
-
-    LaunchedEffect(turns.size, turns.lastOrNull()?.id, workStepCount, completedPlanTurnKey) {
-        if (turns.isNotEmpty()) {
-            // Not "the last few items are visible": one tall turn is several screens,
-            // and a reader scrolled up into it was pulled to the bottom on every delta.
-            if (transcriptFollow.shouldFollow(hasAnchoredInitial)) {
-                scrollToAbsoluteBottom()
-                if (!hasAnchoredInitial) {
-                    withFrameNanos { }
-                    scrollToAbsoluteBottom()
-                    hasAnchoredInitial = true
-                }
+    LaunchedEffect(missionId, inputText.startsWith("/btw"), isLive, historySettled) {
+        if (inputText.startsWith("/btw") || (!isLive && historySettled)) {
+            missionId?.let { core.activeBtw(it) }?.let { pointer ->
+                OrbJSON.str(pointer, "mission_id")?.let { core.prefetchMissionSingle(it, speculative = !inputText.startsWith("/btw")) }
             }
         }
     }
@@ -3017,7 +3012,11 @@ fun OrbConversationPage(
         OrbConversationTopBar(
             core = core,
             project = project,
-            projectName = projectName,
+            projectName = contextUsage?.let { usage ->
+                val used = (usage["used_tokens"] as? Number)?.toLong() ?: return@let null
+                val limit = (usage["limit_tokens"] as? Number)?.toLong()?.takeIf { it > 0 } ?: return@let null
+                "$projectName · ${used * 100 / limit}% context"
+            } ?: projectName,
             headline = headline,
             missionId = missionId,
             liveRow = liveRow,
@@ -3071,7 +3070,7 @@ fun OrbConversationPage(
         }
         LaunchedEffect(listState, missionId) {
             snapshotFlow { listState.isScrollInProgress }.collect { moving ->
-                if (!moving) { transcriptFollow.onSettled(atEnd = !listState.canScrollForward); syncFollow() }
+                if (!moving) { transcriptFollow.onSettled(atEnd = !listState.canScrollBackward); syncFollow() }
             }
         }
 
@@ -3079,167 +3078,15 @@ fun OrbConversationPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                // Keep the list invisible until it has been anchored at the bottom, so
-                // opening a conversation lands there without showing the top first.
-                .graphicsLayer { alpha = if (hasAnchoredInitial || turns.isEmpty()) 1f else 0f },
+            reverseLayout = true,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            errorMessage?.let { err ->
-                item(key = "conv_error") {
-                    OrbRemoteLog(
-                        title = err,
-                        log = errorRemoteLog,
-                        onRetry = if (lastErrorWasSend && !isSending && (inputText.trim().isNotEmpty() || pendingAttachments.isNotEmpty())) {
-                            {
-                                errorMessage = null
-                                errorRemoteLog = null
-                                lastErrorWasSend = false
-                                sendTurn()
-                            }
-                        } else if (missionId != null) {
-                            {
-                                errorMessage = null
-                                errorRemoteLog = null
-                                lastErrorWasSend = false
-                                scope.launch { loadHistory(missionId) }
-                            }
-                        } else null,
-                        onDismiss = {
-                            errorMessage = null
-                            errorRemoteLog = null
-                            lastErrorWasSend = false
-                        }
-                    )
-                }
-            }
-
-            if (todos.isNotEmpty()) {
-                item(key = "todos_card") {
-                    OrbMissionTasksCard(todos = todos)
-                }
-            }
-
             val loadRow = OrbConversationLoadState.row(
                 turnsEmpty = turns.isEmpty(), historySettled = historySettled, hasError = errorMessage != null,
                 live = isLive, retry = answerIncomplete && missionId != null,
             )
-            if (loadRow == OrbConversationLoadState.LOADING) {
-                item(key = "loading_conv") {
-                    OrbConversationSkeleton()
-                }
-            } else if (loadRow == OrbConversationLoadState.EMPTY) {
-                item(key = "empty_conv") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 72.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Start a conversation in $projectName",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Type / for Plan or Goal mode, or tap the harness pill below to switch backend, machine, or model.",
-                            color = OrbStyle.textSecondary,
-                            fontSize = 13.sp,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp)
-                        )
-                    }
-                }
-            }
-
-            if (allTurns.size > mState.visibleTurnLimit) {
-                item(key = "load_earlier_turns") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.03f))
-                            .border(1.dp, OrbStyle.border, CircleShape)
-                            .orbPressClickable { mState.visibleTurnLimit += 24 }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Load earlier messages",
-                            color = OrbStyle.textSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-
-            items(turns, key = { it.id }) { turn ->
-                // Never cross-fade out a replaced preview/optimistic turn on top of the
-                // incoming canonical turn (fadeOutSpec = null), and skip item animations
-                // before initial history has settled so first load never doubles text.
-                Box(
-                    modifier = if (reducedMotion || !historySettled) Modifier else Modifier.animateItem(
-                        fadeInSpec = androidx.compose.animation.core.tween(180),
-                        placementSpec = null,
-                        fadeOutSpec = null
-                    )
-                ) {
-                when (turn) {
-                    is OrbTurn.User -> {
-                        OrbUserBubble(
-                            turn = turn,
-                            workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
-                            core = core,
-                            onPreviewFile = { fileState.previewFilePath = it }
-                        )
-                    }
-                    is OrbTurn.Assistant -> {
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            LocalOrbFiles provides OrbFileContext(fileScope, mState.sharedFiles, core) { fileState.fileRef = it }
-                        ) {
-                            val showTurn: @Composable (OrbTurn.Assistant) -> Unit = { shown ->
-                                OrbAssistantTurnView(
-                                    turn = shown,
-                                    core = core,
-                                    missionId = missionId,
-                                    workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
-                                    onSendAnswer = { ans -> sendTurn(ans) }
-                                )
-                            }
-                            if (turn.isStreaming) OrbLiveReply(live, baseTurns.storedAnswers) { text -> showTurn(turn.copy(text = text)) }
-                            else showTurn(turn)
-                        }
-                    }
-                    is OrbTurn.WorkFold -> {
-                        val workingLabel = when {
-                            handoffActive -> "Sending…"
-                            slotWait != null -> slotWait.label
-                            turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
-                            else -> null
-                        }
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            LocalOrbWorkingLabel provides workingLabel
-                        ) {
-                            OrbWorkFoldView(
-                                fold = turn,
-                                onPreviewFile = { fileState.previewFilePath = it },
-                                onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
-                                forceSlotPending = mState.isForcingSlot
-                            )
-                        }
-                    }
-                    is OrbTurn.Wake -> {
-                        OrbBackgroundWakeRow(turn = turn)
-                    }
-                }
-                }
-            }
-
             if (loadRow == OrbConversationLoadState.RETRY && missionId != null) {
                 item(key = "answer_incomplete") {
                     OrbRemoteLog(
@@ -3523,8 +3370,161 @@ fun OrbConversationPage(
                     }
                 }
             }
+            val streaming = (turns.lastOrNull() as? OrbTurn.Assistant)?.takeIf { it.isStreaming }
+            val liveItems = if (streaming == null) emptyList() else {
+                val text = OrbSendFlow.dedupeLiveText(live.text, baseTurns.storedAnswers)
+                if (text.isBlank()) emptyList() else transcriptItems(streaming.copy(text = text), streamBlocks)
+            }
+            items(liveItems + staticItems, key = { it.key }, contentType = { it.contentType }) { entry ->
+                val turn = entry.turn
+                when (turn) {
+                    is OrbTurn.User -> {
+                        OrbUserBubble(
+                            turn = turn,
+                            workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
+                            core = core,
+                            onPreviewFile = { fileState.previewFilePath = it }
+                        )
+                    }
+                    is OrbTurn.Assistant -> {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalOrbFiles provides OrbFileContext(fileScope, mState.sharedFiles, core) { fileState.fileRef = it }
+                        ) {
+                            if (entry.block != null) {
+                                OrbNativeMarkdown("", OrbRichTextTone.Primary, Modifier.fillMaxWidth(), turn.isStreaming, entry.block)
+                            } else {
+                                OrbAssistantTurnView(
+                                    turn = turn,
+                                    footerOnly = entry.footer,
+                                    core = core,
+                                    missionId = missionId,
+                                    workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
+                                    onSendAnswer = { ans -> sendTurn(ans) }
+                                )
+                            }
+                        }
+                    }
+                    is OrbTurn.WorkFold -> {
+                        val workingLabel = when {
+                            handoffActive -> "Sending…"
+                            slotWait != null -> slotWait.label
+                            turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
+                            else -> null
+                        }
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalOrbWorkingLabel provides workingLabel
+                        ) {
+                            OrbWorkFoldView(
+                                fold = turn,
+                                loadDetails = { callId ->
+                                    val id = missionId
+                                    if (id == null) null else toolDetails[callId] ?: orbTry(OrbLog.Category.Network, "tool details") {
+                                        val path = "/api/control/missions/${core.encodeComponent(id)}/tool-calls/${core.encodeComponent(callId)}"
+                                        val full = core.fetchRows(path, null)
+                                        full.joinToString("\n") { it.str("content") ?: OrbJSON.stringify(it.raw) }
+                                            .takeIf { it.isNotBlank() }?.also { toolDetails[callId] = it }
+                                    }.getOrNull()
+                                },
+                                onPreviewFile = { fileState.previewFilePath = it },
+                                onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
+                                forceSlotPending = mState.isForcingSlot
+                            )
+                        }
+                    }
+                    is OrbTurn.Wake -> {
+                        OrbBackgroundWakeRow(turn = turn)
+                    }
+                }
+            }
+
+            errorMessage?.let { err ->
+                item(key = "conv_error") {
+                    OrbRemoteLog(
+                        title = err,
+                        log = errorRemoteLog,
+                        onRetry = if (lastErrorWasSend && !isSending && (inputText.trim().isNotEmpty() || pendingAttachments.isNotEmpty())) {
+                            {
+                                errorMessage = null
+                                errorRemoteLog = null
+                                lastErrorWasSend = false
+                                sendTurn()
+                            }
+                        } else if (missionId != null) {
+                            {
+                                errorMessage = null
+                                errorRemoteLog = null
+                                lastErrorWasSend = false
+                                scope.launch { loadHistory(missionId) }
+                            }
+                        } else null,
+                        onDismiss = {
+                            errorMessage = null
+                            errorRemoteLog = null
+                            lastErrorWasSend = false
+                        }
+                    )
+                }
+            }
+
+            if (todos.isNotEmpty()) {
+                item(key = "todos_card") {
+                    OrbMissionTasksCard(todos = todos)
+                }
+            }
+
+            if (loadRow == OrbConversationLoadState.LOADING) {
+                item(key = "loading_conv") {
+                    OrbConversationSkeleton()
+                }
+            } else if (loadRow == OrbConversationLoadState.EMPTY) {
+                item(key = "empty_conv") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 72.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Start a conversation in $projectName",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Type / for Plan or Goal mode, or tap the harness pill below to switch backend, machine, or model.",
+                            color = OrbStyle.textSecondary,
+                            fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    }
+                }
+            }
+
+            if (allTurns.size > mState.visibleTurnLimit) {
+                item(key = "load_earlier_turns") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.03f))
+                            .border(1.dp, OrbStyle.border, CircleShape)
+                            .orbPressClickable { mState.visibleTurnLimit += 24 }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Load earlier messages",
+                            color = OrbStyle.textSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
-        if (!mState.followPinned && hasAnchoredInitial && listState.canScrollForward) {
+        if (!mState.followPinned &&  listState.canScrollBackward) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -3535,7 +3535,7 @@ fun OrbConversationPage(
                     .border(1.dp, OrbStyle.border, CircleShape)
                     .orbPressClickable {
                         transcriptFollow.pin(); syncFollow()
-                        scope.launch { scrollToAbsoluteBottom() }
+                        scope.launch { listState.scrollToItem(0) }
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -4451,6 +4451,7 @@ internal fun OrbAssistantTurnView(
     workspaceId: String?,
     onSendAnswer: (String) -> Unit,
     modifier: Modifier = Modifier,
+    footerOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
@@ -4469,7 +4470,7 @@ internal fun OrbAssistantTurnView(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        segments.forEach { seg ->
+        if (!footerOnly) segments.forEach { seg ->
             when (seg) {
                 is OrbSegment.Markdown -> {
                     OrbMarkdownWithFiles(seg.text, streaming = turn.isStreaming)
@@ -4483,7 +4484,7 @@ internal fun OrbAssistantTurnView(
             }
         }
 
-        if (imageRefs.isNotEmpty()) {
+        if (!footerOnly && imageRefs.isNotEmpty()) {
             OrbImageStrip(images = imageRefs, workspaceId = workspaceId, core = core)
         }
 
@@ -4539,7 +4540,8 @@ fun OrbWorkFoldView(
     fold: OrbTurn.WorkFold,
     onPreviewFile: (String) -> Unit,
     onForceSlot: (() -> Unit)? = null,
-    forceSlotPending: Boolean = false
+    forceSlotPending: Boolean = false,
+    loadDetails: (suspend (String) -> String?)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -4602,6 +4604,11 @@ fun OrbWorkFoldView(
                     OrbRichText(markdown = note, tone = OrbRichTextTone.Secondary)
                 }
                 fold.steps.forEach { step ->
+                    var showDetails by remember(step.id) { mutableStateOf(false) }
+                    var details by remember(step.id) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(showDetails, step.callId) {
+                        if (showDetails && step.callId != null && details == null) details = loadDetails?.invoke(step.callId)
+                    }
                     val icon: ImageVector = when (step.kind) {
                         OrbWorkStep.Kind.Thinking -> Icons.Default.Psychology
                         OrbWorkStep.Kind.Read -> Icons.Default.Description
@@ -4613,8 +4620,8 @@ fun OrbWorkFoldView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .orbPressClickable(enabled = step.filePath != null) {
-                                step.filePath?.let(onPreviewFile)
+                            .orbPressClickable(enabled = step.filePath != null || step.callId != null) {
+                                if (step.callId != null) showDetails = !showDetails else step.filePath?.let(onPreviewFile)
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -4637,12 +4644,13 @@ fun OrbWorkFoldView(
                         if (step.filePath != null) {
                             Icon(
                                 imageVector = Icons.Default.ChevronRight,
-                                contentDescription = null,
+                                contentDescription = "Preview file",
                                 tint = OrbStyle.textMuted,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(24.dp).orbPressClickable { onPreviewFile(step.filePath) }
                             )
                         }
                     }
+                    if (showDetails) Text(details ?: step.detail.orEmpty(), color = OrbStyle.textSecondary, fontSize = 12.sp)
                 }
             }
         }

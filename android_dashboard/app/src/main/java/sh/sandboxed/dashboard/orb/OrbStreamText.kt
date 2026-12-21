@@ -71,6 +71,7 @@ class OrbTurnText {
     fun applyTextDelta(data: OrbDict) {
         streamEpoch++
         val bubbleId = nonEmptyString(data["bubble_id"]) ?: "text_delta_latest"
+        if (bubbleId in storedCanonicalIds || bubbles.any { it.id == bubbleId && it.finalized }) return
         val delta = data["delta"] as? String
         val mode = data["mode"] as? String
         val contentOrText = (data["content"] as? String) ?: (data["text"] as? String)
@@ -158,6 +159,7 @@ class OrbTurnText {
         storedCanonicalIds.addAll(canonicalIds)
         bubbles.removeAll { it.id in canonicalIds && it.id != "text_delta_latest" }
         if (turnEnded) {
+            storedCanonicalIds.add("text_delta_latest")
             bubbles.clear()
             return
         }
@@ -336,6 +338,7 @@ class OrbLiveText(
     /** Whether there is any text: read by the screen, changes on the first delta and on clear. */
     val hasText by derivedStateOf { text.isNotEmpty() }
     private val pending = StringBuilder()
+    private val frames = ArrayList<OrbDict>()
     private var flushJob: Job? = null
     private val turn = OrbTurnText()
 
@@ -348,7 +351,7 @@ class OrbLiveText(
         get() = synchronized(pending) { text + pending.toString() }
 
     /** Monotonic counter incremented on every live SSE/WS delta or op. */
-    val streamEpoch: Int get() = synchronized(pending) { turn.streamEpoch }
+    val streamEpoch: Int get() = synchronized(pending) { turn.streamEpoch + frames.size }
 
     /** Safe from any thread (the SSE reader): one Main dispatch per frame, not per delta. */
     fun append(delta: String) {
@@ -374,8 +377,21 @@ class OrbLiveText(
         }
     }
 
+    fun enqueueTextDelta(data: OrbDict) {
+        synchronized(pending) {
+            frames.add(data)
+            scheduleFrameLocked()
+        }
+    }
+
+    private fun drainFramesLocked() {
+        for (frame in frames) turn.applyTextDelta(frame)
+        frames.clear()
+    }
+
     fun applyTextDelta(data: OrbDict) {
         synchronized(pending) {
+            drainFramesLocked()
             turn.applyTextDelta(data)
             syncWithTurnLocked(immediate = false)
         }
@@ -383,6 +399,7 @@ class OrbLiveText(
 
     fun applyTextOp(data: OrbDict) {
         synchronized(pending) {
+            drainFramesLocked()
             turn.applyTextOp(data)
             syncWithTurnLocked(immediate = false)
         }
@@ -390,7 +407,8 @@ class OrbLiveText(
 
     fun reconcileStored(events: List<OrbRow>, working: Boolean, streamAdvanced: Boolean = false) {
         synchronized(pending) {
-            val wasEmpty = text.isEmpty() && pending.isEmpty()
+            val wasEmpty = text.isEmpty() && pending.isEmpty() && frames.isEmpty()
+            drainFramesLocked()
             turn.reconcileStored(OrbTurnText.rows(events), working = working, streamAdvanced = streamAdvanced)
             syncWithTurnLocked(immediate = wasEmpty)
         }
@@ -401,6 +419,16 @@ class OrbLiveText(
         synchronized(pending) {
             flushJob?.cancel()
             flushJob = null
+            if (frames.isNotEmpty()) {
+                drainFramesLocked()
+                val next = turn.renderedText
+                pending.setLength(0)
+                if (text != next) {
+                    text = next
+                    renders++
+                }
+                return
+            }
             if (pending.isEmpty()) return
             text += pending.toString()
             pending.setLength(0)
@@ -433,14 +461,21 @@ class OrbLiveText(
     private fun appendCoalescedLocked(delta: String) {
         if (delta.isEmpty()) return
         pending.append(delta)
+        scheduleFrameLocked()
+    }
+
+    private fun scheduleFrameLocked() {
         if (flushJob != null) return
         flushJob = scope.launch(frameDispatcher) {
-            delay(frameMs)
+            if (coroutineContext[androidx.compose.runtime.MonotonicFrameClock] != null) {
+                androidx.compose.runtime.withFrameNanos { }
+            } else delay(frameMs)
             flush()
         }
     }
 
     private fun replaceImmediateLocked(content: String) {
+        frames.clear()
         flushJob?.cancel()
         flushJob = null
         pending.setLength(0)
