@@ -2069,6 +2069,110 @@ private def checkSidebarTransferWindow (app : CoreAppState) (jwt adminId : Strin
   check (archivedCode == 200 && !archivedBody.contains "sb-transfer") "explicit archive hides the successor"
   exec "DELETE FROM missions WHERE project='sidebar-test';" #[]
 
+private def testArchiveAfterFork (app : CoreAppState) (adminId jwt : String) : IO Unit := do
+  let store := app.store
+  let db := store.missionsDb
+  let exec (sql : String) (params : Array String) : IO Unit := do
+    discard <| require (← execParamQuery db sql params)
+  -- A no-prompt hosted fork can persist its archive intent in the same commit.
+  -- No client follow-up is issued between POST and the background tick.
+  let fork (source child : String) (gen : Nat) : IO (Nat × String) :=
+    sendRest app jwt "POST" s!"/api/control/missions/{source}/fork" (renderCompact (.obj #[
+      ("id", .str child), ("idempotency_key", .str child), ("backend", .str "codex"),
+      ("model_effort", .str "high"), ("archive_after_fork", .obj #[
+        ("expected_state_revision", JVal.nat 1), ("expected_run_generation", JVal.nat gen)])]))
+  for id in #["host-fork", "host-edit", "client-fork"] do
+    missionSql db id "interrupted" (if id == "client-fork" then "client" else "managed") 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id=?2;" #[adminId, id]
+  let (clientCode, _) ← fork "client-fork" "reject-client" 1
+  let (staleCode, _) ← fork "host-fork" "reject-generation" 2
+  check (clientCode == 400 && staleCode == 409 &&
+      (← count db "SELECT COUNT(*) FROM missions WHERE id LIKE 'reject-%';") == 0)
+    "local reconnect and stale generations cannot authorize an automatic archive"
+  discard <| require (← appendMissionEvent store "host-fork" "user_message"
+    "{\"type\":\"user_message\",\"role\":\"user\",\"content\":\"first question\"}"
+    "2026-01-01T00:00:00Z")
+  let (readyCode, _) ← fork "host-fork" "ready-child" 1
+  let (otherCode, _) ← fork "host-fork" "reject-race" 1
+  let (editCode, _) ← fork "host-edit" "edited-child" 1
+  check (readyCode == 201 && editCode == 201 && otherCode == 409 &&
+      (← count db "SELECT COUNT(*) FROM missions WHERE id='reject-race';") == 0 &&
+      (← count db "SELECT COUNT(*) FROM mission_handoff_jobs WHERE from_fork=1;") == 2)
+    "only one ready fork commits per stopped source, with or without transcript events"
+  exec "UPDATE missions SET status='pending' WHERE id='edited-child';" #[]
+  tickHandoffs app (← coreEpochSec)
+  check ((← queryCell db "SELECT superseded_by_mission_id FROM missions WHERE id='host-fork';") == "ready-child" &&
+      (← queryCell db "SELECT status FROM missions WHERE id='host-edit';") == "interrupted" &&
+      (← queryCell db "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='host-edit';") == "409")
+    "a confirmed destination survives disconnect while a changed destination retains its source"
+  exec "DELETE FROM missions WHERE id IN ('host-fork','host-edit','client-fork','ready-child','edited-child');" #[]
+
+private def testHandoffWorker (app : CoreAppState) (jwt transferPath selected durable : String)
+    (targetBody : String → String) : IO Unit := do
+  let db := app.store.missionsDb
+  let exec (sql : String) (params : Array String) : IO Unit := do
+    discard <| require (← execParamQuery db sql params)
+  let cellOf (sql : String) : IO String := queryCell db sql
+  let withTarget := fun fields => sendRest app jwt "POST" transferPath (targetBody fields)
+  let poll := withTarget ("\"poll_only\":true," ++ durable)
+  let (absent, absentBody) ← poll
+  check (absent == 409 && absentBody.contains "transfer_not_submitted")
+    "a recovered poll cannot create a missing handoff"
+  let (badFork, badBody) ← sendRest app jwt "POST" transferPath ((targetBody durable).replace "t-dst" "t-src")
+  check (badFork == 400 && badBody.contains "successor_not_fork") "a durable handoff also requires a fork"
+  let (accepted, acceptedBody) ← withTarget durable
+  let (pending, _) ← withTarget durable
+  check (accepted == 202 && pending == 202 && acceptedBody.contains "\"status\":\"pending\"" &&
+      (← cellOf "SELECT COUNT(*) FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
+      (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+    "a dropped response and duplicate enqueue leave one durable request and no speculative archive"
+  let (changedTarget, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
+  check (changedTarget == 409) "one pending transfer cannot be retargeted"
+  let (compete, _) ← withTarget selected
+  check (compete == 409) "a synchronous transfer cannot bypass a durable selection"
+  exec "UPDATE mission_handoff_jobs SET failure_code=409,failure_body='refused' WHERE source_id='t-src';" #[]
+  let firstPoll ← poll
+  let laterPoll ← poll
+  check (firstPoll == (409, "refused") && laterPoll == firstPoll)
+    "concurrent polls replay a terminal refusal without consuming it"
+  let (other, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
+  check (other == 202 && (← poll) == firstPoll)
+    "an independent selection is accepted and leaves the original refusal readable"
+  exec "DELETE FROM mission_handoff_jobs WHERE source_id='t-src' AND backend='pi';" #[]
+  discard <| withTarget durable
+  let (missingAgain, _) ← poll
+  check (missingAgain == 409) "a poll after explicit consumption cannot re-arm a transfer"
+  discard <| withTarget durable
+  exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
+  let (replaced, _) ← withTarget durable
+  check (replaced == 202) "an authenticated submission supersedes an obsolete session before its worker runs"
+  exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
+  tickHandoffs app (← coreEpochSec)
+  check ((← cellOf "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='t-src';") == "409" &&
+      (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+    "the background worker rechecks authority under the adoption lock"
+  let (fresh, _) ← withTarget durable
+  check (fresh == 202) "a new authenticated request replaces a stale authorization"
+  exec ("INSERT INTO effect_outbox(effect_id,mission_id,state_revision,intent_kind,payload_json) " ++
+    "VALUES('t-pending','t-src',1,'reminder','{}');") #[]
+  -- Crash simulation: no HTTP request owns the worker, only persisted rows.
+  exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
+    "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
+  let now ← coreEpochSec
+  tickHandoffs app now
+  exec "DROP TRIGGER reject_handoff;" #[]
+  check ((← cellOf "SELECT attempts FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
+      (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+    "a transient write failure backs off and rolls back adoption"
+  check ((← cellOf "SELECT phase FROM effect_outbox WHERE effect_id='t-pending';") == "0")
+    "receipt failure rolls back outbox cancellation too"
+  exec ("CREATE TRIGGER require_cancellation BEFORE INSERT ON mission_handoff_receipts " ++
+    "WHEN (SELECT phase FROM effect_outbox WHERE effect_id='t-pending') <> 5 " ++
+    "BEGIN SELECT RAISE(ABORT,'pending effects'); END;") #[]
+  tickHandoffs app (now + 5)
+  exec "DROP TRIGGER require_cancellation;" #[]
+
+set_option maxRecDepth 4096 in
 /-- Transfer-archive (`docs/specs/harness-transfer-archive.md`), replaying the production order:
     the source is stopped, the destination starts as its child, a worker completes and its
     notify-parent wake-up re-wakes the source, then the client archives the source. -/
@@ -2080,38 +2184,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let db := store.missionsDb
     let exec (sql : String) (params : Array String) : IO Unit := do
       discard <| require (← execParamQuery db sql params)
-    -- A no-prompt hosted fork can persist its archive intent in the same commit.
-    -- No client follow-up is issued between POST and the background tick.
-    let fork (source child : String) (gen : Nat) : IO (Nat × String) :=
-      sendRest app jwt "POST" s!"/api/control/missions/{source}/fork" (renderCompact (.obj #[
-        ("id", .str child), ("idempotency_key", .str child), ("backend", .str "codex"),
-        ("model_effort", .str "high"), ("archive_after_fork", .obj #[
-          ("expected_state_revision", JVal.nat 1), ("expected_run_generation", JVal.nat gen)])]))
-    for id in #["host-fork", "host-edit", "client-fork"] do
-      missionSql db id "interrupted" (if id == "client-fork" then "client" else "managed") 1
-      exec "UPDATE missions SET owner_user_id=?1 WHERE id=?2;" #[adminId, id]
-    let (clientCode, _) ← fork "client-fork" "reject-client" 1
-    let (staleCode, _) ← fork "host-fork" "reject-generation" 2
-    check (clientCode == 400 && staleCode == 409 &&
-        (← count db "SELECT COUNT(*) FROM missions WHERE id LIKE 'reject-%';") == 0)
-      "local reconnect and stale generations cannot authorize an automatic archive"
-    discard <| require (← appendMissionEvent store "host-fork" "user_message"
-      "{\"type\":\"user_message\",\"role\":\"user\",\"content\":\"first question\"}"
-      "2026-01-01T00:00:00Z")
-    let (readyCode, _) ← fork "host-fork" "ready-child" 1
-    let (otherCode, _) ← fork "host-fork" "reject-race" 1
-    let (editCode, _) ← fork "host-edit" "edited-child" 1
-    check (readyCode == 201 && editCode == 201 && otherCode == 409 &&
-        (← count db "SELECT COUNT(*) FROM missions WHERE id='reject-race';") == 0 &&
-        (← count db "SELECT COUNT(*) FROM mission_handoff_jobs WHERE from_fork=1;") == 2)
-      "only one ready fork commits per stopped source, with or without transcript events"
-    exec "UPDATE missions SET status='pending' WHERE id='edited-child';" #[]
-    tickHandoffs app (← coreEpochSec)
-    check ((← queryCell db "SELECT superseded_by_mission_id FROM missions WHERE id='host-fork';") == "ready-child" &&
-        (← queryCell db "SELECT status FROM missions WHERE id='host-edit';") == "interrupted" &&
-        (← queryCell db "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='host-edit';") == "409")
-      "a confirmed destination survives disconnect while a changed destination retains its source"
-    exec "DELETE FROM missions WHERE id IN ('host-fork','host-edit','client-fork','ready-child','edited-child');" #[]
+    testArchiveAfterFork app adminId jwt
     let forkTags := "[\"forked-from:t-src\",\"fork-of:t-src\"]"
     for (id, status) in #[("t-src", "interrupted"), ("t-dst", "active"), ("t-live", "active"),
         ("t-armed", "awaiting_user"), ("t-done", "completed"), ("t-other", "awaiting_user"),
@@ -2255,63 +2328,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
     let durable := "\"durable\":true," ++ selected
-    let poll := withTarget ("\"poll_only\":true," ++ durable)
-    let (absent, absentBody) ← poll
-    check (absent == 409 && absentBody.contains "transfer_not_submitted")
-      "a recovered poll cannot create a missing handoff"
-    let (badFork, badBody) ← sendRest app jwt "POST" transferPath ((targetBody durable).replace "t-dst" "t-src")
-    check (badFork == 400 && badBody.contains "successor_not_fork") "a durable handoff also requires a fork"
-    let (accepted, acceptedBody) ← withTarget durable
-    let (pending, _) ← withTarget durable
-    check (accepted == 202 && pending == 202 && acceptedBody.contains "\"status\":\"pending\"" &&
-        (← cellOf "SELECT COUNT(*) FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
-        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
-      "a dropped response and duplicate enqueue leave one durable request and no speculative archive"
-    let (changedTarget, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
-    check (changedTarget == 409) "one pending transfer cannot be retargeted"
-    let (compete, _) ← withTarget selected
-    check (compete == 409) "a synchronous transfer cannot bypass a durable selection"
-    exec "UPDATE mission_handoff_jobs SET failure_code=409,failure_body='refused' WHERE source_id='t-src';" #[]
-    let firstPoll ← poll
-    let laterPoll ← poll
-    check (firstPoll == (409, "refused") && laterPoll == firstPoll)
-      "concurrent polls replay a terminal refusal without consuming it"
-    let (other, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
-    check (other == 202 && (← poll) == firstPoll)
-      "an independent selection is accepted and leaves the original refusal readable"
-    exec "DELETE FROM mission_handoff_jobs WHERE source_id='t-src' AND backend='pi';" #[]
-    discard <| withTarget durable
-    let (missingAgain, _) ← poll
-    check (missingAgain == 409) "a poll after explicit consumption cannot re-arm a transfer"
-    discard <| withTarget durable
-    exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
-    let (replaced, _) ← withTarget durable
-    check (replaced == 202) "an authenticated submission supersedes an obsolete session before its worker runs"
-    exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
-    tickHandoffs app (← coreEpochSec)
-    check ((← cellOf "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='t-src';") == "409" &&
-        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
-      "the background worker rechecks authority under the adoption lock"
-    let (fresh, _) ← withTarget durable
-    check (fresh == 202) "a new authenticated request replaces a stale authorization"
-    exec ("INSERT INTO effect_outbox(effect_id,mission_id,state_revision,intent_kind,payload_json) " ++
-      "VALUES('t-pending','t-src',1,'reminder','{}');") #[]
-    -- Crash simulation: no HTTP request owns the worker, only persisted rows.
-    exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
-      "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
-    let now ← coreEpochSec
-    tickHandoffs app now
-    exec "DROP TRIGGER reject_handoff;" #[]
-    check ((← cellOf "SELECT attempts FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
-        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
-      "a transient write failure backs off and rolls back adoption"
-    check ((← cellOf "SELECT phase FROM effect_outbox WHERE effect_id='t-pending';") == "0")
-      "receipt failure rolls back outbox cancellation too"
-    exec ("CREATE TRIGGER require_cancellation BEFORE INSERT ON mission_handoff_receipts " ++
-      "WHEN (SELECT phase FROM effect_outbox WHERE effect_id='t-pending') <> 5 " ++
-      "BEGIN SELECT RAISE(ABORT,'pending effects'); END;") #[]
-    tickHandoffs app (now + 5)
-    exec "DROP TRIGGER require_cancellation;" #[]
+    testHandoffWorker app jwt transferPath selected durable targetBody
     let (stOk, bodyOk) ← withTarget durable
     check (stOk == 200 && bodyOk.contains "\"successor_mission_id\":\"t-dst\"" &&
         bodyOk.contains "\"state_revision\":" && bodyOk.contains "\"run_generation\":" &&
