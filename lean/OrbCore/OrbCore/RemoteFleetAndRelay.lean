@@ -1310,17 +1310,24 @@ def resolveManagedSpawnSize (provider : String) (args : JVal)
       if field == "cpu" then cpu := value else ram := value
   let fits : JVal → Bool := fun size =>
     (size.fieldNat? "cpu").getD 0 ≥ cpu && (size.fieldNat? "ram_gb").getD 0 ≥ ram
+  let requestedArch ← match (args.fieldStr? "arch").map (·.trimAscii.toString.toLower) with
+    | none | some "" | some "x86_64" | some "amd64" => pure "x86_64"
+    | some "aarch64" | some "arm64" => pure "aarch64"
+    | some _ => throw "invalid_arch"
   if let some requested := args.fieldStr? "size" then
     let size := requested.trimAscii.toString.toLower
     let some shape := sizes.find? (·.fieldStr? "size" == some size)
       | throw "provider_invalid_size"
+    if (args.fieldStr? "arch").isSome && (shape.fieldStr? "arch").getD "x86_64" != requestedArch then
+      throw "managed_size_arch_mismatch"
     if !fits shape then throw "managed_size_below_requirements"
     return size
   if (args.field? "size").isSome then throw "provider_invalid_size"
+  let archSizes := sizes.filter fun shape => (shape.fieldStr? "arch").getD "x86_64" == requestedArch
   if cpu == 0 && ram == 0 then
-    let some size := (sizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
+    let some size := (archSizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
     return size
-  let candidates := sizes.filter fits
+  let candidates := archSizes.filter fits
   let selected := candidates.foldl (fun best shape => match best with
     | none => some shape
     | some current =>

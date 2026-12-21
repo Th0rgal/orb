@@ -434,7 +434,11 @@ def run : IO Unit := do
     (← requests.get).size == 1) "catalog shares the capability cache"
   let failedCatalog ← catalogFieldsObserved "leanci" (fun _ => pure (.error { code := "provider_http_error" }))
     (← IO.mkRef #[]) clock.get
-  check (((.obj failedCatalog : JVal).fieldArr? "sizes").map (·.size) == some 6)
+  let failedObj : JVal := .obj failedCatalog
+  check ((failedObj.fieldArr? "sizes").map (·.size) == some leanciProfiles.size &&
+    failedObj.fieldBool? "supports_extend" == some false &&
+    failedObj.fieldBool? "supports_free_stop" == some false &&
+    ((failedObj.fieldArr? "sizes").getD #[]).all (fun (item : JVal) => (item.field? "capacity").isNone))
     "catalog lookup failure retains only conservative declarations"
   clock.set 20001
   caps.set (capabilities 0 64 32 131072 4)
