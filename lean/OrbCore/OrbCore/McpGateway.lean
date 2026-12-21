@@ -1620,6 +1620,9 @@ def dispatchMcpToolCall
           (((← getBootstrapAdmin? store).map (·.id)).getD "") checkedProj
           | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments" "Invalid project" nowIso
         pure scopedSlug
+    let some diskEstimate := OrbCore.NodeLiveness.estimateGiB? args OrbCore.Store.maxReservedDiskGib
+      | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments"
+          "estimated_disk_gib must be an integer from 1 to 512" nowIso
     let controller := toolName == "start_mission" && (args.fieldBool? "controller").getD false
     if controller then
       if effProj.isEmpty then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "no_project" "Controller requires a project" nowIso
@@ -1777,7 +1780,7 @@ def dispatchMcpToolCall
       | some rn => rn.toLower == "auto" || rn.toLower.startsWith "auto:"
     let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOv
     let inheritedRn? ← if !wantsAuto then pure inheritedRn? else
-      match ← AutoPlacement.decide store excluded planHarness? with
+      match ← AutoPlacement.decide store excluded planHarness? diskEstimate with
       | .node id => pure (some id)
       | .noFleet => pure (some "auto")
       | .noneEligible =>
@@ -1887,10 +1890,10 @@ def dispatchMcpToolCall
     let initRev : UInt64 := if effProj.isEmpty && folder.isEmpty then 0 else 1
     let initStatus := if !prompt.isEmpty then "active" else "awaiting_user"
     let insSql :=
-      "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,workspace_id,project,folder,placement_revision,parent_mission_id,authority_mode,tags,created_at,updated_at,metadata_updated_at,node_boot_epoch,owner_user_id) " ++
-      "VALUES(?1,?2,?3,?4,?5,?6,?7,'00000000-0000-0000-0000-000000000000',?8,?9,CAST(?10 AS INTEGER),NULLIF(?11,''),?12,?13,?14,?14,?14,CAST(?15 AS INTEGER),?16);"
+      "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,workspace_id,project,folder,placement_revision,parent_mission_id,authority_mode,tags,created_at,updated_at,metadata_updated_at,node_boot_epoch,owner_user_id,reserved_disk_gib) " ++
+      "VALUES(?1,?2,?3,?4,?5,?6,?7,'00000000-0000-0000-0000-000000000000',?8,?9,CAST(?10 AS INTEGER),NULLIF(?11,''),?12,?13,?14,?14,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER));"
     if let .error e ← execParamQuery store.missionsDb insSql
-        #[mid, title, initStatus, backend, modelOv, effort, effWorkDir, effProj, folder, s!"{initRev}", parentMid, authMode, tagsJson, nowIso, s!"{store.bootEpoch}", callerUserId] then
+        #[mid, title, initStatus, backend, modelOv, effort, effWorkDir, effProj, folder, s!"{initRev}", parentMid, authMode, tagsJson, nowIso, s!"{store.bootEpoch}", callerUserId, toString diskEstimate] then
       releaseRented
       return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" e nowIso
     if tenantScoped && !effProj.isEmpty then
@@ -1916,6 +1919,7 @@ def dispatchMcpToolCall
           authorityMode    := authMode
           tagsJson         := tagsJson
           prompt           := prompt
+          reservedDiskGib  := diskEstimate
           sideQuestion     := toolName == "consult_model"
           companionOf?     := if toolName == "consult_model" && !parentMid.isEmpty then some parentMid else none
           allowFreshInitialLaunch := true

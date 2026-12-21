@@ -738,6 +738,11 @@ def probeStaticNodeHeartbeat
         ("mem_available_bytes", optUInt64JVal (hb.fieldUInt64? "mem_available_bytes")),
         ("disk_total_bytes", optUInt64JVal (hb.fieldUInt64? "disk_total_bytes")),
         ("disk_available_bytes", optUInt64JVal (hb.fieldUInt64? "disk_available_bytes")),
+        ("disk_reserved_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reserved_bytes")),
+        ("disk_reclaimable_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimable_bytes")),
+        ("disk_reclaimed_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimed_bytes")),
+        ("last_cleanup_epoch", optUInt64JVal (hb.fieldUInt64? "last_cleanup_epoch")),
+        ("disk_auto_admissible", optBoolJVal ((NodeLiveness.diskAdmission? hb 0).map fun w => (w &&& 256) != 0)),
         ("disk_pressure_pinned", .bool ((hb.fieldBool? "disk_pressure_pinned").getD false)),
         ("cached_toolchains", .arr (toolchains.map .str)),
         ("lean_runtime_ready", optBoolJVal leanReady?),
@@ -824,22 +829,6 @@ def observeNodeApi (store : CoreStore) (node status now : String) (ping : IO Boo
         ("incident_id", .str (cell r 1)), ("message", .str s!"Node `{node}` answers ping but its API is unresponsive.")])
       if let .error e ← appendMissionEvent store (cell r 0) "error" payload now then throw (IO.userError e)
 
-def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
-  let (enabled, nodes) ← loadStaticRemoteNodes
-  if !enabled then return
-  for sn in nodes do
-    let firstHb ← probeStaticNodeHeartbeat sn
-    let hb ←
-      if (firstHb.fieldStr? "status").getD "" == "offline" then do
-        IO.sleep 300
-        probeStaticNodeHeartbeat sn #[] "" false 5000
-      else
-        pure firstHb
-    observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
-      let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
-      try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0
-      catch _ => return false
-
 /-- Probe all configured static nodes concurrently so 9 nodes complete in a single ~15ms RTT. -/
 def probeAllStaticNodesParallel
     (staticNodes : Array StaticRemoteNode)
@@ -901,6 +890,28 @@ def saveNodeHeartbeatCache (dataRoot : String) (previous next : JVal) : IO Unit 
     if let .error _ ← (IO.FS.rename tmp path).toBaseIO then
       discard <| (IO.FS.removeFile tmp).toBaseIO
 
+def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
+  let (enabled, nodes) ← loadStaticRemoteNodes
+  if !enabled then return
+  let observed ← nowEpoch
+  let mut samples := #[]
+  for sn in nodes do
+    let firstHb ← probeStaticNodeHeartbeat sn
+    let hb ←
+      if (firstHb.fieldStr? "status").getD "" == "offline" then do
+        IO.sleep 300
+        probeStaticNodeHeartbeat sn #[] "" false 5000
+      else
+        pure firstHb
+    samples := samples.push (hb.setField "last_seen" (.str (formatEpochIso8601Utc observed)))
+    observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
+      let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
+      try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0
+      catch _ => return false
+  -- Placement must stay fresh without a client polling the fleet view.
+  let previous ← loadNodeHeartbeatCache store.rootDir
+  saveNodeHeartbeatCache store.rootDir previous (NodeLiveness.updateCache previous samples observed)
+
 /-- Non-terminal jobs per node in Core's ledger. -/
 def activeJobsByNode (store : CoreStore) : IO (Array (String × Nat)) := do
   match ← execParamQuery store.missionsDb
@@ -944,7 +955,7 @@ def buildComputeFleetJVal
         if let some store := store? then
           return item.setField "launch_block" (.str (← nativeOwnerLaunchBlock store id owner))
     return item
-  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed)
+  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed nowSec)
   let jobLoad ← match store? with
     | some store => activeJobsByNode store
     | none => pure #[]

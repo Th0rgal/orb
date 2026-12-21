@@ -250,7 +250,9 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                         post("/transfer-archive", receipt.archive() + ("poll_only" to true))
                     } catch (e: OrbError) {
                         val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
-                        if (e.status != 409 || reason != "transfer_not_submitted") throw e
+                        val canRetry = (e.status == 409 && (reason == "transfer_not_submitted" || reason == "mission_running")) ||
+                            (e.status == 503 && reason == "transfer_store_unavailable")
+                        if (!canRetry) throw e
                         receipt = receipt.copy(stage = OrbTransferReceipt.Stage.Starting)
                         null
                     }

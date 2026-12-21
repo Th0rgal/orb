@@ -209,6 +209,21 @@ class OrbTransferJournalTest {
         assertNull(open().load())
     }
 
+    @Test fun retryAfterWorkerFailureRechecksTargetAndReusesFork() = runBlocking {
+        val refused = OrbError("busy", 409, """{"error":"mission_running"}""")
+        assertTrue(runCatching { send { id, suffix, body ->
+            if (suffix == "/transfer-archive") throw refused
+            core(id, suffix, body)
+        } }.isFailure)
+        val result = send { id, suffix, body ->
+            if (suffix == "/transfer-archive" && body?.get("poll_only") == true) throw refused
+            core(id, suffix, body)
+        }
+        assertEquals(target, result.id)
+        assertEquals(1, forks.size)
+        assertEquals(1, archives.size)
+    }
+
     @Test fun pendingArchivePollsOnlyTheOriginalReceipt() = runBlocking {
         var pending: OrbDict? = null
         val result = send { id, suffix, body ->

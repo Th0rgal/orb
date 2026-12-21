@@ -321,14 +321,12 @@ def resolveConcreteRemoteTargetNode
   if cleanLow == "auto" || cleanLow.startsWith "auto:" then
     if let some (store, missionId) := scope? then
       if !staticNodes.isEmpty then
-        let effPlanHarness? ← match planHarness? with
-          | some h => pure (some h)
-          | none =>
-            match ← getMission? store missionId with
-            | some m => pure (OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride)
-            | none => pure none
+        let owner? ← getMission? store missionId
+        let effPlanHarness? := planHarness?.orElse fun _ =>
+          owner?.bind fun m => OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride
+        let requested := (owner?.map (·.reservedDiskGib)).getD 0
         let excluded ← OrbCore.AutoPlacement.lineageExclusions store missionId
-        let cands ← OrbCore.AutoPlacement.candidates store staticNodes
+        let cands ← OrbCore.AutoPlacement.candidates store staticNodes requested
         if let some chosen := OrbCore.AutoPlacement.choose cands excluded effPlanHarness? then
           return .ok chosen
         if cands.any (!·.reserved) then
@@ -3335,16 +3333,18 @@ def remoteArchiveFenceBlockersUnlocked
     "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
     "UNION ALL SELECT m.id, COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
     archiveTreeForkFilterSql skipForks ++ ") "
+  -- Keep tree outermost. Otherwise SQLite may scan every mission/run/job/queue
+  -- index in GROUP BY order under the writer lock even for a single leaf.
   -- Each query yields `(mission_id, count...)` per member; a failed read counts as blocking.
   let perMember (rows : Array (Array String)) (col : Nat) : Array (String × Nat) :=
     (rows.extract 1 rows.size).map (fun r => (cell r 0, cellNat r col))
   let .ok runRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
+      (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM tree t CROSS JOIN mission_runs r ON r.mission_id=t.id " ++
        "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted') GROUP BY r.mission_id;")
       #[missionId]
     | return self
   let .ok childRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT m.id, COUNT(*) FROM missions m JOIN tree t ON m.id=t.id " ++
+      (treeCte ++ "SELECT m.id, COUNT(*) FROM tree t CROSS JOIN missions m ON m.id=t.id " ++
        "WHERE m.id<>?1 AND m.status IN ('active','pending','waiting_background') GROUP BY m.id;")
       #[missionId]
     | return self
@@ -3354,12 +3354,12 @@ def remoteArchiveFenceBlockersUnlocked
        "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
-       "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id GROUP BY j.mission_id;")
+       "FROM tree t CROSS JOIN remote_node_jobs j ON j.mission_id=t.id GROUP BY j.mission_id;")
       #[missionId] with
     | .ok rows => pure rows
     | .error e => if isMissingSchemaErr e then pure #[] else return self
   let queueRows ← match ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT q.mission_id, COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id " ++
+      (treeCte ++ "SELECT q.mission_id, COUNT(*) FROM tree t CROSS JOIN remote_message_queue q ON q.mission_id=t.id " ++
        "WHERE COALESCE(q.phase,0)=1 GROUP BY q.mission_id;")
       #[missionId] with
     | .ok rows => pure rows
@@ -4868,7 +4868,7 @@ partial def submitRemoteMissionTurn
     ("mission_id", .str spec.missionId),
     ("authority_mode", .str (if spec.authorityMode == "readonly" then "readonly" else "writer")),
     ("placement_kind", .str placeWire),
-    ("reserved_disk_gib", JVal.uint64 spec.reservedDiskGib),
+    ("reserved_disk_gib", JVal.uint64 (OrbCore.NodeLiveness.missionDiskGiB spec.reservedDiskGib)),
     ("lease_token", .str leaseTok),
     ("payload", .obj #[
       ("kind", .str "raw_command"),

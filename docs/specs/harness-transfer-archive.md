@@ -243,6 +243,61 @@ pair. Switching requires both the scoped archive response and a fresh source
 row naming that acknowledged successor. A cloud continuation creates an
 independent fork and leaves the original open.
 
+## Durable completion after destination startup
+
+A scoped owner can opt into durable completion either after confirming
+destination startup or while creating a no-prompt hosted fork. The first
+path adds `durable: true` on the fenced `POST /transfer-archive`. The second includes
+`archive_after_fork` in `POST /fork`, with the original `expected_state_revision` and `expected_run_generation` from the stopped source.
+The latter requires explicit matching destination ID and idempotency key and
+a backend. Copied transcript text never counts as readiness. Core creates
+a plain hosted destination in `awaiting_user` and atomically enqueues its archive,
+or rolls back both. A different concurrent destination cannot win admission.
+The worker rechecks that initial destination status, revision and generation.
+Do not opt in for edits, side questions, prompt launches, client-local
+reconnects or cloud continuations. Those retain explicit client readiness
+handling. Closing the picker before dispatch cannot submit anything.
+After dispatch a disconnected client cannot cancel an accepted request.
+Legacy and developer-operator clients retain the synchronous path.
+
+Core accepts a job only after recording the source, destination, selected
+settings, original version pair, owner and session epoch in `mission_handoff_jobs`.
+A 202 response with `status: "pending"`, both mission IDs and
+`retry_after_ms` means acceptance only. Poll with the same selection and fences. A
+different outstanding selection returns 409. Never issue another fork or stop
+to poll. A matching receipt returns 200 with the acknowledged source, successor,
+committed `state_revision` and `run_generation`. Polls can continue after
+the submitting device disconnects. The committed lineage remains visible to
+all authorized devices through ordinary mission synchronization.
+
+The single Core worker drains up to eight jobs per pass. It checks the owner's
+live session epoch, disabled flag, source ownership and five-minute deadline
+inside the archive transaction. The original source and destination checks
+above are unchanged. Any worker refusal leaves both conversations untouched.
+Database failures back off exponentially with jitter for up to five retries.
+After acceptance, clients set `poll_only` to true. These read-only requests
+replay terminal refusals, never enqueue and return 409 `transfer_not_submitted` if no
+job or matching receipt exists. A fresh matching submission consumes a
+previous refusal and immediately retries mission_running or worker 503 after revalidation.
+For other refusals it returns the saved error. A later explicit submission may start again.
+Other selections proceed independently after refusal. Only one live job per
+source can run. Commit retires all prior selections for that source.
+A new session may supersede a revoked session. Synchronous archives cannot
+override active handoffs. Durable requests require an authenticated owner.
+Job retirement and archive receipt commit together. Event fanout remains
+best effort and the periodic privilege reaper reconciles expired leases.
+No retry may stop an agent.
+A crash before commit leaves a pending request. A crash after commit leaves a
+matching receipt, so another pass cannot move new workers or reminders.
+
+The remote fence checks the entire retained tree once under the writer lock.
+Local process fences still run for each retained member. Core logs monotonic
+database wait, transaction, remote fence, stop and post-commit durations.
+No message text, selected model, credentials or conversation IDs are logged.
+`testTransferArchiveSuccessor` exercises duplicate acceptance, competing
+settings, session change, rollback, timer-driven recovery, worker adoption,
+and receipt replay without any duplicate presentation hints.
+
 ## Known gaps
 
 - Clients learn a worker's new parent from the next incremental mission list or read. Each
@@ -256,6 +311,19 @@ independent fork and leaves the original open.
   the destination to start (gap already tracked in mission-transfer-ux.md).
 - A participant who forks a conversation they do not own cannot transfer-archive
   it (T1); the source stays for its owner to archive.
+
+### Proxy retry ownership
+
+For a transfer-archive POST locald forwards the idempotency key and makes one
+origin attempt. It budgets 4 seconds to connect and 9 seconds for the response,
+allowing for the H2 pool's one unprocessed retry within the client's 30 second
+window. An ambiguous timeout goes back to the caller for receipt reconciliation.
+Other writes retain their existing failover policy.
+
+When the API commits a transfer receipt, it cancels remaining reminders,
+outbox effects and queued deliveries of archived missions in that same
+transaction. A failed receipt restores those effects. A poll that lost a
+race with successful job retirement reads the current receipt again.
 
 ### Archive confirmation after transport loss
 
