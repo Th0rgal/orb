@@ -18,18 +18,17 @@ as_node() {
 }
 
 CODEX_VERSION=0.177.3
+CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
+CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
+CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
+CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
+CODEX_VENDOR_TRIPLE=x86_64-unknown-linux-musl
 if [[ $host_arch == aarch64 ]]; then
   CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-arm64.tgz
   CODEX_SHA256=b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd
   CODEX_EXE_SHA256=84ca8a7c07da3efff57c517d4e7936b73c6297d6be744c2281acebcd48de82f8
   CODEX_HOST_SHA256=0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5
   CODEX_VENDOR_TRIPLE=aarch64-unknown-linux-musl
-else
-  CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
-  CODEX_SHA256=1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008
-  CODEX_EXE_SHA256=09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e
-  CODEX_HOST_SHA256=3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a
-  CODEX_VENDOR_TRIPLE=x86_64-unknown-linux-musl
 fi
 verify_sha256() {
   local got
@@ -91,7 +90,7 @@ stage_public_codex() (
         $(sha256sum "$generation/$host" | cut -d' ' -f1) != "$CODEX_HOST_SHA256" ]]; then
     fetch_pinned "$CODEX_URL" "$CODEX_SHA256" "$tmp/archive.tgz"
     tar -xzf "$tmp/archive.tgz" -C "$tmp" --strip-components=1 --no-same-owner
-    candidate=$tmp/vendor/$CODEX_VENDOR_TRIPLE
+    candidate=$tmp/vendor/${CODEX_VENDOR_TRIPLE:-x86_64-unknown-linux-musl}
     chmod -R a+rX,go-w "$candidate"
     chmod 0711 "$tmp" "$tmp/vendor"
   fi
