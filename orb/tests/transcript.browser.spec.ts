@@ -11,6 +11,36 @@ test("long transcript DOM benchmark retains expanded work",async({page})=>{
  if(!process.env.ORB_BENCHMARK_BASELINE){expect(result.foldRetained).toBe(true);expect(result.foldOpen).toBe(true);expect(result.removed).toBeLessThan(500);}
 });
 
+test("compact transcript headings have a readable hierarchy in both themes",async({page})=>{
+  await page.goto("/tests/transcript.html");
+  await page.waitForFunction(()=>!!(window as any).transcriptHarness);
+  await page.evaluate(()=>{
+    (window as any).transcriptHarness.reset([{
+      type:"assistant_message",
+      data:{id:"headings",content:"# Project update\n\nHere is the latest status.\n\n## What changed\n\nThe workflow now passes.\n\n### Next steps\n\nCheck the rollout.\n\n#### Details\n\nNo follow-up needed."}
+    }]);
+  });
+  const reply=page.locator(".st-text .md.md-compact");
+  await expect(reply.getByRole("heading",{level:1,name:"Project update"})).toBeVisible();
+  await expect(reply.getByRole("heading",{level:2,name:"What changed"})).toBeVisible();
+  await expect(reply.getByRole("heading",{level:3,name:"Next steps"})).toBeVisible();
+
+  for(const theme of ["dark","light"]){
+    await page.evaluate((value)=>document.documentElement.dataset.theme=value,theme);
+    const [h1,h2,h3,body]=await reply.evaluate((element)=>
+      ["h1","h2","h3","p"].map((selector)=>
+        parseFloat(getComputedStyle(element.querySelector(selector)!).fontSize)
+      )
+    );
+    expect(h1).toBeGreaterThan(h2);
+    expect(h2).toBeGreaterThan(h3);
+    expect(h3).toBeGreaterThan(body);
+    expect(body).toBe(13);
+    const detail=await reply.getByText("Details",{exact:true}).evaluate((element)=>parseFloat(getComputedStyle(element).fontSize));
+    expect(detail).toBe(body);
+  }
+});
+
 test("cumulative live text across tools renders once and preserves open tool details",async({page})=>{
  await page.goto("/tests/transcript.html");
  await page.waitForFunction(()=>!!(window as any).transcriptHarness);

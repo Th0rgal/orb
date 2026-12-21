@@ -265,7 +265,7 @@ describe("2. Mount & post-turn HTTP storm elimination (MissionView.tsx)", () => 
     { kind: "text" as const, key: "a1", text: "Here is the complete answer.", live: false },
   ];
 
-  it("paints older turns when staged hydration completes on the same stream and cursor", async () => {
+  it("paints all turns on initial mount", async () => {
     const { putTranscript, peekReadyTranscript, transcriptVersion } = await import("../src/missionCache");
     const id = "m-staged-history";
     const initial: Mission = {
@@ -278,23 +278,13 @@ describe("2. Mount & post-turn HTTP storm elimination (MissionView.tsx)", () => 
       { type: "user_message", sequence: 3, eventId: "u1", data: { id: "u1", content: "Explain the fix" } },
       { type: "assistant_message", sequence: 4, eventId: "a1", data: { content: "Here is the complete answer.", success: true } },
     ];
-    const preview = { stream, cursor: 4, items: settledItems, fromLog: true, detailsPending: false, stagedPending: true };
+    const preview = { stream, cursor: 4, items: [{kind:"user", key:"u0", text:"Earlier question"}, {kind:"text", key:"a0", text:"Earlier answer",live:false}, ...settledItems], fromLog: true, detailsPending: false };
     cacheMock.warmLive = true;
     apiMock.getMission.mockResolvedValue(initial);
     cacheMock.refreshTranscript.mockResolvedValue(preview);
     putTranscript(id, preview);
     const view = render(() => <NativeMissionView id={id} initial={initial} />);
     await view.findByText("Here is the complete answer.");
-    expect(view.queryByText("Earlier question")).toBeNull();
-    expect(peekReadyTranscript(id)?.stagedPending).toBe(true);
-
-    const version = transcriptVersion();
-    putTranscript(id, { ...preview, stagedPending: undefined, items: [
-      { kind: "user", key: "u0", messageId: "u0", text: "Earlier question" },
-      { kind: "text", key: "a0", text: "Earlier answer", live: false },
-      ...settledItems,
-    ] });
-    await waitFor(() => expect(transcriptVersion()).toBeGreaterThan(version));
     expect(view.getByText("Earlier question")).toBeTruthy();
     expect(view.getByText("Earlier answer")).toBeTruthy();
     expect(view.getByText("Here is the complete answer.")).toBeTruthy();

@@ -103,7 +103,7 @@ export function resolveTargetKeys(
     }
     if (loc.startsWith("msg:id:")) {
       const id = loc.slice("msg:id:".length);
-      if (item.kind === "user") return item.messageId === id || item.key === `user:${id}`;
+      if (item.kind === "user") return item.messageId === id || item.key === `user:client:${id}`;
       if (item.kind === "text") return item.eventId === id || item.key.includes(`:${id}:`);
     }
     if (loc.startsWith("msg:bubble:")) {

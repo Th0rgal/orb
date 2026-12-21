@@ -97,12 +97,31 @@ internal sealed class OrbMdBlock {
     data object Divider : OrbMdBlock()
 }
 
+internal data class OrbTranscriptItem(val turn: OrbTurn, val index: Int = -1, val block: OrbMdBlock? = null, val footer: Boolean = false) {
+    val key = "${turn.id}:$index"
+    val contentType = block?.javaClass ?: turn.javaClass
+}
+
+internal fun transcriptItems(turn: OrbTurn, stream: OrbStreamBlocks? = null): List<OrbTranscriptItem> {
+    if (turn !is OrbTurn.Assistant || turn.text.isBlank() || turn.text.contains("<file", true) ||
+        turn.text.contains("<image", true) || OrbQuizParser.split(turn.text).any { it is OrbSegment.Quiz }
+    ) return listOf(OrbTranscriptItem(turn))
+    val cleaned = cleanRichText(turn.text, turn.isStreaming)
+    val blocks = if (turn.isStreaming && stream != null) stream.blocks(cleaned) else OrbMdCache.parse(cleaned)
+    if (blocks.size < 2) return listOf(OrbTranscriptItem(turn))
+    return buildList {
+        if (!turn.isStreaming) add(OrbTranscriptItem(turn, footer = true))
+        for (index in blocks.indices.reversed()) add(OrbTranscriptItem(turn, index, blocks[index]))
+    }
+}
+
 @Composable
-private fun OrbNativeMarkdown(
+internal fun OrbNativeMarkdown(
     markdown: String,
     tone: OrbRichTextTone,
     modifier: Modifier = Modifier,
-    streaming: Boolean = false
+    streaming: Boolean = false,
+    singleBlock: OrbMdBlock? = null
 ) {
     val context = LocalContext.current
     val files = LocalOrbFiles.current
@@ -112,7 +131,8 @@ private fun OrbNativeMarkdown(
         if (truncated) inlinePreview(markdown, MAX_TRANSCRIPT_ROW_CHARS) else markdown
     }
     val streamBlocks = remember { OrbStreamBlocks() }
-    val blocks = remember(effectiveSource, streaming) {
+    val blocks = remember(effectiveSource, streaming, singleBlock) {
+        if (singleBlock != null) return@remember listOf(singleBlock)
         runCatching {
             if (streaming) streamBlocks.blocks(effectiveSource) else OrbMdCache.parse(effectiveSource)
         }.getOrElse { listOf(OrbMdBlock.Paragraph(effectiveSource)) }

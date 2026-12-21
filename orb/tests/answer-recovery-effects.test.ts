@@ -122,7 +122,7 @@ it("stages sparse coverage until one materialized delivery and durable anchor", 
     dispose();
     reset();
     expect(peekTranscript("m")).toBeUndefined();
-    const restored = await hydrateTranscriptFromDisk("m", { syncBump: true });
+    const restored = await hydrateTranscriptFromDisk("m");
     expect(restored?.stream[0]).not.toBe(result.stream[0]);
     expect(restored?.answerObservation?.action).toBe("pending");
     expect(restored?.answerObservation?.body).toBeUndefined();

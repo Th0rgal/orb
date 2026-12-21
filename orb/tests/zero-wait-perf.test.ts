@@ -89,7 +89,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     }));
     const result = await pending;
     expect(result.stream.map(e => e.data.content)).toEqual(["Saved"]);
-    expect(result.cursor).toBe(0);
+    expect(result.cursor).toBeUndefined();
   });
 
   it("preserves a cursorless live answer across an empty open and replaces its partial with history", async () => {
@@ -112,8 +112,8 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
       { id: 94, sequence: 94, event_type: "assistant_message", content: "Saved", timestamp: "" },
     ])));
     const stale = await refreshTranscript(id);
-    expect(stale.cursor).toBe(0);
-    expect(stale.stream.map(e => e.data.content)).toEqual(["question", "Preview"]);
+    expect(stale.cursor).toBeUndefined();
+    expect(stale.stream.map(e => e.data.content)).toEqual(["Preview", "question"]);
     const recovered = await refreshTranscript(id);
     expect(recovered.cursor).toBe(94);
     expect(recovered.stream.map(e => e.data.content)).toEqual(["question", "Saved"]);
@@ -132,7 +132,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
         page_max_seq: null, next_cursor: null,
       });
     }));
-    expect((await loadTranscript(id)).cursor).toBe(0);
+    expect((await loadTranscript(id)).cursor).toBeUndefined();
     const stream: StreamEvent[] = [
       { type: "assistant_message", sequence: 84, data: { content: "Earlier answer" } },
     ];
@@ -299,7 +299,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toBe(origin + "/api/health");
   });
 
-  it("hydrates pre-digested settled turns synchronously (syncBump) and consolidates desktop_bootstrap into 1 IPC", async () => {
+  it("hydrates pre-digested settled turns synchronously and consolidates desktop_bootstrap into 1 IPC", async () => {
     const invoked: string[] = [];
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
       invoke: vi.fn(async (cmd: string) => {
@@ -325,7 +325,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(getJwt()).toBe("tok-boot");
     expect(localStorage.getItem("orb.theme")).toBe("dark");
 
-    // Persist a settled transcript and verify O(1) `settledItems` + `syncBump` frame-0 hydration!
+    // Persist a settled transcript and verify O(1) `settledItems` frame-0 hydration!
     vi.useFakeTimers();
     putTranscript("m-settled", {
       fromLog: true,
@@ -345,7 +345,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     forgetPrefetchPauses();
     cacheReset();
     const vBefore = transcriptVersion();
-    const hydrated = await hydrateTranscriptFromDisk("m-settled", { syncBump: true });
+    const hydrated = await hydrateTranscriptFromDisk("m-settled");
     expect(transcriptVersion()).toBeGreaterThan(vBefore);
     expect(hydrated?.items).toHaveLength(2);
     expect(hydrated?.settledItems).toHaveLength(2);
