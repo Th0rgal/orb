@@ -363,20 +363,19 @@ def parseDemoPreset (args : List String) (envDemo? : Option String) : Option Str
       match cli with
       | some v => v
       | none => envDemo?.bind normalizeDemoPreset
-    | "--demo" :: rest =>
-      match rest with
-      | next :: rest' =>
-        if !next.startsWith "-" && isDemoValueToken next then
-          loop rest' (some (normalizeDemoPreset next))
-        else
-          loop rest (some (some "showcase"))
-      | [] =>
-        loop [] (some (some "showcase"))
+    | ["--demo"] =>
+      loop [] (some (some "showcase"))
+    | "--demo" :: next :: rest' =>
+      if !next.startsWith "-" && isDemoValueToken next then
+        loop rest' (some (normalizeDemoPreset next))
+      else
+        loop (next :: rest') (some (some "showcase"))
     | arg :: rest =>
       if arg.startsWith "--demo=" then
         loop rest (some (normalizeDemoPreset (arg.drop 7).toString))
       else
         loop rest cli
+  termination_by rem.length
   loop args none
 
 /-- Remove `--demo`, `--demo=<preset>`, and `--demo <preset>` from `args` so unknown flags are
@@ -385,19 +384,18 @@ def stripDemoArgs (args : List String) : List String :=
   let rec loop (rem acc : List String) : List String :=
     match rem with
     | [] => acc.reverse
-    | "--demo" :: rest =>
-      match rest with
-      | next :: rest' =>
-        if !next.startsWith "-" && isDemoValueToken next then
-          loop rest' acc
-        else
-          loop rest acc
-      | [] => acc.reverse
+    | ["--demo"] => acc.reverse
+    | "--demo" :: next :: rest' =>
+      if !next.startsWith "-" && isDemoValueToken next then
+        loop rest' acc
+      else
+        loop (next :: rest') acc
     | arg :: rest =>
       if arg.startsWith "--demo=" then
         loop rest acc
       else
         loop rest (arg :: acc)
+  termination_by rem.length
   loop args []
 
 /-- Append `demo=1&preset=<preset>` to `baseUrl` when `demoPreset?` is `some preset`,
