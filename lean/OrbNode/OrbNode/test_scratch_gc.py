@@ -47,6 +47,38 @@ class ScratchLifecycle(unittest.TestCase):
         with gc.directory(None, str(self.parent)) as p:
             return gc.collect(self.db, p, self.now, grace, cursor, time.monotonic() + 2)
 
+    @unittest.skipIf(os.geteuid() == 0, "offline retirement prohibits root")
+    @patch("retire_elan.offline")
+    def test_explicit_idle_elan_retirement(self, offline):
+        from retire_elan import retire
+
+        self.db.execute("CREATE TABLE jobs (state TEXT)")
+        self.db.execute("INSERT INTO jobs VALUES ('running')")
+        home = self.work / "caches" / "elan"
+        tools = home / "toolchains"
+        release = tools / "leanprover--lean4---v4.33.1"
+        (release / "bin").mkdir(parents=True)
+        (release / "bin" / "lean").write_text("no execution")
+        os.utime(release, (1, 1))
+        (tools / "leanprover--lean4---v4.37.1").mkdir()
+        settings = home / "settings.toml"
+        settings.write_text('default_toolchain = "leanprover/lean4:v4.37.1"')
+        with self.assertRaisesRegex(RuntimeError, "unsettled"):
+            retire(self.work, "v4.33.1", True)
+        self.db.execute("UPDATE jobs SET state='completed'")
+        repo = self.work / "paused" / "src"
+        repo.mkdir(parents=True)
+        (repo / "lean-toolchain").write_text("leanprover/lean4:v4.33.1")
+        with self.assertRaisesRegex(RuntimeError, "pinned"):
+            retire(self.work, "v4.33.1", True)
+        (repo / "lean-toolchain").write_text("leanprover/lean4:v4.37.1")
+        self.assertFalse(retire(self.work, "v4.33.1")["applied"])
+        self.assertTrue(release.exists())
+        self.assertTrue(retire(self.work, "v4.33.1", True)["applied"])
+        self.assertFalse(release.exists())
+        self.assertTrue((tools / "leanprover--lean4---v4.37.1").exists())
+        self.assertGreaterEqual(offline.call_count, 4)
+
     def test_age_and_actual_adapter(self):
         old = self.claim(72 * 3600)
         fresh = self.claim(6 * 3600 - 1)

@@ -137,3 +137,30 @@ Regression traces exercise retirement followed by recreation, before/after
 retention cutoffs, alias substitution, refusal of a live or unowned directory,
 and a dangling link to an external marker. Run the node self tests and
 `python3 lean/OrbNode/OrbNode/test_scratch_gc.py` on Linux.
+
+## Offline toolchain maintenance
+
+Shared Turbo-Lean GC continues through the existing fleet cache timer. Elan
+releases use a narrower path because multiple dormant workspaces can pin them.
+For a dedicated Linux worker, first drain and stop the worker. Use an audited
+operator-reviewed release and the actual work root. Install `retire_elan.py`
+and `scratch_gc.py` from `lean/OrbNode/OrbNode` together in a root-owned
+directory outside any workspace. Run the preview directly as the dedicated
+worker account (no intermediary shell under that account).
+
+```sh
+sudo -u sandboxed-node /usr/bin/python3 -I /usr/local/lib/orb/retire_elan.py \
+  --work-dir /var/lib/sandboxed-node --release v4.33.1
+```
+
+Append `--apply` for exactly that reviewed release. Confirm external projects
+do not share the work-root cache. The helper never executes the worker's Elan
+or Lean binary. It rejects root execution, running or ambiguous workers, live
+worker processes, unsettled job rows, linked installations, the last version,
+recent installations, pinned versions in Elan settings and version pins under
+the worker tree including dormant checkouts. Unresolvable project version
+aliases block deletion. It takes the same SQLite admission fence for the final
+check and rename, then removes only the verified installation through directory
+handles. Interrupted retirements leave a hidden directory for operator review.
+Restart and check the node heartbeat. System Elan, personal installations and
+legacy data without ownership evidence remain untouched.
