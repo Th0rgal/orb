@@ -1,5 +1,6 @@
 import { nativeInvoke } from "./native";
 import { quotaSafeStorage } from "./storage";
+import { getDemoConfig, isDemoMode } from "./demo/demoMode";
 export type ThemePref = "auto" | "light" | "dark";
 export type DesktopPlatform = "macos" | "linux" | "other";
 
@@ -17,6 +18,7 @@ export function detectDesktopPlatform(
 }
 
 export function getThemePref(): ThemePref {
+  if (isDemoMode()) return getDemoConfig().theme ?? "dark";
   const v = localStorage.getItem(KEY);
   return v === "light" || v === "dark" ? v : "auto";
 }
@@ -49,7 +51,7 @@ function apply(pref: ThemePref) {
 }
 
 export function setThemePref(pref: ThemePref) {
-  quotaSafeStorage.setItem(KEY, pref);
+  if (!isDemoMode()) quotaSafeStorage.setItem(KEY, pref);
   apply(pref);
 }
 
