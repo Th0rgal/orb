@@ -12,6 +12,7 @@ import OrbCore.Store
 import OrbCore.R7Core
 import OrbCore.LegacyHydrate
 import OrbCore.ApprovalSignature
+import OrbCore.ManagedAttackPreflight
 
 namespace OrbCore.SecretAndApproval
 
@@ -348,6 +349,7 @@ def mcpListMissionAccess (dataRoot callerMissionId : String) (nowEpochSec : UInt
 /-- Cloud-compute provider credentials reserved for Core's managed-machine control plane. A mission
     holding one could rent machines outside Core's ownership tracking, spend caps and reaper. -/
 def isCoreReservedComputeSecret (key : String) : Bool :=
+  OrbCore.ManagedAttackPreflight.reserved key ||
   #["BOAT_API_KEY", "LEANCI_API_KEY", "LEANCI_TOKEN", "BOOST_API_KEY", "BOOST_TOKEN",
     "HETZNER_CLOUD_APIKEY", "HCLOUD_TOKEN", "SCALEWAY_SECRET_KEY", "SCALEWAY_KEY_ID",
     "SCW_SECRET_KEY", "SCW_ACCESS_KEY", "VASTAI_API_KEY", "VAST_API_KEY", "RUNPOD_API_KEY",

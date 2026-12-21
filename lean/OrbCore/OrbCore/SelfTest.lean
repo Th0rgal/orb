@@ -11,6 +11,11 @@
 import OrbCore
 import OrbCore.ManagedProviderTests
 import OrbCore.ManagedProviderLeanciTests
+import OrbCore.ManagedAttackPreflightTests
+import OrbCore.ManagedAttackLeaseTests
+import OrbCore.ManagedAttackBroker
+import OrbCore.ManagedAttackTransportTests
+import OrbCore.ManagedAttackRelayTests
 import OrbCore.ManagedProviderColabTests
 import OrbCore.ManagedColabAccountsTests
 import OrbCore.ManagedProviderSealingTests
@@ -178,6 +183,11 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
   try
     OrbCore.ManagedProviderTests.run
     OrbCore.ManagedProviderLeanciTests.run
+    OrbCore.ManagedAttackPreflightTests.run
+    OrbCore.ManagedAttackRelayTests.run
+    for name in #["ATTACKCOMPUTER_API_KEY", "attackcompute_api_key", " ATTACK_API_TOKEN "] do
+      if admitsSecretDelivery name false || admitsSecretDelivery name true then
+        throw (IO.userError "Attack Compute credential passed the mission secret gate")
     OrbCore.ManagedProviderColabTests.run
     OrbCore.ManagedColabAccountsTests.run
   catch e =>
@@ -244,6 +254,8 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.MacTetherTests.run tmpRoot
     OrbCore.PrivdNodeAuthTests.run tmpRoot
     OrbCore.ManagedSnapshotCatalogTests.run tmpRoot
+    OrbCore.ManagedAttackLeaseTests.run tmpRoot
+    OrbCore.ManagedAttackTransportTests.run tmpRoot
     OrbCore.ManagedProviderSealingTests.run tmpRoot
     OrbCore.AirVpnSettingsTests.run tmpRoot
     OrbCore.ManagedProviderAvailabilityTests.run tmpRoot

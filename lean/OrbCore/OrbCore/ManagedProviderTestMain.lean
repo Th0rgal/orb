@@ -4,6 +4,11 @@ Core's full self-test. No live provider/vault calls. Full Core CI remains requir
 -/
 import OrbCore.ManagedProviderTests
 import OrbCore.ManagedProviderLeanciTests
+import OrbCore.ManagedAttackPreflightTests
+import OrbCore.ManagedAttackLeaseTests
+import OrbCore.ManagedAttackBroker
+import OrbCore.ManagedAttackTransportTests
+import OrbCore.ManagedAttackRelayTests
 import OrbCore.ManagedProviderColabTests
 import OrbCore.ManagedColabAccountsTests
 import OrbCore.ManagedProvisioningTests
@@ -23,9 +28,13 @@ def main : IO UInt32 := do
   try
     OrbCore.ManagedProviderTests.run
     OrbCore.ManagedProviderLeanciTests.run
+    OrbCore.ManagedAttackPreflightTests.run
+    OrbCore.ManagedAttackRelayTests.run
     OrbCore.ManagedProviderColabTests.run
     OrbCore.ManagedColabAccountsTests.run
     OrbCore.ManagedProvisioningTests.run root
+    OrbCore.ManagedAttackLeaseTests.run root
+    OrbCore.ManagedAttackTransportTests.run root
     OrbCore.ManagedProviderSealingTests.run root
     OrbCore.AirVpnSettingsTests.run root
     OrbCore.ManagedProviderAvailabilityTests.run root

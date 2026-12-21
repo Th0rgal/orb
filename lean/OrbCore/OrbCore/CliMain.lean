@@ -3,6 +3,7 @@
   Supports:
   - `orb-core` (default HTTP/WS Core server on `$HOST:$PORT`)
   - `orb-core deploy --service <unit>` (validated systemd unit deployment)
+  - `orb-core attackcompute-preflight` (operator-only aggregate read check, no rentals)
   - `orb-core managed-inspect <id>...` (read-only: Core row beside provider-side state)
   - `orb-core seal-provider <boat|leanci|colab|--all> [--data-root DIR]` (operator vault-to-Core key sealing)
   - `orb-core --harness-contract-tests` (9 CLI/SSE/ACP parser contract tests)
@@ -14,6 +15,11 @@ import OrbCore.Harness
 import OrbCore.Store
 import OrbCore.R7Core
 import OrbCore.ManagedProviderSealing
+import OrbCore.ManagedAttackTransport
+import OrbCore.ManagedAttackBootstrap
+import OrbCore.ManagedAttackTunnel
+import OrbCore.ManagedAttackRelay
+import OrbCore.LocalOperator
 import OrbCore.SettingsCli
 import OrbCore.MissionMoveRecovery
 
@@ -142,6 +148,155 @@ def runSealProviderSubcommand (args : List String) : IO UInt32 := do
     IO.eprintln s!"[orb-core seal-provider] {e} (data root {dataRoot})"
     return 1
 
+/-- Internal qualification binding only. No CLI command or mission route.
+    The service must supply its trusted tenant, journal and worker monitor. -/
+def bindAttackQualification (db : OrbCore.Store.SqliteDb) (tenant : String)
+    (observe : String → IO (Option OrbCore.ManagedAttackLease.Activity)) :
+    IO (Option OrbCore.ManagedAttackTransport.Qualification) := do
+  let cfg ← loadConfigFromEnv
+  let work := cfg.workingDir.trimAscii.toString
+  let root := if work.endsWith "/.sandboxed-sh" || work == ".sandboxed-sh" then work
+    else s!"{work}/.sandboxed-sh"
+  let owner ← OrbCore.LocalOperator.ownsRoot root
+  let mission ← OrbCore.LocalOperator.isMission
+  OrbCore.ManagedAttackTransport.qualification owner mission false
+    (OrbCore.SecretAndApproval.resolveReservedComputeVaultSecret cfg.workingDir root)
+    OrbCore.ManagedProvider.httpTransport db
+    (do return (← OrbCore.Store.coreEpochSec).toNat) tenant observe
+
+/-- Internal only. Tenant, placement and activity come from the trusted
+    qualification service. No operator arguments for URLs, paths or shell. -/
+def installAttackWorker (db : OrbCore.Store.SqliteDb) (tenant request nonce : String)
+    (native : String → IO Bool)
+    (observe : String → IO (Option OrbCore.ManagedAttackLease.Activity)) : IO Bool := do
+  try
+    let cfg ← loadConfigFromEnv
+    let work := cfg.workingDir.trimAscii.toString
+    let root := if work.endsWith "/.sandboxed-sh" || work == ".sandboxed-sh" then work
+      else s!"{work}/.sandboxed-sh"
+    match ← OrbCore.LocalOperator.authorize root with
+    | .error _ => return false
+    | .ok _ => pure ()
+    let secret : Except String String ← OrbCore.SecretAndApproval.resolveReservedComputeVaultSecret
+      cfg.workingDir root OrbCore.ManagedAttackPreflight.vaultName
+    let key ← match secret with
+      | .ok k => pure k
+      | .error _ => return false
+    unless !key.isEmpty && key.all (fun (c : Char) => decide (33 ≤ c.toNat) && decide (c.toNat ≤ 126)) do
+      return false
+    let base := "https://app.attackcompute.ai/api/v1"
+    let channel : OrbCore.ManagedAttackBootstrap.Channel := {
+      http := OrbCore.ManagedProvider.httpTransport base key
+      put := fun path bytes => do
+        let response ← match ← OrbBin.HttpClient.sendRequest "PUT" (base ++ path)
+          #[("Content-Type", "application/octet-stream"), ("Authorization", "Bearer " ++ key)]
+          bytes 30000 4096 with
+          | .ok r => pure r
+          | .error _ => return none
+        if response.status != 200 then return none
+        match OrbBin.Json.parseBytes response.body with
+        | .ok value => return some value
+        | .error _ => return none
+      load := fun name => IO.FS.withFile ("/etc/orb/leanci-bootstrap/" ++ name) .read
+        fun handle => handle.read 15728641
+      digest := fun bytes => pure <| LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes bytes)
+      native := native
+      observe := observe
+      clock := do return (← OrbCore.Store.coreEpochSec).toNat
+    }
+    OrbCore.ManagedAttackBootstrap.install (OrbCore.Store.execParamQuery db) channel tenant request nonce
+  catch _ => return false
+
+/-- The sealed Core service owns the TLS session and consumes the entire
+    initial receive buffer. Never return the bearer token to a controller. -/
+def runAttackTunnel (db : OrbCore.Store.SqliteDb) (tenant request : String) (finish : Nat)
+    (ready : String → IO Bool)
+    (observe : String → IO (Option OrbCore.ManagedAttackLease.Activity))
+    (client : LeanSys.Posix.Fd) : IO Bool := do
+  try
+    let cfg ← loadConfigFromEnv
+    let work := cfg.workingDir.trimAscii.toString
+    let root := if work.endsWith "/.sandboxed-sh" || work == ".sandboxed-sh" then work
+      else s!"{work}/.sandboxed-sh"
+    match ← OrbCore.LocalOperator.authorize root with
+    | .error _ => return false
+    | .ok _ => pure ()
+    let clock : IO Nat := do return (← OrbCore.Store.coreEpochSec).toNat
+    let svc : OrbCore.ManagedAttackTunnel.Service := {
+      clock := clock
+      ready := ready
+      observe := observe
+      transfer := fun path deadline => do
+        let secret : Except String String ← OrbCore.SecretAndApproval.resolveReservedComputeVaultSecret
+          cfg.workingDir root OrbCore.ManagedAttackPreflight.vaultName
+        let key ← match secret with
+          | .ok k => pure k
+          | .error _ => return false
+        unless !key.isEmpty && key.all (fun (c : Char) => decide (33 ≤ c.toNat) && decide (c.toNat ≤ 126)) do
+          return false
+        let challenge ← match ← OrbNetLeaf.Crypto.randBytes 16 with
+          | .ok b => pure b
+          | .error _ => return false
+        unless challenge.size == 16 && (← clock) + 8 < deadline do return false
+        let (session, initial) ← match ← OrbNetLeaf.TlsHttp.openHttps11WebSocketUpgrade
+          "app.attackcompute.ai" 443 path (LeanSys.WebSocket.base64Encode challenge)
+          #[("Authorization", "Bearer " ++ key)] true 8000 with
+          | .ok pair => pure pair
+          | .error _ => return false
+        try
+          unless (← clock) < deadline do return false
+          unless (← LeanSys.Posix.setNonBlocking client true).isOk do return false
+          let link : OrbCore.ManagedAttackRelay.Link := {
+            clock := clock
+            mask := do
+              let .ok bytes ← OrbNetLeaf.Crypto.randBytes 4 | return none
+              return some bytes
+            readClient := do
+              match ← LeanSys.Posix.pollReadable client 0 with
+              | .error .eagain => return .idle
+              | .error _ => return .failed
+              | .ok _ =>
+                let bytes ← LeanSys.Posix.readStreamChunk client 65536
+                return if bytes.isEmpty then .eof else .bytes bytes
+            readServer := do
+              match ← OrbNetLeaf.TlsHttp.readTlsSessionChunk session 65536 5 with
+              | .chunk bytes => return .bytes bytes
+              | .timeout => return .idle
+              | _ => return .failed
+            sendServer := OrbNetLeaf.TlsHttp.writeTlsSessionAll session
+            sendClient := fun bytes offset => do
+              match ← LeanSys.Posix.writeSlicePartial client ⟨bytes, offset, bytes.size - offset⟩ with
+              | .ok n => return some n
+              | .error .eagain => return some 0
+              | .error _ => return none
+          }
+          OrbCore.ManagedAttackRelay.run link initial deadline
+        finally
+          OrbNetLeaf.TlsHttp.closeTlsSession session
+    }
+    OrbCore.ManagedAttackTunnel.run (OrbCore.Store.execParamQuery db) svc tenant request finish
+  catch _ => return false
+
+/-- Local-only, fixed-origin account read. No general HTTP capability is
+    passed to the caller. Use the same data root and vault as seal-provider. -/
+def runAttackPreflight : IO UInt32 := do
+  let cfg ← loadConfigFromEnv
+  let work := cfg.workingDir.trimAscii.toString
+  let root := if work.endsWith "/.sandboxed-sh" || work == ".sandboxed-sh" then work
+    else s!"{work}/.sandboxed-sh"
+  let owner ← OrbCore.LocalOperator.ownsRoot root
+  let mission ← OrbCore.LocalOperator.isMission
+  let acquire := OrbCore.ManagedAttackTransport.reads owner mission false
+    (OrbCore.SecretAndApproval.resolveReservedComputeVaultSecret cfg.workingDir root)
+    OrbCore.ManagedProvider.httpTransport
+  match ← OrbCore.ManagedAttackPreflight.run owner mission false acquire with
+  | .error code =>
+    IO.eprintln code
+    return 1
+  | .ok summary =>
+    IO.println (OrbBin.Json.renderCompact summary)
+    return if OrbCore.ManagedAttackPreflight.complete summary then 0 else 1
+
 end OrbCore.CliMain
 
 def main (args : List String) : IO UInt32 := do
@@ -158,6 +313,10 @@ def main (args : List String) : IO UInt32 := do
       return 1
   | "deploy" :: rest =>
     OrbCore.CliMain.runDeploySubcommand rest
+  | ["attackcompute-preflight"] => OrbCore.CliMain.runAttackPreflight
+  | "attackcompute-preflight" :: _ =>
+    IO.eprintln "usage: orb-core attackcompute-preflight"
+    return 2
   | "managed-inspect" :: rest =>
     OrbCore.CliMain.runManagedInspectSubcommand rest
   | "seal-provider" :: rest =>
