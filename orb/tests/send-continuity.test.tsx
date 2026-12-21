@@ -552,7 +552,7 @@ it('reconciles missing final output on mount and status poll when reopening a se
    {type:'assistant_message' as const,eventId:'e79',sequence:79,data:{id:'e79',content:'Inference connection interrupted',success:false,resumable:true}},
    {type:'user_message' as const,eventId:'u82',sequence:82,data:{id:'u82',content:'[Automatic recovery] Inference connection interrupted stopped your previous turn.',source:'api:usage-limit-replay',queued:false}},
   ];
-  putTranscript(id,{items:buildTranscript(staleEvents),stream:staleEvents,fromLog:true,cursor:82});
+  putTranscript(id,{items:buildTranscript(staleEvents),stream:staleEvents,fromLog:true,rawIntervals:[[1,82]],cursor:82});
   expect(isMissionDirtyWhileUnfocused(id)).toBe(false);
 
   const completedMission:Mission={
@@ -609,7 +609,7 @@ it('reconciles missing final output on mount and status poll when reopening a se
    cacheReset();
    const pollId='7fd6aff9-poll-error-tail';
    const preRecoveryErrorEvents=staleEvents.slice(0,2);
-   putTranscript(pollId,{items:buildTranscript(preRecoveryErrorEvents),stream:preRecoveryErrorEvents,fromLog:true,cursor:79});
+   putTranscript(pollId,{items:buildTranscript(preRecoveryErrorEvents),stream:preRecoveryErrorEvents,fromLog:true,rawIntervals:[[1,79]],cursor:79});
    vi.mocked(getMission).mockResolvedValue({...completedMission,id:pollId});
    const pollFetched:string[]=[];
    let allowReply=false;
@@ -1015,7 +1015,7 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
    {type:'tool_call' as const,eventId:'tc-26558',sequence:26558,data:{tool_call_id:'call-28',name:'call_mcp_tool',args:{ToolName:'list_managed_machines'}}},
    {type:'tool_result' as const,eventId:'tr-26559',sequence:26559,data:{tool_call_id:'call-28',name:'call_mcp_tool',result:'{"active_machines":0}'}},
   ];
-  putTranscript(id,{items:buildTranscript(staleMidTurn),stream:staleMidTurn,fromLog:true,cursor:26559});
+  putTranscript(id,{items:buildTranscript(staleMidTurn),stream:staleMidTurn,fromLog:true,rawIntervals:[[26479,26559]],cursor:26559});
   applyLiveEventsToTranscriptCache(id,[{type:'mission_status_changed',data:{status:'completed',at:'2026-12-16T10:38:51Z'}}]);
 
   const completedMission:Mission={
@@ -1072,7 +1072,7 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
    {type:'user_message' as const,eventId:'u-1',sequence:26479,data:{id:'u-1',content:'Run wave 41',queued:false,at:'2026-12-16T10:17:33Z'}},
    {type:'assistant_message' as const,eventId:'a-151',sequence:26824,data:{id:'a-151',content:'Turn 151 interim reply.',success:true,at:'2026-12-16T10:34:11Z'}},
   ];
-  putTranscript(id2,{items:buildTranscript(settledTurn151),stream:settledTurn151,fromLog:true,cursor:26824,missionUpdatedAt:'2026-12-16T10:34:11Z'});
+  putTranscript(id2,{items:buildTranscript(settledTurn151),stream:settledTurn151,fromLog:true,rawIntervals:[[26479,26824]],cursor:26824,missionUpdatedAt:'2026-12-16T10:34:11Z'});
   const completedTurn152:Mission={...completedMission,id:id2,updated_at:'2026-12-16T10:38:51Z'};
   vi.mocked(getMission).mockResolvedValue(completedTurn152);
   fetchedUrls.length=0;

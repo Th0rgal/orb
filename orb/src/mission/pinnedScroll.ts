@@ -333,6 +333,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   if (getOwner()) onCleanup(() => bind(undefined));
   return {
     ref: (el: HTMLDivElement) => bind(el),
+    captureAnchor: () => { if (!pinned()) remember(true); },
     settle,
     el: () => scroller,
     /** Reactive: false while the reader is somewhere above the bottom. */

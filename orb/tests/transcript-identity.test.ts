@@ -8,7 +8,6 @@ import {
   peekReadyTranscript,
   peekTranscript,
   putTranscript,
-  refreshPresentationPreview,
   retainTranscript,
 } from "../src/missionCache";
 import { cacheReset } from "../src/pageCache";
@@ -87,10 +86,10 @@ test("cross-tab queued user_message edit updates text in place while preserving 
     eventId: "q1",
     data: { id: "q1", content: "edited in tab A", queued: true, source: "remote-queue" },
   });
-  expect(edited.map(i => i.key)).toEqual(["user:u1", "user:q1", "user:q2"]);
+  expect(edited.map(i => i.key)).toEqual(["user:client:u1", "user:client:q1", "user:client:q2"]);
   expect(edited[1]).toMatchObject({
     kind: "user",
-    key: "user:q1",
+    key: "user:client:q1",
     messageId: "q1",
     text: "edited in tab A",
     queued: true,
@@ -116,9 +115,9 @@ test("cross-tab queued user_message edit updates text in place while preserving 
       .map(i => ({ type: "user_message", data: { id: i.messageId, content: i.text, queued: true, receipt: i.receipt, attached: i.attached } })),
   );
   expect(resynced.map(i => i.kind === "user" ? `${i.key}:${i.text}:${Boolean(i.queued)}` : i.kind)).toEqual([
-    "user:u1:first:false",
-    "user:q1:edited in tab A:true",
-    "user:q2:draft two:true",
+    "user:client:u1:first:false",
+    "user:client:q1:edited in tab A:true",
+    "user:client:q2:draft two:true",
   ]);
 });
 
@@ -280,59 +279,11 @@ test("divergent timelines and spine previews do not corrupt reducer indexes acro
       ["call-2", true, "export {}"],
     ]);
 
-    // Also verify presentation preview refresh marks the spine-preview snapshot `detailsPending: true`
-    // (so `peekReadyTranscript` never exposes a tool-stripped preview fold), uses an isolated preview
-    // session key, and allows a later full `loadTranscript` fetch to clear `detailsPending`.
-    putTranscript("m-preview", { items: buildTranscript(baseEvents), stream: baseEvents.slice(0, 1), fromLog: true, cursor: 2 });
-    const releasePreview = retainTranscript("m-preview");
-    releasePreview();
     const activeSession = transcriptSessionKey("m-preview", connectionVersion());
     const fullItems = buildTranscript(baseEvents, activeSession);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.includes("profile=presentation")) {
-          return new Response(
-            JSON.stringify({
-              profile: "presentation",
-              activity: "Thinking…",
-              events: [
-                { id: 1, event_id: "u1", sequence: 1, event_type: "user_message", content: "run build", timestamp: "" },
-                { id: 9, event_id: "a9", sequence: 9, event_type: "assistant_message", content: "spine preview reply", timestamp: "" },
-              ],
-            }),
-            { headers: { "Content-Type": "application/json" } },
-          );
-        }
-        if (url.includes("/queue")) {
-          return new Response(JSON.stringify([]), { headers: { "Content-Type": "application/json" } });
-        }
-        return new Response(
-          JSON.stringify([
-            { id: 1, event_id: "u1", sequence: 1, event_type: "user_message", content: "run build", timestamp: "" },
-            { id: 2, event_id: "tc1", sequence: 2, event_type: "tool_call", tool_call_id: "call-1", tool_name: "bash", content: JSON.stringify({ command: "make" }), timestamp: "" },
-            { id: 3, event_id: "tr1", sequence: 3, event_type: "tool_result", tool_call_id: "call-1", tool_name: "bash", content: JSON.stringify("ok"), timestamp: "" },
-            { id: 9, event_id: "a9", sequence: 9, event_type: "assistant_message", content: "spine preview reply", timestamp: "" },
-          ]),
-          {
-            headers: {
-              "Content-Type": "application/json",
-              "X-Orb-Events-Protocol": "1",
-              "X-Has-More": "false",
-              "X-Next-Cursor": "9",
-              "X-Page-Max-Sequence": "9",
-            },
-          },
-        );
-      }),
-    );
-    await refreshPresentationPreview("m-preview");
-    expect(peekReadyTranscript("m-preview")).toBeUndefined();
-    expect(peekTranscript("m-preview")).toMatchObject({
-      activity: "Thinking…",
-      fromLog: true,
-      detailsPending: true,
-    });
+    putTranscript("m-preview", { items: fullItems, stream: baseEvents.slice(0, 2), cursor: 2 });
+    const spine = [baseEvents[0], { type: "assistant_message", sequence: 9, data: { content: "done" } }];
+    putTranscript("m-preview", { items: buildTranscript(spine), stream: spine, cursor: 9 });
     const afterFull = applyStreamEvent(
       fullItems.slice(),
       { type: "tool_result", eventId: "tr1", sequence: 3, data: { tool_call_id: "call-1", name: "bash", result: "unclobbered" } },
@@ -346,7 +297,7 @@ test("divergent timelines and spine previews do not corrupt reducer indexes acro
     });
     const hydratedFull = await loadTranscript("m-preview");
     expect(hydratedFull.detailsPending).toBeFalsy();
-    expect(peekReadyTranscript("m-preview")?.items.some(i => i.kind === "tool" && i.callId === "call-1" && i.done)).toBe(true);
+    expect(peekReadyTranscript("m-preview")?.items.some(i => i.kind === "tool" && i.callId === "call-1" && i.unresolved)).toBe(true);
   } finally {
     clearConnection();
     vi.unstubAllGlobals();

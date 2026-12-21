@@ -6,7 +6,7 @@ const NativeInteraction = lazy(() => import("./NativeInteraction").then(m => ({ 
 import * as btwMod from "./btwAgent";
 import {askBtwAgent,watchBtw,stopBtw,btwSession,btwActivities,btwItems,btwThoughts,isSyntheticRemoteAssistantNote,dropBtwQueuedCursor} from "./btwAgent";
 import {isMultiplexSyncActive, type StreamEvent} from "./stream";
-import {attachMissionStream} from "./missionCache";
+import {activeBtwForOpen,attachMissionStream} from "./missionCache";
 import {btwConfig} from "./sideQuestionStorage";
 import {AgentActivity} from "./AgentActivity";
 import { Composer, floatingDock } from "./composer/Composer";
@@ -417,7 +417,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   }
   setLoadedKey(current);
   // Never delay the tab for it: a fork's earlier history fills an empty tab when it arrives.
-  if(!saved)void inheritSideQuestion(missionId).then(earlier=>{if(!stale&&key()===current&&earlier&&!history().length&&!busy())setHistory(earlier.history.filter(row=>!isSyntheticRemoteAssistantNote(row.answer)).map(row=>({...row,id:row.id??crypto.randomUUID()})));});
+  if(!saved)void Promise.resolve(activeBtwForOpen(missionId)).then(pointer=>pointer || stale ? undefined : inheritSideQuestion(missionId)).then(earlier=>{if(!stale&&key()===current&&earlier&&!history().length&&!busy())setHistory(earlier.history.filter(row=>!isSyntheticRemoteAssistantNote(row.answer)).map(row=>({...row,id:row.id??crypto.randomUUID()})));});
   // Restoring saved.open used to bring back an empty right column. The
   // side-question button still opens it.
   if(!hasReconcile){
@@ -564,7 +564,14 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     const mine=++generation;inFlight++;
     if(initialCold)setInitialSyncPending(true);
     const opts=force&&background?{force:true,priority:'p2' as const}:force?{force:true}:background?{priority:'p2' as const}:undefined;
-    void reconcile(missionId,local,undefined,opts).then(reconciled=>{
+    const read = async () => {
+     const active = activeBtwForOpen(missionId);
+     const pointer = active instanceof Promise ? await active : active;
+     if(stale || key()!==current || mine!==generation)return;
+     return reconcile(missionId,local,undefined,pointer ? {...opts, pointer} : opts);
+    };
+    void read().then(reconciled=>{
+     if(!reconciled)return;
      if(stale||key()!==current||mine!==generation)return;
      applyReconciled(reconciled);
     }).catch(e=>{

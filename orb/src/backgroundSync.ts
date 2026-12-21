@@ -15,7 +15,7 @@ export type BackgroundSyncReason =
 export type BackgroundSyncPauseReason = "data_saver" | "slow_rtt" | "lagged" | "unstable";
 
 export const MAX_WARM_MISSIONS = 12;
-export const SYNC_MAX_PAYLOAD_BYTES = 4096;
+export const SYNC_MAX_PAYLOAD_BYTES = 256;
 export const HIGH_RTT_THRESHOLD_MS = 750;
 export const HIGH_RTT_CONSECUTIVE_TRIPS = 2;
 export const LOW_RTT_THRESHOLD_MS = 350;
