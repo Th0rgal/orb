@@ -46,7 +46,11 @@ internal class OrbTranscriptLattice {
             }
             val key = storageKey(row)
             val old = rows[key]
-            if (old == null || quality.compare(row, old) >= 0) rows[key] = row
+            val best = if (old == null || quality.compare(row, old) >= 0) row else old
+            val presentation = old?.dict("metadata")?.get("presentation") ?: row.dict("metadata")?.get("presentation")
+            val metadata = best.dict("metadata").orEmpty()
+            rows[key] = if (presentation == null || metadata["presentation"] == presentation) best
+            else best.copy(raw = best.raw + ("metadata" to (metadata + ("presentation" to presentation))))
         }
         return this
     }
@@ -86,13 +90,36 @@ internal class OrbTranscriptLattice {
             return "$scope:$kind:" + (row.sequenceLong()?.let { "seq:$it" } ?: "id:${row.id}")
         }
 
-        private val quality = compareBy<OrbRow> {
+        fun coversThrough(events: List<OrbRow>, cursor: Long?): Boolean {
+            val start = events.firstOrNull()?.sequenceLong() ?: return false
+            if (cursor == null || cursor < start) return false
+            val raw = IntervalSet<Long> { left, right -> left != Long.MAX_VALUE && left + 1 == right }
+            for (event in events) {
+                if (event.raw["_spine"] != true) event.sequenceLong()?.let { raw.add(it) }
+            }
+            return (raw.through(start) ?: return false) >= cursor
+        }
+
+        private fun revision(row: OrbRow) = ((row.raw["revision"] ?: row.dict("metadata")?.get("revision")) as? Number)?.toLong() ?: 0L
+
+        private fun detail(it: OrbRow) =
             when {
                 it.raw["_spine"] == true -> 0
-                it.raw["truncated"] == true || it.raw["payload_truncated"] == true -> 1
+                it.raw["truncated"] == true || it.raw["payload_truncated"] == true || it.dict("metadata")?.get("truncated") == true -> 1
                 else -> 2
             }
-        }.thenBy { it.raw["id"] is Number }.thenBy { it.int("revision") ?: 0 }.thenBy { it.str("content").orEmpty().length }
+
+        fun prefetchUpdates(existing: List<OrbRow>, page: List<OrbRow>): List<OrbRow> {
+            val current = existing.associateBy(::storageKey)
+            return page.filter { row ->
+                val old = current[storageKey(row)]
+                old == null || detail(row) > detail(old) || revision(row) > revision(old) ||
+                    (old.str("event_type") !in OrbConversationHistory.eventTypes && old.str("role") == null)
+            }
+        }
+
+        private val quality = compareBy<OrbRow>(::detail).thenBy(::revision)
+            .thenBy { it.raw["id"] is Number }.thenBy { it.str("content").orEmpty().length }
             .thenBy { it.raw.size }.thenBy { it.raw.toSortedMap().toString() }
 
         fun merge(existing: List<OrbRow>, incoming: List<OrbRow>) =

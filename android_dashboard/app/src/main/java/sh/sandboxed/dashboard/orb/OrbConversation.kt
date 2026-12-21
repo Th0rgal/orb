@@ -1811,7 +1811,7 @@ fun OrbConversationPage(
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val canSkipInitial = !answerIncomplete && !isCloudMission && chainIds.size <= 1 &&
-                (fastReopen || OrbWarmSyncCoordinator.canSkipFullRefreshOnReopen(core, id))
+                OrbWarmSyncCoordinator.canSkipFullRefreshOnReopen(core, id)
             if (canSkipInitial && (messages.isNotEmpty() || events.isNotEmpty())) {
                 historySettled = true
                 liveRow?.let { OrbMissionUnreadStore.markSeen(it) }

@@ -8,6 +8,27 @@ class OrbTranscriptLatticeTest {
         "sequence" to seq, "event_type" to kind, "mission_id" to "mission", "content" to text
     ))
 
+    @Test fun replayRequiresNonemptyContiguousRawCoverage() {
+        val first = event(40, "first")
+        val middle = event(41, "middle")
+        val last = event(42, "last")
+        assertFalse(OrbTranscriptLattice.coversThrough(emptyList(), 0))
+        assertFalse(OrbTranscriptLattice.coversThrough(listOf(first, last), 42))
+        assertFalse(OrbTranscriptLattice.coversThrough(listOf(first, middle.copy(raw = middle.raw + ("_spine" to true)), last), 42))
+        assertTrue(OrbTranscriptLattice.coversThrough(listOf(first, middle, last), 42))
+        assertFalse(OrbTranscriptLattice.coversThrough(listOf(first, middle, last), 43))
+    }
+
+    @Test fun nestedTruncationCannotWinAndPresentationSurvivesEnrichment() {
+        val tool = event(17, "full", "tool_result")
+        val partial = tool.copy(raw = tool.raw + mapOf("id" to 123, "content" to "longer summary",
+            "metadata" to mapOf("truncated" to true, "presentation" to "work")))
+        val full = tool.copy(raw = tool.raw + ("metadata" to mapOf("presentation" to "answer", "other" to 7)))
+        val result = OrbTranscriptLattice.merge(listOf(partial), listOf(full, partial)).single()
+        assertEquals("full", result.str("content"))
+        assertEquals(mapOf("presentation" to "work", "other" to 7), result.dict("metadata"))
+    }
+
     @Test fun shuffledPagesConvergeWithoutDroppingFinalTurnsOrToolDetail() {
         val turns = (1L..50L).flatMap { turn ->
             val base = turn * 14

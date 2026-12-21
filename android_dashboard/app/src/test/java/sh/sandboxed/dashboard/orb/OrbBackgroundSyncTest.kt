@@ -12,6 +12,20 @@ import java.io.File
  * in-memory reduction of live `/api/control/sync` WebSocket frames into `OrbRow` events.
  */
 class OrbBackgroundSyncTest {
+    @Test fun btwOnlyAppendsExplicitDeltasAndRejectsLateFrames() {
+        fun row(seq: Long, type: String) = OrbRow(mapOf("sequence" to seq, "event_type" to type, "content" to "old "))
+        val events = listOf(row(1, "user_message"), row(2, "text_delta"))
+        val delta = mapOf("mode" to "delta", "delta" to "text")
+        assertEquals("old text", OrbLiveEventReducer.btwText(events, delta, false))
+        assertEquals("new", OrbLiveEventReducer.btwText(events, mapOf("content" to "new"), false))
+        assertEquals(null, OrbLiveEventReducer.btwText(emptyList(), delta, true))
+        for (type in listOf("assistant_message", "assistant_message_canonical")) {
+            val closed = events + row(3, type)
+            assertEquals(null, OrbLiveEventReducer.btwText(closed, delta, false))
+            assertEquals("text", OrbLiveEventReducer.btwText(closed + row(4, "user_message"), delta, true))
+        }
+    }
+
     private fun loadFixture(): OrbDict {
         val specDir = System.getProperty("orb.spec.dir")
         val candidates = listOfNotNull(

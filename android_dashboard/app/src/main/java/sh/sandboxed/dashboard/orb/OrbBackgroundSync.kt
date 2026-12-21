@@ -449,6 +449,24 @@ object OrbBackgroundSyncMonitor {
 }
 
 object OrbLiveEventReducer {
+    internal fun btwText(events: List<OrbRow>, parsed: OrbDict, finalized: Boolean): String? {
+        val boundary = events.lastOrNull {
+            when (it.str("event_type", "type")) {
+                "user_message" -> it.raw["queued"] != true && it.dict("metadata")?.get("queued") != true
+                "assistant_message", "assistant_message_canonical" -> true
+                else -> false
+            }
+        }
+        if (boundary == null && finalized || boundary != null && boundary.str("event_type", "type") != "user_message") return null
+        val start = boundary?.sequenceLong() ?: 0L
+        val sequence = (parsed["sequence"] as? Number)?.toLong()
+        if (sequence != null && sequence < start) return null
+        if (parsed["mode"] != "delta") return parsed["content"] as? String
+        val delta = (parsed["delta"] ?: parsed["content"]) as? String ?: return null
+        val previous = events.lastOrNull { it.str("event_type", "type") == "text_delta" && (it.sequenceLong() ?: 0L) >= start }
+        return (previous?.raw?.get("content") as? String).orEmpty() + delta
+    }
+
     private val messageFields = setOf(
         "bubble_id", "revision", "success", "partial", "truncated", "inbox_preview", "completion_evidence"
     )
@@ -530,7 +548,7 @@ object OrbLiveEventReducer {
                         "tool_call_id" to callId,
                         "tool_name" to toolName,
                         "content" to argsText,
-                        "metadata" to emptyMap<String, Any?>(),
+                        "metadata" to OrbJSON.dict(parsed["metadata"]).orEmpty(),
                     )
                 )
             }
@@ -563,7 +581,7 @@ object OrbLiveEventReducer {
                         "tool_call_id" to callId,
                         "tool_name" to toolName,
                         "content" to keptText,
-                        "metadata" to meta,
+                        "metadata" to (OrbJSON.dict(parsed["metadata"]).orEmpty() + meta),
                     )
                 )
             }
@@ -837,6 +855,7 @@ object OrbWarmSyncCoordinator {
 
     fun resetCursor(core: OrbCore, missionId: String) = synchronized(lock) {
         ensureScopeLocked(core)
+        dirtyMissions.add(missionId)
         savedCursors.remove(missionId)
         warmSubs[missionId]?.let { sub ->
             sub.cursor = null
@@ -868,14 +887,17 @@ object OrbWarmSyncCoordinator {
             OrbReadCache.readMemoryRows("mission_events_$missionId").isNotEmpty()
     }
 
-    fun canSkipFullRefreshOnReopen(core: OrbCore, missionId: String): Boolean = synchronized(lock) {
+    fun isDirty(core: OrbCore, missionId: String): Boolean = synchronized(lock) {
         ensureScopeLocked(core)
-        val hasCached = OrbReadCache.readMemoryRows("mission_events_$missionId").isNotEmpty() ||
-            OrbReadCache.readMemoryRows("mission_msgs_$missionId").isNotEmpty()
-        if (!hasCached) return@synchronized false
+        missionId in dirtyMissions
+    }
+
+    fun canSkipFullRefreshOnReopen(core: OrbCore, missionId: String): Boolean = synchronized(lock) {
+        if (isDirty(core, missionId)) return@synchronized false
         val sub = warmSubs[missionId]
-        if (sub != null && sub.isCaughtUpHealthy && !dirtyMissions.contains(missionId)) {
-            return@synchronized true
+        if (sub != null && sub.isCaughtUpHealthy) {
+            val rows = OrbReadCache.readMemoryRows("mission_events_$missionId")
+            return@synchronized OrbTranscriptLattice.coversThrough(rows, maxOf(sub.cursor ?: 0L, rows.lastOrNull()?.sequenceLong() ?: 0L))
         }
         core.validatedHead(missionId)
     }
@@ -1100,7 +1122,7 @@ object OrbWarmSyncCoordinator {
                 for (listener in sub.listeners.values) {
                     listener("disconnected", mapOf("type" to "disconnected"), null)
                 }
-                delay(2_000L)
+                delay(core.transportEpoch.reconnectDelayMs().coerceAtLeast(2_000L))
             }
         }
     }
@@ -1118,7 +1140,8 @@ object OrbWarmSyncCoordinator {
             if (evType == "sync_caught_up") {
                 val head = (parsed["cursor"] as? Number)?.toLong() ?: 0L
                 sub.healthy = true
-                sub.caughtUp = (sub.cursor ?: 0L) >= head
+                val rows = OrbReadCache.readMemoryRows("mission_events_$missionId")
+                sub.caughtUp = (sub.cursor ?: 0L) >= head && OrbTranscriptLattice.coversThrough(rows, sub.cursor)
                 if (sub.caughtUp) dirtyMissions.remove(missionId) else dirtyMissions.add(missionId)
             } else if (evType == "stream_lagged" || evType == "error") {
                 sub.healthy = false
@@ -1126,7 +1149,11 @@ object OrbWarmSyncCoordinator {
                 dirtyMissions.add(missionId)
             } else {
                 val seq = (parsed["sequence"] as? Number)?.toLong()?.takeIf { it > 0L }
-                if (seq != null && seq == (sub.cursor ?: 0L) + 1L) {
+                if (seq != null && seq > (sub.cursor ?: 0L)) {
+                    if (seq - 1L > (sub.cursor ?: 0L)) {
+                        sub.caughtUp = false
+                        dirtyMissions.add(missionId)
+                    }
                     val next = seq
                     sub.cursor = next
                     savedCursors[missionId] = maxOf(savedCursors[missionId] ?: next, next)
@@ -1210,7 +1237,7 @@ object OrbWarmSyncCoordinator {
                 }
                 val keepGoing = synchronized(lock) { activeScopeKey == scopeSnapshot && warmBtwSubs[parentId] === sub }
                 if (!keepGoing) return@launch
-                delay(2_000L)
+                delay(core.transportEpoch.reconnectDelayMs().coerceAtLeast(2_000L))
             }
         }
     }
@@ -1227,9 +1254,16 @@ object OrbWarmSyncCoordinator {
         synchronized(lock) {
             if (activeScopeKey != scopeSnapshot || warmBtwSubs[parentId] !== sub) return
             if (evType == "sync_caught_up") {
-                sub.caughtUp = true
-                dirtyBtwParents.remove(parentId)
-                checkedCleanBtwParents.add(parentId)
+                val events = btwSnapshots[parentId]?.cachedEventsByThread?.get(missionId).orEmpty()
+                val head = (parsed["cursor"] as? Number)?.toLong() ?: OrbSideAgent.maxEventSeq(events)
+                sub.caughtUp = OrbTranscriptLattice.coversThrough(events, head)
+                if (sub.caughtUp) {
+                    dirtyBtwParents.remove(parentId)
+                    checkedCleanBtwParents.add(parentId)
+                } else {
+                    dirtyBtwParents.add(parentId)
+                    checkedCleanBtwParents.remove(parentId)
+                }
                 return
             }
             if (evType == "stream_lagged" || evType == "error") {
@@ -1253,10 +1287,12 @@ object OrbWarmSyncCoordinator {
                     }
                 }
             } else if (evType == "text_delta" || evType == "delta") {
-                val delta = (parsed["delta"] ?: parsed["content"]) as? String ?: ""
-                if (delta.isNotEmpty()) {
+                val previous = currentSnap.cachedThreads[missionId]?.second
+                val finalized = previous?.open == null && (previous?.turns?.isNotEmpty() == true ||
+                    currentSnap.turns.any { it.missionId == missionId })
+                val text = OrbLiveEventReducer.btwText(nextEvents, parsed, finalized) ?: return
+                if (text.isNotEmpty()) {
                     val seq = (parsed["sequence"] as? Number)?.toLong() ?: (OrbSideAgent.maxEventSeq(nextEvents) + 1L)
-                    val prevDelta = nextEvents.lastOrNull { (it.str("event_type", "type") ?: "") == "text_delta" }?.str("content").orEmpty()
                     val deltaRow = OrbRow(
                         "text_delta_latest",
                         mapOf(
@@ -1265,10 +1301,10 @@ object OrbWarmSyncCoordinator {
                             "sequence" to seq,
                             "event_type" to "text_delta",
                             "event_id" to "text_delta_latest",
-                            "content" to (prevDelta + delta),
+                            "content" to text,
                         )
                     )
-                    nextEvents = OrbLiveEventReducer.mergeMissionEvents(nextEvents, listOf(deltaRow))
+                    nextEvents = OrbLiveEventReducer.mergeMissionEvents(nextEvents.filterNot { it.str("event_type", "type") == "text_delta" }, listOf(deltaRow))
                     if (nextBound == null || nextBound.str("status")?.lowercase() !in OrbSideAgent.liveStatuses) {
                         nextBound = OrbRow(missionId, (nextBound?.raw ?: mapOf("id" to missionId)) + ("status" to "running"))
                     }
@@ -1280,7 +1316,7 @@ object OrbWarmSyncCoordinator {
                 val stored = OrbLiveEventReducer.streamFrameToStoredRow(missionId, evType, parsed) ?: return
                 nextEvents = OrbLiveEventReducer.mergeMissionEvents(nextEvents, listOf(stored))
                 val sType = stored.str("event_type", "type") ?: ""
-                if (sType == "user_message" || sType == "assistant_message") {
+                if (sType in OrbSideAgent.transcriptEventTypes) {
                     nextEvents = nextEvents.filterNot { (it.str("event_type", "type") ?: "") == "text_delta" }
                 }
                 if (sType == "user_message" && OrbJSON.bool(stored.dict("metadata"), "queued") != true) {
@@ -1330,7 +1366,7 @@ object OrbWarmSyncCoordinator {
             (warmSubs[missionId]?.isCaughtUpHealthy == true) to activeScopeKey
         }
         if (alreadyWarmHealthy) return
-        core.prefetchMissionSingle(missionId)
+        core.prefetchMissionSingle(missionId, speculative = true)
         val storedRow = OrbLiveEventReducer.streamFrameToStoredRow(missionId, "inbox_answer_push", parsed) ?: return
         val incomingSeq = storedRow.int("sequence", "seq")?.toLong() ?: 0L
         coordinatorScope.launch(Dispatchers.IO) {
