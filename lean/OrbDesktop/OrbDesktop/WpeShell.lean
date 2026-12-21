@@ -340,6 +340,79 @@ structure App where
   pendingSelect : Option (String × String × Option String × Nat × Nat) := none
   /-- Pings the page while the window is in use; `hung` shows the Restart notice (`PageWatchdog`). -/
   watchdog : PageWatchdog.Model := {}
+  /-- When `true`, `--demo` / `ORB_DEMO` is active: skip `orb-locald` / native sidebar bridge calls. -/
+  demoMode : Bool := false
+
+private def normalizeDemoPreset (raw : String) : Option String :=
+  match raw.trimAscii.toString.toLower with
+  | "1" | "true" | "showcase" => some "showcase"
+  | "stress" => some "stress"
+  | _ => none
+
+private def isDemoValueToken (raw : String) : Bool :=
+  match raw.trimAscii.toString.toLower with
+  | "1" | "true" | "showcase" | "stress" | "0" | "false" => true
+  | _ => false
+
+/-- Parse `--demo`, `--demo=<preset>`, `--demo <preset>`, and `ORB_DEMO` into a normalized
+    demo preset (`"showcase"` or `"stress"`), or `none` when demo mode is disabled. -/
+def parseDemoPreset (args : List String) (envDemo? : Option String) : Option String :=
+  let rec loop (rem : List String) (cli : Option (Option String)) : Option String :=
+    match rem with
+    | [] =>
+      match cli with
+      | some v => v
+      | none => envDemo?.bind normalizeDemoPreset
+    | "--demo" :: rest =>
+      match rest with
+      | next :: rest' =>
+        if !next.startsWith "-" && isDemoValueToken next then
+          loop rest' (some (normalizeDemoPreset next))
+        else
+          loop rest (some (some "showcase"))
+      | [] =>
+        loop [] (some (some "showcase"))
+    | arg :: rest =>
+      if arg.startsWith "--demo=" then
+        loop rest (some (normalizeDemoPreset (arg.drop 7).toString))
+      else
+        loop rest cli
+  loop args none
+
+/-- Remove `--demo`, `--demo=<preset>`, and `--demo <preset>` from `args` so unknown flags are
+    not passed to `Runtime.parseRuntimeArgs`. -/
+def stripDemoArgs (args : List String) : List String :=
+  let rec loop (rem acc : List String) : List String :=
+    match rem with
+    | [] => acc.reverse
+    | "--demo" :: rest =>
+      match rest with
+      | next :: rest' =>
+        if !next.startsWith "-" && isDemoValueToken next then
+          loop rest' acc
+        else
+          loop rest acc
+      | [] => acc.reverse
+    | arg :: rest =>
+      if arg.startsWith "--demo=" then
+        loop rest acc
+      else
+        loop rest (arg :: acc)
+  loop args []
+
+/-- Append `demo=1&preset=<preset>` to `baseUrl` when `demoPreset?` is `some preset`,
+    preserving existing `?` query parameters (using `&`) and any `#fragment`. -/
+def appendDemoQuery (baseUrl : String) (demoPreset? : Option String) : String :=
+  match demoPreset? with
+  | none => baseUrl
+  | some preset =>
+    let (beforeHash, hashSuffix) :=
+      match baseUrl.splitOn "#" with
+      | [] => (baseUrl, "")
+      | [head] => (head, "")
+      | head :: tail => (head, "#" ++ String.intercalate "#" tail)
+    let sep := if beforeHash.contains '?' then "&" else "?"
+    s!"{beforeHash}{sep}demo=1&preset={preset}{hashSuffix}"
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -749,12 +822,13 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
   | "__leanui_loaded" =>
     let mut nextPending := app.pendingSelect
     if app.wv.raw != 0 then
-      runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsHoverReplay
-      runJs app.wv WpeSidebar.jsFetchRows
-      if let some (kind, target, prevPrimary, _, tries) := nextPending then
-        runJs app.wv (WpeSidebar.jsAction (.select kind target))
-        nextPending := some (kind, target, prevPrimary, ← IO.monoMsNow, tries + 1)
+      if !app.demoMode then
+        runJs app.wv WpeSidebar.jsListen
+        runJs app.wv WpeSidebar.jsFetchRows
+        if let some (kind, target, prevPrimary, _, tries) := nextPending then
+          runJs app.wv (WpeSidebar.jsAction (.select kind target))
+          nextPending := some (kind, target, prevPrimary, ← IO.monoMsNow, tries + 1)
     let watchdog := PageWatchdog.pageLoaded app.watchdog (← IO.monoMsNow)
     return ({ app with listening := true, pendingSelect := nextPending, watchdog }, app.watchdog.hung)
   | "__leanui_pong" =>
@@ -763,7 +837,8 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
       IO.eprintln s!"orb-desktop --leanui-wpe: the web page answers again after {(nowMs - app.watchdog.hungSinceMs) / 1000} s"
     return ({ app with watchdog := PageWatchdog.answered app.watchdog nowMs }, app.watchdog.hung)
   | "native_chrome_sync_state" =>
-    if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
+    if !app.demoMode then
+      if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
     return (app, false)
   | "__leanui_rows" =>
     let rawM := WpeSidebar.applyRows (← app.sidebar.get) args
@@ -783,9 +858,12 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     app.sidebar.set m
     let running := m.rowMeta.any fun r => r.kind == "mission" && liveBadgeKind r.status == "loader"
     return ({ app with running, pendingSelect := nextPending }, true)
-  | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
+  | "__leanui_rows_changed" =>
+    if !app.demoMode then runJs app.wv WpeSidebar.jsFetchRows
+    return (app, false)
   | "__leanui_scrolled" => return ({ app with hoverStale := true }, false)
   | "set_native_sidebar" =>
+    if app.demoMode then return (app, false)
     app.sidebar.modify fun m => { m with visible := if args.isNull then !m.visible else flag "open" }
     return (app, true)
   | "set_window_theme" =>
@@ -1352,7 +1430,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       app := { app with pendingSelect := none }
       -- Re-fetch canonical rows so any unconfirmed optimistic highlight snaps back to the
       -- webview's real active mission instead of staying stuck on a stale row.
-      if app.wv.raw != 0 then
+      if !app.demoMode && app.wv.raw != 0 then
         runJs app.wv WpeSidebar.jsFetchRows
     else if nowMs >= sentMs + 250 then
       if app.wv.raw != 0 then
@@ -1434,9 +1512,10 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       | .dmabuf id .. => some id
       | _ => none
     if !app.listening then
-      runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsHoverReplay
-      runJs app.wv WpeSidebar.jsFetchRows
+      if !app.demoMode then
+        runJs app.wv WpeSidebar.jsListen
+        runJs app.wv WpeSidebar.jsFetchRows
     return ({ app with image := some img, gen, takenAt := rt.framesRendered, listening := true, imageId, retiring }, full rt)
 
 /-- Build and shape a single context-menu panel (`items` inside logical rect `r`). -/
@@ -1684,19 +1763,20 @@ abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontH
   Text.FontHandle → Text.FontHandle → Nat → WidgetNode → IO (Text.GlyphAtlasCache × WidgetNode)
 
 /-- Opens the window and runs it until it is closed. -/
-def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
+def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) (demoPreset? : Option String := none) : IO UInt32 := do
   if (← IO.getEnv "ORB_UI_ROOT").getD "" == "" && (← IO.getEnv "ORB_DIST_DIR").getD "" == "" then
     IO.eprintln "orb-desktop --leanui-wpe: set ORB_UI_ROOT to the built web UI"
     return 2
-  let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
+  let demoMode := demoPreset?.isSome
+  let sidebar ← IO.mkRef ({ visible := !demoMode } : WpeSidebar.Model)
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
   let palette ← IO.mkRef ({} : WpePalette.Model)
-  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
+  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette, sidebarVisible := !demoMode, demoMode }
   let wl ← Wayland.openWindow "Orb" "orb-desktop" cfg.width cfg.height cfg.scale120
   let (bw, bh) := wl.deviceBufferSize
-  let sbW0 := sidebarDevW wl.scale120 true sidebarDefaultW
+  let sbW0 := sidebarDevW wl.scale120 (!demoMode) sidebarDefaultW
   let wantZeroCopy := wl.hasLinuxDmabuf && cfg.gpuMode != .disabled && cfg.gpuMode != .lavapipe && cfg.gpuMode != .present
-  -- Spawn orb-webview-host + orb-locald in parallel while Vulkan and FreeType/Fontconfig initialize.
+  -- Spawn orb-webview-host (+ orb-locald when not in demo mode) in parallel while Vulkan and FreeType/Fontconfig initialize.
   let wvTask ← IO.asTask (prio := .dedicated) do
     WebView.create (max 1 (bw - min bw sbW0)).toUInt32 (max 1 bh).toUInt32 wl.scale120.toUInt32 wantZeroCopy
   let rt0 ← initRuntimeOn { cfg with title := "Orb" } wl placeholder
@@ -1709,7 +1789,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     shutdownRuntime rt0
     return 1
   try
-    WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
+    let baseUrl := (← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/"
+    WebView.loadURL wv (appendDemoQuery baseUrl demoPreset?)
     let fd ← WebView.fd wv
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
@@ -1942,5 +2023,40 @@ def selfTest : IO Unit := do
          !spinnerAnimationActive true false true &&
          !spinnerAnimationActive true true false do
     throw (IO.userError "WpeShell: spinnerAnimationActive gate mismatch")
+  -- Demo CLI/env parsing, argument stripping, and URL query annotation.
+  unless parseDemoPreset [] none == none &&
+         parseDemoPreset [] (some "1") == some "showcase" &&
+         parseDemoPreset [] (some "true") == some "showcase" &&
+         parseDemoPreset [] (some "showcase") == some "showcase" &&
+         parseDemoPreset [] (some "stress") == some "stress" &&
+         parseDemoPreset [] (some "STRESS") == some "stress" &&
+         parseDemoPreset [] (some "0") == none &&
+         parseDemoPreset [] (some "false") == none &&
+         parseDemoPreset ["--demo"] none == some "showcase" &&
+         parseDemoPreset ["--demo=showcase"] none == some "showcase" &&
+         parseDemoPreset ["--demo=stress"] none == some "stress" &&
+         parseDemoPreset ["--demo=1"] none == some "showcase" &&
+         parseDemoPreset ["--demo=true"] none == some "showcase" &&
+         parseDemoPreset ["--demo=0"] (some "1") == none &&
+         parseDemoPreset ["--demo=false"] (some "stress") == none &&
+         parseDemoPreset ["--demo", "stress"] none == some "stress" &&
+         parseDemoPreset ["--demo", "showcase"] none == some "showcase" &&
+         parseDemoPreset ["--demo", "--width", "1280"] none == some "showcase" &&
+         parseDemoPreset ["--width", "1280", "--demo", "stress", "--dark"] (some "showcase") == some "stress" do
+    throw (IO.userError "WpeShell: parseDemoPreset mismatch")
+  unless stripDemoArgs ["--demo"] == [] &&
+         stripDemoArgs ["--demo=stress", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--demo", "stress", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--demo", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--width", "1280", "--demo=showcase", "--dark"] == ["--width", "1280", "--dark"] &&
+         stripDemoArgs ["--width", "1280"] == ["--width", "1280"] do
+    throw (IO.userError "WpeShell: stripDemoArgs mismatch")
+  unless appendDemoQuery "tauri://localhost/" none == "tauri://localhost/" &&
+         appendDemoQuery "tauri://localhost/" (some "showcase") == "tauri://localhost/?demo=1&preset=showcase" &&
+         appendDemoQuery "http://127.0.0.1:1430/" (some "stress") == "http://127.0.0.1:1430/?demo=1&preset=stress" &&
+         appendDemoQuery "http://127.0.0.1:1430/?foo=bar" (some "stress") == "http://127.0.0.1:1430/?foo=bar&demo=1&preset=stress" &&
+         appendDemoQuery "tauri://localhost/#inbox" (some "showcase") == "tauri://localhost/?demo=1&preset=showcase#inbox" &&
+         appendDemoQuery "tauri://localhost/?a=1#inbox" (some "stress") == "tauri://localhost/?a=1&demo=1&preset=stress#inbox" do
+    throw (IO.userError "WpeShell: appendDemoQuery mismatch")
 
 end OrbDesktop.WpeShell
