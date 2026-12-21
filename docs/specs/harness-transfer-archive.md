@@ -321,3 +321,20 @@ When the API commits a transfer receipt, it cancels remaining reminders,
 outbox effects and queued deliveries of archived missions in that same
 transaction. A failed receipt restores those effects. A poll that lost a
 race with successful job retirement reads the current receipt again.
+
+### Archive confirmation after transport loss
+
+A deadline is an unknown outcome. Reconcile against a fresh source read with the
+original destination, acknowledged state and exact version transition. A durable
+pending reply may only poll the same source, destination and fence after checking
+the current receipt. Polling is bounded and cannot fork or stop an execution.
+A complete versioned Core receipt avoids a second round trip. Legacy success
+still requires the fresh read. Preserve the journal on uncertainty. Only the
+transfer owns a transient conversation-load timeout for its participants while
+confirmation is pending. Other errors remain visible.
+
+Presentation bursts concurrent with archive confirmation are delivered in
+order, in batches of at most 256 records per 16 ms interval. Deletion or
+placement flushes the preceding records first. Reconcile one pass per global
+or project list, preserving the per-row ordering and existing version checks.
+A poll uses poll_only after acceptance so it cannot rearm a refused operation.

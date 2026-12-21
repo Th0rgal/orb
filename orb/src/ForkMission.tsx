@@ -1,3 +1,4 @@
+import { isClientPlacement } from "./missionTree";
 import { ForkConflict, isForkOf, readExistingFork } from "./forkApi";
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
@@ -236,19 +237,27 @@ export function ForkMission(p: {
             throw new Error("The original conversation changed. Refresh before transferring.");
           }
           fence = transferFence(stopped);
-          payload = nextPayload;
+          payload = isCloudSource() || isLocalSource() || isClientPlacement(stopped) || isClientPlacement(source)
+            ? nextPayload : { ...nextPayload, archive_after_fork: fence };
           attempt = putTransfer({ sourceId, targetSignature: sig, payload, fence, stage: "source_stopped", archiveState: "idle" });
         }
         const { forkWithLocalBinding } = await import("./localFork");
         if (!active() || !stillCurrent() || !fence || !attempt) return;
         const savedId = retryingUncertain ? current.destinationId : undefined;
-        const child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
+        let child = savedId ? await readExistingFork(savedId, sourceId, payload) : undefined;
         if (retryingUncertain) {
           if (!active() || !stillCurrent()) return;
           const stopped = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
           if (!active() || !stillCurrent()) return;
           checkPending(attempt);
-          if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
+          if (payload.archive_after_fork && stopped.id === sourceId && stopped.status === "acknowledged" &&
+              stopped.superseded_by_mission_id === payload.idempotency_key &&
+              stopped.state_revision === fence.expected_state_revision + 1 &&
+              stopped.run_generation === fence.expected_run_generation + 1) {
+            child ??= await readExistingFork(payload.idempotency_key, sourceId, payload);
+            if (!active() || !stillCurrent()) return;
+            checkPending(attempt);
+          } else if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
               stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
             const message = "The original or destination conversation changed. Review both before continuing.";
             putTransfer({ ...current, conflict: true, error: message });
