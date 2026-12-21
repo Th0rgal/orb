@@ -243,6 +243,40 @@ pair. Switching requires both the scoped archive response and a fresh source
 row naming that acknowledged successor. A cloud continuation creates an
 independent fork and leaves the original open.
 
+## Durable completion after destination startup
+
+A scoped owner can set `durable: true` on the fenced `POST /transfer-archive`.
+The client still chooses when to submit. A dismissed picker, an unconfirmed
+stop or an unstarted destination cannot independently start a background
+archive. Legacy and developer-operator clients retain the synchronous path.
+
+Core accepts a job only after recording the source, destination, selected
+settings, original version pair, owner and session epoch in `mission_handoff_jobs`.
+A 202 response with `status: "pending"`, both mission IDs and
+`retry_after_ms` means acceptance only. Poll with the identical body. A
+different outstanding selection returns 409. Never issue another fork or stop
+to poll. A matching receipt returns 200 with the acknowledged source, successor,
+committed `state_revision` and `run_generation`. Polls can continue after
+the submitting device disconnects. The committed lineage remains visible to
+all authorized devices through ordinary mission synchronization.
+
+The single Core worker drains up to eight jobs per pass. It checks the owner's
+live session epoch, disabled flag, source ownership and five-minute deadline
+inside the archive transaction. The original source and destination checks
+above are unchanged. Any worker refusal leaves both conversations untouched.
+Database failures back off exponentially with jitter for up to five retries.
+A definitive refusal is surfaced on the next poll. No retry may stop an agent.
+A crash before commit leaves a pending request. A crash after commit leaves a
+matching receipt, so another pass cannot move new workers or reminders.
+
+The remote fence checks the entire retained tree once under the writer lock.
+Local process fences still run for each retained member. Core logs monotonic
+database wait, transaction, remote fence, stop and post-commit durations.
+No message text, selected model, credentials or conversation IDs are logged.
+`testTransferArchiveSuccessor` exercises duplicate acceptance, competing
+settings, session change, rollback, timer-driven recovery, worker adoption,
+and receipt replay without any duplicate presentation hints.
+
 ## Known gaps
 
 - Clients learn a worker's new parent from the next incremental mission list or read. Each

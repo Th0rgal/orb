@@ -2222,8 +2222,37 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
         (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
         (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-time';") == "t-src")
       "failure to persist the handoff receipt rolls back the archive, link, workers and wake-ups"
-    let (stOk, bodyOk) ← withTarget selected
-    check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
+    let durable := "\"durable\":true," ++ selected
+    let (accepted, acceptedBody) ← withTarget durable
+    let (pending, _) ← withTarget durable
+    check (accepted == 202 && pending == 202 && acceptedBody.contains "\"status\":\"pending\"" &&
+        (← cellOf "SELECT COUNT(*) FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+      "a dropped response and duplicate enqueue leave one durable request and no speculative archive"
+    let (changedTarget, _) ← withTarget "\"durable\":true,\"expected_successor_backend\":\"pi\""
+    check (changedTarget == 409) "one pending transfer cannot be retargeted"
+    exec "UPDATE mission_handoff_jobs SET session_epoch=session_epoch+1 WHERE source_id='t-src';" #[]
+    tickHandoffs app (← coreEpochSec)
+    check ((← cellOf "SELECT failure_code FROM mission_handoff_jobs WHERE source_id='t-src';") == "409" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+      "the background worker rechecks authority under the adoption lock"
+    let (fresh, _) ← withTarget durable
+    check (fresh == 202) "a new authenticated request replaces a stale authorization"
+    -- Crash simulation: no HTTP request owns the worker, only persisted rows.
+    exec ("CREATE TRIGGER reject_handoff BEFORE INSERT ON mission_handoff_receipts " ++
+      "BEGIN SELECT RAISE(ABORT,'receipt unavailable'); END;") #[]
+    let now ← coreEpochSec
+    tickHandoffs app now
+    exec "DROP TRIGGER reject_handoff;" #[]
+    check ((← cellOf "SELECT attempts FROM mission_handoff_jobs WHERE source_id='t-src';") == "1" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+      "a transient write failure backs off and rolls back adoption"
+    tickHandoffs app (now + 5)
+    let (stOk, bodyOk) ← withTarget durable
+    check (stOk == 200 && bodyOk.contains "\"successor_mission_id\":\"t-dst\"" &&
+        bodyOk.contains "\"state_revision\":" && bodyOk.contains "\"run_generation\":" &&
+        (← cellOf "SELECT COUNT(*) FROM mission_handoff_jobs WHERE source_id='t-src';") == "0")
+      s!"a persisted handoff completes without a client and replays its exact receipt (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
       "the source is acknowledged and superseded by the destination"
     check ((← cellOf "SELECT status||'|'||parent_mission_id||'|'||run_generation FROM missions WHERE id='t-dst';") == "active|t-src|7" &&
@@ -2278,7 +2307,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) " ++
       "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
     exec "UPDATE missions SET model_override='later' WHERE id='t-dst';" #[]
-    let (replay, replayBody) ← withTarget selected
+    let (replay, replayBody) ← withTarget durable
     check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
     -- Drain the ordered queue before legacy repair can mask an extra
     -- source hint from the dedicated route's success or replay.

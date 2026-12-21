@@ -218,6 +218,14 @@ def missionsSchemaSql : String :=
   remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS mission_handoff_jobs (" ++
+  "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,id TEXT NOT NULL UNIQUE," ++
+  "successor_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,owner_id TEXT NOT NULL," ++
+  "session_epoch INTEGER NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL," ++
+  "backend TEXT NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,due INTEGER NOT NULL," ++
+  "deadline INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0," ++
+  "failure_code INTEGER NOT NULL DEFAULT 0,failure_body TEXT NOT NULL DEFAULT '');" ++
+  "CREATE INDEX IF NOT EXISTS idx_handoff_pending ON mission_handoff_jobs(due) WHERE failure_code=0;" ++
   "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
   "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
   "request_revision INTEGER,request_generation INTEGER,committed_revision INTEGER NOT NULL,committed_generation INTEGER NOT NULL);" ++
@@ -569,7 +577,9 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE account_cyber_access ADD COLUMN hardware_key_at TEXT NOT NULL DEFAULT '';",
   "CREATE INDEX IF NOT EXISTS idx_mission_search_docs_mission ON mission_search_docs(mission_id);",
   "CREATE INDEX IF NOT EXISTS idx_mission_runs_mission ON mission_runs(mission_id);",
-  "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);"
+  "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);",
+  "CREATE INDEX IF NOT EXISTS idx_transfer_queue ON remote_message_queue(mission_id,phase);",
+  "CREATE INDEX IF NOT EXISTS idx_transfer_outbox ON effect_outbox(mission_id,delivered,phase);"
 ]
 
 def projectsAdditiveAlters : Array String := #[
@@ -4140,8 +4150,22 @@ def setMissionStatusFromClientCascade
     (successorId : String := "")
     (blockedBy? : Option (IO.Ref (Array String)) := none)
     (expectedRevision? expectedGeneration? : Option Nat := none)
-    (target? : Option TransferTarget := none) : IO (Except String (Array String)) := do
+    (target? : Option TransferTarget := none)
+    (handoffJob? : Option String := none) : IO (Except String (Array String)) := do
+  let started ← IO.monoMsNow
+  let entered ← IO.mkRef started
   let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
+    entered.set (← IO.monoMsNow)
+    -- Revalidate the durable worker's authority inside the same writer transaction as adoption.
+    if let some job := handoffJob? then
+      let .ok rows ← execParamQueryUnlocked st.missionsDb
+          ("SELECT 1 FROM mission_handoff_jobs j JOIN users u ON u.id=j.owner_id " ++
+           "JOIN missions m ON m.id=j.source_id AND m.owner_user_id=j.owner_id " ++
+           "WHERE j.id=?1 AND j.source_id=?2 AND j.successor_id=?3 AND j.failure_code=0 " ++
+           "AND j.deadline>=CAST(?4 AS INTEGER) AND u.disabled=0 AND u.session_epoch=j.session_epoch;")
+          #[job, missionId, successorId, toString (← coreEpochSec)]
+        | return .error "transfer_authority_unavailable"
+      if rows.size != 2 then return .error "transfer_source_changed"
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -4242,6 +4266,10 @@ def setMissionStatusFromClientCascade
               (expectedGeneration?.map toString).getD ""]
           if let .error e := receipt then return .error e
         return .ok (toArchive, transfer)
+  if !successorId.isEmpty then
+    let finished ← IO.monoMsNow
+    let acquired ← entered.get
+    IO.eprintln s!"[handoff] db_wait_ms={acquired - started} transaction_ms={finished - acquired} success={result.isOk}"
   match result with
   | .error e => return .error e
   | .ok (changed, adopted) =>
