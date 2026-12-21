@@ -3013,6 +3013,11 @@ export function transferFence(mission: Pick<Mission, "state_revision" | "run_gen
 
 /** A transfer must reach Core even on an already acknowledged source. Only
  * Core can replay the handoff receipt for the original version pair. */
+export function uncertainArchiveResponse(error: unknown): boolean {
+  return error instanceof RequestTimeoutError || (error instanceof InvalidApiResponseError && error.streamReadFailed) ||
+    (error instanceof ApiError && [502, 503, 504].includes(error.status));
+}
+
 export class ArchivePending extends Error {
   constructor(readonly delayMs: number) { super("Core is finishing the transfer."); }
 }
@@ -3049,9 +3054,9 @@ export async function archiveMission(id: string, ...handoff: [] | [string, Trans
       confirmed = receipt.successor_mission_id === successor && exact(receipt.state_revision, receipt.run_generation);
     } catch (error) {
       // A transport timeout cannot tell us whether Core committed the write.
-      if (!(error instanceof RequestTimeoutError) || version !== connectionVersion()) throw error;
-      const row = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
-      if (version !== connectionVersion() || row.id !== id || row.status !== "acknowledged" ||
+      if (!uncertainArchiveResponse(error) || version !== connectionVersion()) throw error;
+      const row = await getMission(id, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
+      if (version !== connectionVersion() || row?.id !== id || row.status !== "acknowledged" ||
           row.superseded_by_mission_id !== successor || !exact(row.state_revision, row.run_generation)) throw error;
       confirmed = true;
     }

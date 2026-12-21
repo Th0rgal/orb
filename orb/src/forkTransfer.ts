@@ -1,7 +1,7 @@
 import { cancelTransferSource, type forkMission } from "./forkApi";
 import { registerTransferAccess } from "./transferAccess";
 import { DONE_STATUSES, isArchivable, isArchived, isFailedStatus, isReady, remoteJobEnded, remoteJobFailed } from "./missionStatus";
-import { ArchivePending, RequestTimeoutError, ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
+import { ArchivePending, uncertainArchiveResponse, ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
 import { flushClientLink } from "./clientLink";
 import { localBinding, localRunActive, stopLocal } from "./localAgents";
 import { createSignal } from "solid-js";
@@ -362,7 +362,7 @@ export async function retryTransferArchive(sourceId: string, canDispatch: () => 
       await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false }).catch(() => undefined);
       if (!active()) return false;
     }
-    const uncertain = e instanceof RequestTimeoutError || e instanceof ArchivePending;
+    const uncertain = uncertainArchiveResponse(e) || e instanceof ArchivePending;
     const message = uncertain ? "The new agent is running. Check the original conversation’s archive status."
       : conflict ? "The original or destination conversation changed. Review both before continuing."
       : archiveRefusal(e) ?? (e instanceof Error ? e.message : String(e));

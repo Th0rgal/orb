@@ -270,7 +270,9 @@ it.each([
   expect(await dismissChangedTransfer(transferForSource("source")!)).toBe(allowed);
   expect(!!localStorage.getItem(transferScope("source"))).toBe(!allowed);
   expect(stop).not.toHaveBeenCalled();
-  expect(fetcher).toHaveBeenCalledOnce();
+  const methods = fetcher.mock.calls.map(c => c[1]?.method ?? "GET");
+  expect(methods.filter(m => m !== "GET")).toEqual(["POST"]);
+  expect(methods.includes("GET")).toBe(status === 503);
 });
 
 it("passes explicit effort to the guarded successor check", async () => {
@@ -338,4 +340,12 @@ it("polls a pending receipt with the same fence and never repeats the stop", asy
   expect(submit).toHaveBeenCalledTimes(2);
   expect(submit.mock.calls[0]).toEqual(submit.mock.calls[1]);
   expect(stop).not.toHaveBeenCalled();
+});
+
+it.each([502,503,504])("keeps a different handoff unconfirmed after a %s", async status => {
+  const fetcher = vi.spyOn(globalThis,"fetch")
+    .mockResolvedValueOnce(Response.json({error:"unavailable"}, {status}))
+    .mockResolvedValueOnce(Response.json({ ...source, status:"acknowledged", superseded_by_mission_id:"other", state_revision:21, run_generation:5 }));
+  await expect(api.archiveMission(source.id,destination.id,api.transferFence(source),intent)).rejects.toMatchObject({status});
+  expect(fetcher.mock.calls.map(c => c[1]?.method ?? "GET")).toEqual(["POST","GET"]);
 });
