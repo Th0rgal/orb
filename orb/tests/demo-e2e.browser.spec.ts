@@ -21,7 +21,10 @@ test.describe("Orb Demo Mode E2E", () => {
     });
 
     page.on("websocket", (ws) => {
-      openedWebSockets.push(ws.url());
+      const url = ws.url();
+      // Ignore Vite dev-server HMR websocket (`ws://127.0.0.1:<port>/?token=...`)
+      if (/^wss?:\/\/(127\.0\.0\.1|localhost):\d+\/\?token=/.test(url)) return;
+      openedWebSockets.push(url);
     });
 
     // Prepopulate sentinel localStorage credentials before app boot
