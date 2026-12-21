@@ -188,7 +188,7 @@ def runManagedMcpProviderContractTests (root : String) : IO Unit := do
     spawn "leanci" "2xlarge" #[("provider", .str "leanci"), ("cpu", .nat 32), ("ram_gb", .nat 96)]
     spawn "leanci" "2xlarge" #[("provider", .str "leanci"), ("cpu", .nat 32)]
     spawn "leanci" "lean-24vcpu" #[("provider", .str "leanci"), ("ram_gb", .nat 96)]
-    spawn "leanci" "xlarge" #[("provider", .str "leanci"), ("cpu", .nat 8), ("ram_gb", .nat 32)]
+    spawn "leanci" "large" #[("provider", .str "leanci"), ("cpu", .nat 8), ("ram_gb", .nat 32)]
     spawn "leanci" "arm64-large" #[("provider", .str "leanci"), ("cpu", .nat 8), ("ram_gb", .nat 32), ("arch", .str "aarch64")]
     check (exceptStrEq (resolveManagedSpawnSize "leanci" (.obj #[("size", .str "arm64-large"), ("arch", .str "x86_64")])) (.error "managed_size_arch_mismatch"))
       "explicit size/arch mismatch must be rejected"
