@@ -552,10 +552,10 @@ fun OrbMachinesSettingsPage(
                                             }
                                             OrbKeyValueLine("Memory", memStr)
                                             OrbKeyValueLine("Disk", diskStr)
-                                            if (OrbJSON.str(node, "status") == "online" && node.double("disk_available_bytes") != null) {
+                                            if (node.str("status") == "online" && node.double("disk_available_bytes") != null) {
                                                 when {
-                                                    node["disk_pressure_pinned"] == true -> OrbKeyValueLine("Storage", "Job admission paused")
-                                                    node["disk_auto_admissible"] == false -> OrbKeyValueLine("Storage", "Automatic placement paused")
+                                                    node.bool("disk_pressure_pinned") == true -> OrbKeyValueLine("Storage", "Job admission paused")
+                                                    node.bool("disk_auto_admissible") == false -> OrbKeyValueLine("Storage", "Automatic placement paused")
                                                 }
                                                 for ((key, label) in listOf(
                                                     "disk_available_bytes" to "Free",
