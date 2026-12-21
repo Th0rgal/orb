@@ -63,6 +63,19 @@ private def gatewayTests (root : String) : IO Unit := do
         ("j4", "ashur", "completed"), ("j5", "babylon", "lost")] do
       discard <| sql "INSERT INTO remote_node_jobs(job_id,node_id,state) VALUES(?1,?2,?3);" #[job, nodeId, state]
     check (← setPersistedNodeCordoned store.rootDir "nippur" true) "cordon fixture"
+    let sample : JVal := .obj #[("id", .str "babylon"), ("status", .str "online"),
+      ("disk_available_bytes", JVal.nat (24 * 1073741824))]
+    let (_, staticNodes) ← loadStaticRemoteNodes
+    let fresh := NodeLiveness.updateCache (.obj #[]) #[sample] (← coreEpochSec)
+    saveNodeHeartbeatCache store.rootDir (.obj #[]) fresh
+    let room ← candidates store staticNodes 2
+    let over ← candidates store staticNodes 3
+    let canFit (cs : Array Candidate) := (cs.find? (·.id == "babylon")).any (fun c => eligible #[] c)
+    check (canFit room && !canFit over) "Core accounts for active commitments between heartbeats"
+    let stale := NodeLiveness.updateCache (.obj #[]) #[sample] 1
+    saveNodeHeartbeatCache store.rootDir fresh stale
+    check (!canFit (← candidates store staticNodes)) "expired measurements never reopen a full worker"
+    saveNodeHeartbeatCache store.rootDir stale (.obj #[])
     check ((← lineageExclusions store "worker") == #["ashur"]) "an ancestor's exclusion binds a descendant"
     check ((← lineageExclusions store "free").isEmpty && (← lineageExclusions store "").isEmpty) "no exclusion by default"
     let start (mission : String) (extra : Array (String × JVal) := #[]) : IO JVal := do

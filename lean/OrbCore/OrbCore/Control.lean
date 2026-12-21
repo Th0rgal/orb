@@ -8572,11 +8572,10 @@ private def dispatchMissionActions
           return .ok (mkJson 404 "{\"error\":\"not_found\"}")
       let track := (JsonTape.lookupString? tape "track").getD ""
       let repo := ((JsonTape.lookupString? tape "github_pr").orElse (fun _ => JsonTape.lookupString? tape "repo")).getD ""
-      let rawDiskNat := (JsonTape.lookupNat? tape "estimated_disk_gib").getD 0
-      if rawDiskNat > maxReservedDiskGib.toNat then
-        abortIdem
-        return .ok (mkJson 400 "{\"error\":\"invalid_estimated_disk_gib\"}")
-      let diskGib := rawDiskNat.toUInt64
+      let some diskGib := OrbCore.NodeLiveness.estimateGiB? (bodyVal?.getD .null) maxReservedDiskGib
+        | do
+          abortIdem
+          return .ok (mkJson 400 "{\"error\":\"invalid_estimated_disk_gib\"}")
       let writerFlag? := bodyVal?.bind (·.fieldBool? "writer")
       let baseReqTags : Array String :=
         match bodyVal?.bind (·.fieldArr? "tags") with

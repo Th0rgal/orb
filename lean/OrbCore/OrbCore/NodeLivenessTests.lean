@@ -34,6 +34,10 @@ private def bootstrapBinaryTests : IO Unit := do
     try IO.FS.removeDirAll root catch _ => pure ()
 
 private def pureTests : IO Unit := do
+  let parseSize (v : JVal) := estimateGiB? (.obj #[("estimated_disk_gib", v)]) 512
+  check (parseSize .null == some 0 && parseSize (.int 512) == some 512 &&
+    (#[JVal.str "50", .int 0, .int (-1), .num "1.5", .num "1e2", .int 513]).all
+      (fun v => (parseSize v).isNone)) "invalid numeric estimates never downgrade to the default"
   check (lastSeen none 0 == none && lastSeen (some 50) 0 == some 50 && lastSeen none 70 == some 70 &&
     lastSeen (some 50) 70 == some 70 && lastSeen (some 90) 70 == some 90) "the latest contact from either source wins"
   check (managedStatus "ready" (some 1000) 1090 == "online" && managedStatus "ready" (some 1000) 1091 == "offline")
@@ -66,6 +70,9 @@ private def pureTests : IO Unit := do
   let tiny := (updateCache (.obj #[]) #[small] 100).fieldOrNull "small"
   let fits (estimate : UInt64) := ((cachedDiskAdmission? tiny 101 estimate).getD 0 &&& 256) != 0
   check (fits 2 && !fits 4) "a 38 GiB volume with 8.6 GiB free honors the worker's 5 GiB floor"
+  check (((cachedDiskAdmission? tiny 101 2 0 2).getD 0 &&& 256) == 0 &&
+    ((cachedDiskAdmission? tiny 101 2 2 0).getD 0 &&& 256) == 0)
+    "both submitting and accepted jobs close the gap between samples"
   let atFloor := small.setField "disk_available_bytes" (JVal.nat (7 * 1073741824 - 1))
   check (((diskAdmission? atFloor 2).getD 0 &&& 256) == 0) "the configured floor can raise the proportional floor"
   let sample := online.setField "disk_available_bytes" (JVal.nat (22 * 1073741824))

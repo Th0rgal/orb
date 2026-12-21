@@ -120,22 +120,33 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : U
   let enrolled : Array String ← match ← execParamQuery store.missionsDb "SELECT node_id FROM native_owner_enrollments;" #[] with
     | .ok rows => pure ((rows.extract 1 rows.size).map (fun r => normalize (cell r 0)))
     | .error _ => pure #[]
-  let mut load : Array (String × Nat) := #[]
-  if let .ok rows ← execParamQuery store.missionsDb
-      ("SELECT node_id, COUNT(*) FROM remote_node_jobs WHERE state NOT IN " ++
-       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY node_id;") #[] then
-    load := (rows.extract 1 rows.size).map fun row => (normalize (cell row 0), ((cell row 1).toNat?).getD 0)
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT j.node_id, COUNT(*), " ++
+       "SUM(CASE WHEN j.state='submitting' THEN 0 ELSE COALESCE(NULLIF(m.reserved_disk_gib,0),2) END), " ++
+       "SUM(CASE WHEN j.state='submitting' THEN COALESCE(NULLIF(m.reserved_disk_gib,0),2) ELSE 0 END) " ++
+       "FROM remote_node_jobs j LEFT JOIN missions m ON m.id=j.mission_id WHERE j.state NOT IN " ++
+       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY j.node_id;") #[]
+    | return #[]
+  let load := rows.extract 1 rows.size
   let updateReports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir
   let hbCache ← loadNodeHeartbeatCache store.rootDir
   let now ← coreEpochSec
-  return nodes.map fun node => {
-    id := node.id
-    reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
-    cordoned := cordons.contains (normalize node.id)
-    activeJobs := ((load.find? (·.1 == normalize node.id)).map (·.2)).getD 0
-    cliVersions := lookupNodeCliVersions updateReports hbCache node.id
-    diskWord? := NodeLiveness.cachedDiskAdmission? (hbCache.fieldOrNull node.id) now diskGiB
-  }
+  return nodes.map fun node =>
+    let row := (load.find? (fun row => normalize (cell row 0) == normalize node.id)).getD #[]
+    let count := fun i => ((cell row i).toNat?).getD 0
+    let entry := hbCache.fieldOrNull node.id
+    let hint := NodeLiveness.cachedDiskAdmission? entry now diskGiB (count 2) (count 3)
+    -- A known worker with an expired sample must report again before
+    -- automatic selection. Older workers with no disk metrics keep legacy behavior.
+    let diskWord? := if (entry.field? "disk_sample").isSome && hint.isNone then some 0 else hint
+    {
+      id := node.id
+      reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
+      cordoned := cordons.contains (normalize node.id)
+      activeJobs := count 1
+      cliVersions := lookupNodeCliVersions updateReports hbCache node.id
+      diskWord? := diskWord?
+    }
 
 inductive Decision where
   /-- No static fleet is configured: nothing to choose from. -/

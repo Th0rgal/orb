@@ -3,8 +3,10 @@
 See [worker storage lifecycle](node-storage-lifecycle.md) for scratch ownership and reclamation.
 
 1. A static fleet heartbeat carries actual available bytes and the sum of
-   non-terminal job reservations separately. A job that is lost still holds
-   its commitment until the worker confirms a terminal outcome. The node
+   active job reservations separately. A lost job can retry in the same
+   worker epoch, so its commitment stays live. A prior-epoch lost job can
+   no longer launch and releases its estimate without authorizing scratch
+   removal. The node
    computes admission from live filesystem statistics and the same job ledger
    that inserts the queued job. No independent reservation counter can drift.
 2. Core forwards explicit mission estimates in GiB (1–512). The default for
@@ -18,8 +20,12 @@ See [worker storage lifecycle](node-storage-lifecycle.md) for scratch ownership 
    20 GiB (20 GiB when total size is unknown). The forecast subtracts all
    current reservations plus the requested estimate. When load is equal,
    prefer comfortable space over unknown space, then a soft-pressure node.
-   Use only heartbeat samples aged 0–90 seconds. Missing or expired samples
-   preserve legacy eligibility, subject to the live worker check.
+   The API monitor refreshes the sample even with no fleet tab open.
+   Core uses the larger of accepted job budgets and observed worker
+   commitments, plus submissions in flight. A known disk sample older
+   than 90 seconds pauses automatic placement until the next report.
+   Older workers without disk measurements retain legacy eligibility,
+   subject to the live worker check.
    An explicitly selected node still enforces its configured floor.
 4. The fleet view exposes the default-turn admission decision, minimum
    free space, reserved bytes and optional scratch sweep telemetry. Existing

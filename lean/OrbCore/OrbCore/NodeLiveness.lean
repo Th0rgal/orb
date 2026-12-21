@@ -52,6 +52,16 @@ private def fieldsOf (value : JVal) : Array (String × JVal) :=
 
 private def isOnline (item : JVal) : Bool := item.fieldStr? "status" == some "online"
 
+/-- REST and MCP both treat null or omission as the default. Supplied estimates
+    must be whole GiB in range. Reject invalid syntax before any narrowing. -/
+def estimateGiB? (args : JVal) (upper : UInt64) : Option UInt64 := do
+  match args.fieldOrNull "estimated_disk_gib" with
+  | .null => return 0
+  | value =>
+    let gib ← value.asNat?
+    guard (0 < gib && gib ≤ upper.toNat)
+    return gib.toUInt64
+
 /-- New jobs reserve a small baseline unless the caller supplies a peak estimate.
     This hint is advisory. The serialized node dispatcher checks the live ledger. -/
 def missionDiskGiB (requested : UInt64) : UInt64 :=
@@ -72,11 +82,17 @@ def diskAdmission? (item : JVal) (requestedGiB : UInt64) : Option UInt64 := do
 
 /-- Forecasts expire even when the last fleet view stayed open. They never
     replace observed capacity in offline rows. -/
-def cachedDiskAdmission? (entry : JVal) (now requestedGiB : UInt64) : Option UInt64 := do
+def cachedDiskAdmission? (entry : JVal) (now requestedGiB : UInt64)
+    (acceptedGiB : Nat := 0) (submittingGiB : Nat := 0) : Option UInt64 := do
   let sample ← entry.field? "disk_sample"
   let observed ← sample.fieldUInt64? "observed"
   guard (observed ≤ now && now - observed ≤ pollWindowSecs)
-  diskAdmission? sample requestedGiB
+  -- The worker and Core normally observe the same accepted jobs. Count
+  -- their larger commitment once, plus work in flight to the worker.
+  let workerBytes := ((sample.fieldUInt64? "disk_reserved_bytes").getD 0).toNat
+  let committed := max workerBytes (acceptedGiB * 1073741824) + submittingGiB * 1073741824
+  let current := sample.setField "disk_reserved_bytes" (JVal.nat (min 0xffffffffffffffff committed))
+  diskAdmission? current requestedGiB
 
 /-- Fold this round's probes into the cache: an online node replaces its entry, a
     silent one keeps it, and a node no longer configured is dropped. -/

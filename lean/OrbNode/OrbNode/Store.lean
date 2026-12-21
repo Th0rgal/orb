@@ -201,16 +201,20 @@ def defaultPhaseCodeForState : JobState → UInt8
   | .cancelled         => 5
   | .lost              => 2
 
+/-- A same-epoch lost claim can retry. A prior-epoch lost claim cannot be
+    relaunched, so it no longer needs a future allocation. This does not certify
+    process termination or permit deletion. -/
+def JobRecord.settledForLaunch (r : JobRecord) (liveBootEpoch : UInt64) : Bool :=
+  r.state.isTerminal ||
+    (r.state == .lost && liveBootEpoch != 0 && r.nodeBootEpoch != liveBootEpoch)
+
 /-- Redact launch `payloadJson` to `"{}"` once a job reaches an absorbing terminal state
     (`succeeded` / `failed` / `cancelled`) or is `lost` from a prior `node_boot_epoch`.
     `Runner` only parses `payloadJson` while `state ∈ {queued, running}`, and public HTTP status
     projections (`toStatusJson`) omit `payload_json`. Same-boot `lost` (`Uncertain`) claims retain
     `payloadJson` so `SM-20` `confirmNotDeliveredRetry` (`opCode = 10`) can re-queue them. -/
 def JobRecord.redactSettledPayload (r : JobRecord) (liveBootEpoch : UInt64 := 0) : JobRecord :=
-  let settled :=
-    r.state.isTerminal ||
-    (r.state == .lost && liveBootEpoch != 0 && r.nodeBootEpoch != liveBootEpoch)
-  if settled && r.payloadJson != "{}" then
+  if r.settledForLaunch liveBootEpoch && r.payloadJson != "{}" then
     { r with payloadJson := "{}" }
   else
     r
@@ -1411,7 +1415,7 @@ def listRecent (l : Ledger) (limit : Nat) : Array JobRecord := Id.run do
     holding reservations. A corrupt or oversized sum must never wrap into free space. -/
 def reservedBytes (l : Ledger) (newGib : UInt64 := 0) : UInt64 :=
   let gib := l.jobs.fold (fun acc _ job =>
-    if job.state.isTerminal then acc else acc + job.reservedDiskGib.toNat) newGib.toNat
+    if job.settledForLaunch l.nodeBootEpoch then acc else acc + job.reservedDiskGib.toNat) newGib.toNat
   (min 0xffffffffffffffff (gib * 1073741824)).toUInt64
 
 def missionHasLiveJobs (l : Ledger) (missionId : String) : Bool :=

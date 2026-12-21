@@ -40,12 +40,16 @@ open OrbNode.Runner
 /-- Round byte estimates up. No smaller field may override a larger estimate.
     Default Lean builds reserve 15 GiB. Ordinary missions receive their estimate
     from Core, including its 2 GiB default. -/
-def jobReservationGiB (jv payload : JVal) : Nat :=
-  let explicit := max ((jv.fieldNat? "reserved_disk_gib").getD 0)
-    ((payload.fieldNat? "reserved_disk_gib").getD 0)
-  let bytes := (payload.fieldNat? "estimated_disk_bytes").getD 0
-  let estimate := max explicit ((bytes + 1073741823) / 1073741824)
-  if estimate == 0 && payload.fieldStr? "kind" == some "lean_build" then 15 else estimate
+def jobReservationGiB? (jv payload : JVal) : Option Nat := do
+  let readSize (input : JVal) (field : String) : Option Nat :=
+    match input.fieldOrNull field with
+    | .null => some 0
+    | value => value.asNat?
+  let envelope ← readSize jv "reserved_disk_gib"
+  let declared ← readSize payload "reserved_disk_gib"
+  let bytes ← readSize payload "estimated_disk_bytes"
+  let estimate := max (max envelope declared) ((bytes + 1073741823) / 1073741824)
+  return if estimate == 0 && payload.fieldStr? "kind" == some "lean_build" then 15 else estimate
 
 def jobFitsDisk (ledger : Ledger) (free floorBytes requestedGiB : UInt64) : Bool :=
   let committed := ledger.reservedBytes requestedGiB
@@ -878,7 +882,8 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       if rawAuthMode != "readonly" && rawAuthMode != "writer" then
         return (rt, textResp 422 s!"invalid authority_mode '{rawAuthMode}'", preLaunches, #[])
       let placeKind := ((jv.fieldStr? "placement_kind").orElse (fun _ => payloadVal.fieldStr? "placement_kind")).getD "managed"
-      let rawDiskGibNat := jobReservationGiB jv payloadVal
+      let some rawDiskGibNat := jobReservationGiB? jv payloadVal
+        | return (rt, textResp 422 "disk estimates must be non-negative integers", preLaunches, #[])
       if rawDiskGibNat > Ledger.maxReservedDiskGib.toNat then
         return (rt, textResp 422 s!"invalid reserved_disk_gib '{rawDiskGibNat}' (max {Ledger.maxReservedDiskGib})", preLaunches, #[])
       let diskGib := rawDiskGibNat.toUInt64

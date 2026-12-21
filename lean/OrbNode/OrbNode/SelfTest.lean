@@ -3314,9 +3314,17 @@ def runTests : IO UInt32 := do
      !jobFitsDisk reservedFixture (30 * gib - 1) (20 * gib) 2 &&
      !jobFitsDisk reservedFixture gib 0 1 && jobFitsDisk l3 (22 * gib) (20 * gib) 2)
   check "byte estimates round up and cannot be undercut by an envelope reservation"
-    (jobReservationGiB (.obj #[("reserved_disk_gib", .int 1)])
-      (.obj #[("estimated_disk_bytes", JVal.uint64 (gib + 1))]) == 2 &&
-     jobReservationGiB .null (.obj #[("kind", .str "lean_build")]) == 15)
+    (jobReservationGiB? (.obj #[("reserved_disk_gib", .int 1)])
+      (.obj #[("estimated_disk_bytes", JVal.uint64 (gib + 1))]) == some 2 &&
+     jobReservationGiB? .null (.obj #[("kind", .str "lean_build")]) == some 15 &&
+     (jobReservationGiB? .null (.obj #[("estimated_disk_bytes", .num "1.6e10")])).isNone &&
+     (jobReservationGiB? (.obj #[("reserved_disk_gib", .str "1")]) .null).isNone)
+  let lost := { jTerm with state := JobState.lost, nodeBootEpoch := l3.nodeBootEpoch }
+  let uncertain := { l3 with jobs := l3.jobs.insert lost.jobId lost }
+  let rebooted := { uncertain with nodeBootEpoch := uncertain.nodeBootEpoch + 1 }
+  check "same-boot uncertain claims retain budgets, prior-boot lost claims never leak reservations"
+    (uncertain.reservedBytes 0 == 8 * gib && rebooted.reservedBytes 0 == 0 &&
+     !lost.state.confirmsTermination)
   let httpAuthJobId := "77777777-7777-4777-8777-777777777777"
   let httpAuthBody := renderCompact (.obj #[
     ("job_id", .str httpAuthJobId),

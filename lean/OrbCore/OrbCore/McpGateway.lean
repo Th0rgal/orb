@@ -1620,11 +1620,9 @@ def dispatchMcpToolCall
           (((← getBootstrapAdmin? store).map (·.id)).getD "") checkedProj
           | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments" "Invalid project" nowIso
         pure scopedSlug
-    let diskEstimate := (args.fieldNat? "estimated_disk_gib").getD 0
-    if (args.field? "estimated_disk_gib").isSome &&
-        (diskEstimate == 0 || diskEstimate > OrbCore.Store.maxReservedDiskGib.toNat) then
-      return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments"
-        "estimated_disk_gib must be an integer from 1 to 512" nowIso
+    let some diskEstimate := OrbCore.NodeLiveness.estimateGiB? args OrbCore.Store.maxReservedDiskGib
+      | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments"
+          "estimated_disk_gib must be an integer from 1 to 512" nowIso
     let controller := toolName == "start_mission" && (args.fieldBool? "controller").getD false
     if controller then
       if effProj.isEmpty then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "no_project" "Controller requires a project" nowIso
@@ -1782,7 +1780,7 @@ def dispatchMcpToolCall
       | some rn => rn.toLower == "auto" || rn.toLower.startsWith "auto:"
     let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOv
     let inheritedRn? ← if !wantsAuto then pure inheritedRn? else
-      match ← AutoPlacement.decide store excluded planHarness? diskEstimate.toUInt64 with
+      match ← AutoPlacement.decide store excluded planHarness? diskEstimate with
       | .node id => pure (some id)
       | .noFleet => pure (some "auto")
       | .noneEligible =>
@@ -1921,7 +1919,7 @@ def dispatchMcpToolCall
           authorityMode    := authMode
           tagsJson         := tagsJson
           prompt           := prompt
-          reservedDiskGib  := diskEstimate.toUInt64
+          reservedDiskGib  := diskEstimate
           sideQuestion     := toolName == "consult_model"
           companionOf?     := if toolName == "consult_model" && !parentMid.isEmpty then some parentMid else none
           allowFreshInitialLaunch := true

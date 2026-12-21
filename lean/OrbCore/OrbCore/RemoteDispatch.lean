@@ -321,14 +321,12 @@ def resolveConcreteRemoteTargetNode
   if cleanLow == "auto" || cleanLow.startsWith "auto:" then
     if let some (store, missionId) := scope? then
       if !staticNodes.isEmpty then
-        let effPlanHarness? ← match planHarness? with
-          | some h => pure (some h)
-          | none =>
-            match ← getMission? store missionId with
-            | some m => pure (OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride)
-            | none => pure none
+        let owner? ← getMission? store missionId
+        let effPlanHarness? := planHarness?.orElse fun _ =>
+          owner?.bind fun m => OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride
+        let requested := (owner?.map (·.reservedDiskGib)).getD 0
         let excluded ← OrbCore.AutoPlacement.lineageExclusions store missionId
-        let cands ← OrbCore.AutoPlacement.candidates store staticNodes
+        let cands ← OrbCore.AutoPlacement.candidates store staticNodes requested
         if let some chosen := OrbCore.AutoPlacement.choose cands excluded effPlanHarness? then
           return .ok chosen
         if cands.any (!·.reserved) then
