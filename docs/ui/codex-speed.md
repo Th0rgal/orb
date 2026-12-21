@@ -64,7 +64,7 @@ Ultra Fast disponible sur cette route.
 2. Étendre la découverte des capacités et le filtrage des comptes. Le modèle et
    le mode doivent être validés ensemble avant de réserver le compte.
 3. Étendre `CodexConfig`, les paramètres `thread/start` et `thread/resume`,
-   `orb/src-tauri/src/local_agents.rs` et le driver distant. Aujourd'hui, le
+   `lean/OrbLocald/OrbLocald/Rpc.lean` (`local_codex_speed_options`) et le driver distant. Aujourd'hui, le
    runner Core utilise `serviceTier` pour Fast ; la requête native locale ne
    transporte aucun mode de vitesse.
 4. Exposer le sélecteur dans les composeurs nouveau/existant et le compte

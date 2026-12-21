@@ -88,7 +88,7 @@ Cursor Cloud API account.
 ## Under the hood
 
 **Orb is the client; Core is its backend.**
-Desktop is built with SolidJS, a thin native WebKit shell (`macos_shell/` on macOS, `linux_shell/` on Linux), and the Lean 4 `orb-locald` daemon; Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
+Desktop is built with SolidJS, a thin native shell (`macos_shell/` on macOS, `lean/OrbDesktop/` Wayland + Vulkan 1.3 + WPE WebKit shell on Linux), and the Lean 4 `orb-locald` daemon; Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
 projects, missions, event history and remote-node coordination, backed by the
 formal Lean 4 decision kernel (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`) for orchestration, proxy and mission lifecycle, and
 cross-client projections. The
@@ -103,7 +103,7 @@ and mission records as Orb.
 
 ### Lightweight by default
 
-Orb Desktop avoids bundling Chromium or Node.js, pairing a native WebKit shell (`macos_shell/`, `linux_shell/`) with the compiled Lean 4 `orb-locald` daemon and SQLite tail-slice hydration:
+Orb Desktop avoids bundling Chromium or Node.js, pairing a native shell (`macos_shell/`, `lean/OrbDesktop/` Wayland + Vulkan 1.3 + WPE WebKit shell) with the compiled Lean 4 `orb-locald` daemon and SQLite tail-slice hydration:
 
 | Metric *(ARM64 Linux, Wayland)* | Orb Desktop | Electron Agent IDE *(Antigravity 2.25)* | Difference |
 | --- | ---: | ---: | --- |

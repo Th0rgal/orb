@@ -1,7 +1,7 @@
 # LeanUI web view on WPE WebKit
 
-Goal: run the Orb web UI inside a LeanUI window with no GTK at all, replacing the GTK3 +
-WebKitGTK shell (`linux_shell/`) once it reaches parity.
+Goal: run the Orb web UI inside a LeanUI window with no GTK at all, replacing the retired GTK3 +
+WebKitGTK shell (`linux_shell/`, removed in P4 below).
 
 ## Decisions (2026-11-30)
 
