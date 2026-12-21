@@ -256,3 +256,14 @@ independent fork and leaves the original open.
   the destination to start (gap already tracked in mission-transfer-ux.md).
 - A participant who forks a conversation they do not own cannot transfer-archive
   it (T1); the source stays for its owner to archive.
+
+### Archive confirmation after transport loss
+
+A deadline is an unknown outcome. Reconcile against a fresh source read with the
+original destination, acknowledged state and exact version transition. A durable
+pending reply may only poll the same source, destination and fence after checking
+the current receipt. Polling is bounded and cannot fork or stop an execution.
+A complete versioned Core receipt avoids a second round trip. Legacy success
+still requires the fresh read. Preserve the journal on uncertainty. Only the
+transfer owns a transient conversation-load timeout for its participants while
+confirmation is pending. Other errors remain visible.

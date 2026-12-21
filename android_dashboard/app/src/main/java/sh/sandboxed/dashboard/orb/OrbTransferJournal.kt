@@ -39,6 +39,7 @@ internal data class OrbTransferReceipt(
 
     fun archive(): OrbDict = buildMap {
         putAll(version.fences())
+        put("durable", true)
         put("status", "acknowledged")
         put("successor_mission_id", id)
         put("expected_successor_backend", expectedBackend)
@@ -265,26 +266,50 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
                     throw OrbError("Waiting for the destination to become ready. Retry to check startup.")
             }
 
-            val response = try {
-                post("/transfer-archive", receipt.archive())
-            } catch (e: OrbError) {
-                if (e.status == 409) {
-                    val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
-                    if (reason != "mission_running") changed()
-                    val row = detail(source, request)
-                    if (!original(row) || !OrbHarnessTransfer.sourceStopped(row) ||
-                        OrbTransferVersion.read(row) != receipt.version) changed()
+            val expected = OrbTransferVersion(receipt.version.revision + 1, receipt.version.generation + 1)
+            suspend fun submitArchive(): OrbDict {
+                val body = receipt.archive()
+                for (poll in 0..20) {
+                    val result = post("/transfer-archive", body)
+                    if (result["status"] != "pending") return result
+                    if (result["ok"] != true || result["mission_id"] != source ||
+                        result["successor_mission_id"] != id || poll == 20) break
+                    val base = (result["retry_after_ms"] as? Number)?.toLong()?.coerceIn(500L, 5000L) ?: 750L
+                    delay((base shl minOf(poll, 3)).coerceAtMost(5000L) + kotlin.random.Random.nextLong(200L))
                 }
-                throw e
+                throw OrbError("Waiting for archive confirmation. Check status again.")
+            }
+            val response = try {
+                submitArchive()
+            } catch (e: OrbError) {
+                if (e.status == null && (e.message.contains("timeout", true) || e.message.contains("timed out", true))) {
+                    val row = detail(source, request)
+                    if (row["status"] != "acknowledged" || row["superseded_by_mission_id"] != id ||
+                        OrbTransferVersion.read(row) != expected) throw e
+                    row + mapOf("ok" to true, "mission_id" to source, "successor_mission_id" to id)
+                } else {
+                    if (e.status == 409) {
+                        val reason = OrbJSON.dict(OrbJSON.parse(e.body.orEmpty()))?.get("error")
+                        if (reason != "mission_running") changed()
+                        val row = detail(source, request)
+                        if (!original(row) || !OrbHarnessTransfer.sourceStopped(row) ||
+                            OrbTransferVersion.read(row) != receipt.version) changed()
+                    }
+                    throw e
+                }
             }
             if (response["ok"] != true || response["mission_id"] != source || response["status"] != "acknowledged")
                 throw OrbError("The archive was not confirmed. Retry to check it.")
             val next = destinationOrNull() ?: changed()
-            val confirmed = detail(source, request)
-            if (confirmed["status"] != "acknowledged" || confirmed["superseded_by_mission_id"] != id)
-                throw OrbError("The replacement is not confirmed. Refresh the original conversation.")
-            if (OrbTransferVersion.read(confirmed) != OrbTransferVersion(
-                    receipt.version.revision + 1, receipt.version.generation + 1)) changed()
+            if (response["successor_mission_id"] == id && response.containsKey("state_revision") &&
+                response.containsKey("run_generation")) {
+                if (OrbTransferVersion.read(response) != expected) changed()
+            } else {
+                val confirmed = detail(source, request)
+                if (confirmed["status"] != "acknowledged" || confirmed["superseded_by_mission_id"] != id)
+                    throw OrbError("The replacement is not confirmed. Refresh the original conversation.")
+                if (OrbTransferVersion.read(confirmed) != expected) changed()
+            }
             withContext(Dispatchers.IO) { file.delete() }
             return OrbRow(id, next)
         } finally {

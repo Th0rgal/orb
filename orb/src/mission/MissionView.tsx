@@ -34,7 +34,7 @@ import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachm
 import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
 const GooglePlanRecovery = lazy(() => import("../GooglePlanRecovery").then(m => ({ default: m.GooglePlanRecovery })));
 const DaybreakHardwareKeyRecovery = lazy(() => import("../DaybreakHardwareKeyRecovery").then(m => ({ default: m.DaybreakHardwareKeyRecovery })));
-import { ErrorToast } from "../toast";
+import { ErrorToast, hasToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
@@ -1859,6 +1859,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   });
   // Unified execution-derived phase label (`missionStatus.ts`): starting/transferred
   // missions say "Starting <Harness>" until execution or first output is confirmed.
+  // Keep unrelated load, queue and send errors visible.
+  const showLoadError = () => {
+    if (queueError() || !error()?.includes("The server is taking too long to answer")) return true;
+    const access = transferAccess();
+    const t = access?.transferForSource(p.id) ?? access?.transferForDestination(p.id);
+    return !t || (t.archiveState !== "archiving" && !hasToast(`transfer-archive:${t.sourceId}`));
+  };
   const transferStarting = () => Boolean(p.id && transferAccess()?.transferForDestination(p.id)?.stage === "destination_starting");
   createEffect(() => {
     transferAccess()?.observeTransferDestination(mission(), items(), Boolean(p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)));
@@ -2741,7 +2748,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={failedDraft() ? { label: "Retry", dismiss: false, run: () => { const draft = failedDraft(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
-          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
+          <ErrorToast active={showLoadError()} error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
             setDetailError(null);
             setTranscriptError(null);
             setQueueError(null);

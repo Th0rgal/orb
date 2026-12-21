@@ -142,7 +142,7 @@ it.each([4, 5])("accepts a matching confirmed receipt after generation 4 becomes
     .mockResolvedValueOnce(Response.json({ ...source,status:"acknowledged",superseded_by_mission_id:destination.id,state_revision:21,run_generation }));
   await api.archiveMission(source.id,destination.id,api.transferFence(source), intent);
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
-    status:"acknowledged",successor_mission_id:destination.id,expected_state_revision:20,expected_run_generation:4,expected_successor_backend:"antigravity",
+    durable:true,status:"acknowledged",successor_mission_id:destination.id,expected_state_revision:20,expected_run_generation:4,expected_successor_backend:"antigravity",
   });
 });
 
@@ -313,4 +313,29 @@ it("still retries an edit-and-resend fork after same-account renewal", async () 
   await expect(forkApi.forkMission(source.id, { ...intent, idempotency_key: "edit", model_effort: "",
     replace_message_id: "message", replacement: "edited" })).resolves.toMatchObject({ id: destination.id });
   expect(wire).toHaveBeenCalledTimes(2);
+});
+
+it("accepts a lost archive response only after a fresh matching Core read", async () => {
+  const fetcher = vi.spyOn(globalThis,"fetch")
+    .mockRejectedValueOnce(new DOMException("timeout","TimeoutError"))
+    .mockResolvedValueOnce(Response.json({ ...source, status:"acknowledged", superseded_by_mission_id:destination.id, state_revision:21, run_generation:5 }));
+  await api.archiveMission(source.id,destination.id,api.transferFence(source),intent);
+  expect(fetcher.mock.calls.map(c => c[1]?.method ?? "GET")).toEqual(["POST","GET"]);
+});
+
+it("accepts an exact versioned receipt without fetching another snapshot", async () => {
+  const fetcher = vi.spyOn(globalThis,"fetch").mockResolvedValueOnce(Response.json({
+    ok:true, mission_id:source.id, status:"acknowledged", successor_mission_id:destination.id, state_revision:21, run_generation:5
+  }));
+  await api.archiveMission(source.id,destination.id,api.transferFence(source),intent);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("polls a pending receipt with the same fence and never repeats the stop", async () => {
+  const { stop } = startedTransfer("interrupted");
+  const submit = vi.spyOn(api,"archiveMission").mockRejectedValueOnce(new api.ArchivePending(1)).mockResolvedValue(undefined);
+  expect(await retryTransferArchive("source")).toBe(true);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[0]).toEqual(submit.mock.calls[1]);
+  expect(stop).not.toHaveBeenCalled();
 });
