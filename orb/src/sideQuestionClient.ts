@@ -1,6 +1,6 @@
 import { encoded, type UploadedFile } from "./uploads";
 import type { DraftImage } from "./imageAttachments";
-import { connectionVersion, getApiUrl, getJwt } from "./api";
+import { connectionVersion, getJwt, transportFetch } from "./api";
 import type { StreamItem } from "./transcriptModel";
 export type SideAttachment = { name:string; data_base64:string; media_type:string };
 export type SideExchange = { id?: string; question: string; answer: string; narration?: string[]; attachments?:SideAttachment[]; at?: string; userEventId?: string };
@@ -74,7 +74,7 @@ export function sideContext(items: StreamItem[], includeLive = false): string {
 }
 export async function askSide(mission:string, question:string, context:string, history:SideExchange[], signal:AbortSignal, receive:(event:SideEvent)=>void, attachments:SideAttachment[] = []) {
   const version=connectionVersion();
-  const response=await fetch(`${getApiUrl()}/api/control/missions/${encodeURIComponent(mission)}/btw`,{
+  const response=await transportFetch(`/api/control/missions/${encodeURIComponent(mission)}/btw`,{
     method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${getJwt()??''}`},
     body:JSON.stringify({question,context,history:boundedHistory(history,24*1024*1024-attachments.reduce((n,file)=>n+file.data_base64.length,0)).map(({narration:_narration,at:_at,userEventId:_userEventId,...exchange})=>({...exchange,attachments:exchange.attachments?.length?exchange.attachments:undefined})),...(attachments.length?{attachments}:{})}),signal,
   });

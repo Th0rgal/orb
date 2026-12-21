@@ -1,4 +1,5 @@
 import { AgentSoftware } from "./AgentSoftware";
+import { isDemoMode } from "./demo/demoMode";
 import { ErrorToast } from "./toast";
 import { ResourceIcon } from "./ResourceIcon";
 import { readHistory, saveHistory, freshSamples, historyScope } from "./resourceCache";
@@ -280,6 +281,7 @@ function MachinesPage() {
   });
 
   onMount(() => {
+    if (isDemoMode()) return;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
