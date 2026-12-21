@@ -18,6 +18,7 @@ import LeanSys.Http
 import OrbNetLeaf.Crypto
 import OrbNetLeaf.TlsHttp
 import OrbBin.Json
+import OrbBin.CodingHealth
 import OrbBin.PosixExt
 import OrbBin.HttpClient
 import OrbCore.Store
@@ -700,6 +701,8 @@ def probeStaticNodeHeartbeat
       let lastSeenVal :=
         if !nowIso.isEmpty then JVal.str nowIso
         else optStrJVal (hb.fieldStr? "timestamp")
+      let coding := OrbBin.CodingHealth.project (hb.fieldOrNull "coding_identity") (← nowEpoch)
+      let hb := hb.removeField "coding_identity"
       let sanitizedHb : JVal :=
         if isAdmin then hb
         else
@@ -746,6 +749,7 @@ def probeStaticNodeHeartbeat
         ("disk_pressure_pinned", .bool ((hb.fieldBool? "disk_pressure_pinned").getD false)),
         ("cached_toolchains", .arr (toolchains.map .str)),
         ("lean_runtime_ready", optBoolJVal leanReady?),
+        ("coding_identity", coding),
         ("source_bundle_capacity", (hb.field? "source_bundle_capacity").getD .null),
         ("last_seen", lastSeenVal),
         ("error", .null),

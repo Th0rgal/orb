@@ -1769,6 +1769,7 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ("coordinator_capacity", JVal.nat rt.cfg.coordinatorCapacity.toNat),
     ("cached_toolchains", .arr (toolchains.map .str)),
     ("lean_runtime_ready", .bool leanReady),
+    ("coding_identity", ← OrbNode.DevelopmentIdentity.health (← OrbNode.Posix.nowEpoch)),
     ("source_bundle_capacity", .obj #[
       ("overlay_bytes", JVal.uint64 defaultMaxSourceBundleBytes),
       ("complete_bytes", JVal.uint64 defaultMaxCompleteBundleBytes)

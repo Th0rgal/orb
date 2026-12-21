@@ -1,4 +1,4 @@
-import OrbBin.Json
+import OrbBin.CodingHealth
 
 namespace OrbNode.DevelopmentIdentity
 
@@ -24,5 +24,10 @@ def codingRoot? : IO (Option System.FilePath) := do
   let some receipt ← receipt? (root / "current" / "receipt.json") | return none
   if receipt.fieldBool? "coding_only" != some true then return none
   return some root
+
+def health (now : UInt64) : IO JVal := do
+  let some root ← codingRoot? | return .null
+  let some receipt ← receipt? (root / "health.json") | return .null
+  return OrbBin.CodingHealth.project receipt now
 
 end OrbNode.DevelopmentIdentity

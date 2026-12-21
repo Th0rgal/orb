@@ -104,6 +104,9 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
         match item.field? key with
         | some .null | none => none
         | some value => some (key, value)
+      let capacity := match item.field? "coding_identity" with
+        | some (.obj fields) => capacity.push ("coding_identity", .obj fields)
+        | _ => capacity
       if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
         some (id, .obj capacity)
       else
@@ -115,7 +118,7 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
           ("disk_pressure_pinned", item.fieldOrNull "disk_pressure_pinned")]
         some (id, .obj (capacity.push ("disk_sample", sample)))
     else
-      (previous.field? id).map fun entry => (id, entry))
+      (previous.field? id).map fun entry => (id, entry.removeField "coding_identity"))
 
 /-- A node that did not answer shows its last known contact and size. Live fields
     (free memory, free slots, running jobs) stay unknown. -/

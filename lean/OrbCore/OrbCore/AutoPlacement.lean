@@ -51,6 +51,7 @@ structure Candidate where
   cordoned : Bool := false
   activeJobs : Nat := 0
   diskWord? : Option UInt64 := none
+  codingReady? : Option Bool := none
   cliVersions : JVal := .obj #[]
   deriving Repr, BEq
 
@@ -66,10 +67,18 @@ private def diskRank (c : Candidate) : Nat :=
   | none => 1
   | some word => if (word &&& 512) != 0 then 2 else 0
 
-/-- Fewest active jobs wins. Prefer comfortable disk headroom on ties. -/
+/-- Only among eligible workers, prefer verified coding readiness when
+    requested, then unknown, then failed. Keep the existing load order within
+    each class. A preference never grants access or removes a fallback. -/
 def choose (candidates : Array Candidate) (excluded : Array String)
-    (planHarness? : Option String := none) : Option String :=
-  let best := (candidates.filter (eligible excluded · planHarness?)).foldl (init := (none : Option Candidate)) fun best c =>
+    (planHarness? : Option String := none) (preferCoding : Bool := false) : Option String :=
+  let allowed := candidates.filter (eligible excluded · planHarness?)
+  let ranked := if preferCoding then
+      if allowed.any (·.codingReady? == some true) then allowed.filter (·.codingReady? == some true)
+      else if allowed.any (·.codingReady?.isNone) then allowed.filter (·.codingReady?.isNone)
+      else allowed
+    else allowed
+  let best := ranked.foldl (init := (none : Option Candidate)) fun best c =>
     match best with
     | some b =>
       if c.activeJobs < b.activeJobs || (c.activeJobs == b.activeJobs && diskRank c < diskRank b)
@@ -146,6 +155,7 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : U
       activeJobs := count 1
       cliVersions := lookupNodeCliVersions updateReports hbCache node.id
       diskWord? := diskWord?
+      codingReady? := (OrbBin.CodingHealth.project (entry.fieldOrNull "coding_identity") now).fieldBool? "ready"
     }
 
 inductive Decision where
@@ -157,10 +167,10 @@ inductive Decision where
   deriving Repr, BEq
 
 def decide (store : CoreStore) (excluded : Array String)
-    (planHarness? : Option String := none) (diskGiB : UInt64 := 0) : IO Decision := do
+    (planHarness? : Option String := none) (diskGiB : UInt64 := 0) (tags : Array String := #[]) : IO Decision := do
   let (enabled, nodes) ← loadStaticRemoteNodes
   if !enabled || nodes.isEmpty then return .noFleet
-  match choose (← candidates store nodes diskGiB) (normalizeAll excluded) planHarness? with
+  match choose (← candidates store nodes diskGiB) (normalizeAll excluded) planHarness? (tags.contains "prefer-coding-identity") with
   | some id => return .node id
   | none => return .noneEligible
 

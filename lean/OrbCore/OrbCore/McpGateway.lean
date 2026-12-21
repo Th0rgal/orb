@@ -1778,9 +1778,10 @@ def dispatchMcpToolCall
     let wantsAuto := match inheritedRn? with
       | none => true
       | some rn => rn.toLower == "auto" || rn.toLower.startsWith "auto:"
+    let requestedTags := (args.fieldArr? "tags").getD #[] |>.filterMap JVal.asStr?
     let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOv
     let inheritedRn? ← if !wantsAuto then pure inheritedRn? else
-      match ← AutoPlacement.decide store excluded planHarness? diskEstimate with
+      match ← AutoPlacement.decide store excluded planHarness? diskEstimate requestedTags with
       | .node id => pure (some id)
       | .noFleet => pure (some "auto")
       | .noneEligible =>
@@ -1821,7 +1822,6 @@ def dispatchMcpToolCall
     let tagsJson := renderCompact (.arr (tagsArr.map JVal.str))
     let requestedWriter? :=
       (args.fieldBool? "writer").orElse (fun _ => if isConsult then (args.fieldBool? "read_only").map (!·) else none)
-    let requestedTags := (args.fieldArr? "tags").getD #[] |>.filterMap JVal.asStr?
     let requestedIntent := (args.fieldStr? "intent").getD ""
     let .ok authMode := classifyAuthorityMode requestedWriter? requestedTags
         (toolName == "consult_model" || requestedIntent == "review_only" || requestedIntent == "readonly")
