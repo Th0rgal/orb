@@ -477,6 +477,7 @@ object OrbProjectAppearance {
     }
 
     private fun save() {
+        if (OrbDemoMode.isActive) return
         val p = prefs ?: return
         val editor = p.edit().clear()
         for ((k, v) in customColors) {
