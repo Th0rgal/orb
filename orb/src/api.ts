@@ -1275,6 +1275,7 @@ export interface RemoteNodeView {
   disk_auto_admissible?: boolean | null;
   min_free_disk_bytes?: number | null;
   disk_reserved_bytes?: number | null;
+  coding_identity?: { ready: boolean; github: boolean; signing: boolean; checked_at: number } | null;
   disk_reclaimable_bytes?: number | null;
   disk_reclaimed_bytes?: number | null;
   last_cleanup_epoch?: number | null;

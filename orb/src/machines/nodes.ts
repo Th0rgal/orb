@@ -308,3 +308,9 @@ export function resolveDefaultComposerMachine(opts: {
   return current;
 }
 
+
+/** Core validates freshness. Never render worker-provided diagnostic text. */
+export function codingIdentityLine(check?: { github: boolean; signing: boolean } | null): string {
+  if (typeof check?.github !== "boolean" || typeof check.signing !== "boolean") return "Unknown";
+  return `GitHub ${check.github ? "passed" : "failed"} · Signing ${check.signing ? "passed" : "failed"}`;
+}
