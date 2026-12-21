@@ -131,7 +131,7 @@ async function preloadFrameZeroCache(): Promise<void> {
     const saved = typeof localStorage !== "undefined" ? localStorage.getItem("orb.selectedConversation") : null;
     if (saved && saved.startsWith("m:")) {
       const mid = saved.slice(2).trim();
-      if (mid) tasks.push(hydrateTranscriptFromDisk(mid, { syncBump: true }).catch(() => undefined));
+      if (mid) tasks.push(hydrateTranscriptFromDisk(mid).catch(() => undefined));
     }
   } catch {
     /* ignore storage unavailability */

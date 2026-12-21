@@ -46,11 +46,12 @@ import { transferAccess } from "../transferAccess";
 const ForkMission = lazy(() => import("../ForkMission").then(module => ({ default: module.ForkMission })));
 import { forkSource, latestVersionId, versionLabel } from "../missionTree";
 import { lookupMissionById } from "../missionLookup";
-import { fullToolCall, heldAfterHistory, isMultiplexSyncActive, type StreamEvent } from "../stream";
+import { heldAfterHistory, livePresentationSocket, type StreamEvent } from "../stream";
+import { queuedUserEvents } from "../transcriptLattice";
 import { localActivitiesToStreamItems } from "../workModel";
 const Chapters = lazy(() => import("../Chapters").then(module => ({ default: module.Chapters })));
 const TurnRecap = lazy(() => import("../TurnRecap").then(module => ({ default: module.TurnRecap })));
-import { Transcript, UserTurn, applyStreamEvent, applyStreamEvents, userMessageText, type StreamItem } from "../Transcript";
+import { Transcript, UserTurn, applyStreamEvent, applyStreamEvents, type StreamItem } from "../Transcript";
 import { cacheRemember } from "../pageCache";
 import { antigravityBaseModel, defaultEffortLabel, effortDisplayParts, effortLabel, normalizeEffort, supportedEfforts } from "../effort";
 import {
@@ -66,6 +67,7 @@ import {
   isTranscriptBehindMission,
   pendingMissionDetailRefresh,
   loadOlderTranscript,
+  loadFullToolCall,
   loadTranscript,
   peekReadyTranscript,
   peekTranscript,
@@ -323,6 +325,7 @@ export function MissionDock(p: {
   active?: boolean;
   items: StreamItem[];
   usedTokens?: number;
+  tokenLimit?: number;
   destination: string;
   syncing?: boolean;
   onMission?: (mission: Mission, authoritative?: boolean) => void;
@@ -349,7 +352,7 @@ export function MissionDock(p: {
   const [forkOpen, setForkOpen] = createSignal(false);
   const [transferTarget, setTransferTarget] = createSignal<string>();
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
-  const windowSize = () => contextWindow(p.mission?.backend);
+  const windowSize = () => p.tokenLimit ?? contextWindow(p.mission?.backend);
   const pct = () => contextPct(used(), windowSize());
   const [open, setOpen] = createSignal(false);
   const [modelOpen, setModelOpen] = createSignal(false);
@@ -831,14 +834,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const [items, setItems] = createSignal<StreamItem[]>(cached?.items ?? []);
   const [liveGoal, setLiveGoal] = createSignal<RemoteGoalProjection>();
   const [awaiting, setAwaiting] = createSignal(!cached || !!cached.detailsPending);
-  // The network can finish before the idle renderer expands the four-turn preview.
-  let waitingForHistory = !!cached?.stagedPending;
   createEffect(on(transcriptVersion, () => {
-    if ((!awaiting() && !waitingForHistory) || staleMission()) return;
+    if (!awaiting() || staleMission()) return;
     const ready = peekReadyTranscript(p.id);
     if (ready) {
-      if (!awaiting() && ready.stagedPending) return;
-      waitingForHistory = !!ready.stagedPending;
+      if (replaying && !ready.items.length) return;
       setItems(reuseUnchanged(items(), ready.items));
       setAwaiting(false);
       return;
@@ -1146,32 +1146,31 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     </>;
   };
   const [followAttach, setFollowAttach] = createSignal<AttachChip[]>([]);
-  // Near the top, or too short to scroll at all (a page of folded tool rows or
-  // an incomplete spine), keep fetching older pages well ahead of the top edge
-  // so upward trackpad flicks never hit a scroll-top stall. Also respond to
-  // upward wheel/key input at scrollTop <= 1.
   let olderErrorUntil = 0;
-  const older=(force=false)=>{
-    const el=scroller;
-    if(!el||olderPending||hasPendingSearchTarget(p.id))return;
-    const ready=peekReadyTranscript(p.id);
-    if(!ready?.hasOlder)return;
-    if(!force&&performance.now()<olderErrorUntil)return;
-    const ch=el.clientHeight,sh=el.scrollHeight,top=el.scrollTop;
-    const prefetchPx=Math.max(1800,ch*2.5);
-    const nearTop=top<prefetchPx&&sh>ch;
-    let short=false;
-    if(!force&&!nearTop&&sh<=ch+800){
-      const hasDeliveredUser=items().some(i=>i.kind==="user"&&!i.queued&&userMessageText(i.text,i.source)!==null);
-      short=!hasDeliveredUser||(sh<=ch&&ready.spineComplete===false);
+  const filled = new Set<string>();
+  const older = (force = false) => {
+    const el = scroller;
+    if (!el || disposed || olderPending || syncing() || awaiting() || hasPendingSearchTarget(p.id)) return;
+    const ready = peekReadyTranscript(p.id);
+    if (!ready?.hasOlder || (!force && performance.now() < olderErrorUntil)) return;
+    if (!force) {
+      const cursor = ready.gaps?.at(-1)?.to_seq ?? ready.diskStartIdx ?? ready.before;
+      if (cursor == null || !el.clientHeight || el.scrollHeight > el.clientHeight || filled.size >= 2) return;
+      const key = String(cursor);
+      if (filled.has(key)) return;
+      filled.add(key);
     }
-    if(force||nearTop||short){
-      void loadOlder()
-        .then(()=>{olderErrorUntil=0;requestAnimationFrame(()=>older());})
-        .catch(e=>{olderErrorUntil=performance.now()+1500;setTranscriptError(String(e));});
-    }
+    void loadOlder().then(() => {
+      olderErrorUntil = 0;
+      requestAnimationFrame(() => older());
+    }).catch(e => { olderErrorUntil = performance.now() + 1500; setTranscriptError(String(e)); });
   };
-  const onScrollOlder=()=>older(false);
+  let lastScrollTop = 0;
+  const onScrollOlder = () => {
+    const top = scroller?.scrollTop ?? 0;
+    if (top < lastScrollTop && top < 600) older(true);
+    lastScrollTop = top;
+  };
   const pin = createPinnedScroll({ key: () => p.id, onResize: () => older(false), onUpwardAtTop: () => older(true) });
   const { landAtBottom, scrollIfPinned } = pin;
   let scroller: HTMLDivElement | undefined;
@@ -1295,8 +1294,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if (queuedUpdates.length) setRemoteLiveEdits(previous => [...previous, ...queuedUpdates]);
     liveEvents.push(...evs);
     setItems((cur) => {
-      const next = timed("reduce event", () => applyStreamEvents(cur, evs));
-      applyLiveEventsToTranscriptCache(p.id, evs, next);
+      const projected = timed("reduce event", () => applyStreamEvents(cur, evs));
+      const next = applyLiveEventsToTranscriptCache(p.id, evs, projected)?.items ?? projected;
       if (next !== cur) {
         queueMicrotask(()=>{if(!disposed){scrollIfPinned();scroller?.dispatchEvent(new Event("orb:transcript-change",{bubbles:true}));}});
       }
@@ -1343,35 +1342,24 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           baseItems = applyStreamEvents([], mergedLocal);
         }
       }
-      // Reading a local origin can yield long enough for hydration to finish.
-      const current = snap.stagedPending ? peekReadyTranscript(p.id) : undefined;
-      waitingForHistory = !!current?.stagedPending && history === snap.stream;
-      if (current && !current.stagedPending && history === snap.stream && current.stream === snap.stream) {
-        baseItems = current.items;
-      }
       liveEvents=heldAfterHistory(history,liveEvents);
       // Absence from a queue snapshot is not proof of delivery: the event
       // logger can lag dequeue. Keep known pending entries until their ID is
       // explicitly delivered, including while a reconnect replay is in flight.
-      const queuedUsers: StreamEvent[] = [];
-      for (const item of items()) if (item.kind === "user" && item.queued && item.messageId) {
-        queuedUsers.push({ type: "user_message", data: { id: item.messageId, content: item.text, queued: true, receipt: item.receipt, attached: item.attached } });
-      }
+      const queuedUsers = queuedUserEvents(items());
       let next = applyStreamEvents(baseItems, [...liveEvents, ...queuedUsers]);
       next = reuseUnchanged(items(), next);
-      setItems(next);
       const curMission = mission();
       const stampUpdatedAt =
         fresh && !isMissionDirtyWhileUnfocused(p.id)
           ? (snap.missionUpdatedAt ?? (curMission?.updated_at || undefined))
           : snap.missionUpdatedAt;
-      putTranscript(p.id, {
+      const joined = putTranscript(p.id, {
         ...snap,
-        // A reconciled local history or completed render already covers every turn.
-        stagedPending: waitingForHistory || undefined,
         items: next,
         ...(stampUpdatedAt ? { missionUpdatedAt: stampUpdatedAt } : {}),
       });
+      setItems(reuseUnchanged(items(), joined?.items ?? next));
       setQueueError(snap.queueError ?? null);
       setTranscriptError(snap.answerIncomplete ? "The final answer is still missing. Retry to reload the saved conversation." : null);
       syncStale = false;
@@ -1392,6 +1380,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setSyncing(false);
       if(disposed)return;
       setAwaiting(false);
+      requestAnimationFrame(() => older());
       if (!hasPendingSearchTarget(p.id)) landAtBottom();
       const queued = held;
       held = [];
@@ -1419,9 +1408,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     olderPending=(async()=>{
       const snap=await loadOlderTranscript(p.id);
       if(disposed)return;
-      const queuedUsers: StreamEvent[] = [];
-      for(const item of items())if(item.kind==='user'&&item.queued&&item.messageId)queuedUsers.push({type:'user_message',data:{id:item.messageId,content:item.text,queued:true}});
-      setItems(applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream,liveEvents), ...queuedUsers]));
+      const queuedUsers = queuedUserEvents(items());
+      pin.captureAnchor();
+      const next = applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream,liveEvents), ...queuedUsers]);
+      setItems(reuseUnchanged(items(), next));
+      pin.settle();
     })().finally(()=>olderPending=undefined);
     return olderPending;
   };
@@ -1434,9 +1425,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if(!p.id||disposed||signal.aborted||!needsPrepareSearch())return;
     const snap=await prepareTranscriptSearch(p.id,signal);
     if(disposed||signal.aborted)return;
-    let next=heldAfterHistory(snap.stream,liveEvents).reduce((state,event)=>applyStreamEvent(state,event),snap.items);
-    for(const item of items())if(item.kind==='user'&&item.queued&&item.messageId)next=applyStreamEvent(next,{type:'user_message',data:{id:item.messageId,content:item.text,queued:true}});
-    setItems(next);
+    const next = applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream, liveEvents), ...queuedUserEvents(items())]);
+    setItems(reuseUnchanged(items(), next));
   };
   // Core rewrites a local run's reply in place and never streams it, so a
   // transcript read mid-run stays partial. Re-read once the native worker
@@ -1478,7 +1468,6 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const warmLiveOnMount = isMissionWarmLive(id);
     const readyOnMount = peekReadyTranscript(id);
     if (readyOnMount) {
-      waitingForHistory = !!readyOnMount.stagedPending;
       setItems(cur => reuseUnchanged(cur, readyOnMount.items));
       setAwaiting(false);
     }
@@ -1502,10 +1491,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     })();
     const cleanStaleOnMount =
       !warmLiveOnMount &&
-      Boolean(readyOnMount) &&
+      !!readyOnMount?.stream.length &&
       hasSettledOutputOnMount &&
       !staleAgainstMissionOnMount &&
-      isMultiplexSyncActive() &&
+      readyOnMount?.cursor != null &&
+      readyOnMount.cursor === readyOnMount.serverMaxSeq &&
+      livePresentationSocket() &&
       !isMissionDirtyWhileUnfocused(id) &&
       !missionPhase(mission(), false).moving;
     // History must load even when the live connection has not opened yet,
@@ -1903,12 +1894,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       for (const row of outbox) {
         if (known.has(row.id)) continue;
         known.add(row.id);
-        projected.push({kind:'user',key:`user:${row.id}`,messageId:row.id,text:row.text});
+        projected.push({kind:'user',key:`user:client:${row.id}`,messageId:row.id,text:row.text});
       }
       for (const draft of drafts) {
         if ((draft.waiting && !draft.failed && !sendError()) || known.has(draft.id)) continue;
         known.add(draft.id);
-        projected.push({kind:'user',key:`user:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
+        projected.push({kind:'user',key:`user:client:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
       }
     }
     return mergeProjectedViewItems({
@@ -1978,8 +1969,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   });
   const planProgress = createPlanProgress({get mission(){return p.id;},get items(){return viewItems();},get active(){return clientPlaced()?localRunActive(p.id):busy();}});
   createEffect(() => { if (p.active !== false) p.onPlan?.(p.id, planProgress()); });
-  const estimatedTokens = createMemo(() => estimateTokens(viewItems()));
-  const titleContext = createMemo(() => awaiting() ? null : contextPct(estimatedTokens(), contextWindow(mission()?.backend)));
+  const contextMetric = createMemo(() => { transcriptVersion(); return peekTranscript(p.id)?.context; });
+  const estimatedTokens = createMemo<number>(previous =>
+    contextMetric()?.used_tokens ?? Math.max(previous, estimateTokens(items())), 0);
+  const titleContext = createMemo(() => awaiting() && !items().length ? null :
+    contextPct(estimatedTokens(), contextMetric()?.limit_tokens ?? contextWindow(mission()?.backend)));
   createEffect(() => { if (p.active !== false) p.onContext?.(p.id, titleContext()); });
   createEffect(on(isSlotActive, (isActive, wasActive) => {
     if (!isActive || wasActive !== false) return;
@@ -2555,8 +2549,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
               <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
-            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(p.id && !clientPlaced() && livePresentationActivity(p.id)) || (awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
-            <Show when={(awaiting() && items().length > 0) || (syncing() && !working() && (() => { const list = nonQueuedViewItems(); const last = list[list.length - 1]; return last?.kind === "user" && !last.queued; })())}><ActivitySkeleton /></Show>
+            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => loadFullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(p.id && !clientPlaced() && livePresentationActivity(p.id)) || (awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
+            <Show when={awaiting() && viewItems().length === 0}><ActivitySkeleton /></Show>
             <Show when={showTurnRecap()}>
               <Suspense><TurnRecap mission={mission() ?? undefined} items={viewItems()} busy={busy()} onDraft={text=>setSideRevision({text,append:false})} /></Suspense>
             </Show>
@@ -2758,7 +2752,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             const resume = snap?.answerObservation?.action === "retry" && snap.cursor === snap.answerObservation.through;
             return Promise.all([refresh(true), resync(true, !!snap?.answerIncomplete && !resume)]);
           } }} onDismiss={() => { setDetailError(null); setTranscriptError(null); setQueueError(null); }} />
-          <MissionDock bindRecovery={setPickers} mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setDetailError} onClearError={() => setSendError(null)} onFork={p.onFork} />
+          <MissionDock bindRecovery={setPickers} mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} tokenLimit={contextMetric()?.limit_tokens} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setDetailError} onClearError={() => setSendError(null)} onFork={p.onFork} />
         </div>
       </div>
       <Show when={pendingCheckpointRevert()}>

@@ -4,7 +4,6 @@ import {
   markUnfocusedMissionsDirty,
   noteMissionPresentationHint,
   recordPresentationActivity,
-  refreshPresentationPreview,
   registerTranscriptWarmer,
 } from "./missionCache";
 import { markUnfocusedBtwDirty, noteBtwPresentationHint } from "./btwAgent";
@@ -2019,12 +2018,9 @@ export default function App() {
     let presentationTimer: ReturnType<typeof setTimeout> | undefined;
     let presentationConnected = false;
     let missionPollTick = 0;
-    const changed = new Set<string>();
     let needsList = false;
     const flushPresentation = () => {
       presentationTimer = undefined;
-      const ids = [...changed].slice(0, 12); changed.clear();
-      for (const id of ids) void refreshPresentationPreview(id).catch(swallow("presentation.refresh"));
       if (needsList) { needsList = false; void refreshMissions(); }
     };
     const applyPresentations = (events: StreamEvent[]) => {
@@ -2039,7 +2035,7 @@ export default function App() {
           if (data.kind !== "mission_activity") needsList = true;
           continue;
         }
-        noteMissionPresentationHint(id, data.kind);
+        noteMissionPresentationHint(id, data.kind, data);
         if (data.kind === "mission_activity") {
           recordPresentationActivity(id, data.label, true);
           continue;
@@ -2070,14 +2066,13 @@ export default function App() {
         });
         if (missing.size) needsList = true;
       }
-      for (const id of ambiguous) if (changed.size < 12) changed.add(id);
       if (ambiguous.size) needsList = true;
       if (needsList) presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
     };
     const connectPresentation = () => {
       stopPresentation?.(); stopPresentation = undefined;
       presentationConnected = false;
-      changed.clear(); needsList = false; clearTimeout(presentationTimer); presentationTimer = undefined;
+      needsList = false; clearTimeout(presentationTimer); presentationTimer = undefined;
       if (document.hidden || !isConnected()) return;
       stopPresentation = streamMission(
         null,

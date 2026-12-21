@@ -9,7 +9,7 @@ describe("ux round 2", () => {
   it("derives chapters, turn start and current step", () => {
     const stored: StoredEvent = { id: 1, sequence: 1, event_type: "user_message", timestamp: "2026-10-18T12:00:00Z", content: "Fix the   build please", event_id: "u1" };
     const items = buildTranscript([storedToStream(stored)!, { type: "tool_call", data: { tool_call_id: "t", name: "Bash", args: { command: "make check" } } }]);
-    expect(chaptersOf(items)).toEqual([{ key: "user:u1", title: "Fix the build please" }]);
+    expect(chaptersOf(items)).toEqual([{ key: "user:client:u1", title: "Fix the build please" }]);
     expect(turnStartedAt(items)).toBe(Date.parse("2026-10-18T12:00:00Z"));
     expect(currentStep(items)).toBe("Running a command");
     expect(formatElapsed(65_000)).toBe("1 min 05 s");
