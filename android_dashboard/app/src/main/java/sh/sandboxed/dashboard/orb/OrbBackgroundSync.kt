@@ -1149,6 +1149,7 @@ object OrbWarmSyncCoordinator {
                 dirtyMissions.add(missionId)
             } else {
                 val seq = (parsed["sequence"] as? Number)?.toLong()?.takeIf { it > 0L }
+                if (evType == "mission_status_changed" && seq != null && seq <= (sub.cursor ?: 0L)) return
                 if (seq != null && seq > (sub.cursor ?: 0L)) {
                     if (seq - 1L > (sub.cursor ?: 0L)) {
                         sub.caughtUp = false
@@ -1278,13 +1279,11 @@ object OrbWarmSyncCoordinator {
             var nextEvents = currentSnap.cachedEventsByThread[missionId].orEmpty()
 
             if (evType == "mission_status_changed") {
-                val newStatus = OrbJSON.str(parsed, "status")
-                if (!newStatus.isNullOrEmpty()) {
-                    nextBound = if (curBound != null && curBound.id == missionId) {
-                        OrbRow(missionId, curBound.raw + ("status" to newStatus))
-                    } else {
-                        OrbRow(missionId, mapOf("id" to missionId, "status" to newStatus))
-                    }
+                val current = curBound?.takeIf { it.id == missionId } ?: OrbRow(missionId, mapOf("id" to missionId))
+                nextBound = OrbMissionTree.statusUpdate(current, parsed) ?: run {
+                    dirtyBtwParents.add(parentId)
+                    checkedCleanBtwParents.remove(parentId)
+                    return
                 }
             } else if (evType == "text_delta" || evType == "delta") {
                 val previous = currentSnap.cachedThreads[missionId]?.second
