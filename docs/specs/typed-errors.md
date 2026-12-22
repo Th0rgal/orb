@@ -55,6 +55,23 @@ Replaces the substring classifier from #1880/#2358, which matched `stream_incomp
 `overloaded`, `no available channel` and similar phrases anywhere in the text (Pi on Infistar,
 30 Nov 2026).
 
+## Harness killed by SIGKILL (exit 137)
+
+On 22 December 2026 mission `0709299d` ran a Lean build inside an Antigravity
+turn on a worker. The harness exited 137 after 32 minutes. The node reported a
+bare exit code, which matches no registered code, so Core failed the goal
+without a retry.
+
+- `RemoteDispatch.remoteExitError` tags a remote harness exit of 137 with
+  `harness_out_of_memory` when the node recorded a cgroup OOM kill, otherwise
+  with `harness_exited`. Both use the bounded R28 recovery (two retries per
+  instruction). A cancelled job never reaches this path.
+- The retry prompt tells the agent to check what the last command completed.
+  After an OOM kill it also forbids running the same command unchanged, because
+  the same command would reach the same limit.
+- Other exit codes keep their policy. A tool that returns 137 *inside* a turn is
+  not a process receipt. Codex process deaths are not retried automatically.
+
 ## Codex process exits during large tool reads
 
 On 19 December 2026 a Codex process exited with status 101 after a large

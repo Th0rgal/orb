@@ -3910,6 +3910,49 @@ def runTests : IO UInt32 := do
   let okOomErr? ← formatJobExitError 0 none true
   check "formatJobExitError surfaces cgroup OOM kills on non-zero exit"
     (oomErr? == some "command exited with code 137: killed by cgroup OOM limit" && okOomErr? == none)
+  check "cgroup OOM kills are read from memory.events, not from group kills"
+    (cgroupOomKills? "low 0\nhigh 0\nmax 38\noom 1\noom_kill 2\noom_group_kill 0\n" == some 2 &&
+     (cgroupOomKills? "oom_group_kill 3\n").isNone)
+  -- The scope is removed with its last process; its parent's hierarchical counter is not.
+  let oomParent := System.FilePath.mk tmpRoot / "oom-parent"
+  let oomScope := oomParent / "job.scope"
+  IO.FS.createDirAll oomScope
+  IO.FS.writeFile (oomParent / "memory.events") "oom_kill 2\n"
+  IO.FS.writeFile (oomScope / "memory.events") "oom_kill 0\n"
+  let oomProc : LiveProc := {
+    pid := 0, startedEp := 1, timeoutSecs? := none, forced := false, sideLane := false
+    coordLane := false, artifacts := #[], cwd := tmpRoot
+    systemdScope? := some { unit := "job.scope", mode := .user }, cgroupDir? := some oomScope.toString }
+  let sampled ← observeJobMemory oomProc 1
+  let quiet ← jobOomKilled sampled
+  IO.FS.writeFile (oomScope / "memory.events") "oom_kill 1\n"
+  let counted ← jobOomKilled sampled
+  IO.FS.removeDirAll oomScope
+  let gone ← observeJobMemory sampled 2
+  let unexplained ← jobOomKilled gone
+  IO.FS.writeFile (oomParent / "memory.events") "oom_kill 3\n"
+  check "an OOM kill is attributed while the scope lives and after systemd removed it"
+    (sampled.parentOomKills? == some 2 && !quiet && counted && !unexplained && (← jobOomKilled gone) &&
+     !(← jobOomKilled { gone with cgroupDir? := none }))
+  -- A real tree: a harness named `agy` running a tool. Only the tool becomes the preferred victim.
+  let oomDir := System.FilePath.mk tmpRoot / "oom-cgroup"
+  IO.FS.createDirAll oomDir
+  let oomTree ← IO.Process.output { cmd := "bash", args := #["-c",
+    "set -e; cd \"$1\"; ln -sf \"$(command -v bash)\" agy; " ++
+    "./agy -c 'sleep 30 & echo $! > tool; wait' >/dev/null 2>&1 & echo $! > harness; " ++
+    "for _ in $(seq 100); do [ -s tool ] && break; sleep 0.05; done; sleep 0.1; " ++
+    "cat harness tool > cgroup.procs; cat /proc/$(cat harness)/oom_score_adj", "_", oomDir.toString] }
+  let pidOf (name : String) : IO String := do return (← IO.FS.readFile (oomDir / name)).trimAscii.toString
+  let scoreOf (pid : String) : IO String := do return (← IO.FS.readFile s!"/proc/{pid}/oom_score_adj").trimAscii.toString
+  let harnessPid ← pidOf "harness"
+  let toolPid ← pidOf "tool"
+  try
+    preferToolsForOom oomDir.toString
+    check "a harness's tools are killed before the harness when the job runs out of memory"
+      ((← scoreOf toolPid) == toString toolOomScoreAdj &&
+       (← scoreOf harnessPid) == oomTree.stdout.trimAscii.toString)
+  finally
+    discard <| IO.Process.output { cmd := "kill", args := #["-9", toolPid, harnessPid] }
 
   let parentWs := System.FilePath.mk tmpRoot / "23bad383-5b27-4b83-9a84-d86d34223509"
   IO.FS.createDirAll parentWs

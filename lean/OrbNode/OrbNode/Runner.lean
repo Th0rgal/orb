@@ -3,6 +3,7 @@
   Bounded Log Byte-Range Slicing (`<= 256 KiB` newline-cut), and Process-Group (`-pgid`)
   Zero-Orphan Execution for `/execute`, `raw_command`, and `lean_build`.
 -/
+import Orb.ErrorCode
 import OrbNode.DevelopmentIdentity
 import OrbNode.ProcessState
 import Std.Sync.Mutex
@@ -529,7 +530,7 @@ def formatJobExitError (codeInt : Int) (logPath? : Option String) (oomKilled : B
     return none
   let base := s!"command exited with code {codeInt}"
   if oomKilled then
-    return some s!"{base}: killed by cgroup OOM limit"
+    return some s!"{base}: {Orb.ErrorCode.cgroupOomDetail}"
   if codeInt == 126 || codeInt == 127 then
     if let some raw ← readJobLogTailBounded logPath? 4096 then
       let lines := (raw.splitOn "\n").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -1199,25 +1200,60 @@ private def wrapWithSystemdScope
     (if shared then some slice else none)
   return ("systemd-run", sArgs, sEnv, some scope)
 
-/-- Query whether `systemd` recorded `Result=oom-kill` on `scope?` before teardown resets it. -/
-def isSystemdScopeOomKilled (scope? : Option SystemdScope) : IO Bool := do
-  let some sc := scope? | return false
-  let mut baseArgs : Array String := #[]
-  let mut envMods : Array (String × Option String) := #[]
-  if sc.mode == .user then
-    baseArgs := baseArgs.push "--user"
-    if let some rtDir := sc.userRuntimeDir then
-      envMods := #[
-        ("XDG_RUNTIME_DIR", some rtDir),
-        ("DBUS_SESSION_BUS_ADDRESS", some s!"unix:path={rtDir}/bus")
-      ]
-  match ← (IO.Process.output {
-    cmd := "systemctl"
-    args := baseArgs ++ #["show", "--property=Result", "--value", sc.unit]
-    env := envMods
-  }).toBaseIO with
-  | .ok out => return out.exitCode == 0 && out.stdout.trimAscii.toString == "oom-kill"
-  | .error _ => return false
+/-- Processes the kernel OOM killer has killed in a cgroup (`memory.events`). -/
+def cgroupOomKills? (raw : String) : Option Nat := do
+  let row ← (raw.splitOn "\n").find? (·.startsWith "oom_kill ")
+  (row.drop 9).trimAscii.toString.toNat?
+
+/-- The cgroup v2 directory of `unit`, only while `pid` really is in that scope. -/
+def scopeCgroupDir? (pid : UInt64) (unit : String) : IO (Option String) := do
+  let .ok group ← (IO.FS.readFile s!"/proc/{pid}/cgroup").toBaseIO | return none
+  for row in group.splitOn "\n" do
+    if row.startsWith "0::/" && row.endsWith ("/" ++ unit) && !row.contains "/../" then
+      return some ("/sys/fs/cgroup" ++ (row.drop 3).toString)
+  return none
+
+private def readProcEntry? (pid : UInt32) : IO (Option ProcStatEntry) := do
+  let .ok raw ← (IO.FS.readFile s!"/proc/{pid}/stat").toBaseIO | return none
+  let parts := ("(".intercalate ((raw.splitOn "(").drop 1)).splitOn ") "
+  let fields := ((parts.getLast?.getD "").splitOn " ").filter (!·.isEmpty)
+  let some ppid := fields[1]?.bind String.toNat? | return none
+  let cmdline ← match ← (IO.FS.readBinFile s!"/proc/{pid}/cmdline").toBaseIO with
+    | .ok b =>
+      let spaced := b.foldl (fun acc x => acc.push (if x == 0 then 32 else x)) ByteArray.empty
+      pure ((String.fromUTF8? spaced).getD "").trimAscii.toString
+    | .error _ => pure ""
+  return some { ppid := ppid.toUInt32, comm := ") ".intercalate parts.dropLast, cmdline }
+
+/-- `oom_score_adj` of a harness's tools: half the job's memory limit on top of what they use. -/
+def toolOomScoreAdj : Int := 500
+
+/-- Make the kernel prefer a harness's tools (builds, tests) over the harness when their shared
+    cgroup hits `MemoryMax`. `OOMPolicy=continue` keeps the scope alive after a kill, but the turn
+    only survives if the victim is a tool. Raising the value needs no privilege and children
+    inherit it. The harness, its MCP helpers and the wrappers above it are left alone; a job
+    without a recognized harness is not touched. -/
+def preferToolsForOom (cgroupDir : String) : IO Unit := do
+  let .ok raw ← (IO.FS.readFile s!"{cgroupDir}/cgroup.procs").toBaseIO | return
+  let mut table : Std.HashMap UInt32 ProcStatEntry := {}
+  for pid in ((raw.splitOn "\n").filterMap String.toNat?).take 512 do
+    if let some entry ← readProcEntry? pid.toUInt32 then
+      table := table.insert pid.toUInt32 entry
+  let mut spared : Std.HashMap UInt32 Unit := {}
+  for (pid, info) in table.toList do
+    if isHarnessProc info then
+      let mut cur := pid
+      for _ in [0:64] do
+        let some entry := table.get? cur | break
+        spared := spared.insert cur ()
+        cur := entry.ppid
+  if spared.isEmpty then return
+  for (pid, info) in table.toList do
+    if spared.contains pid || isAuxHarnessHelper info then continue
+    let path := s!"/proc/{pid}/oom_score_adj"
+    if let .ok cur ← (IO.FS.readFile path).toBaseIO then
+      if (cur.trimAscii.toString.toInt?.getD toolOomScoreAdj) < toolOomScoreAdj then
+        discard <| (IO.FS.writeFile path s!"{toolOomScoreAdj}").toBaseIO
 
 /-- Immediately send `SIGKILL` to every process in `SystemdScope` (`systemctl kill --kill-who=all --signal=SIGKILL`),
     then `systemctl stop` and `systemctl reset-failed` so even `SIGTERM`-ignoring or `setsid()`-detached
@@ -1377,7 +1413,48 @@ structure LiveProc where
   execUnixUser     : String := ""
   execUid          : UInt32 := 0
   stdinFd          : Int32 := -1
+  cgroupDir?       : Option String := none
+  oomKills         : Nat := 0
+  parentOomKills?  : Option Nat := none
+  oomScoredEp      : UInt64 := 0
   deriving Repr, Inhabited
+
+private def readOomKills? (dir : String) : IO (Option Nat) := do
+  match ← (IO.FS.readFile s!"{dir}/memory.events").toBaseIO with
+  | .ok raw => return cgroupOomKills? raw
+  | .error _ => return none
+
+private def parentCgroup (dir : String) : String :=
+  "/".intercalate (dir.splitOn "/").dropLast
+
+/-- Whether an OOM kill explains this job's SIGKILL: its scope counted one, or the scope is gone
+    and its parent's hierarchical counter rose since the last tick, which outlives the scope. -/
+def jobOomKilled (lp : LiveProc) : IO Bool := do
+  let some dir := lp.cgroupDir? | return false
+  if let some kills ← readOomKills? dir then return max kills lp.oomKills > 0
+  if lp.oomKills > 0 then return true
+  let some before := lp.parentOomKills? | return false
+  return (← readOomKills? (parentCgroup dir)).any (· > before)
+
+/-- Record a running job's OOM kills and keep its harness out of the OOM killer's way. Sampled
+    on every tick because systemd removes a transient scope, with its counters, as soon as its
+    last process exits; `systemctl show` then answers `Result=success` for the missing unit. -/
+def observeJobMemory (lp : LiveProc) (nowEp : UInt64) : IO LiveProc := do
+  let some scope := lp.systemdScope? | return lp
+  let dir? ← match lp.cgroupDir? with
+    | some dir => pure (some dir)
+    | none => scopeCgroupDir? lp.pid scope.unit
+  let some dir := dir? | return lp
+  -- A scope that vanished keeps its last sample: `jobOomKilled` compares against it.
+  let some kills ← readOomKills? dir | return { lp with cgroupDir? := some dir }
+  let parentKills? ← readOomKills? (parentCgroup dir)
+  let due := nowEp > lp.oomScoredEp
+  if due then preferToolsForOom dir
+  return { lp with
+    cgroupDir? := some dir
+    oomKills := max lp.oomKills kills
+    parentOomKills? := parentKills?
+    oomScoredEp := if due then nowEp else lp.oomScoredEp }
 
 structure PreparedJobSpec where
   jid              : String
@@ -2438,7 +2515,12 @@ def tickRuntimeReserve
   if !rt.previews.isEmpty then
     let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
     rt := { rt with previews := reaped }
-  for (jid, lp) in rt.liveProcs.toList do
+  for (jid, seen) in rt.liveProcs.toList do
+    -- Before `pollPid`: reaping the leader can take the scope and its counters away.
+    let lp ← observeJobMemory seen nowEp
+    if lp.cgroupDir? != seen.cgroupDir? || lp.oomKills != seen.oomKills ||
+        lp.parentOomKills? != seen.parentOomKills? || lp.oomScoredEp != seen.oomScoredEp then
+      rt := { rt with liveProcs := rt.liveProcs.insert jid lp }
     let recJob? := rt.ledger.jobs.get? jid
     let recBootEp := (recJob?.map (·.nodeBootEpoch)).getD rt.ledger.nodeBootEpoch
     let recClaimSeq := operationIdToken ((recJob?.map (fun r => if r.operationId.isEmpty then jid else r.operationId)).getD jid)
@@ -2481,7 +2563,8 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           collectArtifactsConfined lp.cwd lp.artifacts
-      let oomKilled ← if codeInt != 0 then isSystemdScopeOomKilled lp.systemdScope? else pure false
+      -- An earlier OOM kill the harness survived does not explain a later ordinary failure.
+      let oomKilled ← if codeInt == 137 then jobOomKilled lp else pure false
       teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
       let nowTs ← nowRfc3339
       let nextState : JobState := if codeInt == 0 then .succeeded else .failed
