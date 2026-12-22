@@ -438,7 +438,8 @@ jobs:
             --only sandboxed-node --only orb-node-test --only sandboxed-mcp --only orb-privd --out-dir target/aarch64
           if ldd target/aarch64/sandboxed-node | grep -q 'not found'; then exit 1; fi
       - name: Run the worker self-test
-        run: ./lean/OrbNode/.lake/build/bin/orb-node-test
+        # The test submits a real `lean_build` job, which needs the bootstrapped toolchain.
+        run: PATH="$HOME/.local/lean-4.37.1/bin:$PATH" ./lean/OrbNode/.lake/build/bin/orb-node-test
       - name: Package tested worker binaries for orb-deploy
         id: release
         if: env.ORB_COLD_PROJECT != '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
