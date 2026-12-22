@@ -3539,7 +3539,7 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
       return .error e
     return .ok (some payload, true)
   match ← OrbCore.RemoteDispatch.retryAnswerWrite
-      (appendPreparedMissionEvent st.store missionId "mission_status_changed" ts prepare) with
+      (appendPreparedMissionStatus st.store missionId ts prepare) with
   | .error _ =>
     IO.eprintln "[orb-core] host completion transaction failed"
     return false
