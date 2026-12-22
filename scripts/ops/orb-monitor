@@ -21,6 +21,11 @@ ENV = os.environ.get
 STATE = ENV("ORB_MONITOR_STATE", "/var/lib/orb-monitor/state.json")
 MISSIONS_DB = ENV("ORB_MONITOR_MISSIONS_DB", "/root/.sandboxed-sh/missions/missions-prod.db")
 COMPUTE_DB = ENV("ORB_MONITOR_COMPUTE_DB", "/root/.sandboxed-sh/managed_compute.db")
+NODE_HEARTBEATS = ENV("ORB_MONITOR_NODE_HEARTBEATS", "/root/.sandboxed-sh/node_heartbeats.json")
+# OrbNode.Spec.nodeFeatureLevel; scripts/test_orb_monitor_nodes.py keeps them equal.
+NODE_SEEN_SECS = 3600
+NODE_FEATURE_LEVEL = 1
+OUTDATED_NODE_SECS = 24 * 60 * 60
 NGINX_LOG = ENV("ORB_MONITOR_NGINX_LOG", "/var/log/nginx/access.log")
 SERVICES = {"prod": 3000, "dev": 3002}
 UNIT_PATTERN = re.compile(r"orb|sandboxed|paloma|hermes|cli-proxy|lean-mesh")
@@ -180,6 +185,40 @@ def check_units(problems):
         unit = line.split()[0] if line.split() else ""
         if UNIT_PATTERN.search(unit):
             problems[f"unit:{unit}"] = f"systemd unit {unit} is failed"
+
+
+def check_outdated_nodes(problems, info, previous_info=None):
+    """Workers that stay below the feature level Core relies on for a day.
+
+    A busy node updates when it goes idle, so a short lag after a deploy is normal. An older node
+    reports no level at all. dgx-spark ran a binary from 28 November until 22 December 2026
+    because Core had no newer aarch64 build to offer it, and nothing said so.
+    """
+    previous = ((PREVIOUS_INFO if previous_info is None else previous_info) or {}).get("outdated_nodes") or {}
+    try:
+        with open(NODE_HEARTBEATS) as f:
+            nodes = json.load(f)
+    except (OSError, ValueError):
+        return
+    current = {}
+    for node, beat in nodes.items():
+        beat = beat if isinstance(beat, dict) else {}
+        level = beat.get("feature_level")
+        if type(level) is int and level >= NODE_FEATURE_LEVEL:
+            continue
+        # A machine that is switched off cannot update, and its last beat says nothing about today.
+        try:
+            seen = datetime.datetime.fromisoformat(str(beat.get("last_seen")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if NOW - seen > NODE_SEEN_SECS:
+            continue
+        since = previous.get(node)
+        current[node] = since if isinstance(since, (int, float)) else NOW
+        if NOW - current[node] >= OUTDATED_NODE_SECS:
+            problems[f"node-outdated:{node}"] = (
+                f"node {node} has run an outdated worker for {int((NOW - current[node]) // 86400)} day(s)")
+    info["outdated_nodes"] = current
 
 
 def check_builds(problems):
@@ -554,9 +593,9 @@ def main():
         problems["config:monitor"] = "cannot read valid monitor thresholds; using defaults"
     global PREVIOUS_INFO
     PREVIOUS_INFO = (prev or {}).get("info") or {}
-    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_runaway_processes, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
+    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_outdated_nodes, check_builds, check_runaway_processes, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
         try:
-            check(problems, info) if check is check_health else check(problems)
+            check(problems, info) if check in (check_health, check_outdated_nodes) else check(problems)
         except Exception as exc:  # a broken check is itself a problem, never a crash
             problems[f"check:{check.__name__}"] = f"{check.__name__} crashed: {type(exc).__name__}: {exc}"
     try:

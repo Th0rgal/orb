@@ -121,7 +121,7 @@ function FleetRow(p: {
   };
   return <div class="p-acc-wrap"><button class="s-row p-acc-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
     <Show when={p.node} fallback={<Ic.CoreServerIcon size={18} />}><Ic.ComputeNodeIcon size={18} /></Show>
-    <div class="s-row-text"><div class="s-row-title" title={p.node?.display_name ? p.node.id : undefined}>{p.node ? p.node.display_name || p.node.id : "Core"}<Show when={isManagedNode(p.node)}><span class="m-tag">Managed</span><Show when={nodeProvider(p.node) && nodeProvider(p.node) !== "boat"}><span class="m-tag">{providerLabel(nodeProvider(p.node))}</span></Show></Show></div><div class="s-row-desc">{p.node ? `${p.node.status}${isManagedNode(p.node) && nodeSize(p.node) ? ` · ${nodeSize(p.node)}` : ""}${p.node.cordoned ? " · Cordoned" : ""}` : p.live ? "Live · Control plane" : p.core ? "Disconnected · Last snapshot" : "Connecting · Control plane"}</div></div>
+    <div class="s-row-text"><div class="s-row-title" title={p.node?.display_name ? p.node.id : undefined}>{p.node ? p.node.display_name || p.node.id : "Core"}<Show when={isManagedNode(p.node)}><span class="m-tag">Managed</span><Show when={nodeProvider(p.node) && nodeProvider(p.node) !== "boat"}><span class="m-tag">{providerLabel(nodeProvider(p.node))}</span></Show></Show></div><div class="s-row-desc">{p.node ? `${p.node.status}${isManagedNode(p.node) && nodeSize(p.node) ? ` · ${nodeSize(p.node)}` : ""}${p.node.cordoned ? " · Cordoned" : ""}${p.node.outdated && p.node.status === "online" ? " · Update pending" : ""}` : p.live ? "Live · Control plane" : p.core ? "Disconnected · Last snapshot" : "Connecting · Control plane"}</div></div>
     <Show when={slotBadge()}>{badge => <span class="s-row-desc">{badge()}</span>}</Show>
     <span class={`chev p-acc-chev ${open() ? "open" : ""}`}>›</span></button>
     <Show when={open()}><div class="p-acc-body machine-expanded">
@@ -134,6 +134,9 @@ function FleetRow(p: {
       <Show when={p.node && !isManagedNode(p.node) && p.node}>
         {node => <SettingsRow title="Last coding identity check"
           desc={codingIdentityLine(node().status === "online" ? node().coding_identity : null)} />}
+      </Show>
+      <Show when={p.node?.status === "online" && p.node.outdated}>
+        <SettingsRow title="Update pending" desc="This machine runs an older Orb worker. It updates by itself once no job is running." />
       </Show>
       <Show when={p.node?.status === "online" && p.node.disk_available_bytes != null && p.node}>
         {node => <SettingsRow

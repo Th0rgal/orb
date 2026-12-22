@@ -18,6 +18,7 @@ import LeanSys.Http
 import OrbNetLeaf.Crypto
 import OrbNetLeaf.TlsHttp
 import OrbBin.Json
+import OrbNode.Spec
 import OrbBin.CodingHealth
 import OrbBin.PosixExt
 import OrbBin.HttpClient
@@ -729,6 +730,8 @@ def probeStaticNodeHeartbeat
         ]
       fields := fields ++ #[
         ("protocol_version", optNatJVal (hb.fieldNat? "protocol_version")),
+        ("feature_level", optNatJVal (hb.fieldNat? "feature_level")),
+        ("outdated", .bool (OrbNode.Spec.nodeOutdated (hb.fieldNat? "feature_level"))),
         ("capacity_total", JVal.nat cap),
         ("capacity_available", JVal.nat availSlots),
         ("available_slots", JVal.nat availSlots),

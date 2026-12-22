@@ -76,6 +76,7 @@ jobs:
       run_wf_leanui_parity: ${{ steps.plan.outputs.run_wf_leanui_parity }}
       run_wf_android_apk: ${{ steps.plan.outputs.run_wf_android_apk }}
       run_test: ${{ steps.plan.outputs.run_test }}
+      run_node_aarch64: ${{ steps.plan.outputs.run_node_aarch64 }}
       run_harness_contract: ${{ steps.plan.outputs.run_harness_contract }}
       run_capability_matrix: ${{ steps.plan.outputs.run_capability_matrix }}
       run_policy_lint: ${{ steps.plan.outputs.run_policy_lint }}
@@ -398,6 +399,52 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
           retention-days: 14
+
+  # The aarch64 worker for dgx-spark. Core offers nodes only a build of their own architecture, so
+  # without this job those nodes stay on the last hand-built binary (28 November to 22 December 2026).
+  # Building here also keeps the build off dgx-spark, which runs missions and inference.
+  node-aarch64:
+    name: aarch64 worker
+    runs-on: ubuntu-24.04-arm
+    needs: plan
+    if: needs.plan.outputs.run_node_aarch64 == 'true'
+    timeout-minutes: 90
+    env:
+      TURBO_LEAN_TELEMETRY: "off"
+      LEAN_NATIVE_TELEMETRY: "off"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install native build dependencies
+        run: ./scripts/ci_harden_ubuntu_apt.sh build-essential clang libssl-dev libsqlite3-dev zstd binutils file
+      - name: Build the worker binaries
+        # turbo-lean publishes no aarch64 binary; Lake builds the same pinned sources.
+        env:
+          ORB_SKIP_TURBO_LEAN: "1"
+          ORB_ALLOW_RAW_LAKE_FALLBACK: "1"
+          LEAN_NUM_THREADS: "4"
+        run: |
+          ./scripts/build_orb_bins.sh --target-arch aarch64 --ensure-lean --no-telemetry \
+            --only sandboxed-node --only orb-node-test --only sandboxed-mcp --only orb-privd --out-dir target/aarch64
+          for bin in target/aarch64/*; do
+            if ldd "$bin" | grep -q 'not found'; then echo "$bin misses a library"; exit 1; fi
+          done
+      - name: Run the worker self-test
+        # The test submits a real `lean_build` job, which needs the bootstrapped toolchain.
+        run: PATH="$HOME/.local/lean-4.37.1/bin:$PATH" ./lean/OrbNode/.lake/build/bin/orb-node-test
+      - name: Package tested worker binaries for orb-deploy
+        id: release
+        if: env.ORB_COLD_PROJECT != '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 scripts/orb_release.py package --out "$RUNNER_TEMP/orb-release" --tree "${{ needs.plan.outputs.tree_hash }}" --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outcome == 'success'
+        with:
+          name: ${{ steps.release.outputs.artifact }}
+          path: ${{ runner.temp }}/orb-release
+          retention-days: 14
+          compression-level: 6
+          if-no-files-found: error
 
   publish-module-cache:
     name: Publish and verify Orb module cache
@@ -1105,7 +1152,7 @@ jobs:
     name: CI OK
     runs-on: ubuntu-latest
     if: always()
-    needs: [plan, kernel-abi, leanui-parity, android-apk, test, fmt, harness-contract, capability-matrix, policy-lint, orb-build, orb-unit, orb-browser, orb-performance, orb-desktop-shell, orb-macos-shell, docker]
+    needs: [plan, kernel-abi, leanui-parity, android-apk, test, node-aarch64, fmt, harness-contract, capability-matrix, policy-lint, orb-build, orb-unit, orb-browser, orb-performance, orb-desktop-shell, orb-macos-shell, docker]
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}

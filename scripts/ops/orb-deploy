@@ -222,6 +222,17 @@ else
     PRIVD_BIN="$TREE/lean/OrbBin/.lake/build/bin/orb-privd"
   fi
 fi
+# Workers on another architecture get their own CI build. Without one they silently keep the last
+# binary Core has for them, so a missing build is reported and never blocks x86_64.
+AARCH64_RELEASES="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}-aarch64"
+NODE_BIN_AARCH64=""
+if aarch64_error="$(python3 "$TREE/scripts/orb_release.py" fetch --arch aarch64 --worker-rev "$SHA" --dest "$AARCH64_RELEASES/$TREE_HASH" 2>&1 >/dev/null)"; then
+  NODE_BIN_AARCH64="$AARCH64_RELEASES/$TREE_HASH/sandboxed-node"
+  touch "$AARCH64_RELEASES/$TREE_HASH"  # the newest, so pruning keeps it
+  ls -1dt "$AARCH64_RELEASES"/*/ | tail -n +6 | xargs -r rm -rf || true
+else
+  say "WARNING: no aarch64 worker for this tree (${aarch64_error##*$'\n'}); aarch64 nodes keep their current build"
+fi
 # Keep the last few fetched releases; one is about 150 MB.
 ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf || true
 require_nonempty_file() {
@@ -582,8 +593,21 @@ install -m 644 "$TREE/scripts/orb-node-provision.sh" /usr/local/lib/orb/orb-node
 publish_guest_provisioner() {
   mv /usr/local/lib/orb/orb-node-provision.sh.new /usr/local/lib/orb/orb-node-provision.sh
 }
+# Offer the aarch64 worker only once nothing can roll this deploy back. A failure here leaves those
+# nodes on their current build; production is already live, so it must not fail the deploy.
+publish_guest_aarch64() {
+  [[ -n "$NODE_BIN_AARCH64" ]] || return 0
+  local name dir
+  dir="$(dirname "$GUEST_NODE")/aarch64"
+  for name in sandboxed-node orb-privd; do
+    install -D -m 755 "$(dirname "$NODE_BIN_AARCH64")/$name" "$dir/$name.new" && mv "$dir/$name.new" "$dir/$name" ||
+      { say "WARNING: could not publish the aarch64 $name"; return 0; }
+  done
+  say "aarch64 worker sha256=$(sha256sum "$NODE_BIN_AARCH64" | cut -d' ' -f1) commit=$SHA"
+}
 if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_provisioner; fi
 STAGE_COMMITTED=1
+if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_aarch64; fi
 say "prod healthy on $SHA (backup $BACKUP)"
 # keep the five most recent backups
 ls -1t /usr/local/bin/orb-core.pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f
@@ -739,5 +763,6 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
     exit "$rc"
   }
   ROLLOUT_COMMITTED=1
+  publish_guest_aarch64
 fi
 say "done"

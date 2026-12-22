@@ -53,6 +53,9 @@ private def pureTests : IO Unit := do
   let cache := updateCache (.obj #[]) #[online, silent "nippur"]
   check (cache == .obj #[("ashur", .obj #[("last_seen", .str "T1"), ("cpu_total", JVal.nat 32),
     ("mem_total_bytes", JVal.nat 64), ("version", .str "1.2")])]) "only what a heartbeat reported is cached"
+  -- orb-monitor reads this field from the cache file to find outdated workers.
+  let leveled := updateCache (.obj #[]) #[online.setField "feature_level" (JVal.nat 1)]
+  check ((leveled.fieldOrNull "ashur").fieldNat? "feature_level" == some 1) "the worker's feature level is cached"
   let kept := updateCache cache #[silent "ashur", silent "nippur"]
   check (kept == cache) "a silent node keeps its entry"
   check (updateCache cache #[silent "nippur"] == .obj #[]) "a node no longer configured is dropped"

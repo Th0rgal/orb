@@ -557,6 +557,7 @@ fun OrbMachinesSettingsPage(
                                                 Text("Last coding identity check", fontSize = 13.sp, color = OrbStyle.textSecondary)
                                                 Text(codingIdentityLine(identity), fontSize = 13.sp, color = OrbStyle.textSecondary)
                                             }
+                                            workerUpdateLine(node)?.let { OrbKeyValueLine("Orb worker", it) }
                                             if (node.str("status") == "online" && node.double("disk_available_bytes") != null) {
                                                 when {
                                                     node.bool("disk_pressure_pinned") == true -> OrbKeyValueLine("Storage", "Job admission paused")
@@ -629,6 +630,10 @@ fun OrbMachinesSettingsPage(
         }
     }
 }
+
+/** Core relies on worker behaviour this node does not report yet. */
+internal fun workerUpdateLine(node: OrbRow): String? =
+    if (node.str("status") == "online" && node.bool("outdated") == true) "Update pending" else null
 
 internal fun codingIdentityLine(check: OrbDict?): String {
     val github = check?.get("github") as? Boolean ?: return "Unknown"

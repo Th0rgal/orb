@@ -88,7 +88,7 @@ paths = [
   "scripts/*spec_audit*",
 ]
 jobs = [
-  "test", "harness-contract", "policy-lint", "capability-matrix",
+  "test", "node-aarch64", "harness-contract", "policy-lint", "capability-matrix",
   "orb-unit", "orb-browser", "orb-performance", "orb-desktop-shell",
   "wf:kernel-abi",
 ]
@@ -97,7 +97,7 @@ jobs = [
 [[domain]]
 name = "fixtures"
 paths = ["shared/*"]
-jobs = ["test", "orb-unit", "orb-browser", "wf:kernel-abi"]
+jobs = ["test", "node-aarch64", "orb-unit", "orb-browser", "wf:kernel-abi"]
 
 # Native Lean backend packages and their build driver.
 [[domain]]
@@ -122,7 +122,7 @@ paths = [
 ]
 # Package Spec/MutantSuite files are audited by kernel-abi and import the
 # implementation modules, so any package change re-runs that audit.
-jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "orb-desktop-shell", "wf:kernel-abi"]
+jobs = ["test", "node-aarch64", "harness-contract", "policy-lint", "capability-matrix", "orb-desktop-shell", "wf:kernel-abi"]
 
 # Wakeup MCP and Linux desktop signer: desktop-shell and policy-lint cover them.
 [[domain]]
@@ -259,7 +259,7 @@ overlay = true
 paths = [
   "orb/src/modelSuccessors.json",
 ]
-jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "wf:kernel-abi"]
+jobs = ["test", "node-aarch64", "harness-contract", "policy-lint", "capability-matrix", "wf:kernel-abi"]
 
 [[domain]]
 name = "embedded_desktop_inputs"

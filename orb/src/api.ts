@@ -1301,6 +1301,8 @@ export interface RemoteNodeView {
   quarantined_harnesses?: string[];
   admin_only?: boolean;
   core_colocated?: boolean;
+  /** Core relies on node behaviour this node does not report yet. */
+  outdated?: boolean;
 }
 
 /**
