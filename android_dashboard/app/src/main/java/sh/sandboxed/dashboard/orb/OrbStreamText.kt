@@ -1028,8 +1028,6 @@ internal class OrbStreamBlocks(
                     if (capParaHasLines && !breaksParagraph(proseTrim)) {
                         capParaAcc.append('\n').append(prose)
                         flushCapPara()
-                    } else if (capParaHasLines && proseTrim.startsWith("#") && !isHeading(proseTrim)) {
-                        flushCapPara()
                     } else {
                         flushCapPara()
                         capDelta += utf8Length(prose)
@@ -1053,13 +1051,11 @@ internal class OrbStreamBlocks(
                     continue
                 }
 
-                if (trimmed.startsWith("#")) {
+                val heading = mdHeading(trimmed)
+                if (heading != null) {
                     flushCapPara()
                     ensureCapPrefix()
-                    if (isHeading(trimmed)) {
-                        val hashes = trimmed.takeWhile { it == '#' }.length
-                        capPrefixBlocks!!.add(OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1)))
-                    }
+                    capPrefixBlocks!!.add(heading)
                     capCursorOffset = nl + 1
                     capCursorUtf8 += lineBytes
                     continue
@@ -1203,10 +1199,7 @@ internal class OrbStreamBlocks(
             while (idx < remLines.size) {
                 val l = remLines[idx]
                 val t = l.trim()
-                if (breaksParagraph(t)) {
-                    if (t.startsWith("#") && !isHeading(t)) idx++
-                    break
-                }
+                if (breaksParagraph(t)) break
                 mergedPara.append('\n').append(l)
                 idx++
             }
@@ -1410,16 +1403,10 @@ internal class OrbStreamBlocks(
             return dotIdx in 1..3 && trimmed.substring(0, dotIdx).all { it.isDigit() }
         }
 
-        private fun isHeading(trimmed: String): Boolean {
-            if (!trimmed.startsWith("#")) return false
-            val hashes = trimmed.takeWhile { it == '#' }.length
-            return hashes in 1..4 && trimmed.length > hashes && trimmed[hashes] == ' '
-        }
-
         private fun breaksParagraph(trimmed: String): Boolean =
             trimmed.isEmpty() ||
                 trimmed.startsWith("```") ||
-                trimmed.startsWith("#") ||
+                mdHeading(trimmed) != null ||
                 trimmed.startsWith("- ") ||
                 trimmed.startsWith("* ") ||
                 trimmed.startsWith("> ") ||
