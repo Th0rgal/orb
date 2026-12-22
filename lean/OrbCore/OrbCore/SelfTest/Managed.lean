@@ -1061,7 +1061,7 @@ def runR5bManagedStoreTests (prodValid : CoreConfig) : IO UInt32 := do
   let boatOf (catalog : OrbBin.Json.JVal) := (catalog.asArr?.getD #[]).find? (·.fieldStr? "provider" == some "boat")
   let callsAfterObserve ← catalogCalls.get
   let noLeanci ← observeManagedProviderCatalog r5Root (.arr #[]) (some catalogTransport) (← IO.mkRef #[])
-  if sizesOf baseCatalog "leanci" != some 6 || sizesOf observedCatalog "leanci" != some 0 ||
+  if sizesOf baseCatalog "leanci" != some ManagedProvider.leanciProfiles.size || sizesOf observedCatalog "leanci" != some 0 ||
       boatOf observedCatalog != boatOf baseCatalog || callsAfterObserve != 1 ||
       noLeanci != .arr #[] || (← catalogCalls.get) != 1 then
     closeManagedComputeStore mst
