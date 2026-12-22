@@ -56,7 +56,9 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     lastColHeight = colH ?? (content?.offsetHeight ?? 0);
   };
   const syncBottom = (el: HTMLElement) => {
-    toBottom(el);
+    // The dock, transcript and ResizeObserver can settle the same frame.
+    // Avoid another programmatic scroll when already at the bottom.
+    if (gapOf(el) >= 0.5) toBottom(el);
     recordGeometry(el);
   };
   /** Fast O(log N) lookup of the first visible turn row without forcing a full-page hit-test. */
@@ -145,18 +147,19 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       remember(true);
       return;
     }
-    // User scroll that landed before its DOM `scroll` event ran owns the new position;
-    // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
-    // An explicit `settle()` from `scrollKeeper` (e.g. after `VirtualTurns` adjusted
-    // `scrollTop` on row remeasure) is layout, never an unhandled user scroll.
-    // A direct-flow thread (/btw) can append a reply before the wheel's
-    // scroll event. With overflow anchoring off, growth cannot clamp the
-    // viewport. Keep that move without overriding virtual-row corrections.
-    const directGrowth = !content && el.scrollHeight > lastScrollHeight;
-    const movedDown = el.scrollTop > lastTop + 0.5;
-    if (!fromKeeper && !pinned() && intent() && (el.scrollHeight === lastScrollHeight || directGrowth || movedDown) && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
-      remember(true);
-      return;
+    // A dock settle can run between a wheel move and the DOM scroll event.
+    // If the anchor's document position is unchanged, restoring its old
+    // screen position would undo that move. A prepend or virtual row shift
+    // changes document position and still needs the normal correction below.
+    const delta = el.scrollTop - lastTop;
+    if (!pinned() && intent() && Math.abs(delta) >= 0.5 && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth) {
+      const growth = el.scrollHeight - lastScrollHeight;
+      const unclamped = growth >= 0 || delta > 0;
+      const readerMoved = !fromKeeper && (!growth || (!content && growth > 0) || delta > 0.5);
+      if (readerMoved || (unclamped && anchor?.el.isConnected && Math.abs(anchor.el.getBoundingClientRect().top + delta - anchor.top) < 0.5)) {
+        remember(true);
+        return;
+      }
     }
     const height = content?.offsetHeight ?? 0;
     const hasConnectedAnchor = Boolean(anchor && (anchor.el.isConnected || anchor.row?.isConnected));
