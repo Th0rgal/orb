@@ -1993,7 +1993,7 @@ private partial def collectSkillCompanionFiles
 
 private def buildSkillSummaryJson (name prefixDir content : String) (includeBundle : Bool)
     (skillDir : System.FilePath) : IO (Except String JVal) := do
-  let desc? := OrbCore.Skills.extractDescription content
+  let desc? := OrbBin.SkillFrontmatter.skillDescription content
   let (_, scope?) := OrbCore.Skills.parseSandboxedMeta content
   let aud := OrbCore.Skills.effectiveAudience content
   let mut fields : Array (String × JVal) := #[
