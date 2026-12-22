@@ -251,6 +251,8 @@ def check_release_binary(name: str, path: Path, arch: str) -> None:
     if arch == "x86_64":
         check_release_isa(name, path)
         return
+    if arch != "aarch64":
+        raise ReleaseError(f"no binary check for {arch}")
     with open(path, "rb") as f:
         head = f.read(20)
     # 64-bit little-endian ELF, e_machine EM_AARCH64.
@@ -487,13 +489,18 @@ def fetch(gh: GitHub, tree: str, dest: Path, arch: str) -> dict:
     raise ReleaseError("; ".join(errors) or f"no usable artifact {name}")
 
 
+# What the worker binaries are built from. Core and the desktop shell also live under lean/.
+WORKER_INPUTS = ("lean/lean-toolchain", "lean/lakefile.lean", "lean/Orb", "lean/LeanMesh", "lean/OrbNetLeaf",
+                 "lean/OrbBin", "lean/OrbNode", "shared")
+
+
 def fetch_worker(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 20, root: Path = ROOT) -> dict:
     """The worker built for `rev`, or for the nearest ancestor with the same sources.
 
     CI skips the Lean jobs for a commit that touches neither, so its own tree has no artifact.
     """
     def inputs(commit: str) -> str:
-        return git("rev-parse", f"{commit}:lean", f"{commit}:shared", cwd=root)
+        return git("ls-tree", commit, "--", *WORKER_INPUTS, cwd=root)
 
     commits = git("rev-list", "--first-parent", f"--max-count={max_ancestors}", rev, cwd=root).split()
     want, error = inputs(commits[0]), None

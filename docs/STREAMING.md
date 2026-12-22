@@ -207,7 +207,8 @@ canonical row rather than the op log.
 
 The mission event sequence increases across both the native `seq` column and the
 historical `sequence` column, including transcripts containing both formats.
-Remote ACP fragments retain their order. Core records when it ingests each
+Remote ACP fragments retain their order. The pieces of one thought share one
+event, which takes a new sequence each time it is rewritten. Core records when it ingests each
 line, and preserves the tool's reported execution times in the event payload.
 A slow log read can span several seconds within a single poll. Events from a
 later log page must carry an ingestion time at or after receipt of that page.

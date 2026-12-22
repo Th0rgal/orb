@@ -45,6 +45,9 @@ Validated by `python3 scripts/check_regression_ledger.py` (unit tests: `python3 
 | REG-022 | core | A mission waiting for a worker slot was stopped after an hour without ever starting (mission `d90160e7`) | The silence clock ran from job creation, so time in the queue counted as silence | `docs/specs/continuation-drain.md` | `lean/OrbCore/OrbCore/WakeupRestartTests.lean` |
 | REG-023 | desktop | One silent-turn stop showed two `Mission failed` cards | The status event stored its raw JSON as content, and the client treated it as a second error message | `docs/specs/continuation-drain.md` | `orb/tests/terminal-notice.test.tsx` |
 | REG-024 | core | dgx-spark kept a worker from 28 November while every deploy reported success | CI built only x86_64, so Core kept offering aarch64 nodes the last hand-built binary and nothing compared versions | `docs/REMOTE_NODES.md` | `scripts/test_orb_release.py`, `scripts/test_orb_dev_autodeploy.py`, `scripts/test_orb_monitor_nodes.py` |
+| REG-025 | core | A running mission showed no tool calls, only its last words of thought (mission `3dd81381`) | Core stored every Claude thought fragment as an event, and `/open` returned the newest 200 events whatever their type | `docs/specs/transcript-monotonicity.md` | `lean/OrbCore/OrbCore/TurnOutcomeTests.lean`, `orb/tests/remote-activity.test.tsx` |
+| REG-026 | desktop | Finished tool calls were renamed `tool` | A stored result without a name was given the placeholder, which then replaced the call's name | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx` |
+| REG-027 | desktop | "Working on…" stayed empty while the agent worked | Live events were held until `/open` answered, so a stalled read hid all of them without saying so | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx`, `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbTranscriptLatticeTest.kt` |
 
 ## Adding an Entry
 

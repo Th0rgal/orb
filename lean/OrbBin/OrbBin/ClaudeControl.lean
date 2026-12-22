@@ -1757,6 +1757,8 @@ structure OneShotLineParsed where
   errorMsg?        : Option String := none
   activity?        : Option LocalActivityItem := none
   thinking?        : Option String := none
+  /-- `thinking?` is a piece of a thought still being streamed (Pi, OpenCode over ACP). -/
+  thinkingChunk    : Bool := false
   /-- ID of a completed Codex assistant item or an OpenCode ACP message chunk. -/
   messageId?       : Option String := none
   isChunk          : Bool := false
@@ -2076,7 +2078,7 @@ def parseOpenCodeAcpUpdate (u : JVal) : OneShotLineParsed :=
     let clean := if isOpenCodeCompactionSummary text then "" else text
     { textDelta := clean, isChunk := true, messageId? := u.fieldStr? "messageId" }
   else if kind == "agent_thought_chunk" then
-    { thinking? := if text.isEmpty then none else some text }
+    { thinking? := if text.isEmpty then none else some text, thinkingChunk := true }
   else if kind == "tool_call" || kind == "tool_call_update" then
     match (u.fieldStr? "toolCallId").filter (!·.isEmpty) with
     | none => {}
@@ -2366,7 +2368,7 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
     let ameTy := (ame.fieldStr? "type").getD ""
     if ameTy == "thinking_delta" then
       let th := (ame.fieldStr? "delta").getD ""
-      return { thinking? := if th.isEmpty then none else some th }
+      return { thinking? := if th.isEmpty then none else some th, thinkingChunk := true }
     else if ameTy == "text_delta" then
       return { textDelta := (ame.fieldStr? "delta").getD "", isChunk := true }
     else if ameTy == "error" then
@@ -2929,6 +2931,7 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (env : Array String)
             | [] => send (acpRequest activePromptId "session/prompt" (.obj #[("sessionId", .str sid),
                 ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str initialPrompt)]])]))
         else if rid == activePromptId then
+          onLine "{}" -- the round is over, so an open thought is too
           if ← OrbBin.OpenCodeCompaction.hasPauseReceipt receipt sid then
             failed := true; report OrbBin.OpenCodeCompaction.pauseMessage; finished := true
           else if let some e := err? then
@@ -3118,12 +3121,31 @@ private structure OneShotStreamTrack where
   echo              : GoalEchoTracker := {}
   lastDeltaEmitMs   : Nat := 0
   pendingDeltaText? : Option String := none
+  /-- The thought being streamed: one event, sent again as it grows. -/
+  thought           : String := ""
+  thoughtId         : String := ""
+  thoughtSentMs     : Nat := 0
+
+/-- Send the streamed thought, at most twice a second while it grows. `done` closes it. -/
+private def sendThought
+    (mgr : WarmHarnessManager) (id : String)
+    (trackRef : IO.Ref OneShotStreamTrack) (emitEvents done : Bool) : IO Unit := do
+  let nowMs ← IO.monoMsNow
+  let tr ← trackRef.get
+  if tr.thoughtId.isEmpty || (!done && (tr.thought.trimAscii.isEmpty || nowMs < tr.thoughtSentMs + 500)) then return
+  trackRef.modify fun t =>
+    if done then { t with thought := "", thoughtId := "", thoughtSentMs := 0 } else { t with thoughtSentMs := nowMs }
+  if emitEvents && !tr.thought.trimAscii.isEmpty then
+    let cb ← getCallbacksFor mgr id
+    cb.onStructuredEvent "thinking" (.obj #[("content", .str tr.thought), ("thought_id", .str tr.thoughtId),
+      ("done", .bool done)])
 
 private def flushPendingStructuredDelta
     (mgr : WarmHarnessManager) (id : String)
     (trackRef : IO.Ref OneShotStreamTrack) (emitEvents : Bool)
     (force : Bool := false) : IO Unit := do
   if !emitEvents then return
+  if force then sendThought mgr id trackRef emitEvents true
   let nowMs ← IO.monoMsNow
   let pending? ← trackRef.modifyGet fun tr =>
     match tr.pendingDeltaText? with
@@ -3159,10 +3181,17 @@ private def makeOneShotLineHandler
     }
   if let some errMsg := parsed.errorMsg? then
     stRef.modify fun s => { s with error? := some errMsg }
-  if let some th := parsed.thinking? then
-    if emitEvents then
-      let cb ← getCallbacksFor mgr id
-      cb.onStructuredEvent "thinking" (.obj #[("content", .str th)])
+  if parsed.thinkingChunk then
+    let fresh := s!"{nowSec}-{← IO.monoNanosNow}"
+    trackRef.modify fun tr =>
+      { tr with thought := tr.thought ++ parsed.thinking?.getD "", thoughtId := if tr.thoughtId.isEmpty then fresh else tr.thoughtId }
+    sendThought mgr id trackRef emitEvents false
+  else
+    sendThought mgr id trackRef emitEvents true
+    if let some th := parsed.thinking? then
+      if emitEvents then
+        let cb ← getCallbacksFor mgr id
+        cb.onStructuredEvent "thinking" (.obj #[("content", .str th), ("done", .bool true)])
   if let some act := parsed.activity? then
     flushPendingStructuredDelta mgr id trackRef emitEvents true
     trackRef.modify fun tr =>
@@ -3522,6 +3551,7 @@ def startHarnessTurn
       let postTurnIdx := prevTurns + 1
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
+      sendThought mgr id trackRef true true
       let priorErr? := (← stRef.get).error?
       let err? ← oneShotExitError harness code errPath? priorErr?
       let echoSnap := (← trackRef.get).echo

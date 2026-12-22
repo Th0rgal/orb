@@ -200,6 +200,8 @@ def check_outdated_nodes(problems, info, previous_info=None):
             nodes = json.load(f)
     except (OSError, ValueError):
         return
+    if not isinstance(nodes, dict):
+        return
     current = {}
     for node, beat in nodes.items():
         beat = beat if isinstance(beat, dict) else {}

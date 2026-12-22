@@ -586,9 +586,9 @@ object OrbLiveEventReducer {
                 )
             }
             "thinking" -> {
-                if (OrbJSON.bool(parsed, "done") == false) return null
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                if (content.isBlank()) return null
+                val piece = OrbJSON.bool(parsed, "fragment") == true
+                val content = (if (piece) parsed["content"] as? String else OrbJSON.str(parsed, "content")).orEmpty()
+                if (content.isEmpty() || (!piece && content.isBlank())) return null
                 val eventId = OrbJSON.str(parsed, "event_id")
                 OrbRow(
                     eventId ?: "thought-$seq",
@@ -599,7 +599,8 @@ object OrbLiveEventReducer {
                         "timestamp" to timestamp,
                         "event_id" to eventId,
                         "content" to content,
-                        "metadata" to mapOf("done" to true),
+                        "metadata" to (mapOf<String, Any?>("done" to (OrbJSON.bool(parsed, "done") != false)) +
+                            parsed.filterKeys { it in setOf("thought_id", "fragment", "from_sequence", "truncated") }),
                     )
                 )
             }

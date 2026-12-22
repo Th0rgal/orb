@@ -2607,6 +2607,113 @@ private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : S
     ((capped.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[2530,2531])
     "capped gap failed to preserve the newest tail and continuation"
 
+private def insertThoughtMission (store : CoreStore) (mid backend : String) : IO Unit := do
+  let .ok _ ← execParamQuery store.missionsDb
+      ("INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) " ++
+       "VALUES(?1,'Thoughts','active',?2,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z','goal-test-admin');") #[mid, backend]
+    | throw (IO.userError "thought mission insert failed")
+  discard <| appendMissionEvent store mid "user_message" "{\"content\":\"go\"}" "2026-12-22T00:00:01Z"
+
+/-- One streamed thought is one event, in its place among the tool calls. -/
+private def verifyThoughtIngest (store : CoreStore) : IO Unit := do
+  let mission := insertThoughtMission store
+  let rows := fun (mid kind : String) => cellOf store.missionsDb
+    ("SELECT COUNT(*)||':'||COALESCE(group_concat(json_extract(payload,'$.content'),'|'),'') FROM " ++
+     "(SELECT payload FROM mission_events WHERE mission_id=?1 AND event_type=?2 ORDER BY seq);") #[mid, kind]
+  let stream := fun (event : JVal) => renderCompact (.obj #[("type", .str "stream_event"), ("event", event)]) ++ "\n"
+  let thinks := fun (text : String) => stream (.obj #[("type", .str "content_block_delta"),
+    ("delta", .obj #[("type", .str "thinking_delta"), ("thinking", .str text)])])
+  let stop := stream (.obj #[("type", .str "content_block_stop")])
+  let tool := "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Bash\",\"input\":{}}]}}\n"
+  for (mid, restart) in #[("thought-live", false), ("thought-restart", true)] do
+    mission mid "claudecode"
+    discard <| replayHarnessPages store "claudecode" mid (mid ++ "-job")
+      #[thinks "Read ", thinks "the " ++ thinks "log", stop ++ tool, thinks "Now ", thinks "fix it"] restart
+    check ((← rows mid "thinking") == "2:Read the log|Now fix it") s!"thoughts: {← rows mid "thinking"}"
+    let order ← cellOf store.missionsDb
+      "SELECT group_concat(event_type) FROM (SELECT event_type FROM mission_events WHERE mission_id=?1 ORDER BY seq);" #[mid]
+    check (order == "user_message,thinking,tool_call,thinking") s!"thought order: {order}"
+    let open_ ← cellOf store.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='thinking' AND " ++
+       "(json_extract(payload,'$.done') IS NOT 1 OR COALESCE(json_extract(payload,'$.thought_id'),'')='');") #[mid]
+    check (open_ == "0") "a finished thought stayed open or has no identity"
+  -- A callback from a stopped turn writes nothing.
+  mission "thought-fenced" "opencode"
+  let late := fun (generation : UInt64) => upsertMissionThought store "thought-fenced" "t1"
+    "{\"content\":\"late\",\"thought_id\":\"t1\"}" "2026-12-22T00:00:02Z" (some generation)
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET run_generation=3 WHERE id='thought-fenced';" #[]
+  check ((← late 2).toOption.isNone && (← late 3).toOption.isSome) "the thought fence ignores the generation"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET status='interrupted' WHERE id='thought-fenced';" #[]
+  check ((← late 3).toOption.isNone && (← rows "thought-fenced" "thinking") == "1:late") "a stopped turn wrote a thought"
+  -- A turn killed mid-thought keeps every word, although its last log read is empty.
+  mission "thought-cut" "claudecode"
+  discard <| replayHarnessPages store "claudecode" "thought-cut" "thought-cut-job" #[thinks "Half ", thinks "a thought"]
+  check ((← rows "thought-cut" "thinking") == "1:Half a thought") s!"cut thought: {← rows "thought-cut" "thinking"}"
+  check ((← cellOf store.missionsDb "SELECT json_extract(payload,'$.done') FROM mission_events WHERE mission_id='thought-cut' AND event_type='thinking';") == "1")
+    "a cut thought stayed open"
+  -- Pi and OpenCode over ACP stream pieces too. Codex reports whole thoughts.
+  check (OrbBin.ClaudeControl.parseOpenCodeAcpUpdate (.obj #[("sessionUpdate", .str "agent_thought_chunk"),
+    ("content", .obj #[("text", .str "Look")])])).thinkingChunk "an OpenCode thought chunk is not a whole thought"
+  mission "thought-pi" "pi"
+  let piThinks := fun (text : String) => renderCompact (.obj #[("type", .str "message_update"),
+    ("assistantMessageEvent", .obj #[("type", .str "thinking_delta"), ("delta", .str text)])]) ++ "\n"
+  discard <| replayHarnessPages store "pi" "thought-pi" "thought-pi-job" #[piThinks "Check ", piThinks "it"]
+  check ((← rows "thought-pi" "thinking") == "1:Check it") s!"pi thoughts: {← rows "thought-pi" "thinking"}"
+
+/-- `/open` keeps the tool calls that thoughts used to crowd out. -/
+private def verifyThoughtTail (store : CoreStore) (request : String → String → IO JVal) : IO Unit := do
+  let mission := insertThoughtMission store
+  -- Rows as older Core stored them: three tool calls, each behind a run of pieces.
+  let old := fun (mid backend : String) => do
+    mission mid backend
+    for call in [0:3] do
+      for piece in [0:30] do
+        discard <| appendMissionEvent store mid "thinking" s!"\{\"content\":\"{call}.{piece} \"}" "2026-12-22T00:00:02Z"
+      discard <| appendMissionEvent store mid "tool_call"
+        s!"\{\"tool_call_id\":\"c{call}\",\"tool_name\":\"Bash\",\"args\":\{}}" "2026-12-22T00:00:03Z"
+  let events := fun (page : JVal) => (page.fieldArr? "events").getD #[]
+  let kinds := fun (page : JVal) => (events page).filterMap (·.fieldStr? "event_type")
+  old "thought-old" "claudecode"
+  for query in #["tail_turns=8&limit=4", "since_seq=1&tail_on_lag=1&limit=4"] do
+    let page ← request "thought-old" query
+    check ((kinds page).filter (· == "tool_call") == #["tool_call", "tool_call", "tool_call"])
+      s!"thoughts crowded out tool calls ({query}): {kinds page}"
+    let thoughts := (events page).filter (·.fieldStr? "event_type" == some "thinking")
+    check (thoughts.size == 3 && thoughts.all (fun t => ((t.fieldStr? "content").getD "").endsWith ".29 "))
+      s!"stored pieces were not joined ({query}): {thoughts.size}"
+    check ((page.field? "gap").isNone && page.fieldNat? "page_max_seq" == some 94 &&
+      (query.startsWith "tail" || page.fieldNat? "next_cursor" == some 94)) s!"a complete page reports a gap ({query})"
+    let last := thoughts[2]!
+    let meta_ := last.fieldOrNull "metadata"
+    check (meta_.fieldBool? "fragment" == some true && meta_.fieldNat? "from_sequence" == some 64 &&
+      last.fieldNat? "sequence" == some 93) "a joined thought lost its range"
+  -- A smaller window keeps the gap contract: the page starts right after the gap.
+  let lag ← request "thought-old" "since_seq=1&tail_on_lag=1&limit=1"
+  let first := ((events lag)[0]?.bind (·.fieldNat? "sequence")).getD 0
+  check ((lag.fieldOrNull "gap").fieldNat? "from_seq" == some 2 &&
+    (lag.fieldOrNull "gap").fieldNat? "to_seq" == some (first - 1)) "gap no longer ends where the page starts"
+  let some frames := (← queryMissionSyncReplayFrames store "thought-old" (some 90)).toOption
+    | throw (IO.userError "thought replay failed")
+  check (frames.1.any (·.contains "\"fragment\":true")) "a replayed piece carries no mark"
+  -- Whole thoughts of other harnesses stay separate and still leave room for tool calls.
+  old "thought-codex" "codex"
+  let whole ← request "thought-codex" "tail_turns=8&limit=4"
+  check ((kinds whole).size == 94 && ((kinds whole).filter (· == "tool_call")).size == 3)
+    s!"whole thoughts were joined or dropped: {(kinds whole).size}"
+  -- Long thoughts are shortened before they cost a tool call. The page stays under its cap.
+  mission "thought-long" "codex"
+  discard <| appendMissionEvent store "thought-long" "tool_call"
+    "{\"tool_call_id\":\"early\",\"tool_name\":\"Bash\",\"args\":{}}" "2026-12-22T00:00:02Z"
+  let long := renderCompact (.obj #[("content", .str (String.ofList (List.replicate 30000 'x')))])
+  for _ in [0:8] do
+    discard <| appendMissionEvent store "thought-long" "thinking" long "2026-12-22T00:00:03Z"
+  let page ← request "thought-long" "tail_turns=8"
+  check ((kinds page).contains "tool_call" && (renderCompact (.arr (events page))).utf8ByteSize ≤ 131072)
+    "long thoughts pushed a tool call out of the page"
+  check ((((events page).back?.bind (·.fieldStr? "content")).getD "").length == 30000) "the newest thought was shortened"
+  let small ← request "thought-long" "tail_turns=8&max_tail_bytes=40000"
+  check ((((events small).back?.bind (·.fieldStr? "content")).getD "").length == 20000) "the newest thought gets what fits"
+
 private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
   -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,
   -- incremental vs legacy WS framing, ?tail_turns=N, POST /ack-read, and GET /bootstrap.
@@ -2823,6 +2930,11 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
   check (openJv.fieldBool? "has_more" == some true && evArr.size == 5 &&
          (evArr[0]?.bind (·.fieldStr? "content")) == some "turn-3")
     s!"/open?tail_turns=2 slices at 2nd newest non-queued user_message with has_more=true: {openBodyStr}"
+  verifyThoughtIngest store
+  verifyThoughtTail store fun mid query => do
+    let response ← sendCtrl "GET" s!"/api/control/missions/{mid}/open?{query}" ""
+    check (response.status == 200) s!"open {query}: {response.status}"
+    return (OrbBin.Json.parse ((String.fromUTF8? response.body).getD "")).toOption.getD .null
   verifyTranscriptOpen store midTail fun query => do
     let response ← sendCtrl "GET" s!"/api/control/missions/{midTail}/open?{query}" ""
     let body := (String.fromUTF8? response.body).getD ""

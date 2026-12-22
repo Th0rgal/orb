@@ -3568,6 +3568,8 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
             (trimmed.filter (fun p => p.1 != cid)).push (cid, missionId)
       let pl := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str nm), ("args", args)])
       discard <| appendMissionEvent st.store missionId "tool_call" pl ts generation?
+    else if let some thoughtId := (if evType == "thinking" then payload.fieldStr? "thought_id" else none) then
+      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts generation?
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
@@ -4810,14 +4812,14 @@ private def dispatchMissionControlAndGitRoutes?
           match sinceSeq?, tailTurns? with
           | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns budget
           | _, _ => pure none
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag with
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag true with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
           let .ok context ← openContext st.store mid pg.maxSeq
             | return some (.ok (mkJson 500 "{\"error\":\"context_failed\"}"))
           let .ok btw ← activeBtw st.store mid callerOpt
             | return some (.ok (mkJson 500 "{\"error\":\"btw_failed\"}"))
-          let gap ← if lag then do
+          let gap ← if lag && pg.hasMore then do
               let cursor := sinceSeq?.getD 0
               let boundary := pg.nextCursor.getD 0
               if boundary > cursor + 1 then
@@ -4838,8 +4840,10 @@ private def dispatchMissionControlAndGitRoutes?
               | .error _ => pure ("[]", false, none)
             else
               pure ("[]", false, none)
-          let ncJson := match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let pmJson := match pg.pageMaxSeq with | some v => s!"{v}" | none => "null"
+          -- A lagging client that got every row since its cursor has nothing left to page.
+          let ncJson := if lag && gap.isEmpty then pmJson else
+            match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let hmJson := if pg.hasMore then "true" else "false"
           let shmJson := if spineHasMore then "true" else "false"
           let sncJson := match spineNextCursor? with | some v => s!"{v}" | none => "null"
