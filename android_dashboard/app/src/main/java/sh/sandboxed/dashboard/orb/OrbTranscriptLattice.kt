@@ -157,8 +157,9 @@ internal class OrbTranscriptLattice {
                 out[index!!] = null
                 fun text(it: OrbRow) = (it.raw["content"] as? String).orEmpty()
                 val fuller = if (text(old).length > text(row).length) old else row
-                val from = firstSequence(old)?.takeIf { old.sequenceLong()?.plus(1) == row.sequenceLong() || old.sequenceLong() == row.sequenceLong() }
-                out.add(row.copy(raw = row.raw + ("content" to text(fuller)) + ("metadata" to fuller.dict("metadata").orEmpty()) +
+                val from = firstSequence(old)?.takeIf { (firstSequence(row) ?: Long.MAX_VALUE) <= (old.sequenceLong() ?: Long.MIN_VALUE) + 1 }
+                val done = thoughtField(old, "done") == true || thoughtField(row, "done") == true
+                out.add(row.copy(raw = row.raw + ("content" to text(fuller)) + ("metadata" to (fuller.dict("metadata").orEmpty() + ("done" to done))) +
                     (from?.let { mapOf(COVERS_FROM to it) } ?: emptyMap())))
             }
             return out.filterNotNull()

@@ -1412,10 +1412,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   };
 
   const joinThoughts = async () => {
-    const { joinCachedThoughts } = await import("../thoughtPieces");
-    if (!disposed) setItems(current => joinCachedThoughts(p.id, mission()?.backend, current));
+    const pieces = await import("../thoughtPieces");
+    if (!disposed) setItems(current => pieces.joinCachedThoughts(p.id, mission()?.backend, current));
   };
-  createEffect(() => { if (activityRead()) void joinThoughts(); });
+  createEffect(() => { if (activityRead() && mission()?.backend) void joinThoughts(); });
   const retryRead = () => {
     if (readStalled()) {
       syncRun++;
@@ -1449,6 +1449,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       pin.captureAnchor();
       const next = applyStreamEvents(snap.items, [...heldAfterHistory(snap.stream,liveEvents), ...queuedUsers]);
       setItems(reuseUnchanged(items(), next));
+      void joinThoughts();
       pin.settle();
     })().finally(()=>olderPending=undefined);
     return olderPending;
@@ -1961,7 +1962,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   /** A running turn that shows no activity: still reading it, or the read stalled or failed. */
   const missingActivity = createMemo<"loading" | "stalled" | null>(() => {
-    if (!p.id || mission()?.status === "pending" || clientPlaced() || !working()) return null;
+    if (!p.id || clientPlaced() || !working()) return null;
     const last = items().filter(item => item.kind !== "user" || !item.queued).at(-1);
     if (last && last.kind !== "user") return null;
     if (readStalled() || syncStale()) return "stalled";

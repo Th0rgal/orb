@@ -2637,6 +2637,14 @@ private def verifyThoughtIngest (store : CoreStore) : IO Unit := do
       ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='thinking' AND " ++
        "(json_extract(payload,'$.done') IS NOT 1 OR COALESCE(json_extract(payload,'$.thought_id'),'')='');") #[mid]
     check (open_ == "0") "a finished thought stayed open or has no identity"
+  -- A callback from a stopped turn writes nothing.
+  mission "thought-fenced" "opencode"
+  let late := fun (generation : UInt64) => upsertMissionThought store "thought-fenced" "t1"
+    "{\"content\":\"late\",\"thought_id\":\"t1\"}" "2026-12-22T00:00:02Z" (some generation)
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET run_generation=3 WHERE id='thought-fenced';" #[]
+  check ((← late 2).toOption.isNone && (← late 3).toOption.isSome) "the thought fence ignores the generation"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET status='interrupted' WHERE id='thought-fenced';" #[]
+  check ((← late 3).toOption.isNone && (← rows "thought-fenced" "thinking") == "1:late") "a stopped turn wrote a thought"
   -- A turn killed mid-thought keeps every word, although its last log read is empty.
   mission "thought-cut" "claudecode"
   discard <| replayHarnessPages store "claudecode" "thought-cut" "thought-cut-job" #[thinks "Half ", thinks "a thought"]

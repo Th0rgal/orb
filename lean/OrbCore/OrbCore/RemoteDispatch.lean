@@ -4449,6 +4449,7 @@ partial def spawnRemoteJobPoller
               pure (if ← verifiedManagedWorkerLoss mc? effNodeId then some "managed_worker_lost" else none)
             else pure none
         if let some reason := lostReason? then
+          acc ← saveThought store broadcastHub? missionId acc true
           let .ok changed ← settleLostRemoteJob store missionId jobId reason nowIso capturedGen | do
             IO.sleep 2000
             continue

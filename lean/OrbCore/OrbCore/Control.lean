@@ -3569,11 +3569,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       let pl := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str nm), ("args", args)])
       discard <| appendMissionEvent st.store missionId "tool_call" pl ts generation?
     else if let some thoughtId := (if evType == "thinking" then payload.fieldStr? "thought_id" else none) then
-      -- A thought rewrites its own row, so check the turn that `appendMissionEvent` would fence.
-      if let some generation := generation? then
-        let some owner ← getMission? st.store missionId | return
-        if owner.runGeneration != generation then return
-      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts
+      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts generation?
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do

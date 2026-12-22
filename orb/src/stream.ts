@@ -461,7 +461,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         args = ev.content;
       }
-      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, ...(ev.tool_name ? { name: ev.tool_name } : {}), args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name, args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "tool_result": {
       let result: unknown = ev.content;
@@ -470,7 +470,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         /* plain string */
       }
-      return d({ tool_call_id: ev.tool_call_id ?? "", ...(ev.tool_name ? { name: ev.tool_name } : {}), result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name, result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;

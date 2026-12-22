@@ -187,8 +187,8 @@ class PackageRoundTrip(unittest.TestCase):
         repo.mkdir()
         run("init", "-q")
         commits = []
-        for path, text in (("lean/a", "old"), ("shared/s", "s"), ("lean/a", "new"), ("orb/ui", "1"), ("notes/n", "1")):
-            (repo / path).parent.mkdir(exist_ok=True)
+        for path, text in (("lean/OrbNode/a", "old"), ("shared/s", "s"), ("lean/OrbNode/a", "new"), ("lean/OrbDesktop/ui", "1"), ("notes/n", "1")):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
             (repo / path).write_text(text)
             run("add", "-A")
             run("commit", "-qm", path)

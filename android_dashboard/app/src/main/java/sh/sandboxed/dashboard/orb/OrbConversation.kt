@@ -1678,6 +1678,8 @@ fun OrbConversationPage(
                 anyFetchOk = true
             }
         }
+        // Some helpers turn a cancellation into a plain failure. A replaced read must not report one.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (targetId == missionId) {
             activityRead = activityRead || anyFetchOk
             activityFailed = !anyFetchOk

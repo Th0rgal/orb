@@ -2931,6 +2931,7 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (env : Array String)
             | [] => send (acpRequest activePromptId "session/prompt" (.obj #[("sessionId", .str sid),
                 ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str initialPrompt)]])]))
         else if rid == activePromptId then
+          onLine "{}" -- the round is over, so an open thought is too
           if ← OrbBin.OpenCodeCompaction.hasPauseReceipt receipt sid then
             failed := true; report OrbBin.OpenCodeCompaction.pauseMessage; finished := true
           else if let some e := err? then
@@ -3131,7 +3132,7 @@ private def sendThought
     (trackRef : IO.Ref OneShotStreamTrack) (emitEvents done : Bool) : IO Unit := do
   let nowMs ← IO.monoMsNow
   let tr ← trackRef.get
-  if tr.thoughtId.isEmpty || (!done && nowMs < tr.thoughtSentMs + 500) then return
+  if tr.thoughtId.isEmpty || (!done && (tr.thought.trimAscii.isEmpty || nowMs < tr.thoughtSentMs + 500)) then return
   trackRef.modify fun t =>
     if done then { t with thought := "", thoughtId := "", thoughtSentMs := 0 } else { t with thoughtSentMs := nowMs }
   if emitEvents && !tr.thought.trimAscii.isEmpty then
@@ -3550,6 +3551,7 @@ def startHarnessTurn
       let postTurnIdx := prevTurns + 1
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
+      sendThought mgr id trackRef true true
       let priorErr? := (← stRef.get).error?
       let err? ← oneShotExitError harness code errPath? priorErr?
       let echoSnap := (← trackRef.get).echo

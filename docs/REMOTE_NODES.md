@@ -1243,8 +1243,8 @@ the existing side mission rather than silently accepting another job.
 
 Core offers a node only a worker built for its architecture. CI builds x86_64 in
 `Test` and aarch64 in `aarch64 worker`, and `orb-deploy` publishes both once
-production is healthy. A commit that leaves `lean/` and `shared/` alone has no
-aarch64 build of its own, so the nearest ancestor's is used. If there is none,
+production is healthy. A commit that leaves the worker's sources alone may have
+no aarch64 build of its own, so the nearest ancestor's is used. If there is none,
 the deploy prints a warning and those nodes keep their build.
 
 A node reports `feature_level` (`OrbNode.Spec.nodeFeatureLevel`) in its heartbeat.

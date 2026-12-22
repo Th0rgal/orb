@@ -817,8 +817,11 @@ function coalesceConsecutiveTextDeltas(
       const last = out.at(-1);
       if (ev.type === "thinking" && ev.data?.thought_id && last?.type === "thinking" && last.data?.thought_id === ev.data.thought_id) {
         // Revisions of one thought: keep the newest.
-        keepStartSeq(last, ev, ev);
-        out[out.length - 1] = ev;
+        // A page can return a shortened copy of a thought already read in full.
+        const full = String(last.data.content);
+        const kept = full.length > String(ev.data.content).length ? { ...ev, data: { ...ev.data, content: full } } : ev;
+        keepStartSeq(last, ev, kept);
+        out[out.length - 1] = kept;
         continue;
       }
       if (
@@ -1574,9 +1577,10 @@ async function fetchTranscript(
     signal?: AbortSignal;
     forceFull?: boolean;
     historyReset?: boolean;
+    job?: { abandoned?: true };
   },
 ): Promise<TranscriptSnap> {
-  const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
+  const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted||opts?.job?.abandoned)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
   const currentPriority = (): RequestPriority | undefined =>
     typeof opts?.priority === "function" ? opts.priority() : opts?.priority;
   const requestOpts = () => {
@@ -2078,14 +2082,12 @@ async function fetchTranscript(
 type JobKind='initial'|'refresh'|'older';
 type TranscriptJobResult={snapshot:TranscriptSnap;fromDisk?:boolean};
 const jobs=new Map<string,{tail:Promise<unknown>;abandoned?:true;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
-function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
+function transcriptJob(id:string,kind:JobKind,load:(job:{abandoned?:true})=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
  const scope=key(id),version=connectionVersionSafe();
  let job=jobs.get(scope);if(!job){job={tail:Promise.resolve(),pending:new Map()};jobs.set(scope,job);}
  const pending=job.pending.get(kind);if(pending)return pending;
  const owner=job;
- const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(loaded=>{
-  // An abandoned read must not write over what its replacement stored.
-  if(owner.abandoned)throw Error("Transcript read abandoned.");
+ const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load(owner);}).then(loaded=>{
   if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');
   const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
   let snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
@@ -2115,7 +2117,8 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
  }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size&&jobs.get(scope)===owner)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
 }
-/** Drop a stalled read, so the next one starts its own request. */
+/** Drop a stalled read, so the next one starts its own request. When the stalled one answers, its
+ * `check` throws before it can write over what its replacement stored. */
 export function abandonTranscriptRead(id:string){
  const scope=key(id);
  const job=jobs.get(scope);if(job)job.abandoned=true;
@@ -2184,11 +2187,11 @@ export function refreshTranscript(id:string,forceFull=false,priority?:RequestPri
  if(!forceFull&&initial&&!peekReadyTranscript(id))return initial;
  if(!forceFull && prefetchTasks.get(scope)?.fetchingNetwork){
   const adopted=adoptPrefetch(scope)!;
-  return transcriptJob(id,"refresh",async()=> (await adopted) ?? fetchTranscript(id,{priority}));
+  return transcriptJob(id,"refresh",async job=> (await adopted) ?? fetchTranscript(id,{priority,job}));
  }
  if(!forceFull&&!peekReadyTranscript(id)&&prefetchTasks.has(scope))return loadTranscript(id);
  cancelPrefetch(scope);
- return transcriptJob(id,'refresh',()=>fetchTranscript(id,forceFull?{forceFull:true}:priority?{priority}:undefined));
+ return transcriptJob(id,'refresh',job=>fetchTranscript(id,{job,forceFull,priority}));
 }
 export function loadTranscript(id:string):Promise<TranscriptSnap>{
  const cached=peekReadyTranscript(id);
@@ -2197,14 +2200,14 @@ export function loadTranscript(id:string):Promise<TranscriptSnap>{
  const refresh=jobs.get(scope)?.pending.get("refresh");
  if(refresh)return refresh;
  const adopted=adoptPrefetch(scope);
- return transcriptJob(id,'initial',async()=>{
+ return transcriptJob(id,'initial',async job=>{
   if(adopted){
    const prefetched=await adopted;
    if(prefetched)return prefetched;
   }
   const hydrated=await hydrateTranscriptFromDisk(id);
   if(hydrated)return {snapshot:hydrated,fromDisk:true};
-  return {snapshot:await fetchTranscript(id),fromDisk:false};
+  return {snapshot:await fetchTranscript(id,{job}),fromDisk:false};
  });
 }
 // A transcript the cache cannot hold (too large), evicted under LRU pressure,

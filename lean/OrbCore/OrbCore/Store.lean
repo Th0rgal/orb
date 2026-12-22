@@ -5928,11 +5928,12 @@ def appendMissionEvent
     return .ok (some payloadJson, ())
   return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
-/-- Commit one revision of a growing event: update the row `openRow?` finds, or insert one.
+/-- Commit one revision of a growing event: update the row `openRow?` finds, or insert one. An
+    error from `openRow?` stops the write.
     Allocates the next `seq`, and dispatches `livePayloadJson` to listeners in commit order. -/
 private def upsertGrowingEvent
     (st : CoreStore) (missionId eventType fullPayloadJson livePayloadJson createdAt : String)
-    (openRow? : IO (Option Nat)) : IO (Except String UInt64) := do
+    (openRow? : IO (Except String (Option Nat))) : IO (Except String UInt64) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5956,7 +5957,10 @@ private def upsertGrowingEvent
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
       let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let existingId? ← openRow?
+      let found ← openRow?
+      let .ok existingId? := found
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error (match found with | .error e => e | .ok _ => "open_row_failed")
       let writeRes : Except String Unit ←
         match existingId? with
         | some rowId =>
@@ -6017,7 +6021,7 @@ def upsertMissionTextDelta
        "AND id>CAST(?2 AS INTEGER) " ++
        "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
       #[missionId, s!"{lastNonDeltaId}"]
-    return (
+    return .ok (
       match openRes with
       | .ok rows =>
         if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
@@ -6026,17 +6030,29 @@ def upsertMissionTextDelta
           none
       | .error _ => none)
 
+/-- Whether `generation` is still this mission's running turn. For use inside a transaction. -/
+private def fenceGenerationUnlocked (st : CoreStore) (missionId : String) (generation? : Option UInt64) :
+    IO (Except String Unit) := do
+  let some generation := generation? | return .ok ()
+  match ← execParamQueryUnlocked st.missionsDb
+      "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';"
+      #[missionId, s!"{generation}"] with
+  | .error e => return .error e
+  | .ok rows => return if rows.size ≤ 1 then .error "event_generation_fenced" else .ok ()
+
 /-- Store a streamed thought as one row that grows, found again by its `thought_id`. -/
 def upsertMissionThought
-    (st : CoreStore) (missionId thoughtId payloadJson createdAt : String) : IO (Except String UInt64) :=
+    (st : CoreStore) (missionId thoughtId payloadJson createdAt : String)
+    (generation? : Option UInt64 := none) : IO (Except String UInt64) :=
   upsertGrowingEvent st missionId "thinking" payloadJson payloadJson createdAt do
+    if let .error e ← fenceGenerationUnlocked st missionId generation? then return .error e
     let .ok rows ← execParamQueryUnlocked st.missionsDb
       ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.thought_id') END,'') " ++
        "FROM mission_events WHERE mission_id=?1 AND event_type='thinking' " ++
        "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
-      #[missionId] | return none
-    let some row := rows[1]? | return none
-    return if row[1]? == some thoughtId then row[0]?.bind String.toNat? else none
+      #[missionId] | return .error "thought_lookup_failed"
+    let some row := rows[1]? | return .ok none
+    return .ok (if row[1]? == some thoughtId then row[0]?.bind String.toNat? else none)
 
 /-- Whether this mission's `thinking` rows without a `thought_id` are pieces of a thought. Claude
     and Pi stream thoughts, and Core stored each piece as a row until 22 December 2026. The other

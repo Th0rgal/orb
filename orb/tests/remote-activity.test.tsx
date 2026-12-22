@@ -86,8 +86,21 @@ describe("one thought is one row", () => {
   it("does not repeat a joined thought restored from disk", () => {
     const joined = stored(4, "thinking", "Read the log", { fragment: true, from_sequence: 2 });
     const restored = rehydrateTranscript(structuredClone(buildTranscript([user, joined])));
-    const items = applyStreamEvents(restored, [joined]);
+    const items = applyStreamEvents(restored, [joined, stored(4, "thinking", "log", { fragment: true })]);
+    expect(applyStreamEvents(rehydrateTranscript(structuredClone(items)), [stored(3, "thinking", "the ", { fragment: true })])).toHaveLength(2);
     expect(items.flatMap(item => item.kind === "think" ? [item.text] : [])).toEqual(["Read the log"]);
+  });
+});
+
+describe("the cached thought", () => {
+  it("keeps the full text after a shortened copy and another live event", async () => {
+    const actual = await vi.importActual<typeof import("../src/missionCache")>("../src/missionCache");
+    const rows = [user, stored(2, "thinking", "Read the whole log", { thought_id: "t1" }), stored(3, "thinking", "Read", { thought_id: "t1", done: true, truncated: true })];
+    actual.putTranscript("m-short", { stream: rows, items: buildTranscript(rows), cursor: 3 });
+    actual.applyLiveEventsToTranscriptCache("m-short", [stored(4, "tool_call", "{}", {}, { tool_call_id: "c1", tool_name: "Bash" })]);
+    const stream = actual.peekReadyTranscript("m-short")!.stream;
+    expect(stream.filter(event => event.type === "thinking")).toHaveLength(1);
+    expect(thoughts(stream)).toEqual(["Read the whole log"]);
   });
 });
 
@@ -109,7 +122,7 @@ describe("a retried read", () => {
     answers[1](reply(bundle(2, "new")));
     expect((await second).cursor).toBe(2);
     answers[0](reply(bundle(1, "stale")));
-    expect((await first).message).toContain("abandoned");
+    expect((await first).name).toBe("AbortError");
     expect(actual.peekReadyTranscript(id)?.stream.map(event => event.sequence)).toEqual([2]);
     vi.unstubAllGlobals();
   });

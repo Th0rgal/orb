@@ -597,13 +597,17 @@ publish_guest_provisioner() {
 # nodes on their current build; production is already live, so it must not fail the deploy.
 publish_guest_aarch64() {
   [[ -n "$NODE_BIN_AARCH64" ]] || return 0
-  local name dir
+  local from dir
+  from="$(dirname "$NODE_BIN_AARCH64")"
   dir="$(dirname "$GUEST_NODE")/aarch64"
-  for name in sandboxed-node orb-privd; do
-    install -D -m 755 "$(dirname "$NODE_BIN_AARCH64")/$name" "$dir/$name.new" && mv "$dir/$name.new" "$dir/$name" ||
-      { say "WARNING: could not publish the aarch64 $name"; return 0; }
-  done
-  say "aarch64 worker sha256=$(sha256sum "$NODE_BIN_AARCH64" | cut -d' ' -f1) commit=$SHA"
+  # Copy both before renaming either, so a full disk cannot leave a mismatched pair.
+  if install -D -m 755 "$from/sandboxed-node" "$dir/sandboxed-node.new" &&
+      install -m 755 "$from/orb-privd" "$dir/orb-privd.new" &&
+      mv "$dir/orb-privd.new" "$dir/orb-privd" && mv "$dir/sandboxed-node.new" "$dir/sandboxed-node"; then
+    say "aarch64 worker sha256=$(sha256sum "$NODE_BIN_AARCH64" | cut -d' ' -f1) offered with $SHA"
+  else
+    say "WARNING: could not publish the aarch64 worker"
+  fi
 }
 if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_provisioner; fi
 STAGE_COMMITTED=1
