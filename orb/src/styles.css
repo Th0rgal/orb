@@ -3500,7 +3500,9 @@ select.orb-select-native:disabled { cursor: default; }
 .reminder-details { margin: 4px 0 6px 5px; padding-left: 12px; border-left: 1px solid var(--stroke-soft); font-size: 12px; }
 .reminder-details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.55; margin: 0 0 8px; color: var(--fg-2); }
 .reminder-details [role=status] { margin-left: 8px; }
-.next-reminder { display:flex; gap:8px; color:var(--fg-3); font-size:12px; padding:10px; }
+.mission-progress { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+.mission-progress:has(> *) { min-height:32px; }
+.next-reminder { display:flex; gap:8px; color:var(--fg-3); font-size:12px; padding:4px 10px; }
 .remote-goal-status { display: flex; align-items: center; gap: 8px; margin: 4px 10px; min-height: 24px; color: var(--fg-3); font-size: 12.5px; }
 
 /* Shared SSH connections use the same compact spacing as machine rows. */

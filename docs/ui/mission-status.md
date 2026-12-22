@@ -121,3 +121,22 @@ started.
 Desktop derivation and `live_children_count` consumption are not yet mirrored by
 iOS/Android. Port the same precedence and replay fixtures, rather than inventing
 platform-specific completion rules.
+
+### Live status ordering and stable footer
+
+For each mission and connection, compare a status event with the displayed
+snapshot and the last accepted stream position before changing execution
+state. Use the existing kernel snapshot ordering (generation before revision,
+then server time). Arrival time is never evidence of freshness. An event at
+the same revision cannot contradict the snapshot. A legacy notice without
+ordering evidence against a versioned snapshot requests reconciliation.
+A late list read cannot undo a newer accepted revision. A reconnect may
+reset the stream position but cannot reset the displayed revision.
+
+Replay generation 163, revision 329, waiting for wakeup. Deliver alternating
+active/waiting notices from revision 328. Neither the reminder, Stop,
+transcript offset nor goal visibility may change. Revision 330 active must
+still start a turn. A finished job losing its node cannot erase an explicitly
+remote goal. A scheduled wakeup is waiting even when the goal remains active.
+Main and side threads preserve an in-flight wheel movement across dock resize.
+These are client regression obligations, not a proof of transport ordering.

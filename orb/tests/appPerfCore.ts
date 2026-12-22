@@ -55,9 +55,10 @@ function shorten(e: Record<string, unknown>, max: number) {
 type Stream = {res: http.ServerResponse};
 export type Core = {url: string; counts: Map<string, number>; bytes: Map<string, number>; unknown: Set<string>; push: (event: string, data: unknown) => void; close: () => Promise<void>};
 
-export async function startCore(events = longEvents(), port = 0): Promise<Core> {
+export async function startCore(events = longEvents(), port = 0, setup?: {mission: Record<string, unknown>; automations: unknown[]}): Promise<Core> {
  const counts = new Map<string, number>(), bytes = new Map<string, number>(), unknown = new Set<string>(), streams: Stream[] = [];
  const ms = missions(), ps = projects();
+ if (setup) Object.assign(ms[0]!, setup.mission);
  const json = (res: http.ServerResponse, body: unknown, headers: Record<string, string> = {}, key?: string) => {
   const payload = Buffer.from(JSON.stringify(body));
   if (key) bytes.set(key, (bytes.get(key) ?? 0) + payload.length);
@@ -102,6 +103,7 @@ export async function startCore(events = longEvents(), port = 0): Promise<Core> 
   if (path === '/api/projects') return reply({projects: ps});
   if (path === '/api/control/missions') return reply(project ? ms.filter(m => m.project === project) : ms);
   if (path.startsWith('/api/control/missions/') && path.split('/').length === 5) return reply(ms.find(m => m.id === path.split('/')[4]) ?? ms[0]);
+  if (setup && path.endsWith('/automations')) return reply(setup.automations);
   if (path.endsWith('/files')) return reply({entries: []});
   if (path.endsWith('/crons')) return reply({jobs: []});
   if (path.includes('/controller')) return reply({job: null, runs: []});
