@@ -245,3 +245,49 @@ it("requires settled text after trailing tools and preserves dirty state across 
     cacheReset();
   }
 });
+
+it.each([false, true])("catches up a live sidebar mission from disk (opened during prefetch: %s)", async opened => {
+  const { noteLiveMissionIds, refreshTranscript } = await import("../src/missionCache");
+  const id = "live-disk-replay";
+  await clearPersistentCache();
+  setConnection("http://live-disk.test", "jwt-test");
+  try {
+    const stream = [{ type: "assistant_message" as const, sequence: 1, eventId: "a1", data: { content: "Old" } }];
+    putTranscript(id, { stream, items: buildTranscript(stream), fromLog: true, cursor: 1, rawIntervals: [[1,1]] });
+    flushPendingPersistedTranscripts();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    forgetPrefetchPauses();
+    cacheReset();
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/queue")) return new Response("[]");
+      reads++;
+      await gate;
+      expect(url).toContain("since_seq=1");
+      return new Response(JSON.stringify({protocol:1, mission:{id}, max_seq:2, next_cursor:2, page_max_seq:2, events:[{ id: 2, sequence: 2, event_id: "a2", event_type: "assistant_message", content: "Latest", timestamp: "" }]}),
+        { headers: { "X-Orb-Events-Protocol": "1", "X-Has-More": "false", "X-Next-Cursor": "2", "X-Page-Max-Sequence": "2" } });
+    }));
+    noteLiveMissionIds([id]);
+    prefetchTranscript(id);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    expect(peekReadyTranscript(id)?.cursor).toBe(1);
+    const foreground = opened ? refreshTranscript(id) : undefined;
+    release();
+    if (foreground) expect((await foreground).cursor).toBe(2);
+    await vi.waitFor(() => expect(peekReadyTranscript(id)?.cursor).toBe(2));
+    expect(isMissionDirtyWhileUnfocused(id)).toBe(false);
+    expect((await loadTranscript(id)).stream.map(e => e.sequence)).toEqual([1, 2]);
+    prefetchTranscript(id);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(reads).toBe(1);
+  } finally {
+    noteLiveMissionIds([]);
+    vi.unstubAllGlobals();
+    clearConnection();
+    await clearPersistentCache();
+    forgetPrefetchPauses();
+    cacheReset();
+  }
+});
