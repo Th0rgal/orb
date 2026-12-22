@@ -981,7 +981,7 @@ fun OrbConversationPage(
 
     val liveRow = remember(allMissions, missionId, currentMission) {
         if (missionId == null) null
-        else allMissions.firstOrNull { it.id == missionId } ?: currentMission
+        else OrbMissionTree.newestMission(allMissions.firstOrNull { it.id == missionId }, currentMission?.takeIf { it.id == missionId })
     }
     val isLocalOriginMission = remember(missionId, liveRow, currentMission, launchedLocallyId) {
         missionId != null && OrbSideSystem.isInstalled(sideSystemContext) && (
@@ -997,8 +997,8 @@ fun OrbConversationPage(
             !OrbJSON.str(liveRow?.dict("cloud"), "provider").isNullOrEmpty()
     }
     val isCloudComposer = isCloudMission || selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes") || selectedBackend.startsWith("cloud_")
-    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && (it.str("backend") == "opencode" || it.str("backend") == "pi") }
-        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
+    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && !it.isClientPlacement() && !OrbSideSystem.isLocalMission(it) }
+        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason") ?: OrbJSON.str(it.dict("execution"), "terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
     val effectiveProjectSlug = remember(currentMission, project) {
         currentMission?.str("project")?.takeIf { it.isNotEmpty() } ?: project.str("slug", "id") ?: project.id
     }
@@ -1448,6 +1448,8 @@ fun OrbConversationPage(
                         }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
+                                val known = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == cid }, currentMission?.takeIf { it.id == cid })
+                                if (known != null && OrbMissionTree.newestMission(OrbRow(cid, detail), known) === known) return@withContext
                                 val fetchedEpoch = OrbJSON.dateEpochMs(OrbJSON.str(detail, "updated_at"))
                                 val currentEpoch = OrbJSON.dateEpochMs(currentMission?.str("updated_at"))
                                 val pendingLocal = mState.settingsSaveGeneration != settingsGenBefore || mState.settingsSaveJob != null
@@ -1718,17 +1720,12 @@ fun OrbConversationPage(
                         }
                     }
                     evType in setOf("mission_status_changed", "mission_completed", "turn_complete") -> {
-                        val newStatus = OrbJSON.str(parsed, "status")
-                        if (!newStatus.isNullOrEmpty()) {
-                            val cur = currentMission ?: liveRow
-                            if (cur != null) {
-                                currentMission = OrbRow(id, cur.raw + ("status" to newStatus))
-                            }
-                        }
-                        scope.launch(Dispatchers.Main) {
-                            loadHistory(id)
-                            core.refreshMissionsQuietly()
-                        }
+                        // Unordered frames invalidate history but cannot overwrite a confirmed snapshot.
+                        val cur = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == id }, currentMission?.takeIf { it.id == id })
+                        if (cur != null) OrbMissionTree.statusUpdate(cur, parsed)?.let { currentMission = it }
+                        scheduleCoalescedHistoryRefresh(id)
+                        // The warm coordinator already refreshes the mission list for these frames.
+                        if (evType != "mission_status_changed") scope.launch { core.refreshMissionsQuietly() }
                     }
                     evType == "goal_status" || evType == "goal_iteration" -> {
                         scheduleCoalescedHistoryRefresh(id)
@@ -5118,7 +5115,7 @@ private fun OrbConversationTopBar(
                 )
                 if (liveRow != null && OrbMissionTree.isGoal(liveRow)) {
                     Text(
-                        text = remoteGoalPhase?.let { OrbRemoteGoal.label(it, (liveRow.raw["goal_iteration"] as? Number)?.toInt() ?: 0) } ?: "Goal",
+                        text = remoteGoalPhase?.let { OrbRemoteGoal.displayLabel(it, liveRow) } ?: "Goal",
                         color = OrbStyle.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,

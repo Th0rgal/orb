@@ -47,6 +47,16 @@ object OrbRemoteGoal {
         else -> "Goal in progress"
     }
 
+    fun displayLabel(phase: String, row: OrbRow): String {
+        val status = row.str("status", "state")
+        val reason = row.str("terminal_reason") ?: OrbJSON.str(row.dict("execution"), "terminal_reason")
+        return when {
+            phase == "active" && (status == "awaiting_wakeup" || reason == "awaiting_wakeup") -> "Goal waiting for scheduled wakeup"
+            phase == "active" && status == "waiting_background" -> "Goal waiting for background work"
+            else -> label(phase, row.int("goal_iteration") ?: 0)
+        }
+    }
+
     fun supports(fleet: Map<String, Any?>, backend: String): Boolean =
         ((fleet["remote_launch"] as? Map<*, *>)?.get("goal_harnesses") as? List<*>)?.contains(backend) == true
     const val COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->"
