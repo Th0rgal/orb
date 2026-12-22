@@ -184,7 +184,8 @@ private def leanciMachine (body : JVal) : Result Machine := do
     name := (vm.fieldStr? "name").getD ""
     state := (vm.fieldStr? "status").getD "unknown"
     queuePosition := position
-    etaSecs := eta }
+    etaSecs := eta
+    error := (vm.fieldStr? "error").getD "" }
 
 private def vmPath (id : String) : String := "/vms/" ++ urlEncodeComponent id
 
