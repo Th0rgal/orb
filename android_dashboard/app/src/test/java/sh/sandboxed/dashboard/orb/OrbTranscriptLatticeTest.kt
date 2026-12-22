@@ -77,6 +77,45 @@ class OrbTranscriptLatticeTest {
         assertTrue(turn.id.contains("seq:42"))
     }
 
+    /** The same trace Lean (`TurnOutcomeTests`) and desktop (`transcript-lattice-fixture.test.ts`) replay. */
+    @Test fun replaysTheSharedLatticeTrace() {
+        val fixture = OrbSpec.dict("fixtures/transcript-lattice.json")
+        val frames = OrbJSON.dictList(fixture["frames"])
+        val expected = (fixture["expectedUsed"] as List<*>).map { (it as Number).toInt() }
+        assertEquals(frames.size, expected.size)
+        fun rank(lattice: OrbTranscriptLattice): Int {
+            val row = lattice.events().singleOrNull() ?: return 0
+            return if (row.raw["_spine"] == true) 1 else if (row.raw["truncated"] == true) 2 else 3
+        }
+        var lattice = OrbTranscriptLattice()
+        var epoch = 0L
+        var resets = 0
+        frames.forEachIndexed { index, frame ->
+            val usage = (frame["context"] as List<*>).map { (it as Number).toLong() }
+            if (epoch != 0L && usage[0] > epoch) {
+                assertEquals((fixture["expectedDetailBeforeReset"] as Number).toInt(), rank(lattice))
+                val context = lattice.context
+                lattice = OrbTranscriptLattice().apply { observeContext(context) }
+                resets++
+            }
+            if (usage[0] >= epoch) {
+                epoch = usage[0]
+                val before = rank(lattice)
+                val row = event(1, "tool", "tool_result")
+                when ((frame["detail"] as Number).toInt()) {
+                    1 -> lattice.join(listOf(row.copy(raw = row.raw + ("_spine" to true))))
+                    2 -> lattice.join(listOf(row.copy(raw = row.raw + ("truncated" to true))))
+                    3 -> lattice.join(listOf(row))
+                }
+                assertTrue(rank(lattice) >= before)
+            }
+            lattice.observeContext(mapOf("epoch" to usage[0], "revision" to usage[1],
+                "used_tokens" to usage[2], "limit_tokens" to usage[3]))
+            assertEquals(expected[index], (lattice.context?.get("used_tokens") as Number).toInt())
+        }
+        assertEquals(1, resets)
+    }
+
     @Test fun lateDeltasCannotReopenAFinalizedAnswer() {
         val turn = OrbTurnText()
         turn.reconcileStored(OrbTurnText.rows(listOf(event(1, "done"))), working = true)
