@@ -31,6 +31,23 @@ describe("frontmatter metadata", () => {
     expect(setSandboxedMeta(out, ["mission", "local"], null)).toBe(out);
   });
 
+  it.each([
+    ["a list right below its key",
+      "metadata:\n  sandboxed:\n    audience:\n    - mission\n    - local\n    tier: 2",
+      "metadata:\n  sandboxed:\n    audience: [local]\n    tier: 2"],
+    ["metadata on one line",
+      'metadata: {version: "1,0", tags: [a, b]}',
+      'metadata:\n  version: "1,0"\n  tags: [a, b]\n  sandboxed:\n    audience: [local]'],
+    ["metadata on one line that names the audience",
+      "metadata: {author: me, sandboxed: {audience: [mission]}}\nlicense: MIT",
+      "metadata:\n  author: me\n  sandboxed:\n    audience: [local]\nlicense: MIT"],
+    ["a description that mentions metadata",
+      "description: |\n  Reads\n  metadata: of files\nlicense: MIT",
+      "description: |\n  Reads\n  metadata: of files\nlicense: MIT\nmetadata:\n  sandboxed:\n    audience: [local]"],
+  ])("keeps the rest of the frontmatter with %s", (_, before, after) => {
+    expect(setSandboxedMeta(`---\nname: a\n${before}\n---\nBody\n`, ["local"], null)).toBe(`---\nname: a\n${after}\n---\nBody\n`);
+  });
+
   it("creates frontmatter when missing", () => {
     const out = setSandboxedMeta("# Just body\n", ["local"], null, "solo");
     expect(parseSkillMeta(out)).toMatchObject({ name: "solo", audience: ["local"], hasFrontmatter: true });
