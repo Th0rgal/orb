@@ -4982,7 +4982,7 @@ object OrbPresentation {
     }
     @Synchronized private fun batch(): List<String> = pending.take(3).also { pending.removeAll(it.toSet()) }
     fun history(snapshot: Map<String, Any?>): List<OrbRow> {
-        return OrbJSON.dictList(snapshot["events"]).mapNotNull { event ->
+        return (OrbJSON.dictList(snapshot["spine"]) + OrbJSON.dictList(snapshot["events"])).mapNotNull { event ->
             val type = OrbJSON.str(event, "event_type")
             if ((OrbJSON.dict(event["metadata"])?.get("queued") as? Boolean) == true || (type != "assistant_message" && type != "assistant_message_canonical" && type != "user_message")) null
             else OrbRow("presentation:${event["sequence"] ?: event["id"]}", mapOf("role" to if (type == "user_message") "user" else "assistant", "content" to event["content"]))
@@ -4990,17 +4990,17 @@ object OrbPresentation {
     }
     suspend fun load(id: String, core: OrbCore): List<OrbRow> {
         val account = OrbDisk.currentScope()
-        val snapshot = core.fetchDict("/api/control/missions/${core.encodeComponent(id)}/snapshot?profile=presentation")
-        if (account != OrbDisk.currentScope() || OrbJSON.str(snapshot, "profile") != "presentation") return emptyList()
+        val snapshot = core.fetchDict("/api/control/missions/${core.encodeComponent(id)}/open?limit=1&spine_limit=2&max_payload=256&include_history=false")
+        if (account != OrbDisk.currentScope()) return emptyList()
         val rows = history(snapshot)
         synchronized(this) {
             if (account != OrbDisk.currentScope()) return emptyList()
             val key = "$account|$id"
-            val revision = (snapshot["revision"] as? Number)?.toLong() ?: 0
+            val revision = (snapshot["max_seq"] as? Number)?.toLong() ?: 0
             if ((revisions[key] ?: -1) >= revision) return OrbReadCache.readMemoryRows("presentation_$id")
             if (revisions.size >= 256) { revisions.clear(); labels.clear() }
             revisions[key] = revision
-            labels[key] = OrbJSON.str(snapshot, "activity") ?: ""
+            labels[key] = ""
             OrbReadCache.saveRows("presentation_$id", rows)
         }
         return rows

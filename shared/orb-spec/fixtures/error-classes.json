@@ -17,6 +17,7 @@
     "model_cooldown": "transient:provider_unavailable",
     "overloaded_error": "transient:provider_unavailable",
     "harness_exited": "transient:harness_exited",
+    "harness_out_of_memory": "transient:harness_exited",
     "no_provider_for_model": "permanent",
     "skipped_configuration": "permanent",
     "model_not_found": "permanent",
@@ -77,6 +78,11 @@
     {
       "name": "Pi driver exit",
       "text": "[orb:harness_exited] Pi RPC process ended before agent_end",
+      "expected": "transient:harness_exited"
+    },
+    {
+      "name": "harness killed at the job memory limit",
+      "text": "[orb:harness_out_of_memory] antigravity exited with code 137: killed by cgroup OOM limit",
       "expected": "transient:harness_exited"
     },
     {

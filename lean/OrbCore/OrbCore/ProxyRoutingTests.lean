@@ -2336,7 +2336,7 @@ def infistarRecoveryFixture : IO Unit := do
   try
     let nowSec : UInt64 := 1700002000
     let nowIso := formatEpochIso8601Utc nowSec
-    for mid in #["m-inf-503", "m-inf-exit", "m-inf-cfg"] do
+    for mid in #["m-inf-503", "m-inf-exit", "m-inf-cfg", "m-inf-oom"] do
       let .ok _ ← execParamQuery store.missionsDb
         ("INSERT INTO missions(id,title,status,backend,model_override,working_directory,owner_user_id,run_generation,state_revision,created_at,updated_at) " ++
          "VALUES(?1,?1,'active','pi','infistar/gemini-4-neon',?2,'',1,1,?3,?3);") #[mid, root, nowIso]
@@ -2354,11 +2354,21 @@ def infistarRecoveryFixture : IO Unit := do
     check (v503 == some ("awaiting_user", "transient_turn_retry") && vExit == some ("awaiting_user", "transient_turn_retry") &&
         vCfg.isNone)
       s!"Infistar 503 and a Pi exit before agent_end arm a retry; a configuration refusal does not: {v503} {vExit} {vCfg}"
+    let vOom ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-oom" nowIso nowSec ⟨1, "", ""⟩
+      (some (OrbCore.RemoteDispatch.remoteExitError "antigravity"
+        "command exited with code 137: killed by cgroup OOM limit" ""))
+    let .ok oomRows ← execParamQuery store.missionsDb
+      ("SELECT COUNT(*) FROM mission_continuations WHERE mission_id='m-inf-oom' " ++
+       "AND prompt LIKE '%Do not run the last command again unchanged%';") #[]
+      | throw (IO.userError "infistar fixture: OOM prompt query")
+    check (vOom == some ("awaiting_user", "transient_turn_retry") && oomRows.drop 1 == #[#["1"]])
+      s!"a turn killed for memory resumes with a prompt that forbids repeating the command: {vOom} {oomRows}"
     let .ok rows ← execParamQuery store.missionsDb
       "SELECT mission_id, reason FROM mission_continuations WHERE phase=1 ORDER BY mission_id;" #[]
       | throw (IO.userError "infistar fixture: continuations query")
     check (rows.drop 1 == #[#["m-inf-503", "transient_turn_retry:1:provider_unavailable"],
-        #["m-inf-exit", "transient_turn_retry:1:harness_exited"]])
+        #["m-inf-exit", "transient_turn_retry:1:harness_exited"],
+        #["m-inf-oom", "transient_turn_retry:1:harness_exited"]])
       s!"durable retry continuations: {rows}"
   finally
     discard <| IO.Process.output { cmd := "rm", args := #["-rf", root] }
