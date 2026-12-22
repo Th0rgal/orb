@@ -1310,17 +1310,24 @@ def resolveManagedSpawnSize (provider : String) (args : JVal)
       if field == "cpu" then cpu := value else ram := value
   let fits : JVal → Bool := fun size =>
     (size.fieldNat? "cpu").getD 0 ≥ cpu && (size.fieldNat? "ram_gb").getD 0 ≥ ram
+  let requestedArch ← match (args.fieldStr? "arch").map (·.trimAscii.toString.toLower) with
+    | none | some "" | some "x86_64" | some "amd64" => pure "x86_64"
+    | some "aarch64" | some "arm64" => pure "aarch64"
+    | some _ => throw "invalid_arch"
   if let some requested := args.fieldStr? "size" then
     let size := requested.trimAscii.toString.toLower
     let some shape := sizes.find? (·.fieldStr? "size" == some size)
       | throw "provider_invalid_size"
+    if (args.fieldStr? "arch").isSome && (shape.fieldStr? "arch").getD "x86_64" != requestedArch then
+      throw "managed_size_arch_mismatch"
     if !fits shape then throw "managed_size_below_requirements"
     return size
   if (args.field? "size").isSome then throw "provider_invalid_size"
+  let archSizes := sizes.filter fun shape => (shape.fieldStr? "arch").getD "x86_64" == requestedArch
   if cpu == 0 && ram == 0 then
-    let some size := (sizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
+    let some size := (archSizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
     return size
-  let candidates := sizes.filter fits
+  let candidates := archSizes.filter fits
   let selected := candidates.foldl (fun best shape => match best with
     | none => some shape
     | some current =>
@@ -1694,6 +1701,12 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
     | .error e => return .error e
     | .ok (some current) => return .ok (managedLifecycleResult current (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     | .ok none => pure ()
+  -- Per-profile lifecycle capabilities fence ARM64 profiles before provider-wide capabilities.
+  if m.provider == "leanci" then
+    if action == "extend" && !ManagedProvider.leanciProfileSupportsExtend m.size then
+      return .error "managed_provider_extend_unsupported"
+    if (action == "stop" || action == "resume") && !ManagedProvider.leanciProfileSupportsStopResume m.size then
+      return .error "managed_provider_stop_resume_unsupported"
   -- An injected provider (tests) declares its own abilities; the registry gates real ones
   -- that cannot discover stop/resume dynamically.
   if ctx.override?.isNone then
@@ -1853,6 +1866,8 @@ def createManagedSnapshot
   ensureManagedSnapshotsTable mc
   let some (m, _) ← getManagedMachine? mc machineId
     | return .error "managed_machine_missing"
+  if m.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots m.size then
+    return .error "managed_provider_snapshots_unsupported"
   let effName :=
     let t := snapName.trimAscii.toString
     if t.isEmpty then s!"snap-{m.sandboxName}" else t
@@ -1984,14 +1999,23 @@ def dispatchRemoteFleetAndRelayRoutes?
   if method == "GET" && segs.length == 4 &&
       segs[0]? == some "api" && segs[1]? == some "managed-machines" && segs[2]? == some "bootstrap-binary" then
     let mid := segs[3]!
-    let some _ ← getManagedMachine? mc mid
+    let some (m, _) ← getManagedMachine? mc mid
       | return some (jsonErr 404 "managed_machine_not_found")
-    match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
-    | some (path, bytes) =>
-      let sha := bytesToHexLower (sha256Bytes bytes)
-      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} path={path} bytes={bytes.size} sha256={sha}"
+    let targetArch := ManagedProvider.managedMachineArch m.provider m.size
+    match ← OrbCore.NodeRelease.resolveReleaseBinaryBytes? "sandboxed-node" targetArch with
+    | some (path, bytes, sha) =>
+      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
       return some (200, "application/octet-stream", bytes)
-    | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+    | none =>
+      if targetArch == "x86_64" then
+        match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
+        | some (path, bytes) =>
+          let sha := bytesToHexLower (sha256Bytes bytes)
+          IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
+          return some (200, "application/octet-stream", bytes)
+        | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+      else
+        return some (jsonErr 404 "bootstrap_binary_unavailable")
 
   -- 2. Authenticated relay HTTP tunnel (`* /api/managed-machines/relay/tunnel/:id/*`)
   if segs.length ≥ 5 &&

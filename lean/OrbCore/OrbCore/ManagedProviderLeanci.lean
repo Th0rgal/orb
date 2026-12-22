@@ -21,8 +21,14 @@ structure LeanciProfile where
   size : Size
   aliases : Array String := #[]
   runnerLabel : String
+  /-- Target CPU architecture (`x86_64` for OVH engines, `aarch64` for Attack Compute). -/
+  arch : String := "x86_64"
   /-- Sent as `memory_mib`, so the VM gets the catalogue's RAM whatever the label's default. -/
   memoryMiB : Option UInt64 := none
+  /-- Per-profile lifecycle capabilities (ARM64 profiles default to create/exec/files/tunnel/delete only). -/
+  supportsExtend : Bool := true
+  supportsStopResume : Bool := true
+  supportsSnapshots : Bool := true
 
 /-- lean.ci's internal price of one vCPU-hour, in milli-cents, from
     `SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` (cents, up to three decimals).
@@ -79,7 +85,19 @@ def leanciProfilesAt (rate : UInt64) : Array LeanciProfile := #[
   { size := { name := "lean-24vcpu", cpu := 24, ramGb := 96, diskGb := 175, milliCentsPerHour := 24 * rate },
     runnerLabel := "lean-24vcpu-ubuntu-2604" },
   { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 32 * rate },
-    runnerLabel := "lean-32vcpu-ubuntu-2604", memoryMiB := some 98304 }
+    runnerLabel := "lean-32vcpu-ubuntu-2604", memoryMiB := some 98304 },
+  -- General-purpose ARM64 profiles backed by Attack Compute Frontier
+  -- (300 credits/vCPU-hr + 20 credits/GiB-hr + 100-credit ancillary bound, 1 credit = $0.001 = 0.1 cents).
+  { size := { name := "arm64-large", cpu := 8, ramGb := 32, diskGb := 100,
+              milliCentsPerHour := (8 * 300 + 32 * 20 + 100) * 100 },
+    runnerLabel := "lean-8vcpu-ubuntu-2404-arm64", arch := "aarch64",
+    memoryMiB := some 32768,
+    supportsExtend := false, supportsStopResume := false, supportsSnapshots := false },
+  { size := { name := "arm64-2xlarge", cpu := 32, ramGb := 128, diskGb := 200,
+              milliCentsPerHour := (32 * 300 + 128 * 20 + 100) * 100 },
+    runnerLabel := "lean-32vcpu-ubuntu-2404-arm64", arch := "aarch64",
+    memoryMiB := some 131072,
+    supportsExtend := false, supportsStopResume := false, supportsSnapshots := false }
 ]
 
 /-- The profiles at the default rate: shapes, labels and default prices. -/
@@ -88,6 +106,21 @@ def leanciProfiles : Array LeanciProfile := leanciProfilesAt leanciDefaultMilliC
 def leanciProfile? (size : String) (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) :
     Option LeanciProfile :=
   (leanciProfilesAt rate).find? (fun p => p.size.name == size || p.aliases.contains size || p.runnerLabel == size)
+
+/-- Target guest architecture of a managed machine (`aarch64` or `x86_64`). -/
+def managedMachineArch (provider size : String) : String :=
+  if provider == "leanci" then
+    (leanciProfile? size).map (·.arch) |>.getD "x86_64"
+  else "x86_64"
+
+def leanciProfileSupportsExtend (size : String) : Bool :=
+  (leanciProfile? size).map (·.supportsExtend) |>.getD true
+
+def leanciProfileSupportsStopResume (size : String) : Bool :=
+  (leanciProfile? size).map (·.supportsStopResume) |>.getD true
+
+def leanciProfileSupportsSnapshots (size : String) : Bool :=
+  (leanciProfile? size).map (·.supportsSnapshots) |>.getD true
 
 /-- Orb caps leases at 720 minutes although lean.ci accepts up to 86,400 s.
     Rounded up to whole cents, like every provider's quote. -/
@@ -99,18 +132,25 @@ def leanciQuoteCents (size : String) (ttlMinutes : UInt64)
 
 def leanciMaxBootableMemoryMiB : UInt64 := 107520
 
-def leanciValidMemoryMiB (value : UInt64) : Bool :=
-  4096 ≤ value && value ≤ leanciMaxBootableMemoryMiB && value % 1024 == 0
+def leanciArm64MaxBootableMemoryMiB : UInt64 := 131072
+
+def leanciValidMemoryMiB (value : UInt64) (arch : String := "x86_64") : Bool :=
+  let ceiling := if arch == "aarch64" then leanciArm64MaxBootableMemoryMiB else leanciMaxBootableMemoryMiB
+  4096 ≤ value && value ≤ ceiling && value % 1024 == 0
 
 private def isUuid (s : String) : Bool :=
   s.length == 36 && s.toList.all (fun c => c == '-' || c.isDigit || ('a' ≤ c && c ≤ 'f'))
 
 def leanciSpawnBody (spec : SpawnSpec) : Result JVal := do
   let some profile := leanciProfile? spec.size | throw { code := "provider_invalid_size" }
-  if spec.ttlSeconds < 60 || spec.ttlSeconds > 86400 then throw { code := "provider_invalid_ttl" }
+  let maxTtl : UInt64 := if profile.arch == "aarch64" then 43200 else 86400
+  if spec.ttlSeconds < 60 || spec.ttlSeconds > maxTtl then throw { code := "provider_invalid_ttl" }
+  if profile.arch == "aarch64" then
+    if let some reqMem := spec.memoryMiB then
+      if profile.memoryMiB != some reqMem then throw { code := "provider_invalid_memory" }
   let memory := spec.memoryMiB.orElse (fun _ => profile.memoryMiB)
   if let some value := memory then
-    if !leanciValidMemoryMiB value then throw { code := "provider_invalid_memory" }
+    if !leanciValidMemoryMiB value profile.arch then throw { code := "provider_invalid_memory" }
   let mut fields : Array (String × JVal) := #[
     ("name", .str spec.name), ("runner_label", .str profile.runnerLabel),
     ("ttl_secs", JVal.uint64 spec.ttlSeconds)]
@@ -118,7 +158,9 @@ def leanciSpawnBody (spec : SpawnSpec) : Result JVal := do
   if !spec.repo.isEmpty then fields := fields.push ("repo", .str spec.repo)
   -- Core's two base-image names mean a fresh VM. Anything else must be a
   -- snapshot ID: booting fresh when a restore was asked for would be silent data loss.
-  if isUuid spec.fromSnapshot then fields := fields.push ("snapshot_id", .str spec.fromSnapshot)
+  if isUuid spec.fromSnapshot then
+    if !profile.supportsSnapshots then throw { code := "provider_snapshot_not_supported" }
+    fields := fields.push ("snapshot_id", .str spec.fromSnapshot)
   else if !(#["", "orb-node-base", "provider-default"].contains spec.fromSnapshot) then
     throw { code := "provider_snapshot_id_required" }
   return .obj fields
@@ -180,8 +222,10 @@ def leanciFitsPool? (label : String) (cpu : Nat) (memory : UInt64) (body : JVal)
   return known && cpu.toUInt64 ≤ engineVcpus && memory ≤ ceiling
 
 def leanciEverBootable? (profile : LeanciProfile) (body : JVal) : Option Bool :=
-  leanciFitsPool? profile.runnerLabel profile.size.cpu
-    (profile.memoryMiB.getD (profile.size.ramGb.toUInt64 * 1024)) body
+  if profile.arch == "aarch64" then some false
+  else
+    leanciFitsPool? profile.runnerLabel profile.size.cpu
+      (profile.memoryMiB.getD (profile.size.ramGb.toUInt64 * 1024)) body
 
 /-- Reasons a size the pool can boot is refused now only because engines are busy;
     lean.ci queues such a VM (`queued`, its `pending_spawns`) until one has room. The
@@ -192,7 +236,7 @@ def leanciWaitableReasons : Array String :=
 /-- Capacity for one request, from `GET /vms/capabilities`. Pool exhaustion and a
     profile that cannot boot now are `saturated`; a reply this client cannot
     interpret is `unknown`, which admission rejects. -/
-def leanciAvailabilityNow (spec : SpawnSpec) (body : JVal) : Availability :=
+private def leanciOvhAvailabilityNow (spec : SpawnSpec) (body : JVal) : Availability :=
   let pool := (body.field? "pool").getD .null
   let effective := (body.field? "effective").getD .null
   match pool.fieldUInt64? "online_engines", effective.fieldUInt64? "schedulable_vcpus" with
@@ -249,6 +293,27 @@ def leanciAvailabilityNow (spec : SpawnSpec) (body : JVal) : Availability :=
         | none => { status := .unknown, reason := "capabilities_incomplete" }
   | _, _ => { status := .unknown, reason := "capabilities_incomplete" }
 
+def leanciAvailabilityNow (spec : SpawnSpec) (body : JVal) : Availability :=
+  if let some profile := leanciProfile? spec.size then
+    if profile.arch == "aarch64" then
+      let entry := ((body.fieldArr? "arm64_profiles").getD #[]).find? (fun item =>
+        item.fieldStr? "size" == some profile.size.name ||
+        item.fieldStr? "runner_label" == some profile.runnerLabel)
+      match entry with
+      | some item =>
+        if item.fieldBool? "ready" == some true then
+          match item.fieldUInt64? "max_launchable_now" with
+          | some 0 =>
+            { status := .saturated, reason := (item.fieldStr? "blocking_reason").getD "pool_vcpus" }
+          | _ => { status := .available }
+        else
+          { status := .saturated, reason := (item.fieldStr? "unavailable_reason").getD "arm64_profile_not_ready" }
+      | none => { status := .unknown, reason := "arm64_profile_unavailable" }
+    else
+      leanciOvhAvailabilityNow spec body
+  else
+    { status := .unknown, reason := "provider_invalid_size" }
+
 /-- Capacity for one request. A size that cannot boot now only because the engines
     are busy, which the pool can boot and the workspace quota allows, is `degraded`
     with reason `waits_for_capacity`: a spawn of it is accepted and waits in lean.ci's
@@ -260,13 +325,15 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
   else match leanciProfile? spec.size with
     | none => now
     | some profile =>
-      let memory := (spec.memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
-      let quotaOk := match (body.field? "quota").bind (·.fieldUInt64? "available_vcpus") with
-        | some free => profile.size.cpu.toUInt64 ≤ free
-        | none => true
-      if quotaOk && leanciFitsPool? profile.runnerLabel profile.size.cpu memory body == some true then
-        { status := .degraded, reason := "waits_for_capacity" }
-      else now
+      if profile.arch == "aarch64" then now
+      else
+        let memory := (spec.memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
+        let quotaOk := match (body.field? "quota").bind (·.fieldUInt64? "available_vcpus") with
+          | some free => profile.size.cpu.toUInt64 ≤ free
+          | none => true
+        if quotaOk && leanciFitsPool? profile.runnerLabel profile.size.cpu memory body == some true then
+          { status := .degraded, reason := "waits_for_capacity" }
+        else now
 
 /-- A size's live state in the catalogue: `available_now`, or `waits_for_capacity`
     when the pool can boot it but no engine has room for it now (CI holds most of
@@ -300,7 +367,7 @@ def leanciBoatMatchable (size : String) (memoryMiB : Option UInt64 := none) : Bo
   | none => false
   | some profile =>
     let memory := (memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
-    profile.size.cpu ≤ 16 && memory ≤ 32 * 1024
+    profile.arch == "x86_64" && profile.size.cpu ≤ 16 && memory ≤ 32 * 1024
 
 private def boundedNatOf (raw? : Option String) (default lo hi : Nat) : Nat :=
   match (raw?.bind (·.trimAscii.toString.toNat?)) with
