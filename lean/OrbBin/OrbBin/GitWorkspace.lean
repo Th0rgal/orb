@@ -419,15 +419,74 @@ def listCheckpoints (cwd : String) (missionId : String) : IO (Except String (Arr
           items := items.push (decodeCheckpointMeta rName cSha tSha body)
     return .ok items
 
+/-- Split the output of `git ... -z`. Without `-z`, git quotes a path that has a space, a quote or a
+    non-ASCII character (`"caf\\303\\251.txt"`), and it no longer equals the path it names. -/
+private def splitNul (out : String) : List String := out.splitOn "\x00"
+
+/-- Read `git status --porcelain=v1 -z` into the dirty paths. A rename is followed by its old path. -/
+def parseDirtyPathsZ (out : String) : Array String := Id.run do
+  let mut paths : Array String := #[]
+  let mut skipOld := false
+  for tok in splitNul out do
+    if skipOld then
+      skipOld := false
+    else if tok.length > 3 then
+      paths := paths.push (tok.drop 3).toString
+      let code := (tok.take 2).toString
+      skipOld := code.contains 'R' || code.contains 'C'
+  return paths
+
+/-- Read `git diff-tree --name-status -z` into `(status, oldPath?, path)` rows. -/
+def parseNameStatusZ (out : String) : Array (String × Option String × String) := Id.run do
+  let mut rows : Array (String × Option String × String) := #[]
+  let mut code := ""
+  let mut old? : Option String := none
+  for tok in splitNul out do
+    if code.isEmpty then
+      code := tok
+    else if code.startsWith "R" && old?.isNone then
+      old? := some tok
+    else
+      rows := rows.push (code, old?, tok)
+      code := ""
+      old? := none
+  return rows
+
+/-- Read `git diff-tree --numstat -z` into `(path, added, deleted, binary)` rows. A rename leaves the
+    path empty and puts the old and the new one after it. -/
+def parseNumstatZ (out : String) : Array (String × Nat × Nat × Bool) := Id.run do
+  let mut rows : Array (String × Nat × Nat × Bool) := #[]
+  let mut renamed? : Option (Nat × Nat × Bool) := none
+  let mut sawOld := false
+  for tok in splitNul out do
+    match renamed? with
+    | some stat =>
+      if sawOld then
+        rows := rows.push (tok, stat)
+        renamed? := none
+        sawOld := false
+      else
+        sawOld := true
+    | none =>
+      match tok.splitOn "\t" with
+      | aRaw :: dRaw :: path =>
+        let stat := (aRaw.toNat?.getD 0, dRaw.toNat?.getD 0, aRaw == "-" || dRaw == "-")
+        let p := String.intercalate "\t" path
+        if p.isEmpty then
+          renamed? := some stat
+        else
+          rows := rows.push (p, stat)
+      | _ => pure ()
+  return rows
+
 /-- Collect authored file paths modified since `sinceEpoch` excluding clean upstream merge commits (`--diff-merges=remerge`). -/
 def authoredPathsSince? (repoRoot : String) (sinceEpoch : UInt64) : IO (Option (Array String)) := do
-  match ← runGit repoRoot #["log", "--diff-merges=remerge", "--name-only", "--pretty=format:", s!"--since=@{sinceEpoch}"] with
+  match ← runGit repoRoot #["log", "-z", "--diff-merges=remerge", "--name-only", "--pretty=format:", s!"--since=@{sinceEpoch}"] with
   | .error _ => return none
   | .ok out =>
     if out.exitCode != 0 then return none
     let mut seen : Array String := #[]
-    for raw in out.stdout.splitOn "\n" do
-      let p := raw.trimAscii.toString
+    for p in splitNul out.stdout do
       if !p.isEmpty && !seen.contains p then
         seen := seen.push p
     return some seen
@@ -484,23 +543,22 @@ private def resolveDiffEndpoint (repoRoot : String) (spec : String) : IO (Except
         return .error s!"unknown_git_ref:{s}"
       return .ok resolved
 
-/-- Split unified `git diff` output by `diff --git ` headers into `(path, patchChunk)` entries. -/
-def splitUnifiedDiffByFile (rawDiff : String) : Array (String × String) := Id.run do
-  let mut result : Array (String × String) := #[]
-  let mut curPath : String := ""
+/-- Split unified `git diff` output into one patch per changed file, in git's order. A file that became
+    a symlink, or the reverse, has two patches under one `diff --git ` header line, kept together. -/
+def splitUnifiedDiffByFile (rawDiff : String) : Array String := Id.run do
+  let mut result : Array String := #[]
+  let mut header := ""
   let mut curLines : Array String := #[]
   for line in rawDiff.splitOn "\n" do
-    if line.startsWith "diff --git " then
-      if !curPath.isEmpty then
-        result := result.push (curPath, String.intercalate "\n" curLines.toList)
+    if line.startsWith "diff --git " && line != header then
+      if !header.isEmpty then
+        result := result.push (String.intercalate "\n" curLines.toList)
+      header := line
       curLines := #[line]
-      -- Extract `b/<path>` from `diff --git a/<old> b/<new>`
-      let parts := line.splitOn " b/"
-      curPath := if parts.length >= 2 then String.intercalate " b/" parts.tail! else line
-    else if !curPath.isEmpty then
+    else if !header.isEmpty then
       curLines := curLines.push line
-  if !curPath.isEmpty then
-    result := result.push (curPath, String.intercalate "\n" curLines.toList)
+  if !header.isEmpty then
+    result := result.push (String.intercalate "\n" curLines.toList)
   return result
 
 /-- Compute diff between `fromSpec` (default `"HEAD"`) and `toSpec` (default `"WORKTREE"`),
@@ -527,78 +585,47 @@ def diffCheckpoints
   -- Also always include currently dirty working-tree paths when `toSpec == "WORKTREE"` so uncommitted edits are never filtered out!
   let mut dirtyPaths : Array String := #[]
   if toSpec.trimAscii.toString.isEmpty || toSpec.trimAscii.toString == "WORKTREE" then
-    if let .ok stOut ← runGit repoRoot #["status", "--porcelain=v1", "-uall"] then
+    if let .ok stOut ← runGit repoRoot #["status", "--porcelain=v1", "-uall", "-z"] then
       if stOut.exitCode == 0 then
-        for ln in stOut.stdout.splitOn "\n" do
-          if ln.length > 3 then
-            let rawP := (ln.drop 3).trimAscii.toString
-            let p := match rawP.splitOn " -> " with
-              | [_, dst] => dst
-              | _ => rawP
-            if !p.isEmpty then dirtyPaths := dirtyPaths.push p
+        dirtyPaths := parseDirtyPathsZ stOut.stdout
 
   let allowPath (p : String) : Bool :=
     match authoredFilter? with
     | none => true
     | some authored => authored.contains p || dirtyPaths.contains p
 
-  let .ok statusOut ← runGit repoRoot #["diff-tree", "-r", "-M", "--name-status", fromTree, toTree]
+  let .ok statusOut ← runGit repoRoot #["diff-tree", "-r", "-M", "-z", "--name-status", fromTree, toTree]
     | return .error "git_diff_name_status_failed"
-  let .ok numOut ← runGit repoRoot #["diff-tree", "-r", "-M", "--numstat", fromTree, toTree]
+  let .ok numOut ← runGit repoRoot #["diff-tree", "-r", "-M", "-z", "--numstat", fromTree, toTree]
     | return .error "git_diff_numstat_failed"
 
-  -- Parse numstat: `<added>\t<deleted>\t<path>`
-  let mut statsByPath : Array (String × (Nat × Nat × Bool)) := #[]
-  for raw in numOut.stdout.splitOn "\n" do
-    let ln := (raw.dropEndWhile (· == '\r')).toString
-    if !ln.isEmpty then
-      let cols := ln.splitOn "\t"
-      if h : cols.length >= 3 then
-        let aRaw := cols[0]
-        let dRaw := cols[1]
-        let pRaw := cols.getLast!
-        let isBin := aRaw == "-" || dRaw == "-"
-        let a := aRaw.toNat?.getD 0
-        let d := dRaw.toNat?.getD 0
-        statsByPath := statsByPath.push (pRaw, (a, d, isBin))
-
+  let statsByPath := parseNumstatZ numOut.stdout
   let lookupStat (p : String) : Nat × Nat × Bool :=
     match statsByPath.find? (fun (k, _) => k == p) with
     | some (_, st) => st
     | none => (0, 0, false)
 
   let mut rawEntries : Array DiffFileEntry := #[]
+  -- The row of each entry in git's own order, which its patches come in too.
+  let mut entryRows : Array Nat := #[]
   let mut totalAdded : Nat := 0
   let mut totalDeleted : Nat := 0
-  for raw in statusOut.stdout.splitOn "\n" do
-    let ln := (raw.dropEndWhile (· == '\r')).toString
-    if !ln.isEmpty then
-      let cols := ln.splitOn "\t"
-      if h : cols.length >= 2 then
-        let stCode := cols[0]
-        if stCode.startsWith "R" && cols.length >= 3 then
-          let oldP := cols[1]!
-          let newP := cols[2]!
-          if allowPath newP || allowPath oldP then
-            let (a, d, bin) := lookupStat newP
-            totalAdded := totalAdded + a
-            totalDeleted := totalDeleted + d
-            rawEntries := rawEntries.push {
-              path := newP, oldPath? := some oldP, status := "R", additions := a, deletions := d, binary := bin
-            }
-        else
-          let p := cols[1]
-          if allowPath p then
-            let normStatus :=
-              if stCode.startsWith "A" then "A"
-              else if stCode.startsWith "D" then "D"
-              else "M"
-            let (a, d, bin) := lookupStat p
-            totalAdded := totalAdded + a
-            totalDeleted := totalDeleted + d
-            rawEntries := rawEntries.push {
-              path := p, status := normStatus, additions := a, deletions := d, binary := bin
-            }
+  let mut row : Nat := 0
+  for (stCode, oldPath?, p) in parseNameStatusZ statusOut.stdout do
+    if allowPath p || (oldPath?.map allowPath).getD false then
+      let normStatus :=
+        if stCode.startsWith "R" then "R"
+        else if stCode.startsWith "A" then "A"
+        else if stCode.startsWith "D" then "D"
+        else "M"
+      let (a, d, bin) := lookupStat p
+      totalAdded := totalAdded + a
+      totalDeleted := totalDeleted + d
+      rawEntries := rawEntries.push {
+        path := p, oldPath? := oldPath?, status := normStatus, additions := a, deletions := d, binary := bin
+      }
+      entryRows := entryRows.push row
+    row := row + 1
 
   let modCountU32 : UInt32 := (Nat.min rawEntries.size 0xFFFFFFFF).toUInt32
   let maxFilesU32 : UInt32 := maxFiles.toUInt32
@@ -623,26 +650,23 @@ def diffCheckpoints
       verdictCode := preDecision
     }
 
-  let .ok patchOut ← runGit repoRoot #["diff", "-M", "--unified=3", fromTree, toTree]
+  -- `git diff` would follow the user's own diff settings (colors, prefixes, file order, a pager tool).
+  let .ok patchOut ← runGit repoRoot #["diff-tree", "-r", "-M", "-p", "--unified=3", fromTree, toTree]
     | return .error "git_diff_patch_failed"
   let totalBytesU32 : UInt32 := (Nat.min patchOut.stdout.utf8ByteSize 0xFFFFFFFF).toUInt32
   let decWord64 := repoDiffBudgetStep 1 1 0 modCountU32 0 0 0 totalBytesU32 maxFilesU32 maxBytes
   let decision : UInt32 := decWord64.toUInt32
   let isTruncated := (decision &&& (1024 ||| 2048)) != 0
   let isSummaryOnly := false
-  let patchesByFile := splitUnifiedDiffByFile patchOut.stdout
-  let lookupPatch (p : String) : String :=
-    match patchesByFile.find? (fun (k, _) => k == p) with
-    | some (_, txt) => txt
-    | none => ""
+  let patches := splitUnifiedDiffByFile patchOut.stdout
 
   let mut remainingBudget : Nat := maxBytes.toNat
   let mut enriched : Array DiffFileEntry := Array.mkEmpty cappedEntries.size
-  for entry in cappedEntries do
+  for (entry, patchRow) in cappedEntries.zip entryRows do
     if isSummaryOnly || entry.binary then
       enriched := enriched.push entry
     else
-      let rawPatch := lookupPatch entry.path
+      let rawPatch := patches.getD patchRow ""
       if rawPatch.utf8ByteSize <= remainingBudget then
         remainingBudget := remainingBudget - rawPatch.utf8ByteSize
         enriched := enriched.push { entry with patch := rawPatch }
