@@ -1283,10 +1283,11 @@ systemd stopping the entire harness and its sibling subagents. If the harness
 recovers and exits successfully, the earlier child OOM does not convert its
 success into a failed mission.
 
-About once a second the node raises `oom_score_adj` to 500 for the tools running
+About once a second the node raises `oom_score_adj` to 1000 for the tools running
 under a recognized harness, so the kernel kills a build before the harness that
-started it. The harness, its MCP helpers and the wrappers above it keep their
-value. A harness that itself uses most of the budget can still be killed.
+started it, even when the harness uses more memory. The harness, its MCP helpers
+and the wrappers above it keep their value. A harness that exceeds the budget
+with no tool left to kill is still killed.
 
 The node samples the scope's `memory.events` on every tick, because systemd
 removes a transient scope and its counters when the last process exits. If the

@@ -1225,8 +1225,10 @@ private def readProcEntry? (pid : UInt32) : IO (Option ProcStatEntry) := do
     | .error _ => pure ""
   return some { ppid := ppid.toUInt32, comm := ") ".intercalate parts.dropLast, cmdline }
 
-/-- `oom_score_adj` of a harness's tools: half the job's memory limit on top of what they use. -/
-def toolOomScoreAdj : Int := 500
+/-- `oom_score_adj` of a harness's tools: the job's whole memory limit on top of what they use, so
+    any tool outranks the harness. Less is not enough: in mission `0709299d` the harness held
+    6.8 of 8 GiB of buffered tool output and the build that printed it 0.9 GiB. -/
+def toolOomScoreAdj : Int := 1000
 
 /-- Make the kernel prefer a harness's tools (builds, tests) over the harness when their shared
     cgroup hits `MemoryMax`. `OOMPolicy=continue` keeps the scope alive after a kill, but the turn

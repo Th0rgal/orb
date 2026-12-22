@@ -2599,8 +2599,8 @@ def transientRetryText (reason : TransientTurnFailureReason) (errText : String) 
   if (OrbCore.ErrorClass.taggedCodes errText).head? == some "harness_out_of_memory" then
     ("Your previous turn was killed because it reached this machine's memory limit for one turn. " ++
       "Do not run the last command again unchanged. First check what it completed and which processes or files it left. " ++
-      "Then continue with less memory: fewer parallel jobs, smaller targets, output sent to a file, " ++
-      "or a remote build or CI.",
+      "Then continue with less memory. Send large output to a file and read only parts of it, because tool output " ++
+      "also counts towards the limit. Use fewer parallel jobs, smaller targets, or a remote build or CI.",
      "The turn ran out of memory")
   else if reason == .harnessExited then
     ("Your previous turn stopped because the agent process exited unexpectedly. " ++
