@@ -62,3 +62,27 @@ export function followupAfterTerminal(
   }
   return Number.isFinite(terminalAt) && terminalAt > draft.postedAt ? "not_sent" : "keep";
 }
+
+/** Only server evidence orders a status notice. A local receive time would
+ * make every replay appear newer than the detail we just downloaded. */
+export function statusVersion(data: Record<string, unknown>) {
+  const run_generation = fence(data.run_generation as number);
+  const state_revision = fence(data.state_revision as number);
+  const at = data.at ?? data.updated_at;
+  return {
+    ...(run_generation !== undefined ? { run_generation } : {}),
+    ...(state_revision !== undefined ? { state_revision } : {}),
+    ...(typeof at === "string" && Number.isFinite(Date.parse(at)) ? { updated_at: at } : {}),
+  };
+}
+
+export function statusAdmission(current: Fenced, next: Fenced): "apply" | "ignore" | "refresh" {
+  if (!snapshotAdmitted(current, next)) return "ignore";
+  const generation = relation(fence(current.run_generation), fence(next.run_generation));
+  if (generation === 2) return "apply";
+  if (fence(current.state_revision) !== undefined) {
+    if (fence(next.state_revision) === undefined) return "refresh";
+    if (current.state_revision === next.state_revision) return "ignore";
+  }
+  return "apply";
+}

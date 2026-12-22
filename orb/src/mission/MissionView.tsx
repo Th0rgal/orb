@@ -133,7 +133,7 @@ import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
 import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
 import { createOptimisticList } from "./optimisticList";
-import { followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
+import { statusAdmission, statusVersion, followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
   stepFollowupEnqueueOptimistic,
   stepFollowupPollReconcile,
@@ -1544,6 +1544,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           }
           if (ev.type === "mission_status_changed" || ev.type === "status") {
             if (ev.type === "mission_status_changed" && typeof ev.data.status === "string") {
+              const version = statusVersion(ev.data);
+              const admission = statusAdmission(untrack(mission) ?? {}, version);
+              if (admission === "ignore") return;
+              if (admission === "refresh") {
+                void refresh(true);
+                return;
+              }
               const status = ev.data.status;
               statusSeen++;
               handledStreamStatus = mission()?.status !== status ? status : null;
@@ -1558,6 +1565,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
               setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}),
+                ...version,
                 ...statusEventPatch(status, ev.data.reason, old?.remote_job, old?.execution),
                 status_message: statusSummary(ev.data) ?? old?.status_message }));
               if (isArchived(status)) {
@@ -1792,7 +1800,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const goalReason = createMemo(() => mission()?.terminal_reason ?? mission()?.execution?.terminal_reason);
   const remoteGoal = createMemo(() => {
     const m = mission();
-    if (!m?.goal_mode || clientPlaced() || !missionNode(m)) return;
+    if (!m?.goal_mode || clientPlaced() || (m.placement_kind !== "remote" && !missionNode(m))) return;
     const hasPendingWork =
       (m.continuation?.count ?? 0) > 0 ||
       Boolean(m.continuation?.items?.length) ||
@@ -2575,18 +2583,20 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             </Show>
           </Show>
 
-          <NextReminder mission={p.id} active={isSlotActive()} busy={busy()} archived={isArchived(mission()?.status)} />
-          <Show when={remoteGoal()}>{goal => <div class="remote-goal-status"><span role="status">{remoteGoalStatusLabel(goal())}</span>
-            <Show when={goalRecovery() && !participant() && mission()?.run_generation}>
-              <button type="button" class="error-notice-link primary" disabled={resumingGoal()} onClick={() => void resumeGoal()}>Resume Goal</button>
-            </Show>
-          </div>}</Show>
           <Show when={refreshing()}><div class="agent-wait-status" role="status">Refreshing conversation…</div></Show>
         </div>
       </div>
       <div class="dock" ref={floatingDock}>
         <JumpToLatest pinned={pin.pinned} onJump={pin.pin} />
         <div class="col">
+          <div class="mission-progress">
+            <NextReminder mission={p.id} active={isSlotActive()} busy={busy()} archived={isArchived(mission()?.status)} />
+            <Show when={remoteGoal()}>{goal => <div class="remote-goal-status"><span role="status">{remoteGoalStatusLabel(goal(), mission()?.status, goalReason())}</span>
+              <Show when={goalRecovery() && !participant() && mission()?.run_generation}>
+                <button type="button" class="error-notice-link primary" disabled={resumingGoal()} onClick={() => void resumeGoal()}>Resume Goal</button>
+              </Show>
+            </div>}</Show>
+          </div>
           <Show when={shouldMountSideQuestions()}><Suspense><SideQuestions mission={p.id} onPanelMount={scrollIfPinned} active={p.active !== false} items={viewItems()} ref={attachSideQuestionsHandle} onTransfer={text=>setSideRevision({text,append:true})}/></Suspense></Show>
           <Show keyed when={unresolvedTransfer()}>{row =>
             <div class="resend-status" role="status">Queue removal unconfirmed · {row.text.slice(0, 100)}
