@@ -19,6 +19,9 @@ object OrbMath {
     const val MAX_DEPTH = 16
     const val MAX_SPAN_CHARS = 8192
 
+    /** The marks Markdown lets a backslash escape, as desktop does, without `\(` and `\[`, which open math. */
+    private const val ESCAPABLE = "\\`*_{}#+.!|>$-"
+
     val cache = OrbTextCache<OrbMathResult>(512)
 
     fun usesWebRenderer(@Suppress("UNUSED_PARAMETER") source: String): Boolean = false
@@ -138,9 +141,9 @@ object OrbMath {
         while (i < n) {
             val ch = raw[i]
 
-            // Escaped dollar `\$` renders as literal `$`
-            if (ch == '\\' && i + 1 < n && raw[i + 1] == '$') {
-                plain.append('$')
+            // An escaped mark stands for itself: `\$5`, `snake\_case`, `2 \* 3`.
+            if (ch == '\\' && i + 1 < n && raw[i + 1] in ESCAPABLE) {
+                plain.append(raw[i + 1])
                 i += 2
                 continue
             }
@@ -252,7 +255,9 @@ object OrbMath {
 
             // Bold `**...**`
             if (ch == '*' && i + 1 < n && raw[i + 1] == '*') {
-                val end = raw.indexOf("**", i + 2)
+                var end = markAfter(raw, "**", i + 2)
+                // `***both***`: the last two of the three close the bold.
+                if (end > i + 2 && raw.startsWith("***", end) && raw[i + 2] == '*') end++
                 if (end > i + 2) {
                     flushPlain()
                     out.add(OrbInlineToken.Bold(raw.substring(i + 2, end)))
@@ -263,7 +268,7 @@ object OrbMath {
 
             // Italic `*...*` (non-whitespace bounded)
             if (ch == '*' && i + 1 < n && !raw[i + 1].isWhitespace() && raw[i + 1] != '*') {
-                val end = raw.indexOf('*', i + 1)
+                val end = markAfter(raw, "*", i + 1)
                 if (end > i + 1 && !raw[end - 1].isWhitespace()) {
                     flushPlain()
                     out.add(OrbInlineToken.Italic(raw.substring(i + 1, end)))
@@ -277,6 +282,20 @@ object OrbMath {
         }
         flushPlain()
         return out
+    }
+
+    /** The next [mark] at or after [from] that is not escaped or inside a code span, or -1. */
+    private fun markAfter(raw: String, mark: String, from: Int): Int {
+        var i = from
+        while (i < raw.length) {
+            if (raw.startsWith(mark, i)) return i
+            when (raw[i]) {
+                '\\' -> i++
+                '`' -> raw.indexOf('`', i + 1).let { if (it > 0) i = it }
+            }
+            i++
+        }
+        return -1
     }
 
     fun formatCached(latex: String, complete: Boolean = true, streaming: Boolean = false): OrbMathResult {
