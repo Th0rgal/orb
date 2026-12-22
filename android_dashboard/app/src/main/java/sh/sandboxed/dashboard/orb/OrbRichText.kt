@@ -692,13 +692,9 @@ private fun isMdTableSeparator(cells: List<String>): Boolean =
     }
 
 private fun parseStandaloneImage(trimmed: String): Pair<String, String>? {
-    if (!trimmed.startsWith("![") || !trimmed.endsWith(")")) return null
-    val closeBracket = trimmed.indexOf("](")
-    if (closeBracket < 2) return null
-    val alt = trimmed.substring(2, closeBracket)
-    val url = trimmed.substring(closeBracket + 2, trimmed.length - 1).trim()
-    if (url.isEmpty() || url.contains(')') || url.contains('\n')) return null
-    return alt to url
+    if (!trimmed.startsWith("![")) return null
+    val image = OrbMath.linkAt(trimmed, 1) ?: return null
+    return if (image.end == trimmed.length && image.url.isNotEmpty()) image.label to image.url else null
 }
 
 private fun isDisplayMathStart(trimmed: String): Boolean =

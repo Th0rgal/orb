@@ -122,6 +122,40 @@ object OrbMath {
             hasMathOp = inner.any { it in "\\^_{}=+-*/<>|" }
         )
 
+    /** A `[label](url "title")` in the text, and the offset after it. */
+    data class LinkSpan(val label: String, val url: String, val end: Int)
+
+    private val linkTitle = Regex("\\s+(?:\"[^\"]*\"|'[^']*')$")
+
+    /** The link whose `[` is at [open]. Brackets and parentheses inside it come in pairs: `(…/Foo_(bar))`. */
+    fun linkAt(raw: String, open: Int): LinkSpan? {
+        val labelEnd = closing(raw, open, '[', ']')
+        if (labelEnd < 0 || raw.getOrNull(labelEnd + 1) != '(') return null
+        val targetStart = labelEnd + 2
+        val angled = if (raw.getOrNull(targetStart) == '<') raw.indexOf('>', targetStart) else -1
+        val targetEnd = if (angled >= 0) raw.indexOf(')', angled) else {
+            closing(raw, labelEnd + 1, '(', ')').takeIf { it >= 0 } ?: raw.indexOf(')', targetStart)
+        }
+        if (targetEnd < 0) return null
+        val target = raw.substring(targetStart, targetEnd).trim().replace(linkTitle, "")
+        return LinkSpan(raw.substring(open + 1, labelEnd), target.removeSurrounding("<", ">"), targetEnd + 1)
+    }
+
+    /** The offset of the [close] that belongs to the [opener] at [from], outside code spans, or -1. */
+    private fun closing(raw: String, from: Int, opener: Char, close: Char): Int {
+        var depth = 0
+        var i = from
+        while (i < raw.length && i - from <= MAX_SPAN_CHARS) {
+            when (raw[i]) {
+                opener -> depth++
+                close -> if (--depth == 0) return i
+                '`' -> raw.indexOf('`', i + 1).let { if (it > 0) i = it }
+            }
+            i++
+        }
+        return -1
+    }
+
     fun tokenizeInline(raw: String, depth: Int = 0): List<OrbInlineToken> {
         if (raw.isEmpty() || depth > 6) return if (raw.isEmpty()) emptyList() else listOf(OrbInlineToken.Text(raw))
         val out = mutableListOf<OrbInlineToken>()
@@ -213,40 +247,28 @@ object OrbMath {
 
             // Inline image `![alt](url)`
             if (ch == '!' && i + 1 < n && raw[i + 1] == '[') {
-                val closeBracket = raw.indexOf(']', i + 2)
-                if (closeBracket >= i + 2 && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
-                    val closeParen = raw.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 1) {
-                        val alt = raw.substring(i + 2, closeBracket)
-                        val url = raw.substring(closeBracket + 2, closeParen).trim()
-                        flushPlain()
-                        out.add(OrbInlineToken.Image(alt, url))
-                        i = closeParen + 1
-                        continue
-                    }
+                linkAt(raw, i + 1)?.let { (alt, url, end) ->
+                    flushPlain()
+                    out.add(OrbInlineToken.Image(alt, url))
+                    i = end
+                    continue
                 }
             }
 
             // Link `[label](url)`
             if (ch == '[') {
-                val closeBracket = raw.indexOf(']', i + 1)
-                if (closeBracket > i && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
-                    val closeParen = raw.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 1) {
-                        val label = raw.substring(i + 1, closeBracket)
-                        val url = raw.substring(closeBracket + 2, closeParen).trim()
-                        flushPlain()
-                        out.add(
-                            OrbInlineToken.Link(
-                                label = label,
-                                url = url,
-                                isSafe = isSafeHref(url),
-                                isArtifact = isArtifactHref(url)
-                            )
+                linkAt(raw, i)?.let { (label, url, end) ->
+                    flushPlain()
+                    out.add(
+                        OrbInlineToken.Link(
+                            label = label,
+                            url = url,
+                            isSafe = isSafeHref(url),
+                            isArtifact = isArtifactHref(url)
                         )
-                        i = closeParen + 1
-                        continue
-                    }
+                    )
+                    i = end
+                    continue
                 }
             }
 
