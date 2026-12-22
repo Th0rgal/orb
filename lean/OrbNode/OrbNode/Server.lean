@@ -741,11 +741,8 @@ def jobCpuUsec? (lp : LiveProc) : IO (Option Nat) := do
   if lp.pid ≤ 1 || lp.startTicks == 0 || lp.bootId.isEmpty then return none
   let mut usage : Option Nat := none
   if let some scope := lp.systemdScope? then
-    if let .ok group ← (IO.FS.readFile s!"/proc/{lp.pid}/cgroup").toBaseIO then
-      for row in group.splitOn "\n" do
-        if row.startsWith "0::/" && row.endsWith ("/" ++ scope.unit) && !row.contains "/../" then
-          let path := "/sys/fs/cgroup" ++ (row.drop 3).toString ++ "/cpu.stat"
-          if let .ok stat ← (IO.FS.readFile path).toBaseIO then usage := scopeCpuUsec? stat
+    if let some dir ← scopeCgroupDir? lp.pid scope.unit then
+      if let .ok stat ← (IO.FS.readFile s!"{dir}/cpu.stat").toBaseIO then usage := scopeCpuUsec? stat
   if usage.isNone then usage ← treeCpuUsec? lp
   let check ← sampleProcLiveness lp.pid
   if check.actualTicks != lp.startTicks || check.bootId != lp.bootId || check.isZombie != 0 then return none

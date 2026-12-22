@@ -2592,6 +2592,24 @@ def transientTurnFailureReasonCode : TransientTurnFailureReason → UInt8
   | .providerUnavailable => 3
   | .harnessExited       => 4
 
+/-- What a recovered turn is told, and how the recovery reads in the transcript. A harness that
+    died mid-command may have left effects behind, and one killed for memory would be killed again
+    by the same command. -/
+def transientRetryText (reason : TransientTurnFailureReason) (errText : String) : String × String :=
+  if (OrbCore.ErrorClass.taggedCodes errText).head? == some "harness_out_of_memory" then
+    ("Your previous turn was killed because it reached this machine's memory limit for one turn. " ++
+      "Do not run the last command again unchanged. First check what it completed and which processes or files it left. " ++
+      "Then continue with less memory. Send large output to a file and read only parts of it, because tool output " ++
+      "also counts towards the limit. Use fewer parallel jobs, smaller targets, or a remote build or CI.",
+     "The turn ran out of memory")
+  else if reason == .harnessExited then
+    ("Your previous turn stopped because the agent process exited unexpectedly. " ++
+      "Check what the last command completed before repeating it, then continue the task from where you left off.",
+     "The agent process exited unexpectedly")
+  else
+    (s!"Your previous turn was interrupted by a transient upstream failure ({reason.reasonString}). Continue the task from where you left off.",
+     s!"Transient upstream failure ({reason.reasonString})")
+
 /-- Settle a failed turn when `classifyTransientTurnFailureText?` calls its failure transient.
     Consults `verifyTransientTurnRecovery` (`OrbCore.Spec`):
     - At most `maxTransientTurnRetries` (`2`) times per user instruction, emits a visible `recovered` event,
@@ -2633,12 +2651,12 @@ def settleTransientTurnFailure
   if verifyTransientTurnRecovery reasonCode priorU8 retryFlag == 1 then
     let cid ← newUuidV4
     let backoffSec := 20 * (prior.toUInt64 + 1)
+    let (prompt, notice) := transientRetryText reason (errText?.getD "")
     let retry : TurnRetry := ⟨cid, "transient-turn-retry",
-      s!"transient_turn_retry:{prior + 1}:{reasonStr}",
-      s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", (nowSec + backoffSec)⟩
+      s!"transient_turn_retry:{prior + 1}:{reasonStr}", prompt, (nowSec + backoffSec)⟩
     let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
-          ("message", .str s!"Transient upstream failure ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
+          ("message", .str s!"{notice}; recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
           ("reason", .str reasonStr),
           ("code", .str reasonStr),
           ("attempt", .num s!"{prior + 1}"),
@@ -3062,7 +3080,9 @@ def codexCrashReceipt (backend state : String) (receipt : JVal) : Bool :=
 
 /-- The error a failed node job shows: a node's bare exit error becomes "pi exited with code 1"
     with what the harness last printed (`logErrorTail` of the job's log tail, scrubbed), or the
-    node's own detail (scrubbed); any other node error is kept as it is. -/
+    node's own detail (scrubbed); any other node error is kept as it is. A harness killed by
+    SIGKILL never ended its turn, so 137 carries a typed code that turn settlement can retry.
+    Codex process deaths keep their own review policy. -/
 def remoteExitError (backend nodeErr logTail : String) : String :=
   match parseNodeExitError? nodeErr with
   | none => nodeErr
@@ -3071,7 +3091,11 @@ def remoteExitError (backend nodeErr logTail : String) : String :=
     else
       let tail := if detail.isEmpty then OrbBin.ClaudeControl.logErrorTail logTail
         else OrbBin.Redact.stderrTail detail 400
-      OrbBin.ClaudeControl.exitErrorText backend code tail
+      let text := OrbBin.ClaudeControl.exitErrorText backend code tail
+      if code != 137 || backend == "codex" then text
+      else if detail == Orb.ErrorCode.cgroupOomDetail then
+        s!"{Orb.ErrorCode.tag "harness_out_of_memory"} {text}"
+      else s!"{Orb.ErrorCode.tag "harness_exited"} {text}"
 
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
@@ -4775,7 +4799,11 @@ partial def spawnRemoteJobPoller
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn transientErrHint?
+                    -- The kill receipt outranks an earlier harness error that carries no known code.
+                    let killed? := nodeErr?.filter (classifyTransientTurnFailureText? · == some .harnessExited)
+                    let known := (acc.lastError?.bind OrbCore.ErrorClass.classifyText?).isSome
+                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn
+                      (if known then transientErrHint? else killed?.orElse fun _ => transientErrHint?)
                   else pure none
                 let incomplete := turnState == "succeeded" &&
                   (!finalDrained || (finalText.isEmpty && !acc.sawTool && emptyVerdict?.isNone && !decisionArmed))

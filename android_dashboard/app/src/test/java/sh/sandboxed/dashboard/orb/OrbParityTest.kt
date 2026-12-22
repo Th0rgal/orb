@@ -18,6 +18,17 @@ class OrbParityTest {
         }
     }
 
+    @Test fun presentationShowsTheSpineWhenTheNewestEventIsATool() {
+        val rows = OrbPresentation.history(mapOf(
+            "spine" to listOf(
+                mapOf("event_type" to "user_message", "content" to "Question", "sequence" to 1),
+                mapOf("event_type" to "assistant_message", "content" to "Answer", "sequence" to 2)
+            ),
+            "events" to listOf(mapOf("event_type" to "tool_result", "content" to "Large output", "sequence" to 9))
+        ))
+        assertEquals(listOf("Question", "Answer"), rows.map { it.str("content") })
+    }
+
     @Test
     fun messageImagesStripOwnLineMarkers() {
         val parsed = OrbMessageImages.parse("Here is the chart:\n[Image #1] [Uploaded: /tmp/chart.png]\nDone.")
