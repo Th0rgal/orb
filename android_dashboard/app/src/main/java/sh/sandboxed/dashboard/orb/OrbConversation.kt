@@ -3503,7 +3503,7 @@ fun OrbConversationPage(
                             handoffActive -> "Sending…"
                             slotWait != null -> slotWait.label
                             turn.isLive && activityLoad == OrbActivityLoad.Loading -> "Loading activity…"
-                            turn.isLive && activityLoad == OrbActivityLoad.Retry -> "Activity is taking too long to load"
+                            turn.isLive && activityLoad == OrbActivityLoad.Retry -> "Activity hasn’t loaded"
                             turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
                             else -> null
                         }

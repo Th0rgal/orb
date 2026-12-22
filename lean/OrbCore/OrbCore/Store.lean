@@ -6525,7 +6525,7 @@ def queryMissionEventsPage
   let mut used := 2
   -- `rs[0]` is the header.
   let lastRow := if activityTail then min rs.size (scanCap + 1) else rs.size
-  let mut overflow := rs.size > lastRow
+  let mut overflow : Bool := rs.size > lastRow
   let mut counted := 0
   let mut thoughtBytes := 0
   let thoughtCap := (byteBudget?.getD 131072) / 2

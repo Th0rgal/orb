@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import type { Mission } from "../src/api";
 import { NativeMissionView } from "../src/mission/MissionView";
-import { markThoughtPieces, putTranscript, withThoughtPieces } from "../src/missionCache";
+import { putTranscript } from "../src/missionCache";
+import { joinCachedThoughts, markThoughtPieces } from "../src/thoughtPieces";
 import { storedToStream, type StoredEvent, type StreamEvent } from "../src/stream";
 import { buildTranscript, applyStreamEvents, rehydrateTranscript } from "../src/transcriptModel";
 import { join } from "../src/transcriptLattice";
@@ -70,9 +71,10 @@ describe("one thought is one row", () => {
 
   it("joins pieces cached before Core marked them", () => {
     const rows = [user, stored(2, "thinking", "Read "), stored(3, "thinking", "the log")];
-    const snap = withThoughtPieces("m-pieces", { stream: rows, items: buildTranscript(rows) }, "claudecode");
-    expect(snap.items.flatMap(item => item.kind === "think" ? [item.text] : [])).toEqual(["Read the log"]);
-    expect(withThoughtPieces("m-pieces", snap, "claudecode")).toBe(snap);
+    putTranscript("m-pieces", { stream: rows, items: buildTranscript(rows) });
+    const items = joinCachedThoughts("m-pieces", "claudecode", buildTranscript(rows));
+    expect(items.flatMap(item => item.kind === "think" ? [item.text] : [])).toEqual(["Read the log"]);
+    expect(joinCachedThoughts("m-pieces", "claudecode", items)).toBe(items);
   });
 
   it("keeps the longer text when a page returns a shortened joined thought", () => {
@@ -107,7 +109,7 @@ describe("a retried read", () => {
     answers[1](reply(bundle(2, "new")));
     expect((await second).cursor).toBe(2);
     answers[0](reply(bundle(1, "stale")));
-    expect((await first).name).toBe("AbortError");
+    expect((await first).message).toContain("abandoned");
     expect(actual.peekReadyTranscript(id)?.stream.map(event => event.sequence)).toEqual([2]);
     vi.unstubAllGlobals();
   });

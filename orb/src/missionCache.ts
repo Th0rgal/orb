@@ -798,6 +798,12 @@ function openTextBubblesOf(events: readonly StreamEvent[]): Set<string> {
   return open;
 }
 
+/** A row that replaces the one right before it still covers that row's sequences. */
+function keepStartSeq(prev: StreamEvent, ev: StreamEvent, kept: StreamEvent) {
+  if (prev.sequence !== undefined && ev.sequence !== undefined && ev.sequence - prev.sequence < 2 && ev.sequence >= prev.sequence)
+    coalescedTextStartSeq.set(kept, coalescedTextStartSeq.get(prev) ?? prev.sequence);
+}
+
 function coalesceConsecutiveTextDeltas(
   events: readonly StreamEvent[],
   priorOpenBubbles?: ReadonlySet<string>,
@@ -811,8 +817,7 @@ function coalesceConsecutiveTextDeltas(
       const last = out.at(-1);
       if (ev.type === "thinking" && ev.data?.thought_id && last?.type === "thinking" && last.data?.thought_id === ev.data.thought_id) {
         // Revisions of one thought: keep the newest.
-        const start = coalescedTextStartSeq.get(last) ?? last.sequence;
-        if (start !== undefined && last.sequence !== undefined && (ev.sequence === last.sequence + 1 || ev.sequence === last.sequence)) coalescedTextStartSeq.set(ev, start);
+        keepStartSeq(last, ev, ev);
         out[out.length - 1] = ev;
         continue;
       }
@@ -843,15 +848,7 @@ function coalesceConsecutiveTextDeltas(
         eventId: ev.eventId ?? prev.eventId,
         data: mergedData,
       };
-      const prevStart = coalescedTextStartSeq.get(prev) ?? prev.sequence;
-      if (
-        prevStart !== undefined &&
-        prev.sequence !== undefined &&
-        ev.sequence !== undefined &&
-        (ev.sequence === prev.sequence + 1 || ev.sequence === prev.sequence)
-      ) {
-        coalescedTextStartSeq.set(mergedEv, prevStart);
-      }
+      keepStartSeq(prev, ev, mergedEv);
       out[out.length - 1] = mergedEv;
     } else if (isDelta) {
       const keepDeltaMode = openBubbles.has(bkey);
@@ -1570,23 +1567,6 @@ function rejectedRecovery(previous?: TranscriptSnap): TranscriptSnap {
   };
 }
 
-const STREAMED_THOUGHT_BACKENDS = new Set(["claudecode", "claude", "pi"]);
-
-/** Core marks stored pieces of a thought, but rows cached before it did carry no mark. */
-export function markThoughtPieces(stream: StreamEvent[], backend: unknown): StreamEvent[] {
-  if (!STREAMED_THOUGHT_BACKENDS.has(String(backend ?? "").toLowerCase())) return stream;
-  if (!stream.some(e => e.type === "thinking" && !e.data.thought_id && !e.data.fragment)) return stream;
-  return stream.map(e => e.type === "thinking" && !e.data.thought_id && !e.data.fragment
-    ? { ...e, data: { ...e.data, fragment: true } } : e);
-}
-
-/** The same for a whole cached transcript, with its rows rebuilt when anything was marked. */
-export function withThoughtPieces(id: string, snap: TranscriptSnap, backend: unknown): TranscriptSnap {
-  const stream = markThoughtPieces(snap.stream, backend);
-  return stream === snap.stream ? snap : { ...snap, stream, settledItems: undefined, settledSeq: undefined, openTailEvents: undefined,
-    items: withOptimisticUsers(buildTranscript([...stream, ...(snap.liveTail ?? [])], sessionFor(id)), snap.items, sessionFor(id)) };
-}
-
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1745,7 +1725,7 @@ async function fetchTranscript(
       }
       const queuedRows = Array.isArray(bundle.queue) ? bundle.queue : [];
       seedMissionOpenQueue(id, queuedRows, openStartedAt);
-      const tailEvents = markThoughtPieces(toStream(bundle.events), bundle.mission.backend);
+      const tailEvents = toStream(bundle.events);
       const gap = bundle.gap;
       const bridged = gap && Number.isSafeInteger(gap.from_seq) && Number.isSafeInteger(gap.to_seq) && Array.isArray(bundle.gap_spine) && previous?.cursor !== undefined &&
         bundle.gap_spine.every(row => (!row.mission_id || row.mission_id === id) &&
@@ -1755,7 +1735,7 @@ async function fetchTranscript(
       let stream =
         previous?.cursor === undefined
           ? tailEvents
-          : mergeStreamBySequence(markThoughtPieces(previous.stream ?? [], bundle.mission.backend), tailEvents);
+          : mergeStreamBySequence(previous.stream ?? [], tailEvents);
       if (bridged) stream = mergeStreamBySequence(stream, spineRows(toStream(bundle.gap_spine!)));
       let cursor = previous?.cursor;
       let before = previous?.before;
@@ -2105,7 +2085,7 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
  const owner=job;
  const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(loaded=>{
   // An abandoned read must not write over what its replacement stored.
-  if(owner.abandoned)throw new DOMException("Aborted","AbortError");
+  if(owner.abandoned)throw Error("Transcript read abandoned.");
   if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');
   const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
   let snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
