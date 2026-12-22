@@ -651,6 +651,62 @@ private def silentProviderLossTests (root : String) : IO Unit := do
     closeManagedComputeStore mc
     closeCoreStore core
 
+/-- A VM lost or parked before its TTL wakes the coordinator that waits on it, also when the
+    worker already ended `interrupted`; an owner with nothing on the VM is not woken. A parked VM
+    becomes `stopped`, so it can be resumed, and its disk outlives the TTL. -/
+private def silentLossWakesOwnerTests (root : String) : IO Unit := do
+  let mc ← requireOk (← openManagedComputeStore s!"{root}/ttl-loss-wake.db") "open loss wake"
+  let core ← requireOk (← openCoreStore s!"{root}/ttl-loss-wake-core") "open loss wake core"
+  try
+    discard <| requireOk (← OrbCore.QueueCont.ensureQueueContSchema core) "loss wake schema"
+    let seedOwned (name childStatus : String) : IO ManagedMachine := do
+      discard <| requireOk (← execParamQuery core.missionsDb
+        ("INSERT INTO missions(id,title,status,backend,owner_user_id,run_generation,created_at,updated_at) " ++
+         "VALUES(?1,'Coordinator','awaiting_user','antigravity','alice',2,'t0','t0');") #[s!"owner-{name}"]) "loss owner"
+      let vm ← seed mc name 1000 60 1000 s!"owner-{name}"
+      discard <| sql mc "UPDATE managed_machines SET provider='leanci' WHERE id=?1;" #[vm.id]
+      unless childStatus.isEmpty do
+        discard <| requireOk (← execParamQuery core.missionsDb
+          ("INSERT INTO missions(id,title,status,backend,owner_user_id,parent_mission_id,tags,run_generation,created_at,updated_at) " ++
+           "VALUES(?1,'Worker',?2,'antigravity','alice',?3,?4,1,'t0','t0');")
+          #[s!"child-{name}", childStatus, s!"owner-{name}", s!"[\"remote-node:managed-{vm.id}\"]"]) "loss child"
+      return vm
+    let lost ← seedOwned "wake-lost" "interrupted"
+    let parked ← seedOwned "wake-parked" "active"
+    let idle ← seedOwned "wake-idle" ""
+    let provider : Provider := { OrbCore.ManagedProvisioningTests.mockPolicyProvider mc "leanci" with
+      isStopped := fun s => s == "parked" || s == "reaped"
+      get := fun id => pure (.ok { providerId := id, error := "preempted_by_ci"
+                                   state := if id == parked.providerId then "parked" else "reaped" })
+      destroy := fun _ => throw (IO.userError "must not destroy a parked or reaped VM")
+    }
+    let resolve : Resolver := fun _ => pure (.ok provider)
+    let wakes (m : ManagedMachine) : IO (Array (Array String)) := do
+      requireOk (← execParamQuery core.missionsDb
+        "SELECT reason,prompt FROM mission_continuations WHERE mission_id=?1 AND source='managed-ttl';" #[m.ownerMission]) "loss wakes"
+    discard <| requireOk (← tick mc core fleet resolve 1180) "loss wake tick"
+    discard <| requireOk (← tick mc core fleet resolve 1240) "loss wake repeat tick"
+    let lostWakes ← wakes lost
+    check (lostWakes.size == 2 && cell lostWakes[1]! 0 == "managed_machine_provider_lost" &&
+      (← machine mc lost.id).status == "destroyed") "a lost VM wakes its owner once, with the worker already interrupted"
+    let parkedWakes ← wakes parked
+    check (parkedWakes.size == 2 && cell parkedWakes[1]! 0 == "managed_machine_parked" &&
+      ((cell parkedWakes[1]! 1).splitOn "temporarily parked by CI preemption").length == 2 &&
+      ((cell parkedWakes[1]! 1).splitOn "resume_managed_machine").length == 2)
+      "a VM parked by CI wakes its owner once, with the call that resumes it"
+    let stopped ← machine mc parked.id
+    check (stopped.status == "stopped" && stopped.expiryCleanupState.isEmpty)
+      "a parked VM is stopped, not lost, so a resume is admitted"
+    check ((← wakes idle).size ≤ 1) "an owner with no work on the lost VM is not woken"
+    -- At its TTL the parked disk is retained; `destroy` above throws if it is not.
+    discard <| requireOk (← tick mc core fleet resolve 4600) "parked expiry tick"
+    let expired ← machine mc parked.id
+    check (expired.status == "stopped" && expired.expiryCleanupState == "completed" &&
+      expired.expiryProviderState == "parked") "a parked VM keeps its disk past the TTL"
+  finally
+    closeManagedComputeStore mc
+    closeCoreStore core
+
 def dispatchRefusalTests : IO Unit := do
   check (managedDispatchRefusal? "m1" 0 == none && managedDispatchRefusal? "m1" 1 == none)
     "provisioning and ready managed machines accept turns"
@@ -711,6 +767,7 @@ def run (root : String) : IO Unit := do
   dispatchRefusalTests
   coordinatorWakeupOnTtlTests root
   silentProviderLossTests root
+  silentLossWakesOwnerTests root
   expiredResumeTests root
   provisioningArchiveTests root
   warningTests root
