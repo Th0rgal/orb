@@ -2438,6 +2438,17 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
   check ((← state) == "awaiting_user:sid:terminal:1:1") "retry did not settle host usage with status"
   finish
   check ((← state) == "awaiting_user:sid:terminal:1:1") "duplicate host callback committed twice"
+  let payload ← cellOf db
+    "SELECT payload FROM mission_events WHERE mission_id='host-receipt' AND event_type='mission_status_changed';"
+  let revision ← cellOf db "SELECT state_revision FROM missions WHERE id='host-receipt';"
+  let kind := "mission_status_changed"
+  let replay := renderSyncWsEventJson "host-receipt" 1 kind payload "t1"
+  let history := renderStoredMissionEventJson 1 "host-receipt" 1 kind payload "t1"
+  let metadata := ((OrbBin.Json.parse history).toOption.getD .null).fieldOrNull "metadata"
+  for doc in #[(OrbBin.Json.parse payload).toOption.getD .null,
+      (OrbBin.Json.parse replay).toOption.getD .null, metadata] do
+    check (doc.fieldNat? "run_generation" == some 1 && revision.toNat?.isSome &&
+      doc.fieldNat? "state_revision" == revision.toNat?) "status version lost between commit and replay"
   check ((← cellOf db
     ("SELECT COUNT(*) FROM proxy_usage WHERE mission_id='host-receipt' AND owner_user_id='alice' " ++
      "AND input_tokens=7 AND output_tokens=3 AND cache_read_tokens=2;")) == "1") "incorrect host usage"

@@ -5871,6 +5871,27 @@ def appendPreparedMissionEvent {α : Type}
     | none, _ => pure ()
     return .ok (committedSeq, payloadJson, result)
 
+/-- Attach the exact version produced by a status transition while its write
+    lock is still held. Never infer a version later from the current mission:
+    an old notice could then appear to belong to a replacement turn. -/
+def appendPreparedMissionStatus {α : Type} (st : CoreStore) (missionId createdAt : String)
+    (prepare : IO (Except String (Option String × α))) :
+    IO (Except String (UInt64 × String × α)) := do
+  let versioned : IO (Except String (Option String × α)) := do
+    let prepared ← prepare
+    let .ok (some raw, result) := prepared | return prepared
+    let .ok doc := OrbBin.Json.parse raw | return .error "invalid_status_payload"
+    let some status := doc.fieldStr? "status" | return .error "missing_status"
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+        "SELECT run_generation,state_revision FROM missions WHERE id=?1 AND status=?2;" #[missionId, status]
+      | return .error "status_version_read_failed"
+    let some row := rows[1]? | return .error "status_version_mismatch"
+    let some generation := row[0]?.bind String.toNat? | return .error "invalid_status_generation"
+    let some revision := row[1]?.bind String.toNat? | return .error "invalid_status_revision"
+    let stamped := (doc.setField "run_generation" (.nat generation)).setField "state_revision" (.nat revision)
+    return .ok (some (renderCompact stamped), result)
+  appendPreparedMissionEvent st missionId "mission_status_changed" createdAt versioned
+
 /-- The final message anchors the batch so all notices follow the child commit. -/
 def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : String)
     (events : Array (String × String)) (intent? : Option ForkArchiveIntent := none) :
@@ -6107,6 +6128,9 @@ def renderStoredMissionEventJson
     if evType == "mission_status_changed" then
       if let some reason := jv.fieldStr? "reason" then
         extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != "reason")).push ("reason", .str reason)
+      for key in #["run_generation", "state_revision"] do
+        if let some version := jv.fieldNat? key then
+          extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != key)).push (key, .nat version)
     if message then
       -- A history read must not turn a preview into a complete answer.
       -- Keep malformed and conflicting copies visible to strict readers.
