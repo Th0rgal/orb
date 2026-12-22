@@ -592,6 +592,17 @@ private def verifySilentWorker : IO Unit := do
     (sampledWork prev { sample with observed := t + 20 }).isNone) "noise, resets and late samples"
   check ((sampledWork prev { sample with cpuUsec? := none, transcript := 21 }).isSome)
     "a low-CPU subagent step advances work"
+  -- The records `claude -p` 2.1.332 writes when a turn ends with a job still running.
+  let replay := fun (lines : Array String) => lines.foldl (init := ((0 : Nat), false)) fun state line =>
+    claudeBackground state ((OrbBin.Json.parse line).toOption.getD .null)
+  let started := #["{\"type\":\"assistant\",\"message\":{}}",
+    "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{\"task_id\":\"b1\",\"task_type\":\"local_bash\"}]}",
+    "{\"type\":\"assistant\",\"message\":{}}", "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"WAITING\"}"]
+  check (replay started == (1, true)) "a finished turn with a running job is waiting"
+  check (replay (started.push "{\"type\":\"assistant\",\"parent_tool_use_id\":\"t1\",\"message\":{}}") == (1, true))
+    "a subagent record does not reopen the turn"
+  check (replay (started ++ #["{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[]}",
+      "{\"type\":\"assistant\",\"message\":{}}"]) == (0, false)) "the next turn clears it"
   check (!remoteTurnSilent (t+14399) 3600 14400 t (t+14398) &&
     remoteTurnSilent (t+14400) 3600 14400 t (t+14399)) "busy loop hits the hard deadline"
   try
@@ -615,6 +626,29 @@ private def verifySilentWorker : IO Unit := do
         "the exact stale placement is stopped, not its sibling"
       let late ← interruptHungRemoteTurns store none none none (t+7200) 3600
       check (late == #["child","cpu","delta"]) "a stale sample cannot keep a job alive"
+      -- Mission a51cdf43: a node from before CPU reporting ran a build and a benchmark for an hour
+      -- after the turn's last event. Mission d90160e7: the job was still queued for a slot.
+      for (mid, state) in #[("old-node", "running"), ("queued", "queued"), ("waiting", "running"), ("measured-idle", "running")] do
+        sql db "INSERT INTO missions(id,status,placement_job_id,run_generation) VALUES(?1,'active',?1,1);" #[mid]
+        sql db "INSERT INTO remote_node_jobs(job_id,mission_id,state,created_at) VALUES(?1,?1,?2,?3);" #[mid, state, iso t]
+      let quiet : JobActivitySample := { observed := t + 3590, cpuUsec? := some 1000000 }
+      let next : JobActivitySample := { quiet with observed := t + 3600 }
+      check ((← noteQuietPoll store "old-node" "old-node" "running" { quiet with cpuUsec? := none }
+        { next with cpuUsec? := none }).isNone) "an unknown reading is not shown as work"
+      check ((← noteQuietPoll store "queued" "queued" "queued" {} { observed := t + 3600 }).isNone) "a queued job shows no work"
+      check ((← noteQuietPoll store "waiting" "waiting" "running" quiet next true) == some waitingForBackground)
+        "a turn waiting for its background jobs says so"
+      check ((← noteQuietPoll store "measured-idle" "measured-idle" "running" quiet next).isNone) "no CPU use is idle"
+      check ((← interruptHungRemoteTurns store none none none (t+3700) 3600) == #["measured-idle"])
+        "unknown CPU, a queue wait and background jobs are not a hung turn; a measured idle one is"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='measured-idle' AND event_type='mission_status_changed' AND json_extract(payload,'$.content')='' AND json_extract(payload,'$.reason')='hung_run';") == "1")
+        "the status carries the reason and no second message"
+      let capped : JobActivitySample := { observed := t + 14400 }
+      for mid in #["old-node", "waiting"] do
+        discard <| noteQuietPoll store mid mid "running" {} capped true
+      discard <| noteQuietPoll store "queued" "queued" "queued" {} capped
+      check ((← interruptHungRemoteTurns store none none none (t+14400) 3600) == #["old-node","waiting"])
+        "unknown CPU and background jobs still end at the four-hour cap; a queue wait does not count"
     finally closeCoreStore store
   finally IO.FS.removeDirAll root
 

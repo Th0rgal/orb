@@ -222,6 +222,14 @@ else
     PRIVD_BIN="$TREE/lean/OrbBin/.lake/build/bin/orb-privd"
   fi
 fi
+# Workers on another architecture get their own CI build. Without one they silently keep the last
+# binary Core has for them, so a missing build is reported and never blocks x86_64.
+NODE_BIN_AARCH64=""
+if aarch64_error="$(python3 "$TREE/scripts/orb_release.py" fetch --arch aarch64 --tree "$TREE_HASH" --dest "$RELEASE_DIR-aarch64" 2>&1 >/dev/null)"; then
+  NODE_BIN_AARCH64="$RELEASE_DIR-aarch64/sandboxed-node"
+else
+  say "WARNING: no aarch64 worker for this tree (${aarch64_error##*$'\n'}); aarch64 nodes keep their current build"
+fi
 # Keep the last few fetched releases; one is about 150 MB.
 ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf || true
 require_nonempty_file() {
@@ -584,6 +592,13 @@ publish_guest_provisioner() {
 }
 if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_provisioner; fi
 STAGE_COMMITTED=1
+# After prod is healthy, so a rolled-back deploy never offers this build to a node.
+if [[ -n "$NODE_BIN_AARCH64" ]]; then
+  install -d -m 755 "$(dirname "$GUEST_NODE")/aarch64"
+  install -m 755 "$NODE_BIN_AARCH64" "$(dirname "$GUEST_NODE")/aarch64/sandboxed-node.new"
+  mv "$(dirname "$GUEST_NODE")/aarch64/sandboxed-node.new" "$(dirname "$GUEST_NODE")/aarch64/sandboxed-node"
+  say "aarch64 worker sha256=$(sha256sum "$NODE_BIN_AARCH64" | cut -d' ' -f1) commit=$SHA"
+fi
 say "prod healthy on $SHA (backup $BACKUP)"
 # keep the five most recent backups
 ls -1t /usr/local/bin/orb-core.pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f

@@ -1239,6 +1239,20 @@ another device has lost its local session pointer. Retrying the same dispatch
 key recovers its existing mission; a new key receives a conflict identifying
 the existing side mission rather than silently accepting another job.
 
+### Worker versions
+
+Core offers a node only a worker built for its architecture. CI builds x86_64 in
+`Test` and aarch64 in `aarch64 worker`, and `orb-deploy` publishes both once
+production is healthy. If the aarch64 build is missing it prints a warning and
+those nodes keep their build.
+
+A node reports `feature_level` (`OrbNode.Spec.nodeFeatureLevel`) in its heartbeat.
+Core marks a node below its own level `outdated`. Desktop and Android show
+"Update pending", and `orb-monitor` alerts when that lasts a day. A node updates
+itself when it is idle. A node that never calls Core's release heartbeat cannot
+update itself (`dgx-spark-admin`, which shares its binary with `dgx-spark`): use
+`scripts/rolling_upgrade_nodes.py`.
+
 ### Native job memory containment
 
 On Linux with systemd, each job scope sets `MemoryMax` and `MemoryHigh`

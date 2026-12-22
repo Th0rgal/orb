@@ -5546,7 +5546,7 @@ def noteRemoteJobWork (st : CoreStore) (mid jid : String) (now : UInt64)
   let col := if cpuOnly then "last_cpu_epoch" else "last_progress_epoch"
   let .ok rows ← execParamQuery st.missionsDb
     ("UPDATE remote_node_jobs SET " ++ col ++ "=CAST(?3 AS INTEGER) " ++
-     "WHERE job_id=?2 AND mission_id=?1 AND state='running' AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
+     "WHERE job_id=?2 AND mission_id=?1 AND state IN ('queued','running') AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
      "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?1 AND m.status='active' " ++
      "AND m.placement_job_id=?2) RETURNING job_id;")
     #[mid, jid, toString now] | return false

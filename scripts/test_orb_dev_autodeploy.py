@@ -562,6 +562,26 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             self.assertIn("HOME=/root", (root / "lake-invocations.log").read_text())
             self.assertNotIn("cache-pull", result.stderr)
 
+    def test_deploy_offers_the_aarch64_worker_only_once_prod_is_healthy(self):
+        import tempfile
+        for ci_release, prod_ok in ((True, True), (True, False), (False, True)):
+            with self.subTest(ci_release=ci_release, prod_ok=prod_ok), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._seed_existing_targets(root)
+                served = root / "usr/local/lib/orb/guest/aarch64/sandboxed-node"
+                served.parent.mkdir(parents=True)
+                served.write_text("november\n")
+                result = self._run_staged_deploy(root, ci_release=ci_release, prod_ok=prod_ok)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode == 0, prod_ok, output)
+                if ci_release and prod_ok:
+                    self.assertIn("ci-sandboxed-node", served.read_text())
+                    self.assertIn("aarch64 worker sha256=", output)
+                else:
+                    self.assertEqual(served.read_text(), "november\n")
+                if not ci_release:
+                    self.assertIn("WARNING: no aarch64 worker for this tree", output)
+
     def test_plain_deploy_executed_commands_match_master(self):
         import tempfile
         import re

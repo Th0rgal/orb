@@ -729,6 +729,7 @@ def probeStaticNodeHeartbeat
         ]
       fields := fields ++ #[
         ("protocol_version", optNatJVal (hb.fieldNat? "protocol_version")),
+        ("outdated", .bool (OrbNode.Spec.nodeOutdated (hb.fieldNat? "feature_level"))),
         ("capacity_total", JVal.nat cap),
         ("capacity_available", JVal.nat availSlots),
         ("available_slots", JVal.nat availSlots),

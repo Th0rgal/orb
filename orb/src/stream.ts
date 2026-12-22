@@ -411,6 +411,12 @@ export async function getMissionEvents(id:string,options:{view?:'transcript'|'tr
 }
 
 /** Map a stored (replayed) event row onto the live-stream event shape. */
+/** Core stores a status event without prose as its raw payload. That is never a message. */
+function isLifecycleJson(content?: string | null): boolean {
+  if (!content?.startsWith("{")) return false;
+  try { return typeof JSON.parse(content)?.status === "string"; } catch { return false; }
+}
+
 export function storedToStream(ev: StoredEvent): StreamEvent | null {
   const d = (obj: Record<string, unknown>): StreamEvent => ({ type: ev.event_type, data: obj, eventId: ev.event_id ?? undefined, sequence: ev.sequence, storedId: ev.id });
   switch (ev.event_type) {
@@ -477,7 +483,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
         ...(ev.metadata?.answer_outcome ? { answer_outcome: ev.metadata.answer_outcome } : {}),
         summary: failedAnswerOutcome
           ? undefined
-          : statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }),
+          : statusSummary({ status: ev.metadata?.status, summary: isLifecycleJson(ev.content) ? undefined : ev.content || undefined, metadata: ev.metadata }),
       });
     }
     case "goal_status":

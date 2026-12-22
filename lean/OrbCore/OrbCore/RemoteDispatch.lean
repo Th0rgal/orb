@@ -1926,6 +1926,14 @@ private structure RemoteStreamAcc where
   inputTokens?     : Option UInt64 := none
   outputTokens?    : Option UInt64 := none
   cacheReadTokens? : Option UInt64 := none
+  /-- Background jobs Claude Code last reported, and whether its turn has ended since. `claude -p`
+      sends `result`, stays open while they run, then starts a new turn itself. -/
+  backgroundTasks  : Nat := 0
+  turnEnded        : Bool := false
+
+/-- The harness finished its turn and is only waiting for jobs it left running. -/
+private def awaitingBackground (acc : RemoteStreamAcc) : Bool :=
+  acc.turnEnded && acc.backgroundTasks > 0
 
 /-- Retry only the idempotent database work, never the harness or a queue effect. -/
 def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
@@ -2839,6 +2847,21 @@ def claudeParentContext? (frame : JVal) : Option Nat := do
   return input + (usage.fieldNat? "cache_creation_input_tokens").getD 0 +
     (usage.fieldNat? "cache_read_input_tokens").getD 0
 
+def waitingForBackground : String := "Waiting for background jobs"
+
+/-- `(background jobs, turn ended)` after one Claude Code stream record. A subagent's records do
+    not reopen its parent's turn. -/
+def claudeBackground (state : Nat × Bool) (record : JVal) : Nat × Bool :=
+  match (record.fieldStr? "type").getD "" with
+  | "system" =>
+    if record.fieldStr? "subtype" == some "background_tasks_changed" then
+      (((record.fieldArr? "tasks").map (·.size)).getD state.1, state.2)
+    else state
+  | "result" => (state.1, true)
+  | "stream_event" | "assistant" =>
+    if (record.fieldStr? "parent_tool_use_id").isNone then (state.1, false) else state
+  | _ => state
+
 private def ingestClaudeStreamLine
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
@@ -2854,6 +2877,10 @@ private def ingestClaudeStreamLine
       next := { next with sessionId? := some sid }
       persistDiscoveredSessionId store missionId sid
   let ty := (jv.fieldStr? "type").getD ""
+  let (tasks, ended) := claudeBackground (next.backgroundTasks, next.turnEnded) jv
+  next := { next with backgroundTasks := tasks, turnEnded := ended }
+  if ty == "result" && awaitingBackground next then
+    emitMissionPresentationNotice store missionId "mission_activity" (activity? := some waitingForBackground)
   if ty == "stream_event" then
     let ev := jv.fieldOrNull "event"
     if (ev.fieldStr? "type") == some "content_block_delta" then
@@ -3129,7 +3156,8 @@ private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
     ("error", (acc.lastError?.map JVal.str).getD .null), ("model", (acc.model?.map JVal.str).getD .null),
     ("input", (acc.inputTokens?.map fun n => JVal.nat n.toNat).getD .null),
     ("output", (acc.outputTokens?.map fun n => JVal.nat n.toNat).getD .null),
-    ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null)])
+    ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null),
+    ("background", .nat acc.backgroundTasks), ("turn_ended", .bool acc.turnEnded)])
 
 private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset : Nat)
     (raw : String) : Option RemoteStreamAcc := do
@@ -3147,6 +3175,8 @@ private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset :
            model? := receipt.fieldStr? "model", inputTokens? := (receipt.fieldNat? "input").map Nat.toUInt64,
            outputTokens? := (receipt.fieldNat? "output").map Nat.toUInt64,
            cacheReadTokens? := (receipt.fieldNat? "cached").map Nat.toUInt64,
+           backgroundTasks := (receipt.fieldNat? "background").getD 0,
+           turnEnded := (receipt.fieldBool? "turn_ended").getD false,
            lastMessageId? := if lastId.isEmpty then none else some lastId }
 
 /-- Checkpoint only complete records, so recovery rereads any unfinished record.
@@ -4034,6 +4064,27 @@ def sampledWork (before after : JobActivitySample) : Option String := Id.run do
       return some "Background job using CPU"
   return none
 
+/-- Record what one poll says about a quiet job and return the label to show, if any.
+    - Queued for a slot: the harness has not started, so its silence budget has not either.
+    - Measured work: CPU or subagent progress.
+    - No CPU reading: an older node, or a job it cannot measure. That is unknown, not idle, so it
+      buys time only up to the CPU-only cap, exactly like CPU use.
+    - Waiting for its own background jobs: same bound. A job can sleep or wait on the network. -/
+def noteQuietPoll (store : CoreStore) (mid jid state : String) (before after : JobActivitySample)
+    (waiting : Bool := false) : IO (Option String) := do
+  let now := after.observed
+  if state == "queued" then
+    discard <| noteRemoteJobWork store mid jid now
+    return none
+  if state != "running" then return none
+  let work? := sampledWork before after
+  let label? := if waiting then some waitingForBackground else work?
+  if work?.isSome && after.transcript > before.transcript then
+    return if ← noteRemoteJobWork store mid jid now then label? else none
+  if work?.isSome || waiting || after.cpuUsec?.isNone then
+    return if ← noteRemoteJobWork store mid jid now (cpuOnly := true) then label? else none
+  return none
+
 def hasQuotaWait (store : CoreStore) (mid : String) : IO Bool := do
   let .ok rows ← execParamQuery store.missionsDb
     ("SELECT 1 FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
@@ -4435,6 +4486,10 @@ partial def spawnRemoteJobPoller
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            if jState == "queued" && ownsNow && nowSec ≥ previousWork.observed + 60 then
+              let sample : JobActivitySample := { observed := nowSec }
+              discard <| noteQuietPoll store missionId jobId jState previousWork sample
+              previousWork := sample
             if confirmedRunning && ownsNow then
               let (route?, next) ← observePolledProxy store missionId jobId capturedGen nowSec jv proxyRoute? nextProxyObservation
               proxyRoute? := route?
@@ -4445,10 +4500,8 @@ partial def spawnRemoteJobPoller
                   cpuUsec? := jv.fieldNat? "cpu_usage_usec"
                   transcript := (jv.fieldNat? "subagent_transcript_epoch").getD 0
                 }
-                if let some label := sampledWork previousWork sample then
-                  let cpuOnly := sample.transcript ≤ previousWork.transcript
-                  let accepted ← noteRemoteJobWork store missionId jobId nowSec cpuOnly
-                  if accepted && nowSec ≥ lastHint + 60 then
+                if let some label ← noteQuietPoll store missionId jobId jState previousWork sample (awaitingBackground acc) then
+                  if nowSec ≥ lastHint + 60 then
                     emitMissionPresentationNotice store missionId "mission_activity" (activity? := some label)
                     lastHint := nowSec
                 previousWork := sample
@@ -6038,7 +6091,7 @@ def interruptHungRemoteTurns
         ("message", .str s!"The running turn produced no output for {silentMin} min and was stopped.{lastNote} Resume to continue."),
         ("reason", .str "hung_run")])) nowIso
     emitMissionEventAndBroadcast store broadcastHub? mid "mission_status_changed"
-      (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
+      (renderCompact (.obj #[("status", .str "interrupted"), ("reason", .str "hung_run"), ("content", .str "")])) nowIso
   return interrupted
 
 /-- The global due page and the lookup of previously recorded children must

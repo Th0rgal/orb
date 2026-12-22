@@ -166,6 +166,17 @@ class PackageRoundTrip(unittest.TestCase):
             self.assertTrue((dest / name).stat().st_mode & 0o100, name)
             self.assertEqual(r.sha256_file(dest / name), self.manifest["binaries"][name])
 
+    def test_aarch64_release_carries_only_the_worker(self):
+        out = self.tmp / "arm"
+        with patch.object(r, "check_release_isa", side_effect=AssertionError("x86 inspection")):
+            manifest = r.package(out, TREE, "c" * 40, root=self.root, arch="aarch64")
+            self.assertEqual(set(manifest["binaries"]), {"sandboxed-node", "orb-node-test", "sandboxed-mcp", "orb-privd"})
+            dest = self.tmp / "releases" / (TREE + "-aarch64")
+            self.assertEqual(r.verify_and_unpack(out, self.tmp / "installed-arm", TREE, "aarch64")["arch"], "aarch64")
+        self.assertFalse((self.tmp / "installed-arm" / "orb-core").exists())
+        with self.assertRaisesRegex(r.ReleaseError, "arch"):
+            r.verify_and_unpack(out, dest, TREE, "x86_64")
+
     def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
         node = self.root / r.RELEASE_BINS["sandboxed-node"]
         node.write_bytes(x86_elf(7))

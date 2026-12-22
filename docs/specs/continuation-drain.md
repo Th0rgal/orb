@@ -36,6 +36,12 @@ and advances in the mission's Antigravity transcript times. Sample job CPU
 during quiet periods. At least 250 ms of CPU per 10 s buys one more silence
 window, but CPU alone can never extend a turn beyond four hours since its last
 non-CPU progress (ORB_MAX_CPU_ONLY_SILENCE_SECS, at least the silence budget).
+No CPU reading is unknown, not idle: a worker from before CPU reporting, or a job
+it cannot measure, gets the same four-hour cap. So does a Claude Code turn that
+ended with background jobs running. `claude -p` sends its `result`, stays open,
+and starts a new turn itself when a job ends, so Core shows "Waiting for
+background jobs" and leaves it alone. A job queued for a slot has not started:
+the wait renews the window and never counts as silence.
 A first observation, idle timers, repeated measurements, or counter resets do
 not renew that window. Activity labels are transient and never count as work.
 Recheck generation, job identity and evidence before committing a stop. A
@@ -53,7 +59,8 @@ the node to cancel it. In one transaction it also:
 - closes the generation's `mission_runs` row.
 
 Any due wake-up then fires in the same tick, and a parent waiting on the mission
-is notified. The transcript says how long the turn was silent and names its last
+is notified. The status event carries only the reason, so clients show one card.
+The transcript says how long the turn was silent and names its last
 event, for example a tool call that never returned.
 
 The budget is `ORB_HUNG_RUN_SECS`: 3600 s by default, never below 300 s. It is

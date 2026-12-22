@@ -66,6 +66,8 @@ RELEASE_BINS = {
     "sandboxed-mcp": "lean/OrbBin/.lake/build/bin/sandboxed-mcp",
     "orb-privd": "lean/OrbBin/.lake/build/bin/orb-privd",
 }
+# Fleet workers only: Core itself runs on x86_64.
+AARCH64_BINS = {name: RELEASE_BINS[name] for name in ("sandboxed-node", "orb-node-test", "sandboxed-mcp", "orb-privd")}
 TAR_NAME = "release.tar"
 PACK_NAME = "lean-cas.tlpack"
 MANIFEST = "manifest.json"
@@ -86,6 +88,10 @@ def sha256_file(path: Path) -> str:
 def machine_arch() -> str:
     m = platform.machine().lower()
     return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
+
+
+def release_bins(arch: str) -> dict[str, str]:
+    return AARCH64_BINS if arch == "aarch64" else RELEASE_BINS
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
@@ -242,8 +248,9 @@ def check_release_isa(name: str, path: Path) -> None:
 
 
 def package(out: Path, tree: str, commit: str, root: Path = ROOT,
-            bins: dict[str, str] = RELEASE_BINS, arch: str | None = None) -> dict:
+            bins: dict[str, str] | None = None, arch: str | None = None) -> dict:
     arch = arch or machine_arch()
+    bins = release_bins(arch) if bins is None else bins
     for name, rel in bins.items():
         src = root / rel
         if not src.is_file() or src.stat().st_size == 0:
@@ -417,8 +424,8 @@ def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
     if sha256_file(work / TAR_NAME) != manifest.get("tar_sha256"):
         raise ReleaseError("release.tar checksum mismatch")
     expected = manifest.get("binaries") or {}
-    if set(expected) != set(RELEASE_BINS):
-        raise ReleaseError(f"release binaries {sorted(expected)} != {sorted(RELEASE_BINS)}")
+    if set(expected) != set(release_bins(arch)):
+        raise ReleaseError(f"release binaries {sorted(expected)} != {sorted(release_bins(arch))}")
     staging = Path(tempfile.mkdtemp(prefix=".fetch-", dir=dest.parent))
     try:
         with tarfile.open(work / TAR_NAME) as tar:
