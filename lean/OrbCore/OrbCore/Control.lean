@@ -4810,7 +4810,7 @@ private def dispatchMissionControlAndGitRoutes?
           match sinceSeq?, tailTurns? with
           | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns budget
           | _, _ => pure none
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag with
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag true with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
           let .ok context ← openContext st.store mid pg.maxSeq
@@ -4838,8 +4838,10 @@ private def dispatchMissionControlAndGitRoutes?
               | .error _ => pure ("[]", false, none)
             else
               pure ("[]", false, none)
-          let ncJson := match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let pmJson := match pg.pageMaxSeq with | some v => s!"{v}" | none => "null"
+          -- A lagging client that got every row since its cursor has nothing left to page.
+          let ncJson := if lag && gap.isEmpty then pmJson else
+            match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let hmJson := if pg.hasMore then "true" else "false"
           let shmJson := if spineHasMore then "true" else "false"
           let sncJson := match spineNextCursor? with | some v => s!"{v}" | none => "null"

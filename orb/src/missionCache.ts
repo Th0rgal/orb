@@ -807,6 +807,14 @@ function coalesceConsecutiveTextDeltas(
   for (const rawEv of events) {
     const ev = normalizeLiveEvent(rawEv);
     if (ev.type !== "text_delta") {
+      const last = out.at(-1);
+      if (ev.type === "thinking" && ev.data?.thought_id && last?.type === "thinking" && last.data?.thought_id === ev.data.thought_id) {
+        // Revisions of one thought: keep the newest.
+        const start = coalescedTextStartSeq.get(last) ?? last.sequence;
+        if (start !== undefined && last.sequence !== undefined && ev.sequence === last.sequence + 1) coalescedTextStartSeq.set(ev, start);
+        out[out.length - 1] = ev;
+        continue;
+      }
       if (
         (ev.type === "user_message" && ev.data?.queued !== true) ||
         (ev.type === "assistant_message" && ev.data?.partial !== true) ||
@@ -1561,6 +1569,16 @@ function rejectedRecovery(previous?: TranscriptSnap): TranscriptSnap {
   };
 }
 
+const STREAMED_THOUGHT_BACKENDS = new Set(["claudecode", "claude", "pi"]);
+
+/** Core marks stored pieces of a thought, but rows cached before it did carry no mark. */
+export function markThoughtPieces(stream: StreamEvent[], backend: unknown): StreamEvent[] {
+  if (!STREAMED_THOUGHT_BACKENDS.has(String(backend ?? "").toLowerCase())) return stream;
+  if (!stream.some(e => e.type === "thinking" && !e.data.thought_id && !e.data.fragment)) return stream;
+  return stream.map(e => e.type === "thinking" && !e.data.thought_id && !e.data.fragment
+    ? { ...e, data: { ...e.data, fragment: true } } : e);
+}
+
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1729,7 +1747,7 @@ async function fetchTranscript(
       let stream =
         previous?.cursor === undefined
           ? tailEvents
-          : mergeStreamBySequence(previous.stream ?? [], tailEvents);
+          : mergeStreamBySequence(markThoughtPieces(previous.stream ?? [], bundle.mission.backend), tailEvents);
       if (bridged) stream = mergeStreamBySequence(stream, spineRows(toStream(bundle.gap_spine!)));
       let cursor = previous?.cursor;
       let before = previous?.before;
@@ -2104,8 +2122,15 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
   }
   reconcileWarmSubscriptions();
   return snapshot;
- }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size)jobs.delete(scope);});
+ }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size&&jobs.get(scope)===owner)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
+}
+/** Let the next read start its own request instead of waiting for one that stalled.
+ * If the stalled one still answers, its rows join the cache like any other page. */
+export function abandonTranscriptRead(id:string){
+ const scope=key(id);
+ jobs.delete(scope);
+ cancelPrefetch(scope);
 }
 type PrefetchTask = {
   ctl: AbortController;

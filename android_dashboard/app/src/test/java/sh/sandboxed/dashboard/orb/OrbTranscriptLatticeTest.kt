@@ -77,6 +77,50 @@ class OrbTranscriptLatticeTest {
         assertTrue(turn.id.contains("seq:42"))
     }
 
+    private fun thought(seq: Long, text: String, vararg meta: Pair<String, Any?>) =
+        event(seq, text, "thinking").let { it.copy(raw = it.raw + ("metadata" to mapOf(*meta))) }
+
+    private fun thoughts(rows: List<OrbRow>, pieces: Boolean = false) =
+        OrbTimelineBuilder.buildBase(emptyList(), rows, false, true, null, thoughtPieces = pieces).turns
+            .filterIsInstance<OrbTurn.WorkFold>().flatMap { it.steps }.map { it.detail }
+
+    @Test fun oneThoughtIsOneStep() {
+        val rows = listOf(thought(2, "Read", "thought_id" to "t1"), thought(5, "Read the log", "thought_id" to "t1"))
+        assertEquals(listOf("Read the log"), thoughts(rows))
+        assertEquals(listOf(5L), OrbTranscriptLattice.merge(rows.take(1), rows.drop(1)).map { it.sequenceLong() })
+        assertEquals(listOf("Read the log"), thoughts(rows.drop(1) + thought(6, "Read", "thought_id" to "t1", "truncated" to true)))
+        // Two thoughts with the same text are still two.
+        assertEquals(2, thoughts(rows + thought(7, "Read the log", "thought_id" to "t2")).size)
+    }
+
+    @Test fun storedPiecesJoinAndWholeThoughtsStayApart() {
+        val pieces = listOf("Read ", "the ", "log").mapIndexed { i, text -> thought(2L + i, text, "fragment" to true) }
+        val merged = thought(4, "the log", "fragment" to true, "from_sequence" to 3)
+        assertEquals(listOf("Read the log"), thoughts(pieces))
+        assertEquals(listOf("Read the log"), thoughts(pieces.take(2) + merged))
+        val unmarked = listOf(thought(2, "First plan"), thought(3, "Second plan"))
+        assertEquals(listOf("First plan", "Second plan"), thoughts(unmarked))
+        assertEquals(listOf("First planSecond plan"), thoughts(unmarked, pieces = true))
+    }
+
+    @Test fun aGrowingThoughtIsStoredLive() {
+        val row = OrbLiveEventReducer.streamFrameToStoredRow("m", "thinking",
+            mapOf("sequence" to 3, "content" to "Read", "thought_id" to "t1", "done" to false))!!
+        assertEquals("t1", OrbTranscriptLattice.thoughtField(row, "thought_id"))
+        assertEquals(false, OrbTranscriptLattice.thoughtField(row, "done"))
+    }
+
+    @Test fun anEmptyRunningTurnLoadsThenOffersRetry() {
+        fun load(read: Boolean = false, failed: Boolean = false, stalled: Boolean = false, empty: Boolean = true, live: Boolean = true) =
+            OrbActivityLoad.of(live, empty, read, failed, stalled)
+        assertEquals(OrbActivityLoad.Loading, load())
+        assertEquals(OrbActivityLoad.Retry, load(stalled = true))
+        assertEquals(OrbActivityLoad.Retry, load(read = true, failed = true))
+        assertNull(load(read = true))
+        assertNull(load(failed = true, empty = false))
+        assertNull(load(live = false))
+    }
+
     /** The same trace Lean (`TurnOutcomeTests`) and desktop (`transcript-lattice-fixture.test.ts`) replay. */
     @Test fun replaysTheSharedLatticeTrace() {
         val fixture = OrbSpec.dict("fixtures/transcript-lattice.json")

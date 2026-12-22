@@ -122,8 +122,18 @@ internal class OrbTranscriptLattice {
             .thenBy { it.raw["id"] is Number }.thenBy { it.str("content").orEmpty().length }
             .thenBy { it.raw.size }.thenBy { it.raw.toSortedMap().toString() }
 
+        fun thoughtField(row: OrbRow, key: String): Any? = row.dict("metadata")?.get(key) ?: row.raw[key]
+
+        /** A thought is one event that Core rewrites as it grows. Keep its newest revision. */
+        fun newestThoughts(rows: List<OrbRow>): List<OrbRow> {
+            val newest = HashMap<Any, Int>()
+            rows.forEachIndexed { index, row -> thoughtField(row, "thought_id")?.let { newest[it] = index } }
+            return if (newest.isEmpty()) rows
+            else rows.filterIndexed { index, row -> thoughtField(row, "thought_id")?.let { newest[it] == index } ?: true }
+        }
+
         fun merge(existing: List<OrbRow>, incoming: List<OrbRow>) =
-            if (incoming.isEmpty()) existing else OrbTranscriptLattice().join(existing).join(incoming).events()
+            if (incoming.isEmpty()) existing else newestThoughts(OrbTranscriptLattice().join(existing).join(incoming).events())
 
         fun tail(messages: List<OrbRow>): List<OrbDict> {
             val result = mutableListOf<OrbDict>()

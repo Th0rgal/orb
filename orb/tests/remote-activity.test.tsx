@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import type { Mission } from "../src/api";
+import { NativeMissionView } from "../src/mission/MissionView";
+import { markThoughtPieces, putTranscript } from "../src/missionCache";
+import { storedToStream, type StoredEvent, type StreamEvent } from "../src/stream";
+import { buildTranscript, applyStreamEvents } from "../src/transcriptModel";
+import { join } from "../src/transcriptLattice";
+
+const streamMock = vi.hoisted(() => ({
+  onEvent: undefined as undefined | ((ev: any) => void),
+}));
+const cacheMock = vi.hoisted(() => ({ refreshTranscript: vi.fn(), abandon: vi.fn() }));
+const apiMock = vi.hoisted(() => ({ getMission: vi.fn() }));
+
+vi.mock("../src/api", async () => ({
+  ...await vi.importActual<typeof import("../src/api")>("../src/api"),
+  getMission: apiMock.getMission,
+  listQueuedMessages: vi.fn(async () => []),
+}));
+vi.mock("../src/missionCache", async () => ({
+  ...await vi.importActual<typeof import("../src/missionCache")>("../src/missionCache"),
+  isMissionWarmLive: vi.fn(() => false),
+  isTranscriptBehindMission: vi.fn(() => false),
+  attachMissionStream: (_id: string, handlers: { onEvent: (ev: any) => void }) => {
+    streamMock.onEvent = handlers.onEvent;
+    return () => {};
+  },
+  refreshTranscript: (...args: unknown[]) => cacheMock.refreshTranscript(...args),
+  abandonTranscriptRead: (...args: unknown[]) => cacheMock.abandon(...args),
+}));
+
+const stored = (sequence: number, event_type: string, content: string, metadata: Record<string, unknown> = {}, extra: Partial<StoredEvent> = {}): StreamEvent =>
+  storedToStream({ id: sequence, mission_id: "m", sequence, event_type, timestamp: "2026-12-22T12:00:00Z", content, metadata, event_id: null, tool_call_id: null, tool_name: null, ...extra } as unknown as StoredEvent)!;
+const user = stored(1, "user_message", "Build it");
+const thoughts = (events: StreamEvent[]) => buildTranscript(events).flatMap(item => item.kind === "think" ? [item.text] : []);
+
+describe("one thought is one row", () => {
+  it("grows a thought in place across revisions and tool calls", () => {
+    const first = stored(2, "thinking", "Read", { thought_id: "t1", done: false });
+    let items = buildTranscript([user, first]);
+    const key = items[1].key;
+    items = applyStreamEvents(items, [stored(5, "thinking", "Read the log", { thought_id: "t1", done: true })]);
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ kind: "think", key, text: "Read the log", done: true });
+    items = applyStreamEvents(items, [stored(6, "tool_call", "{}", {}, { tool_call_id: "c1", tool_name: "Bash" }),
+      stored(7, "thinking", "Read the log", { thought_id: "t2", done: true })]);
+    expect(items.map(item => item.kind)).toEqual(["user", "think", "tool", "think"]);
+  });
+
+  it("never shortens a thought when a page returns its shortened copy", () => {
+    expect(thoughts([user, stored(2, "thinking", "Read the whole log", { thought_id: "t1" }),
+      stored(3, "thinking", "Read", { thought_id: "t1", truncated: true })])).toEqual(["Read the whole log"]);
+  });
+
+  it("joins stored pieces, and a merged row replaces the pieces it covers", () => {
+    const piece = (seq: number, text: string) => stored(seq, "thinking", text, { fragment: true });
+    const merged = stored(5, "thinking", "the whole log", { fragment: true, from_sequence: 3 });
+    expect(thoughts([user, piece(2, "Read "), piece(3, "the "), piece(4, "whole "), piece(5, "log")])).toEqual(["Read the whole log"]);
+    expect(thoughts([user, piece(2, "Read "), piece(3, "the "), merged])).toEqual(["Read the whole log"]);
+    for (const events of [join([user, piece(5, "log")], [merged]), join([user, merged], [piece(5, "log")])])
+      expect(thoughts(events)).toEqual(["the whole log"]);
+  });
+
+  it("keeps whole thoughts of other harnesses apart", () => {
+    const rows = [user, stored(2, "thinking", "First plan", { done: true }), stored(3, "thinking", "Second plan", { done: true })];
+    expect(thoughts(rows)).toEqual(["First plan", "Second plan"]);
+    expect(markThoughtPieces(rows, "codex")).toBe(rows);
+  });
+
+  it("joins pieces cached before Core marked them", () => {
+    const rows = [user, stored(2, "thinking", "Read "), stored(3, "thinking", "the log")];
+    expect(thoughts(markThoughtPieces(rows, "claudecode"))).toEqual(["Read the log"]);
+  });
+});
+
+describe("tool names", () => {
+  it("keeps the name when a result has none or only the placeholder", () => {
+    for (const tool_name of [null, "tool"]) {
+      const items = buildTranscript([user, stored(2, "tool_call", "{}", {}, { tool_call_id: "c1", tool_name: "Bash" }),
+        stored(3, "tool_result", "ok", {}, { tool_call_id: "c1", tool_name })]);
+      expect(items[1]).toMatchObject({ kind: "tool", name: "Bash", done: true });
+    }
+  });
+});
+
+describe("a running turn without loaded activity", () => {
+  const id = "m-remote";
+  const mission: Mission = { id, title: "Remote", status: "active", history: [], created_at: "2026-12-22T11:00:00Z", updated_at: "2026-12-22T12:00:00Z" };
+  const page = (stream: StreamEvent[]) => ({ stream, items: buildTranscript(stream), cursor: stream.at(-1)!.sequence, fromLog: true, hasOlder: false, spineComplete: true });
+  const tool = stored(2, "tool_call", '{"command":"make bench"}', {}, { tool_call_id: "c1", tool_name: "Bash" });
+
+  beforeEach(() => {
+    vi.stubGlobal("Worker", class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} });
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
+    cacheMock.refreshTranscript.mockReset();
+    cacheMock.abandon.mockReset();
+    streamMock.onEvent = undefined;
+    apiMock.getMission.mockReset().mockResolvedValue(mission);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("says it is loading, shows live events once the read stalls, and Retry starts a new read", async () => {
+    putTranscript(id, page([user]) as any);
+    cacheMock.refreshTranscript.mockImplementation(() => new Promise(() => {}));
+    const view = render(() => <NativeMissionView id={id} initial={mission} />);
+    await view.findByText("Loading activity…");
+    expect(view.getByText("Build it")).toBeTruthy();
+    await waitFor(() => expect(streamMock.onEvent).toBeTypeOf("function"));
+
+    await vi.advanceTimersByTimeAsync(8100);
+    const retry = await view.findByRole("button", { name: "Retry" });
+    expect(view.getByText("Build it")).toBeTruthy();
+
+    cacheMock.refreshTranscript.mockResolvedValue(page([user, tool]));
+    fireEvent.click(retry);
+    await waitFor(() => expect(view.queryByRole("button", { name: "Retry" })).toBeNull());
+    expect(cacheMock.abandon).toHaveBeenCalledWith(id);
+    await waitFor(() => expect(view.container.textContent).toContain("make bench"));
+  });
+
+  it("does not hide live tool calls behind a stalled read", async () => {
+    putTranscript(id + "-live", page([user]) as any);
+    cacheMock.refreshTranscript.mockImplementation(() => new Promise(() => {}));
+    const view = render(() => <NativeMissionView id={id + "-live"} initial={{ ...mission, id: id + "-live" }} />);
+    await waitFor(() => expect(streamMock.onEvent).toBeTypeOf("function"));
+    streamMock.onEvent!(tool);
+    await vi.advanceTimersByTimeAsync(8100);
+    await waitFor(() => expect(view.container.textContent).toContain("make bench"));
+    expect(view.queryByText("Loading activity…")).toBeNull();
+    expect(view.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+});

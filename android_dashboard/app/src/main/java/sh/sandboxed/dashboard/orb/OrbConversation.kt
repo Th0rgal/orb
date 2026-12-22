@@ -173,6 +173,22 @@ data class OrbTodoEntry(
     val status: String
 )
 
+/** What a running turn shows while it has no activity to list. */
+enum class OrbActivityLoad {
+    Loading, Retry;
+
+    companion object {
+        const val STALL_MS = 8_000L
+
+        fun of(live: Boolean, empty: Boolean, read: Boolean, failed: Boolean, stalled: Boolean): OrbActivityLoad? = when {
+            !live || !empty -> null
+            failed || (!read && stalled) -> Retry
+            !read -> Loading
+            else -> null
+        }
+    }
+}
+
 data class OrbWorkStep(
     val id: String,
     val kind: Kind,
@@ -262,10 +278,45 @@ object OrbTimelineBuilder {
         hasStreamingText: Boolean,
         isLive: Boolean,
         startedAt: String?,
+        /** Unmarked thoughts are pieces: rows cached from Claude or Pi before Core marked them. */
+        thoughtPieces: Boolean = false,
         onAssistant: ((OrbRow, OrbTurn.Assistant) -> Unit)? = null,
     ): Base {
         val turns = mutableListOf<OrbTurn>()
         val pendingWork = mutableListOf<OrbWorkStep>()
+        // The pieces of the thought at the end of `pendingWork`, by log sequence.
+        val pieces = mutableListOf<Pair<Long, String>>()
+
+        fun addThought(ev: OrbRow, text: String) {
+            fun step(id: String, body: String) = OrbWorkStep(
+                id = id,
+                kind = OrbWorkStep.Kind.Thinking,
+                title = OrbJSON.cleanTitle(body).take(80),
+                detail = body,
+                filePath = null
+            )
+            val thought = OrbTranscriptLattice.thoughtField(ev, "thought_id") as? String
+            if (!thought.isNullOrEmpty()) {
+                val id = "thought-$thought"
+                val index = pendingWork.indexOfLast { it.id == id }
+                if (index < 0) pendingWork.add(step(id, text))
+                // A shortened copy never replaces the full thought.
+                else if (text.length > pendingWork[index].detail.orEmpty().length) pendingWork[index] = step(id, text)
+                return
+            }
+            if (OrbTranscriptLattice.thoughtField(ev, "fragment") != true && !thoughtPieces) {
+                pendingWork.add(step(ev.id, text))
+                return
+            }
+            val at = ev.sequenceLong() ?: Long.MAX_VALUE
+            // A page merges pieces into one row that says where it starts.
+            val from = (OrbTranscriptLattice.thoughtField(ev, "from_sequence") as? Number)?.toLong() ?: at
+            val open = pendingWork.lastOrNull()?.takeIf { it.id.startsWith("pieces-") }
+            if (open == null) pieces.clear() else pieces.removeAll { it.first >= from }
+            pieces.add(from to text)
+            val joined = step(open?.id ?: "pieces-$from", pieces.joinToString("") { it.second })
+            if (open == null) pendingWork.add(joined) else pendingWork[pendingWork.lastIndex] = joined
+        }
 
         fun flushWork(live: Boolean, indexSeed: Int) {
             if (pendingWork.isEmpty()) return
@@ -311,15 +362,7 @@ object OrbTimelineBuilder {
                     type.contains("think") || type == "reasoning" -> {
                         val text = OrbJSON.str(data, "thinking", "content", "text", "summary")
                             ?: ev.str("thinking", "content", "text") ?: "Thinking…"
-                        pendingWork.add(
-                            OrbWorkStep(
-                                id = ev.id,
-                                kind = OrbWorkStep.Kind.Thinking,
-                                title = OrbJSON.cleanTitle(text).take(80),
-                                detail = text,
-                                filePath = null
-                            )
-                        )
+                        addThought(ev, text)
                     }
                     type.contains("tool_call") || type == "tool_use" || type == "tool" || type == "action" -> {
                         val step = parseToolStep(ev, data)
@@ -1083,7 +1126,11 @@ fun OrbConversationPage(
     val recoveryObservation = remember(missionId, core) {
         java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
     }
-    val historyLoadMutex = remember(missionId) { kotlinx.coroutines.sync.Mutex() }
+    // Retry replaces the lock, so a stalled read cannot block the next one.
+    var historyLoadMutex by remember(missionId) { mutableStateOf(kotlinx.coroutines.sync.Mutex()) }
+    var activityRead by remember(missionId) { mutableStateOf(false) }
+    var activityFailed by remember(missionId) { mutableStateOf(false) }
+    var activityStalled by remember(missionId) { mutableStateOf(false) }
 
     fun mergeMissionEvents(existing: List<OrbRow>, incoming: List<OrbRow>): List<OrbRow> {
         if (incoming.isEmpty()) return existing
@@ -1625,6 +1672,10 @@ fun OrbConversationPage(
                 anyFetchOk = true
             }
         }
+        if (targetId == missionId) {
+            activityRead = activityRead || anyFetchOk
+            activityFailed = !anyFetchOk
+        }
         // Surface a failed first load instead of a silent empty screen; later polls
         // keep failing quietly while cached turns are on screen.
         if (!historySettled) {
@@ -1811,6 +1862,7 @@ fun OrbConversationPage(
                 OrbWarmSyncCoordinator.canSkipFullRefreshOnReopen(core, id)
             if (canSkipInitial && (messages.isNotEmpty() || events.isNotEmpty())) {
                 historySettled = true
+                activityRead = true
                 liveRow?.let { OrbMissionUnreadStore.markSeen(it) }
             } else {
                 loadHistory(id)
@@ -2694,14 +2746,29 @@ fun OrbConversationPage(
     // The transcript is rebuilt when history changes; a streaming frame only adds its bubble.
     // Changes on the first delta and on clear only; the text itself is read by the bubble.
     val hasStreamingText = live.hasText
-    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow) {
+    val thoughtPieces = (currentMission ?: liveRow)?.str("backend")?.lowercase() in setOf("claudecode", "claude", "pi")
+    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow, thoughtPieces) {
         OrbTimelineBuilder.buildBase(
             messages = messages,
             events = events,
             hasStreamingText = hasStreamingText,
             isLive = isLive,
-            startedAt = liveRow?.str("root_started_at", "started_at", "created_at")
+            startedAt = liveRow?.str("root_started_at", "started_at", "created_at"),
+            thoughtPieces = thoughtPieces
         )
+    }
+    val activityLoad = OrbActivityLoad.of(
+        live = isLive && !isLocalOriginMission,
+        empty = !hasStreamingText && baseTurns.turns.none { it is OrbTurn.WorkFold && it.isLive && (it.steps.isNotEmpty() || it.narration.isNotEmpty()) },
+        read = activityRead,
+        failed = activityFailed,
+        stalled = activityStalled
+    )
+    LaunchedEffect(missionId, activityLoad == OrbActivityLoad.Loading) {
+        if (activityLoad == OrbActivityLoad.Loading) {
+            delay(OrbActivityLoad.STALL_MS)
+            activityStalled = true
+        }
     }
     val allTurns = remember(baseTurns, hasStreamingText) { OrbTimelineBuilder.withLiveBubble(baseTurns, hasStreamingText) }
 
@@ -3405,6 +3472,8 @@ fun OrbConversationPage(
                         val workingLabel = when {
                             handoffActive -> "Sending…"
                             slotWait != null -> slotWait.label
+                            turn.isLive && activityLoad == OrbActivityLoad.Loading -> "Loading activity…"
+                            turn.isLive && activityLoad == OrbActivityLoad.Retry -> "Activity is taking too long to load"
                             turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
                             else -> null
                         }
@@ -3423,6 +3492,12 @@ fun OrbConversationPage(
                                     }.getOrNull()
                                 },
                                 onPreviewFile = { fileState.previewFilePath = it },
+                                onRetry = if (turn.isLive && activityLoad == OrbActivityLoad.Retry) ({
+                                    activityFailed = false
+                                    activityStalled = false
+                                    historyLoadMutex = kotlinx.coroutines.sync.Mutex()
+                                    missionId?.let { scope.launch { loadHistory(it) } }
+                                }) else null,
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = mState.isForcingSlot
                             )
@@ -4536,6 +4611,7 @@ internal fun OrbAssistantTurnView(
 fun OrbWorkFoldView(
     fold: OrbTurn.WorkFold,
     onPreviewFile: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     onForceSlot: (() -> Unit)? = null,
     forceSlotPending: Boolean = false,
     loadDetails: (suspend (String) -> String?)? = null
@@ -4674,6 +4750,20 @@ fun OrbWorkFoldView(
                     .weight(1f, fill = false)
                     .orbShimmer(active = fold.isLive)
             )
+            if (onRetry != null) {
+                Text(
+                    text = "Retry",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .border(1.dp, OrbStyle.borderStrong, CircleShape)
+                        .orbPressClickable(onClick = onRetry)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("activity-retry")
+                )
+            }
             if (fold.isLive && onForceSlot != null) {
                 Box(
                     modifier = Modifier

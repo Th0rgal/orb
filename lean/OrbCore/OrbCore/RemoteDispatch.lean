@@ -1930,6 +1930,11 @@ private structure RemoteStreamAcc where
       sends `result`, stays open while they run, then starts a new turn itself. -/
   backgroundTasks  : Nat := 0
   turnEnded        : Bool := false
+  /-- The thought being streamed. It is one `thinking` event, rewritten as it grows. -/
+  thought          : String := ""
+  thoughtId        : String := ""
+  thoughtUnsaved   : Bool := false
+  thoughtSavedMs   : Nat := 0
 
 /-- The harness finished its turn and is only waiting for jobs it left running. -/
 private def awaitingBackground (acc : RemoteStreamAcc) : Bool :=
@@ -2191,6 +2196,32 @@ def upsertMissionTextDeltaAndBroadcast
       publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId) (some seq)
   | .error _ =>
     publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId)
+
+/-- Store the thought streamed so far. `done` closes it: the next piece starts another event.
+    Installed Android versions show a thought only once it is done. -/
+private def saveThought (store : CoreStore) (broadcastHub? : Option BroadcastHub) (missionId : String)
+    (acc : RemoteStreamAcc) (done : Bool) : IO RemoteStreamAcc := do
+  if acc.thoughtId.isEmpty || (!done && !acc.thoughtUnsaved) then return acc
+  let closed := { acc with thought := "", thoughtId := "", thoughtUnsaved := false }
+  if acc.thought.trimAscii.isEmpty then
+    return (if done then closed else acc)
+  let payload := renderCompact (.obj #[("content", .str acc.thought), ("thought_id", .str acc.thoughtId),
+    ("done", .bool done)])
+  let nowIso := formatEpochIso8601Utc (← nowEpoch)
+  match ← upsertMissionThought store missionId acc.thoughtId payload nowIso with
+  | .ok seq =>
+    if !(← isBroadcastHubBridged broadcastHub?) then
+      publishControlEvent broadcastHub? "thinking" payload (some missionId) (some seq)
+  | .error _ => publishControlEvent broadcastHub? "thinking" payload (some missionId)
+  if done then return closed
+  let now ← IO.monoMsNow
+  return { acc with thoughtUnsaved := false, thoughtSavedMs := now }
+
+private def growThought (acc : RemoteStreamAcc) (piece : String) (id? : Option String) : IO RemoteStreamAcc := do
+  if piece.isEmpty then return acc
+  let fresh := s!"{← nowEpoch}-{← IO.monoNanosNow}"
+  let id := if acc.thoughtId.isEmpty then (id?.filter (!·.isEmpty)).getD fresh else acc.thoughtId
+  return { acc with thought := acc.thought ++ piece, thoughtId := id, thoughtUnsaved := true }
 
 private def resumableGoalSession (backend sid : String) : Bool :=
   match RemoteGoal.normalizeHarness backend with
@@ -2881,6 +2912,12 @@ private def ingestClaudeStreamLine
   next := { next with backgroundTasks := tasks, turnEnded := ended }
   if ty == "result" && awaitingBackground next then
     emitMissionPresentationNotice store missionId "mission_activity" (activity? := some waitingForBackground)
+  -- Close the thought before anything that follows it is stored.
+  let event := jv.fieldOrNull "event"
+  let thinks := (event.fieldStr? "type") == some "ping" ||
+    #["thinking_delta", "signature_delta"].contains (((event.fieldOrNull "delta").fieldStr? "type").getD "")
+  if #["assistant", "user", "result"].contains ty || (ty == "stream_event" && !thinks) then
+    next ← saveThought store broadcastHub? missionId next true
   if ty == "stream_event" then
     let ev := jv.fieldOrNull "event"
     if (ev.fieldStr? "type") == some "content_block_delta" then
@@ -2896,10 +2933,7 @@ private def ingestClaudeStreamLine
             (renderCompact (.obj #[("content", .str full), ("delta", .str piece)]))
             nowIso none
       else if dty == "thinking_delta" then
-        let th := (delta.fieldStr? "thinking").getD ""
-        if !th.isEmpty then
-          emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
-            (renderCompact (.obj #[("content", .str th)])) nowIso
+        next ← growThought next ((delta.fieldStr? "thinking").getD "") (jv.fieldStr? "uuid")
   else if ty == "assistant" then
     let msg := jv.fieldOrNull "message"
     if let some used := claudeParentContext? jv then
@@ -3001,7 +3035,11 @@ private def ingestRemoteHarnessLine
       next := { next with lastError? := some em }
     if parsed.thinking?.isSome || parsed.activity?.isSome || !parsed.textDelta.isEmpty then
       next := { next with sawActivity := true }
-    if let some th := parsed.thinking? then
+    if parsed.thinkingChunk then
+      next ← growThought next (parsed.thinking?.getD "") none
+    else
+      next ← saveThought store broadcastHub? missionId next true
+    if let some th := parsed.thinking?.filter (fun _ => !parsed.thinkingChunk) then
       emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
         (renderCompact (.obj #[("content", .str th)])) nowIso
     if let some act := parsed.activity? then
@@ -3157,7 +3195,8 @@ private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
     ("input", (acc.inputTokens?.map fun n => JVal.nat n.toNat).getD .null),
     ("output", (acc.outputTokens?.map fun n => JVal.nat n.toNat).getD .null),
     ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null),
-    ("background", .nat acc.backgroundTasks), ("turn_ended", .bool acc.turnEnded)])
+    ("background", .nat acc.backgroundTasks), ("turn_ended", .bool acc.turnEnded),
+    ("thought", .str acc.thought), ("thought_id", .str acc.thoughtId)])
 
 private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset : Nat)
     (raw : String) : Option RemoteStreamAcc := do
@@ -3177,6 +3216,8 @@ private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset :
            cacheReadTokens? := (receipt.fieldNat? "cached").map Nat.toUInt64,
            backgroundTasks := (receipt.fieldNat? "background").getD 0,
            turnEnded := (receipt.fieldBool? "turn_ended").getD false,
+           thought := (receipt.fieldStr? "thought").getD "", thoughtId := (receipt.fieldStr? "thought_id").getD "",
+           thoughtUnsaved := (receipt.fieldStr? "thought").any (!·.isEmpty),
            lastMessageId? := if lastId.isEmpty then none else some lastId }
 
 /-- Checkpoint only complete records, so recovery rereads any unfinished record.
@@ -3192,6 +3233,9 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
     next ← ingestRemoteHarnessLine store broadcastHub? backend missionId line goalJobId? next
   if terminalEof && !tail.trimAscii.toString.isEmpty then
     next ← ingestRemoteHarnessLine store broadcastHub? backend missionId tail goalJobId? next
+  -- Streaming reads arrive ten times a second. Twice is enough for a thought that is still growing.
+  if terminalEof || next.thoughtSavedMs + 500 ≤ (← IO.monoMsNow) then
+    next ← saveThought store broadcastHub? missionId next terminalEof
   let tail := if terminalEof then "" else tail
   if !lines.isEmpty || terminalEof then
     let published := nextOffset - tail.utf8ByteSize

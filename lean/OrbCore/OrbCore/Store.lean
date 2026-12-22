@@ -5928,15 +5928,11 @@ def appendMissionEvent
     return .ok (some payloadJson, ())
   return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
-/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
-    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
-    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
-    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
-    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
-    and incremental `"delta"`) to live event listeners in commit order. -/
-def upsertMissionTextDelta
-    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
-    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+/-- Commit one revision of a growing event: update the row `openRow?` finds, or insert one.
+    Allocates the next `seq`, and dispatches `livePayloadJson` to listeners in commit order. -/
+private def upsertGrowingEvent
+    (st : CoreStore) (missionId eventType fullPayloadJson livePayloadJson createdAt : String)
+    (openRow? : IO (Option Nat)) : IO (Except String UInt64) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5950,7 +5946,6 @@ def upsertMissionTextDelta
         else
           set { s with queue := nextQ, draining := true }
           return true
-  let codexKey := codexItemId?.getD ""
   let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
     if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
@@ -5961,27 +5956,7 @@ def upsertMissionTextDelta
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
       let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
-        "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
-        #[missionId]
-      let lastNonDeltaId : Nat :=
-        match nonDeltaRes with
-        | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
-        | .error _ => 0
-      let openRes ← execParamQueryUnlocked st.missionsDb
-        ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
-         "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
-         "AND id>CAST(?2 AS INTEGER) " ++
-         "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
-        #[missionId, s!"{lastNonDeltaId}"]
-      let existingId? : Option Nat :=
-        match openRes with
-        | .ok rows =>
-          if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
-            (rows[1]![0]?).bind String.toNat?
-          else
-            none
-        | .error _ => none
+      let existingId? ← openRow?
       let writeRes : Except String Unit ←
         match existingId? with
         | some rowId =>
@@ -5991,7 +5966,7 @@ def upsertMissionTextDelta
           | .error e => pure (.error e)
           | .ok _ => pure (.ok ())
         | none =>
-          insertPreparedEventUnlocked st.missionsDb missionId nextSeq "text_delta" fullPayloadJson createdAt
+          insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType fullPayloadJson createdAt
       match writeRes with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -6002,7 +5977,7 @@ def upsertMissionTextDelta
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
         | .ok () =>
-          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, "text_delta", livePayloadJson, createdAt⟩
+          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, eventType, livePayloadJson, createdAt⟩
           return .ok (nextSeq, shouldSpawn)
   match txRes with
   | .error e => return .error e
@@ -6014,9 +5989,70 @@ def upsertMissionTextDelta
     | some ref, none =>
       let listeners ← ref.get
       for (_, cb) in listeners do
-        try cb missionId committedSeq "text_delta" livePayloadJson createdAt catch _ => pure ()
+        try cb missionId committedSeq eventType livePayloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
     return .ok committedSeq
+
+/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
+    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
+    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
+    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
+    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
+    and incremental `"delta"`) to live event listeners in commit order. -/
+def upsertMissionTextDelta
+    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
+    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+  let codexKey := codexItemId?.getD ""
+  upsertGrowingEvent st missionId "text_delta" fullPayloadJson livePayloadJson createdAt do
+    let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
+      "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
+      #[missionId]
+    let lastNonDeltaId : Nat :=
+      match nonDeltaRes with
+      | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+      | .error _ => 0
+    let openRes ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+       "AND id>CAST(?2 AS INTEGER) " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId, s!"{lastNonDeltaId}"]
+    return (
+      match openRes with
+      | .ok rows =>
+        if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
+          (rows[1]![0]?).bind String.toNat?
+        else
+          none
+      | .error _ => none)
+
+/-- Store a streamed thought as one row that grows, found again by its `thought_id`. -/
+def upsertMissionThought
+    (st : CoreStore) (missionId thoughtId payloadJson createdAt : String) : IO (Except String UInt64) :=
+  upsertGrowingEvent st missionId "thinking" payloadJson payloadJson createdAt do
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.thought_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='thinking' " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId] | return none
+    let some row := rows[1]? | return none
+    return if row[1]? == some thoughtId then row[0]?.bind String.toNat? else none
+
+/-- Whether this mission's `thinking` rows without a `thought_id` are pieces of a thought. Claude
+    and Pi stream thoughts, and Core stored each piece as a row until 22 December 2026. The other
+    harnesses report whole thoughts, which must stay separate. -/
+def storesThoughtPieces (st : CoreStore) (missionId : String) : IO Bool := do
+  let .ok rows ← execParamQuery st.missionsDb "SELECT LOWER(COALESCE(backend,'')) FROM missions WHERE id=?1;" #[missionId]
+    | return false
+  return #["claudecode", "claude", "pi"].contains ((rows[1]?.bind (·[0]?)).getD "")
+
+/-- Mark a stored piece of a thought, so clients join it to its neighbours. -/
+def stampThoughtPiece (pieces : Bool) (evType payloadJson : String) : String := Id.run do
+  if pieces && evType == "thinking" then
+    if let .ok (.obj pairs) := OrbBin.Json.parse payloadJson then
+      unless pairs.any (fun (k, _) => k == "thought_id") do
+        return renderCompact (.obj (pairs.push ("fragment", .bool true)))
+  return payloadJson
 
 /-- Strip internal `"delta"` field from a `text_delta` payload that already carries full `"content"`,
     keeping legacy SSE and non-incremental subscribers on exact full-snapshot semantics. -/
@@ -6106,6 +6142,9 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("queued", .bool q)
     if let some d := jv.fieldBool? "done" then
       extraMetaPairs := extraMetaPairs.push ("done", .bool d)
+    if evType == "thinking" then
+      for key in #["thought_id", "fragment", "from_sequence", "truncated"] do
+        if let some value := jv.field? key then extraMetaPairs := extraMetaPairs.push (key, value)
     if let some stVal := jv.fieldStr? "status" then
       extraMetaPairs := extraMetaPairs.push ("status", .str stVal)
     if let some srcVal := jv.fieldStr? "source" then
@@ -6331,7 +6370,7 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
     "ORDER BY eff_seq DESC, id DESC LIMIT CAST(?2 AS INTEGER);"
   let .ok rows ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped + 1}"] | return none
   let human := ((rows[clamped]?.bind (·[0]?)).bind String.toNat?).getD 0
-  let sizes := s!"SELECT {eff} AS pos, CASE WHEN event_type IN ('tool_call','tool_result') THEN 0 ELSE " ++
+  let sizes := s!"SELECT {eff} AS pos, CASE WHEN event_type IN ('tool_call','tool_result','thinking') THEN 0 ELSE " ++
     "length(CAST(COALESCE(NULLIF(NULLIF(payload,'{}'),''),content,'') AS BLOB)) END FROM mission_events " ++
     s!"WHERE mission_id=?1 AND {eff}>=CAST(?2 AS INTEGER) AND NOT (event_type='text_delta' AND {eff}<" ++
     "COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' AND seq>0),0)) " ++
@@ -6349,7 +6388,9 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
 /-- Query a cursor-paginated slice of `mission_events` matching `X-Orb-Events-Protocol: 1` semantics
     across both native `seq`/`payload` rows and legacy `sequence`/`content` rows.
     Pushes `typesFilter` / `view=transcript` into SQL `WHERE` *before* `LIMIT` and projects oversized
-    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set. -/
+    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set.
+    `activityTail` (the newest page of `/open`) lets only events other than thoughts count towards
+    `limit`, joins stored thought pieces, and shortens older thoughts past half the byte budget. -/
 def queryMissionEventsPage
     (st : CoreStore) (missionId : String)
     (sinceSeq? beforeSeq? : Option UInt64)
@@ -6358,7 +6399,7 @@ def queryMissionEventsPage
     (maxPayload? : Option Nat := none)
     (view? : Option String := none)
     (minSeq? : Option UInt64 := none) (byteBudget? : Option Nat := none)
-    (rawTail : Bool := false) : IO (Except String MissionEventsPage) := do
+    (rawTail : Bool := false) (activityTail : Bool := false) : IO (Except String MissionEventsPage) := do
   let clampedLim := max 1 (min 500 limit)
   let fetchLim := clampedLim + 1
   let (maxSeq, useIndexedSequence) ←
@@ -6449,14 +6490,27 @@ def queryMissionEventsPage
       params := params.push t
       tPhs := tPhs.push s!"?{params.size}"
     whereSql := whereSql ++ s!" AND event_type IN ({String.intercalate "," tPhs.toList})"
-  params := params.push s!"{fetchLim}"
+  let activityTail := activityTail && !forwardOrder
+  if activityTail then
+    -- The page starts at the `limit`-th newest event that is not a thought.
+    let floorSql := s!"SELECT {effSeqExpr} AS eff_seq FROM mission_events {whereSql} AND event_type<>'thinking' " ++
+      s!"ORDER BY eff_seq DESC, id DESC LIMIT 1 OFFSET CAST(?{params.size + 1} AS INTEGER);"
+    let .ok floorRows ← execParamQuery st.missionsDb floorSql (params.push s!"{clampedLim}")
+      | return .error "mission_events_floor_failed"
+    if let some floor := floorRows[1]?.bind (·[0]?) then
+      params := params.push floor
+      whereSql := whereSql ++ s!" AND {effSeqExpr}>=CAST(?{params.size} AS INTEGER)"
+  let scanLim := if activityTail then 5000 else fetchLim
+  let pieces ← storesThoughtPieces st missionId
+  params := params.push s!"{scanLim}"
   let orderDir := if forwardOrder then "ASC" else "DESC"
   let coldTail := sinceSeq?.isNone && beforeSeq?.isNone && effTypes.isEmpty
   let (payloadCol, contentCol, overBudget) := match byteBudget? with
     | none => (payloadExpr, contentExpr, "0")
     | some cap =>
       let protectNewest := if coldTail then s!"{effSeqExpr}<>{maxSeq} AND " else ""
-      let oversized := protectNewest ++ s!"event_type NOT IN ('tool_call','tool_result') AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
+      let bounded := if activityTail then "'tool_call','tool_result','thinking'" else "'tool_call','tool_result'"
+      let oversized := protectNewest ++ s!"event_type NOT IN ({bounded}) AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
       (s!"CASE WHEN {oversized} THEN '' ELSE {payloadExpr} END",
        s!"CASE WHEN {oversized} THEN '' ELSE {contentExpr} END", oversized)
   let cols :=
@@ -6468,24 +6522,55 @@ def queryMissionEventsPage
   let .ok rs := rowsRes | return .error "mission_events_query_failed"
   let mut rawItems : Array (UInt64 × String) := #[]
   let mut used := 2
-  let mut overflow := false
-  for i in [1:rs.size] do
-    if rawItems.size == clampedLim || rs[i]![11]? == some "1" then
+  let mut overflow := activityTail && rs.size > scanLim
+  let mut counted := 0
+  let mut thoughtBytes := 0
+  let thoughtCap := (byteBudget?.getD 131072) / 2
+  let mut i := 1
+  while i < rs.size do
+    let r := rs[i]!
+    let et := (r[2]?).getD ""
+    let thought := activityTail && et == "thinking"
+    if (!thought && counted == clampedLim) || r[11]? == some "1" then
       overflow := true
       break
-    let r := rs[i]!
     let rid := (((r[0]?).bind String.toNat?).getD 0).toUInt64
     let seq := (((r[1]?).bind String.toNat?).getD 0).toUInt64
-    let et := (r[2]?).getD ""
-    let pl ← hydrateMissionEventPayload st.rootDir
-      ((r[3]?).getD "") ((r[5]?).getD "") ((r[6]?).getD "") ((r[7]?).getD "")
-      ((r[8]?).getD "") ((r[9]?).getD "") ((r[10]?).getD "")
+    let hydrate : Array String → IO String := fun row => do
+      let raw ← hydrateMissionEventPayload st.rootDir
+        ((row[3]?).getD "") ((row[5]?).getD "") ((row[6]?).getD "") ((row[7]?).getD "")
+        ((row[8]?).getD "") ((row[9]?).getD "") ((row[10]?).getD "")
+      return stampThoughtPiece pieces et raw
+    let mut pl ← hydrate r
+    i := i + 1
+    if thought then
+      let parsed := (OrbBin.Json.parse pl).toOption.getD .null
+      let mut text := (parsed.fieldStr? "content").getD ""
+      let mut fields := match parsed with | .obj pairs => pairs | _ => #[]
+      let mut from_ := seq
+      if parsed.fieldBool? "fragment" == some true then
+        -- Rows are newest first: join the pieces right before this one.
+        let mut parts := #[text]
+        while i < rs.size && (rs[i]![2]?) == some "thinking" do
+          let piece := (OrbBin.Json.parse (← hydrate rs[i]!)).toOption.getD .null
+          if piece.fieldBool? "fragment" != some true then break
+          parts := parts.push ((piece.fieldStr? "content").getD "")
+          from_ := ((((rs[i]![1]?).bind String.toNat?)).getD 0).toUInt64
+          i := i + 1
+        text := String.join parts.reverse.toList
+        fields := fields.push ("from_sequence", .nat from_.toNat)
+      if thoughtBytes + text.utf8ByteSize > thoughtCap && text.utf8ByteSize > 256 then
+        text := bytePrefix text 256
+        fields := fields.push ("truncated", .bool true)
+      thoughtBytes := thoughtBytes + text.utf8ByteSize
+      pl := renderCompact (.obj ((fields.filter (·.1 != "content")).push ("content", .str text)))
     let ts := (r[4]?).getD ""
     let item := renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?
     used := used + item.utf8ByteSize + (if rawItems.isEmpty then 0 else 1)
     if byteBudget?.any (used > ·) && !(coldTail && rawItems.isEmpty) then
       overflow := true
       break
+    unless thought do counted := counted + 1
     rawItems := rawItems.push (seq, item)
   let hasMoreFromLimit := overflow
   let ordered := if forwardOrder then rawItems else rawItems.reverse
@@ -6573,6 +6658,7 @@ def queryMissionSyncReplayFrames
     let cnt := if rs.size > 0 then rs.size - 1 else 0
     if cnt > maxReplay then
       return .ok (#[], maxSeq, true)
+    let pieces ← storesThoughtPieces st missionId
     let mut frames : Array String := Array.mkEmpty cnt
     let mut lastSeq := s
     for i in [1:rs.size] do
@@ -6584,7 +6670,7 @@ def queryMissionSyncReplayFrames
         ((r[7]?).getD "") ((r[8]?).getD "") ((r[9]?).getD "")
       let ts := (r[3]?).getD ""
       lastSeq := seq
-      frames := frames.push (renderSyncWsEventJson missionId seq et pl ts maxPayload? false)
+      frames := frames.push (renderSyncWsEventJson missionId seq et (stampThoughtPiece pieces et pl) ts maxPayload? false)
     return .ok (frames, max maxSeq lastSeq, false)
 
 /-- Fetch full untruncated `tool_call` + `tool_result` event rows for `GET /api/control/missions/:id/tool-calls/:callId`. -/

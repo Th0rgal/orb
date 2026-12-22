@@ -14,7 +14,8 @@ import { isCancellationRequestedNotice, isGeneratedRemoteJobStatus, transientNot
 
 export type StreamItem =
   | { kind: "user"; key: string; text: string; images?: DraftImage[]; messageId?: string; eventId?: string; sequence?: number; source?: string; presentation?: string; origin?: string; delaySeconds?: number; senderUsername?: string; queued?: boolean; attached?: boolean; receipt?: boolean; /** Server time the message was stored (ISO), when known. */ at?: string }
-  | { kind: "think"; key: string; text: string; done: boolean }
+  /** `thoughtId`: one thought that grows. `joined`: rebuilt from pieces older Core stored as rows. */
+  | { kind: "think"; key: string; text: string; done: boolean; thoughtId?: string; joined?: true }
   | { kind: "text"; key: string; text: string; live: boolean; goalMarkedText?: string; eventId?: string; sequence?: number; /** When the turn this text closes completed (ISO), when known. */ at?: string; /** The producer's one bubble for a whole response (text_delta_latest), across tool boundaries: it holds the answer, never only narration. */ cumulative?: boolean }
   | { kind: "error"; key: string; text: string; terminal?: boolean; cancelled?: boolean; title?: string; /** Account the owner must verify (Core's `account_action`). */ accountAction?: AccountAction }
   | {
@@ -95,6 +96,8 @@ export class TranscriptReducer {
   private glued = new Map<string, string>();
   /** Suppressed replayed live text accumulated against lastFinal across suffix inserts. */
   private suppressedFinalPrefix = "";
+  /** The pieces behind each `joined` thought, by row key and log sequence. */
+  private pieces = new Map<string, { sequence: number; text: string }[]>();
   private identity?: string;
   private key(kind: string) {
     const base = kind + ":" + this.identity;
@@ -120,6 +123,7 @@ export class TranscriptReducer {
     copy.carried = this.carried;
     copy.glued = new Map(this.glued);
     copy.suppressedFinalPrefix = this.suppressedFinalPrefix;
+    copy.pieces = new Map(this.pieces);
     copy.identity = this.identity;
     return copy;
   }
@@ -606,6 +610,38 @@ export class TranscriptReducer {
       }
       case "thinking": {
         const text=str(d.content),done=d.done===true,want=text.trim();
+        const at=this.items.length-1,tail=this.items[at];
+        const thoughtId=str(d.thought_id);
+        if(thoughtId){
+          if(!want)return;
+          let index=at;
+          while(index>=0){const row=this.items[index];if(row.kind==="think"&&row.thoughtId===thoughtId)break;index--;}
+          const row=this.items[index];
+          // A later read can only add to a thought: a shortened copy never replaces the full one.
+          if(row?.kind==="think")this.put(index,{...row,text:text.length>row.text.length?text:row.text,done:row.done||done});
+          else{
+            if(tail?.kind==="think"&&!tail.done)this.put(at,{...tail,done:true});
+            this.items.push({kind:"think",key:`think:${thoughtId}`,text,done,thoughtId});
+          }
+          return;
+        }
+        if(d.fragment===true&&text){
+          const end=ev.sequence??Number.MAX_SAFE_INTEGER;
+          const from=typeof d.from_sequence==="number"?d.from_sequence:end;
+          if(tail?.kind==="think"&&tail.joined){
+            // A page can repeat pieces already joined here, merged into one row that says where it starts.
+            const kept=(this.pieces.get(tail.key)??[{sequence:-1,text:tail.text}]).filter(piece=>piece.sequence<from);
+            const pieces=[...kept,{sequence:from,text}];
+            this.pieces.set(tail.key,pieces);
+            this.put(at,{...tail,text:pieces.map(piece=>piece.text).join(""),done});
+          }else{
+            if(tail?.kind==="think"&&!tail.done)this.put(at,{...tail,done:true});
+            const key=`think:seq:${from}`;
+            this.pieces.set(key,[{sequence:from,text}]);
+            this.items.push({kind:"think",key,text,done,joined:true});
+          }
+          return;
+        }
         const liveLast=last?.kind==="think"&&!last.done;
         // Empty or closing reasoning carries nothing to show.
         if(!want){if(liveLast&&done)this.removeAt(this.items.length-1);return;}
@@ -623,7 +659,9 @@ export class TranscriptReducer {
       case "tool_result": {
         const callId = str(d.tool_call_id ?? d.id) || (ev.eventId ?? (ev.sequence != null ? `seq:${ev.sequence}` : ""));
         const index = this.tools.get(callId);
-        const name = str(d.name ?? d.tool_name ?? d.label);
+        // A result often carries no name. "tool" is a placeholder, never a better one.
+        const named = str(d.name ?? d.tool_name ?? d.label);
+        const name = named === "tool" ? "" : named;
         // A finished call whose id comes back is a new call: OpenCode history
         // from before Core made its ids unique reused `call_0` per response.
         // A re-emitted call (Antigravity repeats some) carries the same arguments;

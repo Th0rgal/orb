@@ -423,7 +423,9 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
     case "text_delta":
       return d({ content: ev.content, at: ev.timestamp });
     case "thinking":
-      return d({ content: ev.content, done: ev.metadata?.done === true });
+      return d({ content: ev.content, done: ev.metadata?.done === true,
+        ...Object.fromEntries(["thought_id", "fragment", "from_sequence", "truncated"]
+          .flatMap(key => ev.metadata?.[key] == null ? [] : [[key, ev.metadata[key]]])) });
     case "user_message": {
       const metaId = typeof ev.metadata?.id === "string" && ev.metadata.id ? ev.metadata.id : undefined;
       return d({ id: ev.client_message_id ?? ev.metadata?.client_message_id ?? ev.event_id ?? metaId, presentation: ev.metadata?.presentation, origin: ev.metadata?.origin, delay_seconds: ev.metadata?.delay_seconds, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
@@ -460,7 +462,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         args = ev.content;
       }
-      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name ?? "tool", args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, ...(ev.tool_name ? { name: ev.tool_name } : {}), args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "tool_result": {
       let result: unknown = ev.content;
@@ -469,7 +471,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         /* plain string */
       }
-      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name ?? "tool", result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? "", ...(ev.tool_name ? { name: ev.tool_name } : {}), result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;

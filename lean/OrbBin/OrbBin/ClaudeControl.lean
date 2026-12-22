@@ -1757,6 +1757,8 @@ structure OneShotLineParsed where
   errorMsg?        : Option String := none
   activity?        : Option LocalActivityItem := none
   thinking?        : Option String := none
+  /-- `thinking?` is a piece of a thought still being streamed (Pi). -/
+  thinkingChunk    : Bool := false
   /-- ID of a completed Codex assistant item or an OpenCode ACP message chunk. -/
   messageId?       : Option String := none
   isChunk          : Bool := false
@@ -2366,7 +2368,7 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
     let ameTy := (ame.fieldStr? "type").getD ""
     if ameTy == "thinking_delta" then
       let th := (ame.fieldStr? "delta").getD ""
-      return { thinking? := if th.isEmpty then none else some th }
+      return { thinking? := if th.isEmpty then none else some th, thinkingChunk := true }
     else if ameTy == "text_delta" then
       return { textDelta := (ame.fieldStr? "delta").getD "", isChunk := true }
     else if ameTy == "error" then

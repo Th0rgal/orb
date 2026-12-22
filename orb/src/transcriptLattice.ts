@@ -67,7 +67,8 @@ function richer(a: StreamEvent, b: StreamEvent) {
   if (a === b) return a;
   // Equal-detail duplicates can arrive from both the log and live stream.
   // Prefer the stored identity for recovery evidence, with a stable tie break.
-  const rank = detail(a) - detail(b) || Number(a.storedId != null) - Number(b.storedId != null);
+  const pieces = (e: StreamEvent) => e.data.from_sequence != null ? 2 : e.data.fragment ? 1 : 0;
+  const rank = detail(a) - detail(b) || pieces(a) - pieces(b) || Number(a.storedId != null) - Number(b.storedId != null);
   const winner = rank ? (rank > 0 ? a : b) :
     compare(valueKey(a), valueKey(b)) >= 0 ? a : b;
   if (a.type !== "user_message") return winner;
