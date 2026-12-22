@@ -70,6 +70,64 @@ describe("shared/orb-spec/fixtures/scroll-policy.json (lean/Orb/Scroll.lean)", (
     });
   });
 
+  it.each(["mission", "btw"])("%s preserves wheel movement when the dock settles before scroll delivery", async kind => {
+    const { createRoot } = await import("solid-js");
+    const { createPinnedScroll } = await import("../src/mission/pinnedScroll");
+    await createRoot(async dispose => {
+      const el = document.createElement("div");
+      el.className = kind === "btw" ? "btw-thread" : "scroll";
+      if (kind === "mission") el.innerHTML = '<div class="col"><div data-virtual-transcript></div></div>';
+      const row = document.createElement("article");
+      row.setAttribute(kind === "btw" ? "data-side-turn" : "data-turn-key", "first");
+      (el.querySelector("[data-virtual-transcript]") ?? el).appendChild(row);
+      document.body.appendChild(el);
+      let height = 2400, writes = 0, offset = 0;
+      Object.defineProperties(el, {
+        scrollHeight: { get: () => height },
+        clientHeight: { value: 400 },
+        clientWidth: { value: 500 },
+      });
+      el.scrollTop = 2000;
+      el.scrollTo = () => { writes++; el.scrollTop = height - 400; };
+      row.getBoundingClientRect = () => new DOMRect(0, offset - el.scrollTop, 500, height);
+      try {
+        const pin = createPinnedScroll({ key: () => kind });
+        pin.ref(el);
+        await Promise.resolve();
+        // Multiple independent notifications for an already pinned frame.
+        for (let i = 0; i < 20; i++) pin.settle();
+        const unchangedWrites = writes;
+        height += 50;
+        pin.settle();
+        expect(el.scrollTop).toBe(2050);
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        el.scrollTop = 400;
+        pin.onScroll();
+        pin.captureAnchor();
+        for (const delta of [80, -60, 120]) {
+          el.dispatchEvent(new WheelEvent("wheel", { deltaY: delta }));
+          const expected = el.scrollTop + delta;
+          el.scrollTop = expected;
+          height += 30; // a reply grows below the viewport before scroll is delivered
+          pin.settle();
+          expect(el.scrollTop).toBe(expected);
+          pin.onScroll();
+          pin.captureAnchor();
+        }
+        // A genuine prepend correction still belongs to the layout owner.
+        offset += 70;
+        height += 70;
+        const before = el.scrollTop;
+        pin.settle();
+        expect(el.scrollTop).toBe(before + 70);
+        expect(unchangedWrites).toBe(0);
+      } finally {
+        dispose();
+        el.remove();
+      }
+    });
+  });
+
   it("keeps downward scrolling in /btw when mutations or settle fire before deferred anchor rAF", async () => {
     const { createRoot } = await import("solid-js");
     const { createPinnedScroll } = await import("../src/mission/pinnedScroll");

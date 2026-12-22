@@ -478,6 +478,8 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       const hasMetaError = typeof ev.metadata?.error === "string" && !!ev.metadata.error.trim();
       const failedAnswerOutcome = ev.metadata?.answer_outcome === "failed" && !hasMetaError;
       return d({
+        ...(ev.metadata?.run_generation != null ? { run_generation: ev.metadata.run_generation } : {}),
+        ...(ev.metadata?.state_revision != null ? { state_revision: ev.metadata.state_revision } : {}),
         status: ev.metadata?.status,
         reason: ev.metadata?.reason,
         ...(ev.metadata?.answer_outcome ? { answer_outcome: ev.metadata.answer_outcome } : {}),

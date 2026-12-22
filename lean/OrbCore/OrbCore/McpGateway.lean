@@ -2311,7 +2311,7 @@ def dispatchMcpToolCall
                 #[mid, nowIso, toString preGen] then return .error e
             let payload := renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])
             return .ok (some payload, true)
-          let .ok (_, _, applied) ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare
+          let .ok (_, _, applied) ← appendPreparedMissionStatus store mid nowIso prepare
             | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
           if applied then
             pure "cancelled"

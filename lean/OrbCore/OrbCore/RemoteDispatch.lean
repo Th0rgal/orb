@@ -2490,7 +2490,7 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str eventContent),
       ("reason", .str nextReason), ("metadata", .obj metadata)])
     return .ok (some payload, (nextStatus, nextReason, iteration))
-  match ← appendPreparedMissionEvent store mid "mission_status_changed" ts prepare with
+  match ← appendPreparedMissionStatus store mid ts prepare with
   | .error e => return .error e
   | .ok (seq, payload, decision) =>
     if !(← isBroadcastHubBridged hub) then
@@ -3382,7 +3382,7 @@ def applyLateRemoteCancelFence
     let fields : Array (String × JVal) := #[("status", .str nextStatus), ("reason", .str reason), ("metadata", metadata)]
     let fields := if finalText.isEmpty then fields else fields.push ("content", .str finalText)
     return .ok (some (renderCompact (.obj fields)), some reason)
-  match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
+  match ← appendPreparedMissionStatus store missionId nowIso prepare with
   | .error e => return .error e
   | .ok (_, _, none) =>
     if !cancelJobId.isEmpty then

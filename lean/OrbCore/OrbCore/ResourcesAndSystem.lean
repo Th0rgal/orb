@@ -2755,7 +2755,7 @@ private def settleClientReceipt (store : CoreStore) (hub : Option BroadcastHub)
     let payload := renderCompact (.obj #[("type", .str "mission_status_changed"), ("mission_id", .str mid),
       ("status", .str status), ("updated_at", .str nowIso), ("metadata", .obj evidence)])
     return .ok (some payload, ())
-  match ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare with
+  match ← appendPreparedMissionStatus store mid nowIso prepare with
   | .error e => return .error e
   | .ok (seq, payload, _) =>
     if seq != 0 && !(← isBroadcastHubBridged hub) then
