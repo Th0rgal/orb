@@ -41,3 +41,15 @@ it("refuses to decide even a clear generation change without the shared kernel",
   await initializeKernel(new Uint8Array(readFileSync("src/assets/orb_kernel.wasm")));
   expect(decide()).toBe(true);
 });
+
+it("orders live status by server version without stamping local receive time", async () => {
+  const {statusVersion, statusAdmission} = await import("../src/missionSnapshot");
+  const current = { run_generation: 163, state_revision: 329 };
+  expect(statusAdmission(current, statusVersion({run_generation:162,state_revision:999}))).toBe("ignore");
+  expect(statusAdmission(current, statusVersion({state_revision:328, at:"2099-01-01"}))).toBe("ignore");
+  expect(statusAdmission(current, current)).toBe("ignore");
+  expect(statusAdmission(current, statusVersion({state_revision:330}))).toBe("apply");
+  expect(statusAdmission(current, statusVersion({run_generation:164,state_revision:1}))).toBe("apply");
+  expect(statusAdmission(current, statusVersion({state_revision:-1}))).toBe("refresh");
+  expect(statusAdmission(current, statusVersion({}))).toBe("refresh");
+});

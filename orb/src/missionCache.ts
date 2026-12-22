@@ -1,4 +1,5 @@
 import { IntervalSet, queuedUserEvents, joinSnapshot, withOptimisticUsers, coverage, join as mergeStreamBySequence, joinContext, spineRows, type ActiveBtw, type ContextUsage, type Gap } from "./transcriptLattice";
+import { statusAdmission, statusVersion } from "./missionSnapshot";
 import { statusSummary } from "./missionStatus";
 import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import type { AnswerObservation } from "./answerRecovery";
@@ -151,7 +152,8 @@ type WarmMissionSub = {
   lastStatus?: string;
   lastStatusReason?: string | null;
   lastStatusSummary?: string;
-  lastStatusAtMs?: number;
+  lastStatusVersion?: ReturnType<typeof statusVersion>;
+  lastStatusSequence?: number;
   lastSettingsPatch?: WarmMissionSettingsPatch;
   lastSettingsAtMs?: number;
   views: Set<MissionStreamViewHandlers>;
@@ -1045,7 +1047,7 @@ export function applyWarmMissionPatch(
   const missionTs = Date.parse(mission.updated_at || "");
   const applyStatus =
     Boolean(sub.lastStatus) &&
-    (Number.isNaN(missionTs) || sub.lastStatusAtMs === undefined || sub.lastStatusAtMs >= missionTs);
+    statusAdmission(mission, sub.lastStatusVersion ?? {}) === "apply";
   const applySettings =
     !options?.preserveSettings &&
     Boolean(sub.lastSettingsPatch) &&
@@ -1057,6 +1059,7 @@ export function applyWarmMissionPatch(
   return {
     ...mission,
     ...(applySettings ? sub.lastSettingsPatch : {}),
+    ...(applyStatus ? sub.lastStatusVersion : {}),
     ...(applyStatus && sub.lastStatus ? statusEventPatch(sub.lastStatus, sub.lastStatusReason, mission.remote_job, mission.execution) : {}),
     ...(applyStatus && sub.lastStatusSummary !== undefined
       ? { status_message: sub.lastStatusSummary }
@@ -1181,12 +1184,22 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     }
     if (ev.type === "mission_status_changed" || ev.type === "status") {
       if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
+        const version = statusVersion(ev.data);
+        if (ev.sequence !== undefined && sub.lastStatusSequence !== undefined &&
+            ev.sequence <= sub.lastStatusSequence) return;
+        const admission = statusAdmission(sub.lastStatusVersion ?? {}, version);
+        if (admission === "ignore") return;
+        if (admission === "refresh") {
+          for (const view of sub.views) view.onLagged();
+          clearStatus();
+          return;
+        }
+        if (ev.sequence !== undefined) sub.lastStatusSequence = ev.sequence;
+        sub.lastStatusVersion = version;
         sub.lastStatus = ev.data.status;
         sub.lastStatusReason =
           typeof ev.data?.reason === "string" ? ev.data.reason : null;
         sub.lastStatusSummary = statusSummary(ev.data);
-        const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;
-        sub.lastStatusAtMs = !Number.isNaN(parsedAt) ? parsedAt : Date.now();
       }
       if (sub.views.size > 0) {
         for (const v of sub.views) v.onEvent(ev);
@@ -1209,7 +1222,8 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     sub.lastStatus = undefined;
     sub.lastStatusReason = undefined;
     sub.lastStatusSummary = undefined;
-    sub.lastStatusAtMs = undefined;
+    sub.lastStatusVersion = undefined;
+    sub.lastStatusSequence = undefined;
   };
   sub.stop = streamModule.streamMission(
     id,

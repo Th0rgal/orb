@@ -71,7 +71,7 @@ it.each([
   expect(pendingMissionDetailRefresh(id)).toBeDefined();
   setActive(true);
   await waitFor(()=>expect(read).toHaveBeenCalledWith(id,{fresh:true,includeHistory:false}));
-  await waitFor(()=>expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain(blocked?'Goal blocked':'Goal in progress'));
+  await waitFor(()=>expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain(blocked?'Goal blocked':'Goal waiting for scheduled wakeup'));
   expect(!!screen.queryByText('Resume Goal')).toBe(blocked);
   expect(pendingMissionDetailRefresh(id)).toBeUndefined();
  }finally{setMultiplexSyncEnabledForTest(false);setBackgroundSyncMode('auto');cacheReset();}
@@ -85,7 +85,7 @@ it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %
  const read=vi.mocked(getMission).mockResolvedValue(initial);
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
  const view=render(()=><NativeMissionView id={id} initial={initial}/>);
- await waitFor(()=>expect(screen.getByText('Goal in progress')).toBeDefined());
+ await waitFor(()=>expect(screen.getByText('Goal waiting for scheduled wakeup')).toBeDefined());
  const [,receive,lagged,ready,,,disconnect]=vi.mocked(streamMission).mock.calls.find(call=>call[0]===id)!;
  ready!();
  const recover=()=>{if(gap==='lag')lagged();else{disconnect!();ready!();}};
@@ -97,7 +97,7 @@ it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %
  read.mockResolvedValue({...initial,state_revision:3});
  recover();
  await waitFor(()=>expect(screen.queryByText('Resume Goal')).toBeNull());
- expect(screen.getByText('Goal in progress')).toBeDefined();
+ expect(screen.getByText('Goal waiting for scheduled wakeup')).toBeDefined();
 });
 it('keeps the initial bubble mounted across native identity allocation and canonical receipt',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
