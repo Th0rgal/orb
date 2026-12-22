@@ -1,4 +1,4 @@
-import { normalizeGluedFences, splitGluedFence } from "./codeFences";
+import { anyOpeningFence, closesFence, normalizeGluedFences, openingFence, splitGluedFence, type CodeFence } from "./codeFences";
 import { orbKernelScratchSliceStep, orbWireStreamSliceStep } from "./orbKernel";
 import { normalizeLoosePipeTables } from "./pipeTables";
 import { RICH_TAG, expandMediaLines, hasRichTagSyntax, mediaLineTag, parseRichTag, richTagSpan } from "./richTags";
@@ -284,6 +284,16 @@ function readList(
         }
         break;
       }
+      const lead = /^ */.exec(nextLine)?.[0].length ?? 0;
+      const fence = openingFence(nextLine);
+      if (fence) {
+        if (lead <= baseIndent) break;
+        // Take the code block whole: a "# comment" or "---" in it is no heading or rule.
+        do subLines.push(lines[i++]);
+        while (i < lines.length && !closesFence(lines[i], fence));
+        if (i < lines.length) subLines.push(lines[i++]);
+        continue;
+      }
       if (isHrLine(nextLine) || /^ {0,3}#{1,6}\s/.test(nextLine) || readTable(lines, i)) break;
       const nextM = listMarker(nextLine);
       if (nextM) {
@@ -293,14 +303,13 @@ function readList(
         i++;
         continue;
       }
-      const lead = /^ */.exec(nextLine)?.[0].length ?? 0;
       if (subLines.length > 0) {
-        if (lead <= baseIndent && (nextLine.trimStart().startsWith("```") || /^ {0,3}>/.test(nextLine))) break;
+        if (lead <= baseIndent && /^ {0,3}>/.test(nextLine)) break;
         subLines.push(nextLine);
         i++;
         continue;
       }
-      if (nextLine.trimStart().startsWith("```") || /^ {0,3}>/.test(nextLine)) {
+      if (/^ {0,3}>/.test(nextLine)) {
         if (lead > baseIndent) {
           subLines.push(nextLine);
           i++;
@@ -350,12 +359,13 @@ function parseBlocks(src: string): Block[] {
       } else out.push({ t: "p", text: lines.slice(start).join("\n") });
       continue;
     }
-    if (line.trimStart().startsWith("```")) {
+    const fence = openingFence(line);
+    if (fence) {
       const fenceIndent = /^ */.exec(line)?.[0].length ?? 0;
-      const lang = line.trimStart().slice(3).trim();
+      const lang = fence.info;
       const buf: string[] = [];
       i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
+      while (i < lines.length && !closesFence(lines[i], fence)) {
         const raw = lines[i++];
         buf.push(fenceIndent > 0 && raw.startsWith(" ".repeat(fenceIndent)) ? raw.slice(fenceIndent) : raw);
       }
@@ -409,7 +419,7 @@ function parseBlocks(src: string): Block[] {
       !/^ {0,3}#{1,6}\s/.test(lines[i]) &&
       !listMarker(lines[i]) &&
       !/^\s*(?:\$\$|\\\[)/.test(lines[i]) &&
-      !lines[i].trimStart().startsWith("```") &&
+      !openingFence(lines[i]) &&
       !/^ {0,3}>/.test(lines[i]) &&
       !readTable(lines, i)
     ) {
@@ -699,7 +709,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
   let previous = "",
     boundary = 0,
     scanCursor = 0;
-  let fenced = false,
+  let fence: CodeFence | null = null,
     math = false,
     inList = false,
     listBaseIndent = 0,
@@ -758,7 +768,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
     if (!samePrefix(text)) {
       boundary = 0;
       scanCursor = 0;
-      fenced = false;
+      fence = null;
       math = false;
       inList = false;
       listBaseIndent = 0;
@@ -783,7 +793,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       scanCursor = nl + 1;
       scannedBytes += utf8LenSlice(text, lineStart, nl) + 1;
 
-      if (!fenced && !math && /^ {0,3}>/.test(line)) {
+      if (!fence && !math && /^ {0,3}>/.test(line)) {
         const qLead = /^ */.exec(line)?.[0].length ?? 0;
         if (!(inList && qLead > listBaseIndent)) {
           inQuote = true;
@@ -792,27 +802,34 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           continue;
         }
       }
-      if (!fenced && !math && inQuote) {
+      if (!fence && !math && inQuote) {
         if (!line.trim()) {
           newCommitBoundary = scanCursor;
         }
         inQuote = false;
       }
 
-      if (!math && line.trimStart().startsWith("```")) {
+      if (fence) {
+        if (closesFence(line, fence)) {
+          fence = null;
+          resetFenceState();
+        }
+        continue;
+      }
+      if (!math) fence = openingFence(line);
+      if (fence) {
         const fLead = /^ */.exec(line)?.[0].length ?? 0;
-        if (!fenced && inList && listAfterBlank && fLead <= listBaseIndent) {
+        if (inList && listAfterBlank && fLead <= listBaseIndent) {
           inList = false;
           listAfterBlank = false;
         }
-        fenced = !fenced;
-        if (fenced && !inList) {
+        if (!inList) {
           fenceStart = lineStart;
           fenceBodyStart = scanCursor;
           fenceBodyCursor = scanCursor;
           fenceIndent = fLead;
           fenceIndentPad = fenceIndent > 0 ? " ".repeat(fenceIndent) : "";
-          fenceLang = line.trimStart().slice(3).trim();
+          fenceLang = fence.info;
           fencePrefixBlocks = null;
           fenceAccText = "";
           fenceHasLines = false;
@@ -822,12 +839,12 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
         }
         continue;
       }
-      if (!fenced && !math) {
+      if (!math) {
         const glued = splitGluedFence(line);
         if (glued) {
           inList = false;
           listAfterBlank = false;
-          fenced = true;
+          fence = { char: 96, length: 3, info: glued.lang };
           fenceStart = lineStart + glued.offset;
           fenceBodyStart = scanCursor;
           fenceBodyCursor = scanCursor;
@@ -841,8 +858,8 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           continue;
         }
       }
-      if (!fenced && ["$$", "\\[", "\\]"].includes(line.trim())) math = !math;
-      if (!fenced && !math) {
+      if (["$$", "\\[", "\\]"].includes(line.trim())) math = !math;
+      if (!math) {
         const lm = listMarker(line);
         if (lm) {
           if (!inList) {
@@ -899,7 +916,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
     const openTailBytesLen = Math.max(
       0,
       totalUtf8Now -
-        (fenced && fenceStart >= boundary
+        (fence && fenceStart >= boundary
           ? Math.max(newlyCommittedBytes, totalUtf8Now - STREAM_MAX_OPEN_TAIL_BYTES)
           : Math.max(newlyCommittedBytes, checkpointUtf8Offset)),
     );
@@ -918,10 +935,10 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       };
     }
 
-    if (fenced && fenceStart >= boundary) {
+    if (fence && fenceStart >= boundary) {
       const trailingRaw = text.slice(scanCursor);
       const trailingClean = trailingRaw.endsWith("\r") ? trailingRaw.slice(0, -1) : trailingRaw;
-      if (!trailingClean.trimStart().startsWith("```")) {
+      if (!closesFence(trailingClean, fence)) {
         if (fencePrefixBlocks === null) {
           const prefixSlice = text.slice(boundary, fenceStart);
           parsedBytes += utf8LenSlice(text, boundary, fenceStart);
@@ -979,7 +996,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       }
     }
 
-    if (!fenced && !math && !inList && !inQuote && steppedCommit.checkpointForced) {
+    if (!fence && !math && !inList && !inQuote && steppedCommit.checkpointForced) {
       let advanced = false;
       const flushParaPrefix = () => {
         if (!checkpointParaPrefix) return;
@@ -1027,16 +1044,15 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           advanced = true;
           continue;
         }
-        const trimFence = expandedLine.trimStart();
-        const gluedFence = !trimFence.startsWith("```") ? splitGluedFence(expandedLine) : null;
-        if (trimFence.startsWith("```") || gluedFence !== null) {
+        const opened = anyOpeningFence(expandedLine);
+        if (opened) {
           let closeStart = nl + 1;
           let closeEnd = -1;
           while (closeStart < scanCursor) {
             const cnl = text.indexOf("\n", closeStart);
             if (cnl === -1 || cnl >= scanCursor) break;
             const cline = text.slice(closeStart, cnl).replace(/\r$/, "");
-            if (cline.trimStart().startsWith("```")) {
+            if (closesFence(cline, opened)) {
               closeEnd = cnl + 1;
               break;
             }
@@ -1175,6 +1191,25 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
               lPos = nextNonEmptyStart;
               break;
             }
+            const lead = /^ */.exec(lline)?.[0].length ?? 0;
+            const opened = openingFence(lline);
+            if (opened) {
+              if (lead <= lm.indent) {
+                ended = true;
+                break;
+              }
+              let close = lnl + 1;
+              let closed = false;
+              while (!closed) {
+                const cnl = text.indexOf("\n", close);
+                if (cnl === -1 || cnl >= scanCursor) break;
+                closed = closesFence(text.slice(close, cnl), opened);
+                close = cnl + 1;
+              }
+              if (!closed) break;
+              lPos = close;
+              continue;
+            }
             if (isHrLine(lline) || /^ {0,3}#{1,6}\s/.test(lline)) {
               ended = true;
               break;
@@ -1184,8 +1219,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
               ended = true;
               break;
             }
-            const lead = /^ */.exec(lline)?.[0].length ?? 0;
-            if (lead <= lm.indent && (lline.trimStart().startsWith("```") || /^ {0,3}>/.test(lline))) {
+            if (lead <= lm.indent && /^ {0,3}>/.test(lline)) {
               ended = true;
               break;
             }
@@ -1247,7 +1281,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
         unstable = reuseBlocks(unstable, [...checkpointPrefixBlocks, ...mergedTail]);
         return [...stable, ...unstable];
       }
-    } else if ((fenced || math || inList || inQuote) && (checkpointParaPrefix || checkpointPrefixBlocks !== null)) {
+    } else if ((fence || math || inList || inQuote) && (checkpointParaPrefix || checkpointPrefixBlocks !== null)) {
       resetCheckpointState(boundary, commitState.committedBytes);
     }
 
