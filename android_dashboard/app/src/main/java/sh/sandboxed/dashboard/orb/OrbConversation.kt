@@ -287,7 +287,7 @@ object OrbTimelineBuilder {
         // The pieces of the thought at the end of `pendingWork`, by log sequence.
         val pieces = mutableListOf<Pair<Long, String>>()
 
-        fun addThought(ev: OrbRow, text: String) {
+        fun addThought(ev: OrbRow, data: OrbDict, text: String) {
             fun step(id: String, body: String) = OrbWorkStep(
                 id = id,
                 kind = OrbWorkStep.Kind.Thinking,
@@ -311,9 +311,14 @@ object OrbTimelineBuilder {
             val at = ev.sequenceLong() ?: Long.MAX_VALUE
             // A page merges pieces into one row that says where it starts.
             val from = (OrbTranscriptLattice.thoughtField(ev, "from_sequence") as? Number)?.toLong() ?: at
+            // Not trimmed: the space between two words can be a piece's last character.
+            val piece = (data["content"] as? String) ?: (ev.raw["content"] as? String).orEmpty()
             val open = pendingWork.lastOrNull()?.takeIf { it.id.startsWith("pieces-") }
-            if (open == null) pieces.clear() else pieces.removeAll { it.first >= from }
-            pieces.add(from to text)
+            if (open == null) pieces.clear()
+            // A shortened copy never replaces pieces that say more.
+            else if (pieces.filter { it.first >= from }.sumOf { it.second.length } > piece.length) return
+            pieces.removeAll { it.first >= from }
+            pieces.add(from to piece)
             val joined = step(open?.id ?: "pieces-$from", pieces.joinToString("") { it.second })
             if (open == null) pendingWork.add(joined) else pendingWork[pendingWork.lastIndex] = joined
         }
@@ -362,7 +367,7 @@ object OrbTimelineBuilder {
                     type.contains("think") || type == "reasoning" -> {
                         val text = OrbJSON.str(data, "thinking", "content", "text", "summary")
                             ?: ev.str("thinking", "content", "text") ?: "Thinking…"
-                        addThought(ev, text)
+                        addThought(ev, data, text)
                     }
                     type.contains("tool_call") || type == "tool_use" || type == "tool" || type == "action" -> {
                         val step = parseToolStep(ev, data)
@@ -1126,7 +1131,8 @@ fun OrbConversationPage(
     val recoveryObservation = remember(missionId, core) {
         java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
     }
-    // Retry replaces the lock, so a stalled read cannot block the next one.
+    val historyReads = remember(missionId) { mutableSetOf<kotlinx.coroutines.Job>() }
+    // Retry replaces the lock: a cancelled read holds it until its request ends.
     var historyLoadMutex by remember(missionId) { mutableStateOf(kotlinx.coroutines.sync.Mutex()) }
     var activityRead by remember(missionId) { mutableStateOf(false) }
     var activityFailed by remember(missionId) { mutableStateOf(false) }
@@ -1212,7 +1218,7 @@ fun OrbConversationPage(
         mState.followUps = mState.followUps.reconciled(deliveredMessagesFrom(messages, events, id))
     }
 
-    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) = historyLoadMutex.withLock {
+    suspend fun readHistory(targetId: String, retryAnswer: Boolean) = historyLoadMutex.withLock {
         val account = OrbDisk.currentScope()
         val clearEpoch = OrbReadCache.clearEpoch()
         val mutation = OrbReadCache.missionMutationGeneration(targetId)
@@ -1302,7 +1308,7 @@ fun OrbConversationPage(
                             detail = OrbJSON.dict(openBundle["mission"])
                             val spineRows = OrbTranscriptLattice.spine(openBundle)
                             if (cid == targetId && account == OrbDisk.currentScope() && clearEpoch == OrbReadCache.clearEpoch()) {
-                                val page = OrbTranscriptLattice().open(openBundle)
+                                val page = OrbTranscriptLattice().open(openBundle, since)
                                 pageCoverage = page.appliedThrough(since)
                                 telemetry.observeContext(page.context)
                                 contextUsage = telemetry.context
@@ -1684,6 +1690,30 @@ fun OrbConversationPage(
                 errorMessage = "Couldn't load this conversation."
             }
         }
+    }
+
+    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) {
+        try {
+            coroutineScope {
+                val job = coroutineContext[kotlinx.coroutines.Job]
+                job?.let { historyReads.add(it) }
+                try { readHistory(targetId, retryAnswer) } finally { job?.let { historyReads.remove(it) } }
+            }
+        } catch (_: CancellationException) {
+            // Retry replaced this read. Stop only if the caller itself was cancelled.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        }
+    }
+
+    /** Drop a stalled read and start over. A cancelled read writes nothing when it finally answers. */
+    fun retryActivity() {
+        val id = missionId ?: return
+        activityRead = false
+        activityFailed = false
+        activityStalled = false
+        historyReads.toList().forEach { it.cancel() }
+        historyLoadMutex = kotlinx.coroutines.sync.Mutex()
+        scope.launch { loadHistory(id) }
     }
 
     fun scheduleCoalescedHistoryRefresh(targetId: String) {
@@ -3492,12 +3522,7 @@ fun OrbConversationPage(
                                     }.getOrNull()
                                 },
                                 onPreviewFile = { fileState.previewFilePath = it },
-                                onRetry = if (turn.isLive && activityLoad == OrbActivityLoad.Retry) ({
-                                    activityFailed = false
-                                    activityStalled = false
-                                    historyLoadMutex = kotlinx.coroutines.sync.Mutex()
-                                    missionId?.let { scope.launch { loadHistory(it) } }
-                                }) else null,
+                                onRetry = if (turn.isLive && activityLoad == OrbActivityLoad.Retry) ({ retryActivity() }) else null,
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = mState.isForcingSlot
                             )

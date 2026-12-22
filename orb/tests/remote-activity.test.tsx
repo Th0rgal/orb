@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import type { Mission } from "../src/api";
 import { NativeMissionView } from "../src/mission/MissionView";
-import { markThoughtPieces, putTranscript } from "../src/missionCache";
+import { markThoughtPieces, putTranscript, withThoughtPieces } from "../src/missionCache";
 import { storedToStream, type StoredEvent, type StreamEvent } from "../src/stream";
-import { buildTranscript, applyStreamEvents } from "../src/transcriptModel";
+import { buildTranscript, applyStreamEvents, rehydrateTranscript } from "../src/transcriptModel";
 import { join } from "../src/transcriptLattice";
 
 const streamMock = vi.hoisted(() => ({
@@ -63,14 +63,53 @@ describe("one thought is one row", () => {
   });
 
   it("keeps whole thoughts of other harnesses apart", () => {
-    const rows = [user, stored(2, "thinking", "First plan", { done: true }), stored(3, "thinking", "Second plan", { done: true })];
+    const rows = [user, stored(2, "thinking", "First plan"), stored(3, "thinking", "Second plan")];
     expect(thoughts(rows)).toEqual(["First plan", "Second plan"]);
     expect(markThoughtPieces(rows, "codex")).toBe(rows);
   });
 
   it("joins pieces cached before Core marked them", () => {
     const rows = [user, stored(2, "thinking", "Read "), stored(3, "thinking", "the log")];
-    expect(thoughts(markThoughtPieces(rows, "claudecode"))).toEqual(["Read the log"]);
+    const snap = withThoughtPieces("m-pieces", { stream: rows, items: buildTranscript(rows) }, "claudecode");
+    expect(snap.items.flatMap(item => item.kind === "think" ? [item.text] : [])).toEqual(["Read the log"]);
+    expect(withThoughtPieces("m-pieces", snap, "claudecode")).toBe(snap);
+  });
+
+  it("keeps the longer text when a page returns a shortened joined thought", () => {
+    const piece = (seq: number, text: string) => stored(seq, "thinking", text, { fragment: true });
+    expect(thoughts([user, piece(2, "Read "), piece(3, "the log"), stored(4, "thinking", "Rea", { fragment: true, from_sequence: 2, truncated: true })]))
+      .toEqual(["Read the log"]);
+  });
+
+  it("does not repeat a joined thought restored from disk", () => {
+    const joined = stored(4, "thinking", "Read the log", { fragment: true, from_sequence: 2 });
+    const restored = rehydrateTranscript(structuredClone(buildTranscript([user, joined])));
+    const items = applyStreamEvents(restored, [joined]);
+    expect(items.flatMap(item => item.kind === "think" ? [item.text] : [])).toEqual(["Read the log"]);
+  });
+});
+
+describe("a retried read", () => {
+  it("starts its own request, and the abandoned one writes nothing", async () => {
+    const actual = await vi.importActual<typeof import("../src/missionCache")>("../src/missionCache");
+    const id = "m-abandoned";
+    const bundle = (seq: number, content: string) => ({ protocol: 1, mission: { id, backend: "claudecode", history: [] }, queue: [], max_seq: seq, page_max_seq: seq, next_cursor: 1, has_more: false, reset: false, spine: [],
+      events: [{ id: seq, mission_id: id, sequence: seq, event_type: "user_message", timestamp: "2026-12-22T12:00:00Z", content, metadata: {} }] });
+    const answers: ((value: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => String(input instanceof Request ? input.url : input).includes("/open")
+      ? new Promise<Response>(resolve => answers.push(resolve)) : Promise.resolve(new Response("[]", { status: 200 }))));
+    const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    const first = actual.refreshTranscript(id).catch(error => error);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    actual.abandonTranscriptRead(id);
+    const second = actual.refreshTranscript(id);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](reply(bundle(2, "new")));
+    expect((await second).cursor).toBe(2);
+    answers[0](reply(bundle(1, "stale")));
+    expect((await first).name).toBe("AbortError");
+    expect(actual.peekReadyTranscript(id)?.stream.map(event => event.sequence)).toEqual([2]);
+    vi.unstubAllGlobals();
   });
 });
 

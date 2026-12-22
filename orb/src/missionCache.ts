@@ -13,6 +13,7 @@ function connectionVersionSafe(): number {
     : 0;
 }
 import { historyScope } from "./resourceCache";
+import { invalidateReads } from "./sharedReads";
 import { isOptimisticMissionId } from "./missionHierarchy";
 import { statusEventPatch } from "./missionStatus";
 import { isAutomaticUserEvent } from "./messagePresentation";
@@ -811,7 +812,7 @@ function coalesceConsecutiveTextDeltas(
       if (ev.type === "thinking" && ev.data?.thought_id && last?.type === "thinking" && last.data?.thought_id === ev.data.thought_id) {
         // Revisions of one thought: keep the newest.
         const start = coalescedTextStartSeq.get(last) ?? last.sequence;
-        if (start !== undefined && last.sequence !== undefined && ev.sequence === last.sequence + 1) coalescedTextStartSeq.set(ev, start);
+        if (start !== undefined && last.sequence !== undefined && (ev.sequence === last.sequence + 1 || ev.sequence === last.sequence)) coalescedTextStartSeq.set(ev, start);
         out[out.length - 1] = ev;
         continue;
       }
@@ -1579,6 +1580,13 @@ export function markThoughtPieces(stream: StreamEvent[], backend: unknown): Stre
     ? { ...e, data: { ...e.data, fragment: true } } : e);
 }
 
+/** The same for a whole cached transcript, with its rows rebuilt when anything was marked. */
+export function withThoughtPieces(id: string, snap: TranscriptSnap, backend: unknown): TranscriptSnap {
+  const stream = markThoughtPieces(snap.stream, backend);
+  return stream === snap.stream ? snap : { ...snap, stream, settledItems: undefined, settledSeq: undefined, openTailEvents: undefined,
+    items: withOptimisticUsers(buildTranscript([...stream, ...(snap.liveTail ?? [])], sessionFor(id)), snap.items, sessionFor(id)) };
+}
+
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1737,7 +1745,7 @@ async function fetchTranscript(
       }
       const queuedRows = Array.isArray(bundle.queue) ? bundle.queue : [];
       seedMissionOpenQueue(id, queuedRows, openStartedAt);
-      const tailEvents = toStream(bundle.events);
+      const tailEvents = markThoughtPieces(toStream(bundle.events), bundle.mission.backend);
       const gap = bundle.gap;
       const bridged = gap && Number.isSafeInteger(gap.from_seq) && Number.isSafeInteger(gap.to_seq) && Array.isArray(bundle.gap_spine) && previous?.cursor !== undefined &&
         bundle.gap_spine.every(row => (!row.mission_id || row.mission_id === id) &&
@@ -2089,13 +2097,15 @@ async function fetchTranscript(
 
 type JobKind='initial'|'refresh'|'older';
 type TranscriptJobResult={snapshot:TranscriptSnap;fromDisk?:boolean};
-const jobs=new Map<string,{tail:Promise<unknown>;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
+const jobs=new Map<string,{tail:Promise<unknown>;abandoned?:true;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
 function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
  const scope=key(id),version=connectionVersionSafe();
  let job=jobs.get(scope);if(!job){job={tail:Promise.resolve(),pending:new Map()};jobs.set(scope,job);}
  const pending=job.pending.get(kind);if(pending)return pending;
  const owner=job;
  const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(loaded=>{
+  // An abandoned read must not write over what its replacement stored.
+  if(owner.abandoned)throw new DOMException("Aborted","AbortError");
   if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');
   const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
   let snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
@@ -2125,11 +2135,14 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
  }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size&&jobs.get(scope)===owner)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
 }
-/** Let the next read start its own request instead of waiting for one that stalled.
- * If the stalled one still answers, its rows join the cache like any other page. */
+/** Drop a stalled read, so the next one starts its own request. */
 export function abandonTranscriptRead(id:string){
  const scope=key(id);
+ const job=jobs.get(scope);if(job)job.abandoned=true;
+ // Identical GETs share one request, so the stalled one must also leave that map.
+ invalidateReads();
  jobs.delete(scope);
+ dirtyMissions.add(scope);
  cancelPrefetch(scope);
 }
 type PrefetchTask = {

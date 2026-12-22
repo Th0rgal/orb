@@ -6500,7 +6500,8 @@ def queryMissionEventsPage
     if let some floor := floorRows[1]?.bind (·[0]?) then
       params := params.push floor
       whereSql := whereSql ++ s!" AND {effSeqExpr}>=CAST(?{params.size} AS INTEGER)"
-  let scanLim := if activityTail then 5000 else fetchLim
+  let scanCap := 5000
+  let scanLim := if activityTail then scanCap + 1 else fetchLim
   let pieces ← storesThoughtPieces st missionId
   params := params.push s!"{scanLim}"
   let orderDir := if forwardOrder then "ASC" else "DESC"
@@ -6522,12 +6523,14 @@ def queryMissionEventsPage
   let .ok rs := rowsRes | return .error "mission_events_query_failed"
   let mut rawItems : Array (UInt64 × String) := #[]
   let mut used := 2
-  let mut overflow := activityTail && rs.size > scanLim
+  -- `rs[0]` is the header.
+  let lastRow := if activityTail then min rs.size (scanCap + 1) else rs.size
+  let mut overflow := rs.size > lastRow
   let mut counted := 0
   let mut thoughtBytes := 0
   let thoughtCap := (byteBudget?.getD 131072) / 2
   let mut i := 1
-  while i < rs.size do
+  while i < lastRow do
     let r := rs[i]!
     let et := (r[2]?).getD ""
     let thought := activityTail && et == "thinking"
@@ -6551,7 +6554,7 @@ def queryMissionEventsPage
       if parsed.fieldBool? "fragment" == some true then
         -- Rows are newest first: join the pieces right before this one.
         let mut parts := #[text]
-        while i < rs.size && (rs[i]![2]?) == some "thinking" do
+        while i < lastRow && (rs[i]![2]?) == some "thinking" do
           let piece := (OrbBin.Json.parse (← hydrate rs[i]!)).toOption.getD .null
           if piece.fieldBool? "fragment" != some true then break
           parts := parts.push ((piece.fieldStr? "content").getD "")
@@ -6560,7 +6563,7 @@ def queryMissionEventsPage
         text := String.join parts.reverse.toList
         fields := fields.push ("from_sequence", .nat from_.toNat)
       if thoughtBytes + text.utf8ByteSize > thoughtCap && text.utf8ByteSize > 256 then
-        text := bytePrefix text 256
+        text := bytePrefix text (max 256 (thoughtCap - thoughtBytes))
         fields := fields.push ("truncated", .bool true)
       thoughtBytes := thoughtBytes + text.utf8ByteSize
       pl := renderCompact (.obj ((fields.filter (·.1 != "content")).push ("content", .str text)))

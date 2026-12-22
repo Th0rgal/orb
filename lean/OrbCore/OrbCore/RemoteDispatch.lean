@@ -3041,7 +3041,7 @@ private def ingestRemoteHarnessLine
       next ← saveThought store broadcastHub? missionId next true
     if let some th := parsed.thinking?.filter (fun _ => !parsed.thinkingChunk) then
       emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
-        (renderCompact (.obj #[("content", .str th)])) nowIso
+        (renderCompact (.obj #[("content", .str th), ("done", .bool true)])) nowIso
     if let some act := parsed.activity? then
       let lookups := if harness == "opencode" && planLookup act.toJVal then
         next.planLookups?.map (· + 1) else none
@@ -3226,7 +3226,8 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
     (backend missionId jobId : String) (goalJobId? : Option String) (acc : RemoteStreamAcc)
     (remainder chunk : String) (nextOffset : Nat) (terminalEof : Bool)
     (generation : UInt64) (intact : Bool) : IO (RemoteStreamAcc × String) := do
-  if chunk.isEmpty && (!terminalEof || remainder.isEmpty) then return (acc, remainder)
+  -- The read that confirms the end of the log is usually empty. It still closes an open thought.
+  if chunk.isEmpty && (!terminalEof || (remainder.isEmpty && acc.thoughtId.isEmpty)) then return (acc, remainder)
   let (lines, tail) := splitCompleteLines (remainder ++ chunk)
   let mut next := acc
   for line in lines do
@@ -3258,10 +3259,9 @@ def replayHarnessPages (store : CoreStore) (backend missionId jobId : String) (p
   let mut acc : RemoteStreamAcc := {}
   let mut rest := ""
   let mut offset := 0
-  for page in pages, index in [1:pages.size + 1] do
+  for page in pages do
     offset := offset + page.utf8ByteSize
-    let (next, tail) ← consumeRemoteLogPage store none backend missionId jobId none acc rest page offset
-      (closed && index == pages.size) 1 true
+    let (next, tail) ← consumeRemoteLogPage store none backend missionId jobId none acc rest page offset false 1 true
     acc := next
     rest := tail
     if restart && rest.isEmpty then
@@ -3271,6 +3271,8 @@ def replayHarnessPages (store : CoreStore) (backend missionId jobId : String) (p
       let some restored := restoreAnswerCheckpoint? missionId jobId 1 offset (cell (rows[1]?.getD #[]) 0)
         | throw (IO.userError "checkpoint did not restore")
       acc := restored
+  if closed then
+    acc := (← consumeRemoteLogPage store none backend missionId jobId none acc rest "" offset true 1 true).1
   return awaitingBackground acc
 
 private def validRemoteLogWindow (offset next len : Nat) (chunk : String) : Bool :=
@@ -4547,6 +4549,8 @@ partial def spawnRemoteJobPoller
                   terminalReadFailures < 3 then
                 terminalReadFailures := terminalReadFailures + 1
                 continue
+              -- The last read can fail, for example after a cancel. Keep what was streamed.
+              acc ← saveThought store broadcastHub? missionId acc true
             discard <| execParamQuery store.missionsDb
               "UPDATE mission_runs SET updated_at=?2 WHERE mission_id=?1 AND remote_job_id=?3 AND generation=CAST(?4 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
               #[missionId, nowIso, jobId, s!"{capturedGen}"]

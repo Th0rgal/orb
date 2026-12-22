@@ -81,6 +81,7 @@ import {
   retainTranscript,
   livePresentationActivity,
   transcriptVersion,
+  withThoughtPieces,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
 import { missingQuestionList, hasOpenTranscriptItems, hasSettledTurnReply, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
@@ -805,7 +806,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const isSlotActive = createMemo(() => p.active !== false);
   onCleanup(()=>{disposed=true;});
   createEffect(()=>{if(p.id && isSlotActive())onCleanup(retainTranscript(p.id));});
-  const cached = p.id ? peekReadyTranscript(p.id) ?? (peekTranscript(p.id)?.detailsPending ? peekTranscript(p.id) : undefined) : undefined;
+  const stored = p.id ? peekReadyTranscript(p.id) ?? (peekTranscript(p.id)?.detailsPending ? peekTranscript(p.id) : undefined) : undefined;
+  const cached = stored && withThoughtPieces(p.id, stored, p.initial?.backend);
+  if (cached && cached !== stored && !cached.detailsPending) putTranscript(p.id, cached);
   const [mission, setMission] = createSignal<Mission | null>(
     applyWarmMissionPatch(p.initial, { preserveSettings: Boolean(p.id && inflightSettings.has(p.id)) }),
     { equals: sameMission },
@@ -1334,7 +1337,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     try {
       if (mission()?.local_sync_pending) {
         const localPendingRow = (await import("../localOrigins").then(m => m.localOrigins(p.id)).catch(() => [])).find(m => m.id === p.id);
-        if (disposed) return;
+        if (disposed || run !== syncRun) return;
         if (localPendingRow?.local_sync_pending) {
           const outbox = [...acceptedLocalMessages(p.id), ...queuedLocalMessages(p.id).filter(row => !row.error && (!row.waiting || row.state === "accepted" || row.state === "dispatching"))];
           const events = localHistoryToStreamEvents(p.id, localPendingRow.history, outbox);
@@ -1345,13 +1348,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         }
         setMission(prev => (prev ? { ...prev, local_sync_pending: false, local_sync_error: null } : prev));
       }
-      const snap = await (fresh ? refreshTranscript(p.id, forceFull) : loadTranscript(p.id));
+      const read = await (fresh ? refreshTranscript(p.id, forceFull) : loadTranscript(p.id));
       if(disposed||run!==syncRun)return;
+      const snap = withThoughtPieces(p.id, read, mission()?.backend);
       let baseItems = snap.items;
       history = snap.stream;
       if (clientPlaced()) {
         const localRow = (await import("../localOrigins").then(m => m.localOrigins(p.id)).catch(() => [])).find(m => m.id === p.id);
-        if (disposed) return;
+        if (disposed || run !== syncRun) return;
         const outbox = [...acceptedLocalMessages(p.id), ...queuedLocalMessages(p.id).filter(row => !row.error && (!row.waiting || row.state === "accepted" || row.state === "dispatching"))];
         const mergedLocal = reconcileLocalOriginEvents(p.id, snap.stream, localRow?.history, outbox);
         if (mergedLocal) {
@@ -2605,7 +2609,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
               <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
-            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => loadFullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(missingActivity() && "Loading activity…") || (p.id && !clientPlaced() && livePresentationActivity(p.id)) || (awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
+            <Transcript recoveryActions={recoveryActions} sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => loadFullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(missingActivity() === "loading" && "Loading activity…") || (p.id && !clientPlaced() && livePresentationActivity(p.id)) || (awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
             <Show when={awaiting() && viewItems().length === 0}><ActivitySkeleton /></Show>
             <Show when={missingActivity() === "stalled"}><div class="agent-wait-status" role="status">Activity is taking too long to load. <button type="button" class="error-notice-link" onClick={() => void retryRead()}>Retry</button></div></Show>
             <Show when={showTurnRecap()}>

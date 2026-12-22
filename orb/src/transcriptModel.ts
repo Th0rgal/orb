@@ -630,7 +630,12 @@ export class TranscriptReducer {
           const from=typeof d.from_sequence==="number"?d.from_sequence:end;
           if(tail?.kind==="think"&&tail.joined){
             // A page can repeat pieces already joined here, merged into one row that says where it starts.
-            const kept=(this.pieces.get(tail.key)??[{sequence:-1,text:tail.text}]).filter(piece=>piece.sequence<from);
+            // The key names the first piece, which is all that is left after a restore from disk.
+            const known=this.pieces.get(tail.key)??[{sequence:Number(tail.key.slice("think:seq:".length))||0,text:tail.text}];
+            const kept=known.filter(piece=>piece.sequence<from);
+            const covered=known.slice(kept.length).reduce((n,piece)=>n+piece.text.length,0);
+            // A shortened copy never replaces pieces that say more.
+            if(covered>text.length)return;
             const pieces=[...kept,{sequence:from,text}];
             this.pieces.set(tail.key,pieces);
             this.put(at,{...tail,text:pieces.map(piece=>piece.text).join(""),done});

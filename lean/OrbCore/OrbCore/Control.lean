@@ -3568,6 +3568,12 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
             (trimmed.filter (fun p => p.1 != cid)).push (cid, missionId)
       let pl := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str nm), ("args", args)])
       discard <| appendMissionEvent st.store missionId "tool_call" pl ts generation?
+    else if let some thoughtId := (if evType == "thinking" then payload.fieldStr? "thought_id" else none) then
+      -- A thought rewrites its own row, so check the turn that `appendMissionEvent` would fence.
+      if let some generation := generation? then
+        let some owner ← getMission? st.store missionId | return
+        if owner.runGeneration != generation then return
+      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
@@ -4817,7 +4823,7 @@ private def dispatchMissionControlAndGitRoutes?
             | return some (.ok (mkJson 500 "{\"error\":\"context_failed\"}"))
           let .ok btw ← activeBtw st.store mid callerOpt
             | return some (.ok (mkJson 500 "{\"error\":\"btw_failed\"}"))
-          let gap ← if lag then do
+          let gap ← if lag && pg.hasMore then do
               let cursor := sinceSeq?.getD 0
               let boundary := pg.nextCursor.getD 0
               if boundary > cursor + 1 then

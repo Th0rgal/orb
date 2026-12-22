@@ -586,8 +586,9 @@ object OrbLiveEventReducer {
                 )
             }
             "thinking" -> {
-                val content = OrbJSON.str(parsed, "content") ?: ""
-                if (content.isBlank()) return null
+                val piece = OrbJSON.bool(parsed, "fragment") == true
+                val content = (if (piece) parsed["content"] as? String else OrbJSON.str(parsed, "content")).orEmpty()
+                if (content.isEmpty() || (!piece && content.isBlank())) return null
                 val eventId = OrbJSON.str(parsed, "event_id")
                 OrbRow(
                     eventId ?: "thought-$seq",

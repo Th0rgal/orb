@@ -2637,7 +2637,15 @@ private def verifyThoughtIngest (store : CoreStore) : IO Unit := do
       ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='thinking' AND " ++
        "(json_extract(payload,'$.done') IS NOT 1 OR COALESCE(json_extract(payload,'$.thought_id'),'')='');") #[mid]
     check (open_ == "0") "a finished thought stayed open or has no identity"
-  -- Pi streams pieces too. Codex reports whole thoughts.
+  -- A turn killed mid-thought keeps every word, although its last log read is empty.
+  mission "thought-cut" "claudecode"
+  discard <| replayHarnessPages store "claudecode" "thought-cut" "thought-cut-job" #[thinks "Half ", thinks "a thought"]
+  check ((← rows "thought-cut" "thinking") == "1:Half a thought") s!"cut thought: {← rows "thought-cut" "thinking"}"
+  check ((← cellOf store.missionsDb "SELECT json_extract(payload,'$.done') FROM mission_events WHERE mission_id='thought-cut' AND event_type='thinking';") == "1")
+    "a cut thought stayed open"
+  -- Pi and OpenCode over ACP stream pieces too. Codex reports whole thoughts.
+  check (OrbBin.ClaudeControl.parseOpenCodeAcpUpdate (.obj #[("sessionUpdate", .str "agent_thought_chunk"),
+    ("content", .obj #[("text", .str "Look")])])).thinkingChunk "an OpenCode thought chunk is not a whole thought"
   mission "thought-pi" "pi"
   let piThinks := fun (text : String) => renderCompact (.obj #[("type", .str "message_update"),
     ("assistantMessageEvent", .obj #[("type", .str "thinking_delta"), ("delta", .str text)])]) ++ "\n"
@@ -2665,6 +2673,8 @@ private def verifyThoughtTail (store : CoreStore) (request : String → String �
     let thoughts := (events page).filter (·.fieldStr? "event_type" == some "thinking")
     check (thoughts.size == 3 && thoughts.all (fun t => ((t.fieldStr? "content").getD "").endsWith ".29 "))
       s!"stored pieces were not joined ({query}): {thoughts.size}"
+    check ((page.field? "gap").isNone && page.fieldNat? "page_max_seq" == some 94 &&
+      (query.startsWith "tail" || page.fieldNat? "next_cursor" == some 94)) s!"a complete page reports a gap ({query})"
     let last := thoughts[2]!
     let meta_ := last.fieldOrNull "metadata"
     check (meta_.fieldBool? "fragment" == some true && meta_.fieldNat? "from_sequence" == some 64 &&
@@ -2693,6 +2703,8 @@ private def verifyThoughtTail (store : CoreStore) (request : String → String �
   check ((kinds page).contains "tool_call" && (renderCompact (.arr (events page))).utf8ByteSize ≤ 131072)
     "long thoughts pushed a tool call out of the page"
   check ((((events page).back?.bind (·.fieldStr? "content")).getD "").length == 30000) "the newest thought was shortened"
+  let small ← request "thought-long" "tail_turns=8&max_tail_bytes=40000"
+  check ((((events small).back?.bind (·.fieldStr? "content")).getD "").length == 20000) "the newest thought gets what fits"
 
 private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
   -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,

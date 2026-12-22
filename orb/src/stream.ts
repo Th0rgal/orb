@@ -423,7 +423,8 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
     case "text_delta":
       return d({ content: ev.content, at: ev.timestamp });
     case "thinking":
-      return d({ content: ev.content, done: ev.metadata?.done === true,
+      // A stored thought without `done` is whole. Only a piece, or a thought still growing, is open.
+      return d({ content: ev.content, done: ev.metadata?.fragment === true ? ev.metadata?.done === true : ev.metadata?.done !== false,
         ...Object.fromEntries(["thought_id", "fragment", "from_sequence", "truncated"]
           .flatMap(key => ev.metadata?.[key] == null ? [] : [[key, ev.metadata[key]]])) });
     case "user_message": {

@@ -40,8 +40,9 @@ internal class OrbTranscriptLattice {
         for (row in events) {
             row.sequenceLong()?.let { seq ->
                 if (row.raw["_spine"] == true) spineSeqs.add(seq) else {
-                    rawIntervals.add(seq)
-                    covered.add(seq)
+                    val from = minOf(seq, firstSequence(row) ?: seq)
+                    rawIntervals.add(from, seq)
+                    covered.add(from, seq)
                 }
             }
             val key = storageKey(row)
@@ -55,13 +56,22 @@ internal class OrbTranscriptLattice {
         return this
     }
 
-    fun open(bundle: OrbDict): OrbTranscriptLattice {
+    /** [since] is the cursor the page was asked for. Core rewrites growing rows in place, so a page
+     *  skips the sequences they left behind; it still covers its whole range. */
+    fun open(bundle: OrbDict, since: Long? = null): OrbTranscriptLattice {
         observeContext(OrbJSON.dict(bundle["context"]))
         val gap = OrbJSON.dict(bundle["gap"])
         val from = (gap?.get("from_seq") as? Number)?.toLong()
         val to = (gap?.get("to_seq") as? Number)?.toLong()
         if (from != null && to != null && from <= to && bundle["gap_spine"] is List<*>) covered.add(from, to)
-        return join(spine(bundle)).join(OrbJSON.dictList(bundle["events"]).map { OrbRow(it) })
+        val events = OrbJSON.dictList(bundle["events"]).map { OrbRow(it) }
+        val last = (bundle["page_max_seq"] as? Number)?.toLong()
+        val first = if (gap == null && since != null) since + 1 else events.firstOrNull()?.let { firstSequence(it) }
+        if (events.isNotEmpty() && first != null && last != null && first <= last) {
+            rawIntervals.add(first, last)
+            covered.add(first, last)
+        }
+        return join(spine(bundle)).join(events)
     }
 
     fun appliedThrough(previous: Long?): Long? {
@@ -91,11 +101,11 @@ internal class OrbTranscriptLattice {
         }
 
         fun coversThrough(events: List<OrbRow>, cursor: Long?): Boolean {
-            val start = events.firstOrNull()?.sequenceLong() ?: return false
+            val start = events.firstOrNull()?.let { firstSequence(it) } ?: return false
             if (cursor == null || cursor < start) return false
             val raw = IntervalSet<Long> { left, right -> left != Long.MAX_VALUE && left + 1 == right }
             for (event in events) {
-                if (event.raw["_spine"] != true) event.sequenceLong()?.let { raw.add(it) }
+                if (event.raw["_spine"] != true) event.sequenceLong()?.let { raw.add(minOf(it, firstSequence(event) ?: it), it) }
             }
             return (raw.through(start) ?: return false) >= cursor
         }
@@ -124,12 +134,34 @@ internal class OrbTranscriptLattice {
 
         fun thoughtField(row: OrbRow, key: String): Any? = row.dict("metadata")?.get(key) ?: row.raw[key]
 
-        /** A thought is one event that Core rewrites as it grows. Keep its newest revision. */
+        private const val COVERS_FROM = "_covers_from"
+
+        /** The first sequence this row stands for: a joined thought covers the pieces before it. */
+        fun firstSequence(row: OrbRow): Long? =
+            ((row.raw[COVERS_FROM] ?: thoughtField(row, "from_sequence")) as? Number)?.toLong() ?: row.sequenceLong()
+
+        /**
+         * A thought is one event that Core rewrites as it grows, each time at a new sequence. Keep one
+         * row per thought, at its newest sequence. A page can shorten an old thought, so the longest
+         * text wins. The kept row still covers the sequences of the revisions right before it.
+         */
         fun newestThoughts(rows: List<OrbRow>): List<OrbRow> {
-            val newest = HashMap<Any, Int>()
-            rows.forEachIndexed { index, row -> thoughtField(row, "thought_id")?.let { newest[it] = index } }
-            return if (newest.isEmpty()) rows
-            else rows.filterIndexed { index, row -> thoughtField(row, "thought_id")?.let { newest[it] == index } ?: true }
+            if (rows.none { thoughtField(it, "thought_id") != null }) return rows
+            val at = HashMap<Any, Int>()
+            val out = ArrayList<OrbRow?>(rows.size)
+            for (row in rows) {
+                val id = thoughtField(row, "thought_id")
+                val index = id?.let { at.put(it, out.size) }
+                val old = index?.let { out[it] }
+                if (old == null) { out.add(row); continue }
+                out[index!!] = null
+                fun text(it: OrbRow) = (it.raw["content"] as? String).orEmpty()
+                val fuller = if (text(old).length > text(row).length) old else row
+                val from = firstSequence(old)?.takeIf { old.sequenceLong()?.plus(1) == row.sequenceLong() || old.sequenceLong() == row.sequenceLong() }
+                out.add(row.copy(raw = row.raw + ("content" to text(fuller)) + ("metadata" to fuller.dict("metadata").orEmpty()) +
+                    (from?.let { mapOf(COVERS_FROM to it) } ?: emptyMap())))
+            }
+            return out.filterNotNull()
         }
 
         fun merge(existing: List<OrbRow>, incoming: List<OrbRow>) =
