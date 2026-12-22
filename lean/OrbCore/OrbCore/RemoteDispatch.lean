@@ -2859,7 +2859,7 @@ def claudeBackground (state : Nat × Bool) (record : JVal) : Nat × Bool :=
     else state
   | "result" => (state.1, true)
   | "stream_event" | "assistant" =>
-    if (record.fieldStr? "parent_tool_use_id").isNone then (state.1, false) else state
+    if (record.fieldStr? "parent_tool_use_id").all String.isEmpty then (state.1, false) else state
   | _ => state
 
 private def ingestClaudeStreamLine
@@ -3205,6 +3205,29 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
         if backend == "pi" && next.lastError? == some OrbBin.ClaudeControl.piOutputLimitError then "pi_output_limit" else "",
         checkpoint]
   return (next, tail)
+
+/-- Run harness output through the parser one log page at a time, as a remote turn does. `restart`
+    restores the parser from its stored checkpoint before each page, as a Core restart does.
+    Returns whether the turn ended with background jobs still running. -/
+def replayHarnessPages (store : CoreStore) (backend missionId jobId : String) (pages : Array String)
+    (restart : Bool := false) (closed : Bool := true) : IO Bool := do
+  let mut acc : RemoteStreamAcc := {}
+  let mut rest := ""
+  let mut offset := 0
+  for page in pages, index in [1:pages.size + 1] do
+    offset := offset + page.utf8ByteSize
+    let (next, tail) ← consumeRemoteLogPage store none backend missionId jobId none acc rest page offset
+      (closed && index == pages.size) 1 true
+    acc := next
+    rest := tail
+    if restart && rest.isEmpty then
+      let .ok rows ← execParamQuery store.missionsDb
+          "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id=?1;" #[jobId]
+        | throw (IO.userError "checkpoint read failed")
+      let some restored := restoreAnswerCheckpoint? missionId jobId 1 offset (cell (rows[1]?.getD #[]) 0)
+        | throw (IO.userError "checkpoint did not restore")
+      acc := restored
+  return awaitingBackground acc
 
 private def validRemoteLogWindow (offset next len : Nat) (chunk : String) : Bool :=
   offset ≤ next && next ≤ len && ((offset == next) == chunk.isEmpty)
@@ -4064,6 +4087,13 @@ def sampledWork (before after : JobActivitySample) : Option String := Id.run do
       return some "Background job using CPU"
   return none
 
+/-- Seconds between activity samples. Ten is for watching CPU use while the transcript is quiet.
+    Output that never reaches the transcript (progress records, stderr) must not stop sampling,
+    since the hung-turn check only counts transcript events. Without a CPU counter, or while the
+    turn waits for its own jobs, a minute is enough and spares the database. -/
+def samplePause (recentOutput waiting : Bool) (last : JobActivitySample) : UInt64 :=
+  if recentOutput || waiting || last.cpuUsec?.isNone then 60 else 10
+
 /-- Record what one poll says about a quiet job and return the label to show, if any.
     - Queued for a slot: the harness has not started, so its silence budget has not either.
     - Measured work: CPU or subagent progress.
@@ -4261,6 +4291,7 @@ partial def spawnRemoteJobPoller
     let mut nextProxyObservation : UInt64 := 0
     let mut previousWork : JobActivitySample := {}
     let mut lastOutput ← nowEpoch
+    let pollStart := lastOutput
     let mut lastHint : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
@@ -4347,7 +4378,8 @@ partial def spawnRemoteJobPoller
         -- Poll even after a stop to retain provider details and trailing logs.
         let pollTime ← nowEpoch
         if streamingTick then lastOutput := pollTime
-        let sampleNow := ownsGen && !cancelSent && pollTime ≥ lastOutput + 60 && pollTime ≥ previousWork.observed + 10
+        let pause := samplePause (pollTime < lastOutput + 60) (awaitingBackground acc) previousWork
+        let sampleNow := ownsGen && !cancelSent && pollTime ≥ pollStart + 60 && pollTime ≥ previousWork.observed + pause
         let suffix := if !sampleNow then "" else if backend == "antigravity" then "?activity=agy" else "?activity=cpu"
         let jobStatus ← callRemoteNodeHttpOpt relayHub? mc? effNodeId "GET" s!"/jobs/{jobId}{suffix}" none #[] 12000
         let nowSec ← nowEpoch
@@ -6001,7 +6033,8 @@ def remoteTurnSilent (nowSec silence cpuCap lastWork lastCpu : UInt64) : Bool :=
   lastWork != 0 && nowSec ≥ lastWork && nowSec - lastWork ≥ silence &&
     ((nowSec ≥ lastCpu && nowSec - lastCpu ≥ silence) || nowSec - lastWork ≥ max silence cpuCap)
 
-/-- Two indexed seeks cover both current seq and the legacy sequence column.
+/-- Only a running job can be hung. One queued for a slot has not started.
+    Two indexed seeks cover both current seq and the legacy sequence column.
     A coalesced delta's ID can predate the tool that just returned. -/
 private def hungTurnSnapshotSql : String :=
   "SELECT m.id, COALESCE(m.run_generation,1), j.created_at, " ++
@@ -6016,7 +6049,7 @@ private def hungTurnSnapshotSql : String :=
     "(SELECT a.id FROM mission_events a WHERE a.mission_id=m.id AND a.seq>0 ORDER BY a.seq DESC,a.id DESC LIMIT 1)," ++
     "(SELECT b.id FROM mission_events b WHERE b.mission_id=m.id ORDER BY b.sequence DESC,b.id DESC LIMIT 1)) " ++
     "ORDER BY COALESCE(NULLIF(x.created_at,''),x.timestamp) DESC,x.id DESC LIMIT 1) " ++
-  "WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' AND j.state IN ('queued','running') "
+  "WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' AND j.state='running' "
 
 /-- A turn stuck in a tool call (e.g. a shell on a broken node) keeps its mission
     `active` and reported `healthy`, and an active mission never takes a wake-up.

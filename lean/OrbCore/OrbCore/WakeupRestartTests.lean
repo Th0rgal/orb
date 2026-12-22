@@ -601,6 +601,10 @@ private def verifySilentWorker : IO Unit := do
   check (replay started == (1, true)) "a finished turn with a running job is waiting"
   check (replay (started.push "{\"type\":\"assistant\",\"parent_tool_use_id\":\"t1\",\"message\":{}}") == (1, true))
     "a subagent record does not reopen the turn"
+  check (replay (started.push "{\"type\":\"assistant\",\"parent_tool_use_id\":\"\",\"message\":{}}") == (1, false))
+    "an empty parent is the turn itself"
+  check (samplePause false false prev == 10 && samplePause true false prev == 60 && samplePause false true prev == 60 &&
+    samplePause false false {} == 60) "output outside the transcript slows sampling but never stops it"
   check (replay (started ++ #["{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[]}",
       "{\"type\":\"assistant\",\"message\":{}}"]) == (0, false)) "the next turn clears it"
   check (!remoteTurnSilent (t+14399) 3600 14400 t (t+14398) &&
@@ -643,12 +647,20 @@ private def verifySilentWorker : IO Unit := do
         "unknown CPU, a queue wait and background jobs are not a hung turn; a measured idle one is"
       check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='measured-idle' AND event_type='mission_status_changed' AND json_extract(payload,'$.content')='' AND json_extract(payload,'$.reason')='hung_run';") == "1")
         "the status carries the reason and no second message"
-      let capped : JobActivitySample := { observed := t + 14400 }
-      for mid in #["old-node", "waiting"] do
-        discard <| noteQuietPoll store mid mid "running" {} capped true
+      -- A sample right before the cap would keep them alive if it counted as progress.
+      let capped : JobActivitySample := { observed := t + 14390 }
+      for (mid, waiting) in #[("old-node", false), ("waiting", true)] do
+        discard <| noteQuietPoll store mid mid "running" {} capped waiting
+      check ((← interruptHungRemoteTurns store none none none (t+14395) 3600).isEmpty) "both live until the cap"
       discard <| noteQuietPoll store "queued" "queued" "queued" {} capped
       check ((← interruptHungRemoteTurns store none none none (t+14400) 3600) == #["old-node","waiting"])
         "unknown CPU and background jobs still end at the four-hour cap; a queue wait does not count"
+      -- The same records through the log parser, with and without a Core restart between pages.
+      for restart in #[false, true] do
+        let mid := s!"replay-{restart}"
+        sql db "INSERT INTO missions(id,status,backend,run_generation) VALUES(?1,'active','claudecode',1);" #[mid]
+        check (← replayHarnessPages store "claudecode" mid mid (started.map (· ++ "\n")) restart false)
+          "the parser loses track of background jobs"
     finally closeCoreStore store
   finally IO.FS.removeDirAll root
 

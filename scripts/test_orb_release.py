@@ -168,14 +168,47 @@ class PackageRoundTrip(unittest.TestCase):
 
     def test_aarch64_release_carries_only_the_worker(self):
         out = self.tmp / "arm"
+        with self.assertRaisesRegex(r.ReleaseError, "expected an aarch64 ELF"):
+            r.package(out, TREE, "c" * 40, root=self.root, arch="aarch64")
+        for rel in r.AARCH64_BINS.values():
+            (self.root / rel).write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + rel.encode())
         with patch.object(r, "check_release_isa", side_effect=AssertionError("x86 inspection")):
             manifest = r.package(out, TREE, "c" * 40, root=self.root, arch="aarch64")
             self.assertEqual(set(manifest["binaries"]), {"sandboxed-node", "orb-node-test", "sandboxed-mcp", "orb-privd"})
-            dest = self.tmp / "releases" / (TREE + "-aarch64")
             self.assertEqual(r.verify_and_unpack(out, self.tmp / "installed-arm", TREE, "aarch64")["arch"], "aarch64")
         self.assertFalse((self.tmp / "installed-arm" / "orb-core").exists())
         with self.assertRaisesRegex(r.ReleaseError, "arch"):
-            r.verify_and_unpack(out, dest, TREE, "x86_64")
+            r.verify_and_unpack(out, self.tmp / "installed-x86", TREE, "x86_64")
+
+    def test_worker_falls_back_to_an_ancestor_with_the_same_sources(self):
+        repo = self.tmp / "worker-repo"
+        run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                         "-c", "commit.gpgsign=false", *a], cwd=repo, check=True, capture_output=True)
+        repo.mkdir()
+        run("init", "-q")
+        commits = []
+        for path, text in (("lean/a", "old"), ("shared/s", "s"), ("lean/a", "new"), ("orb/ui", "1"), ("notes/n", "1")):
+            (repo / path).parent.mkdir(exist_ok=True)
+            (repo / path).write_text(text)
+            run("add", "-A")
+            run("commit", "-qm", path)
+            commits.append(r.git("rev-parse", "HEAD", cwd=repo))
+        asked = []
+
+        def fake_fetch(_gh, tree, _dest, _arch):
+            asked.append(tree)
+            if tree != built:
+                raise r.ReleaseError(f"no artifact {tree}")
+            return {"tree": tree}
+
+        trees = [r.tree_of(c, cwd=repo) for c in commits]
+        with patch.object(r, "fetch", fake_fetch):
+            built = trees[2]
+            self.assertEqual(r.fetch_worker(None, commits[4], self.tmp / "w", "aarch64", root=repo)["tree"], trees[2])
+            built, asked[:] = trees[1], []
+            with self.assertRaisesRegex(r.ReleaseError, trees[4]):
+                r.fetch_worker(None, commits[4], self.tmp / "w", "aarch64", root=repo)
+            self.assertEqual(asked, [trees[4], trees[3], trees[2]])
 
     def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
         node = self.root / r.RELEASE_BINS["sandboxed-node"]
@@ -246,11 +279,14 @@ class PackageRoundTrip(unittest.TestCase):
             with self.assertRaisesRegex(r.ReleaseError, "GNU readelf"):
                 r.package(self.tmp / "no-readelf", TREE, "c" * 40, root=self.root, arch="x86_64")
 
-    def test_invalid_x86_node_fails_inspection_without_inspecting_arm(self):
+    def test_wrong_architecture_fails_inspection(self):
         (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(b"not an ELF")
         with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node"):
             r.package(self.tmp / "invalid", TREE, "c" * 40, root=self.root, arch="x86_64")
-        r.package(self.tmp / "arm", TREE, "c" * 40, root=self.root, arch="aarch64")
+        # An x86-64 build must not reach an aarch64 node either.
+        (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(x86_elf())
+        with self.assertRaisesRegex(r.ReleaseError, "expected an aarch64 ELF for sandboxed-node"):
+            r.package(self.tmp / "arm", TREE, "c" * 40, root=self.root, arch="aarch64")
 
     def test_missing_binary_fails_packaging(self):
         for name in ("orb-privd", "sandboxed-node"):

@@ -23,6 +23,7 @@ MISSIONS_DB = ENV("ORB_MONITOR_MISSIONS_DB", "/root/.sandboxed-sh/missions/missi
 COMPUTE_DB = ENV("ORB_MONITOR_COMPUTE_DB", "/root/.sandboxed-sh/managed_compute.db")
 NODE_HEARTBEATS = ENV("ORB_MONITOR_NODE_HEARTBEATS", "/root/.sandboxed-sh/node_heartbeats.json")
 # OrbNode.Spec.nodeFeatureLevel; scripts/test_orb_monitor_nodes.py keeps them equal.
+NODE_SEEN_SECS = 3600
 NODE_FEATURE_LEVEL = 1
 OUTDATED_NODE_SECS = 24 * 60 * 60
 NGINX_LOG = ENV("ORB_MONITOR_NGINX_LOG", "/var/log/nginx/access.log")
@@ -201,8 +202,16 @@ def check_outdated_nodes(problems, info, previous_info=None):
         return
     current = {}
     for node, beat in nodes.items():
-        level = beat.get("feature_level") if isinstance(beat, dict) else None
-        if isinstance(level, int) and level >= NODE_FEATURE_LEVEL:
+        beat = beat if isinstance(beat, dict) else {}
+        level = beat.get("feature_level")
+        if type(level) is int and level >= NODE_FEATURE_LEVEL:
+            continue
+        # A machine that is switched off cannot update, and its last beat says nothing about today.
+        try:
+            seen = datetime.datetime.fromisoformat(str(beat.get("last_seen")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if NOW - seen > NODE_SEEN_SECS:
             continue
         since = previous.get(node)
         current[node] = since if isinstance(since, (int, float)) else NOW

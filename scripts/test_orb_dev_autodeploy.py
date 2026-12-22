@@ -352,6 +352,7 @@ raise SystemExit(45)
         node_binary_content="new-sandboxed-node\n",
         include_node_binary=True,
         ci_release=False,
+        ci_archs=("x86_64", "aarch64"),
         unset_home=False,
     ):
         import os
@@ -382,12 +383,15 @@ raise SystemExit(45)
             "import json, os, sys\n"
             f"if sys.argv[1] != 'fetch' or not {ci_release!r}:\n"
             "    sys.exit(1)\n"
+            "arch = sys.argv[sys.argv.index('--arch') + 1] if '--arch' in sys.argv else 'x86_64'\n"
+            f"if arch not in {ci_archs!r}:\n"
+            "    sys.exit(1)\n"
             "dest = sys.argv[sys.argv.index('--dest') + 1]\n"
             "os.makedirs(dest, exist_ok=True)\n"
             f"for name in {release_names!r}:\n"
             "    path = os.path.join(dest, name)\n"
             "    with open(path, 'w') as f:\n"
-            "        f.write('#!/bin/sh\\necho ci-' + name + '\\n')\n"
+            "        f.write('#!/bin/sh\\necho ci-' + name + '-' + arch + '\\n')\n"
             "    os.chmod(path, 0o755)\n"
             "print(json.dumps({'commit': 'c' * 40, 'source_run': 'https://example.invalid/run'}))\n"
         )
@@ -564,22 +568,24 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
 
     def test_deploy_offers_the_aarch64_worker_only_once_prod_is_healthy(self):
         import tempfile
-        for ci_release, prod_ok in ((True, True), (True, False), (False, True)):
-            with self.subTest(ci_release=ci_release, prod_ok=prod_ok), tempfile.TemporaryDirectory() as temp:
+        both, x86 = ("x86_64", "aarch64"), ("x86_64",)
+        for ci_archs, prod_ok in ((both, True), (both, False), (x86, True)):
+            with self.subTest(ci_archs=ci_archs, prod_ok=prod_ok), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 self._seed_existing_targets(root)
                 served = root / "usr/local/lib/orb/guest/aarch64/sandboxed-node"
                 served.parent.mkdir(parents=True)
                 served.write_text("november\n")
-                result = self._run_staged_deploy(root, ci_release=ci_release, prod_ok=prod_ok)
+                result = self._run_staged_deploy(root, ci_release=True, ci_archs=ci_archs, prod_ok=prod_ok)
                 output = result.stdout + result.stderr
                 self.assertEqual(result.returncode == 0, prod_ok, output)
-                if ci_release and prod_ok:
-                    self.assertIn("ci-sandboxed-node", served.read_text())
+                if ci_archs == both and prod_ok:
+                    self.assertIn("ci-sandboxed-node-aarch64", served.read_text())
+                    self.assertIn("ci-orb-privd-aarch64", (served.parent / "orb-privd").read_text())
                     self.assertIn("aarch64 worker sha256=", output)
                 else:
                     self.assertEqual(served.read_text(), "november\n")
-                if not ci_release:
+                if ci_archs == x86:
                     self.assertIn("WARNING: no aarch64 worker for this tree", output)
 
     def test_plain_deploy_executed_commands_match_master(self):

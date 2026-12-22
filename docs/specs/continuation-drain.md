@@ -41,7 +41,9 @@ it cannot measure, gets the same four-hour cap. So does a Claude Code turn that
 ended with background jobs running. `claude -p` sends its `result`, stays open,
 and starts a new turn itself when a job ends, so Core shows "Waiting for
 background jobs" and leaves it alone. A job queued for a slot has not started:
-the wait renews the window and never counts as silence.
+the wait renews the window and never counts as silence, however long it lasts.
+Core samples activity every minute while the log produces output that never
+reaches the transcript, and every ten seconds while a measured job is quiet.
 A first observation, idle timers, repeated measurements, or counter resets do
 not renew that window. Activity labels are transient and never count as work.
 Recheck generation, job identity and evidence before committing a stop. A

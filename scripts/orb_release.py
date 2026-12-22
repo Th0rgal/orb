@@ -247,6 +247,17 @@ def check_release_isa(name: str, path: Path) -> None:
     check_release_instructions(name, path)
 
 
+def check_release_binary(name: str, path: Path, arch: str) -> None:
+    if arch == "x86_64":
+        check_release_isa(name, path)
+        return
+    with open(path, "rb") as f:
+        head = f.read(20)
+    # 64-bit little-endian ELF, e_machine EM_AARCH64.
+    if head[:6] != b"\x7fELF\x02\x01" or head[18:20] != b"\xb7\x00":
+        raise ReleaseError(f"expected an {arch} ELF for {name}")
+
+
 def package(out: Path, tree: str, commit: str, root: Path = ROOT,
             bins: dict[str, str] | None = None, arch: str | None = None) -> dict:
     arch = arch or machine_arch()
@@ -255,8 +266,7 @@ def package(out: Path, tree: str, commit: str, root: Path = ROOT,
         src = root / rel
         if not src.is_file() or src.stat().st_size == 0:
             raise ReleaseError(f"missing built binary {rel}")
-        if arch == "x86_64":
-            check_release_isa(name, src)
+        check_release_binary(name, src, arch)
     out.mkdir(parents=True, exist_ok=True)
     digests = {}
     tar_path = out / TAR_NAME
@@ -440,8 +450,7 @@ def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
         for name, digest in expected.items():
             if sha256_file(staging / name) != digest:
                 raise ReleaseError(f"{name} checksum mismatch")
-            if arch == "x86_64":
-                check_release_isa(name, staging / name)
+            check_release_binary(name, staging / name, arch)
         shutil.copy2(work / MANIFEST, staging / MANIFEST)
         if dest.exists():
             shutil.rmtree(dest)
@@ -476,6 +485,26 @@ def fetch(gh: GitHub, tree: str, dest: Path, arch: str) -> dict:
         manifest["source_run"] = run.get("html_url")
         return manifest
     raise ReleaseError("; ".join(errors) or f"no usable artifact {name}")
+
+
+def fetch_worker(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 20, root: Path = ROOT) -> dict:
+    """The worker built for `rev`, or for the nearest ancestor with the same sources.
+
+    CI skips the Lean jobs for a commit that touches neither, so its own tree has no artifact.
+    """
+    def inputs(commit: str) -> str:
+        return git("rev-parse", f"{commit}:lean", f"{commit}:shared", cwd=root)
+
+    commits = git("rev-list", "--first-parent", f"--max-count={max_ancestors}", rev, cwd=root).split()
+    want, error = inputs(commits[0]), None
+    for commit in commits:
+        if inputs(commit) != want:
+            break
+        try:
+            return fetch(gh, tree_of(commit, cwd=root), dest, arch)
+        except ReleaseError as e:
+            error = error or e
+    raise error or ReleaseError(f"no {arch} worker for {rev}")
 
 
 # --------------------------------------------------------------------------- cache-pull
@@ -533,7 +562,9 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "pack-cas":
             s.add_argument("--cache-dir", default=os.environ.get("TURBO_LEAN_HOME"))
     s = sub.add_parser("fetch")
-    s.add_argument("--tree", required=True)
+    source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--tree")
+    source.add_argument("--worker-rev", help="commit whose worker sources match; may resolve to an ancestor's build")
     s.add_argument("--dest", required=True, type=Path)
     s.add_argument("--arch", default=machine_arch())
     s.add_argument("--token-file")
@@ -567,7 +598,8 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         gh = GitHub(token)
         if args.cmd == "fetch":
-            doc = fetch(gh, args.tree, args.dest, args.arch)
+            doc = (fetch_worker(gh, args.worker_rev, args.dest, args.arch) if args.worker_rev
+                   else fetch(gh, args.tree, args.dest, args.arch))
         else:
             doc = cache_pull(gh, args.rev, args.max_ancestors, cache_dir=args.cache_dir, dry_run=args.dry_run)
         print(json.dumps(doc))

@@ -416,15 +416,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - uses: actions/cache@v5
-        if: env.ORB_COLD_PROJECT != '1'
-        with:
-          path: |
-            lean/.lake/build
-            lean/*/.lake/build
-            lean/*/.lake/packages
-          key: node-aarch64-${{ hashFiles('lean/lean-toolchain', 'lean/**/lake-manifest.json') }}-${{ needs.plan.outputs.tree_hash }}
-          restore-keys: node-aarch64-${{ hashFiles('lean/lean-toolchain', 'lean/**/lake-manifest.json') }}-
       - name: Install native build dependencies
         run: ./scripts/ci_harden_ubuntu_apt.sh build-essential clang libssl-dev libsqlite3-dev zstd binutils file
       - name: Build the worker binaries
@@ -436,7 +427,9 @@ jobs:
         run: |
           ./scripts/build_orb_bins.sh --target-arch aarch64 --ensure-lean --no-telemetry \
             --only sandboxed-node --only orb-node-test --only sandboxed-mcp --only orb-privd --out-dir target/aarch64
-          if ldd target/aarch64/sandboxed-node | grep -q 'not found'; then exit 1; fi
+          for bin in target/aarch64/*; do
+            if ldd "$bin" | grep -q 'not found'; then echo "$bin misses a library"; exit 1; fi
+          done
       - name: Run the worker self-test
         # The test submits a real `lean_build` job, which needs the bootstrapped toolchain.
         run: PATH="$HOME/.local/lean-4.37.1/bin:$PATH" ./lean/OrbNode/.lake/build/bin/orb-node-test

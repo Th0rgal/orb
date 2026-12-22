@@ -26,14 +26,22 @@ class OutdatedNodesTest(unittest.TestCase):
             return problems, info.get("outdated_nodes")
 
     def test_reports_only_a_lasting_lag(self):
-        nodes = {"new": {"feature_level": monitor.NODE_FEATURE_LEVEL}, "old": {}, "just-now": {"feature_level": 0}}
-        problems, seen = self.check(nodes, {"outdated_nodes": {"old": 1_000_000 - 3 * 86400}})
+        seen = {"last_seen": "1970-01-12T13:40:00Z"}  # 600 s before `now`
+        nodes = {"new": {"feature_level": monitor.NODE_FEATURE_LEVEL, **seen}, "old": seen,
+                 "just-now": {"feature_level": 0, **seen}, "switched-off": {"last_seen": "1970-01-11T00:00:00Z"}, "never": {}}
+        lag = {"old": 1_000_000 - 3 * 86400, "switched-off": 1}
+        problems, seen = self.check(nodes, {"outdated_nodes": lag})
         self.assertEqual(problems, {"node-outdated:old": "node old has run an outdated worker for 3 day(s)"})
         self.assertEqual(seen, {"old": 1_000_000 - 3 * 86400, "just-now": 1_000_000})
 
     def test_an_updated_node_clears(self):
         problems, seen = self.check({"old": {"feature_level": 1}}, {"outdated_nodes": {"old": 1}})
         self.assertEqual((problems, seen), ({}, {}))
+
+    def test_core_writes_the_fields_this_check_reads(self):
+        cached = re.search(r"def cachedKeys : Array String :=\n(.*?)\]", (ROOT / "lean/OrbCore/OrbCore/NodeLiveness.lean").read_text(), re.S)[1]
+        self.assertIn('"feature_level"', cached)
+        self.assertIn('"last_seen"', cached)
 
     def test_level_matches_the_node(self):
         lean = (ROOT / "lean/OrbNode/OrbNode/Spec.lean").read_text()
