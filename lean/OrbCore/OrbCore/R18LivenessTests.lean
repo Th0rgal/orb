@@ -877,6 +877,54 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
            localHarnessVerdict? false (nowSec + 900) nowSec 900 == some "local_harness_stuck")
       "RUN-02 exited runs get a grace period for their reader; silent live runs are stuck after stuckSecs"
 
+    -- 1c. RUN-02: a live run waiting on a tool call or on the user's answer is silent, not stuck.
+    let toolCli := s!"{workDir}/tool_cli.sh"
+    IO.FS.writeFile toolCli
+      ("#!/bin/sh\n" ++
+       "printf '%s\\n' '{\"type\":\"item.started\",\"item\":{\"id\":\"cmd-1\",\"type\":\"command_execution\",\"command\":\"lake build\",\"status\":\"in_progress\"}}'\n" ++
+       "sleep 30\n")
+    discard <| IO.Process.output { cmd := "/bin/chmod", args := #["+x", toolCli] }
+    missionSql store.missionsDb "m-tool" "active" "local" 1
+    addRun store.missionsDb "r-tool" "m-tool" "1" "running"
+    let .ok _ ← startHarnessTurn mgr "m-tool" "codex" toolCli workDir "build" 1 none none none .bypassPermissions "local"
+      | throw (IO.userError "r18 liveness: startHarnessTurn tool failed")
+    for _ in [:100] do
+      if ((← getRunState? mgr "m-tool").map (!·.activities.isEmpty)).getD false then break
+      IO.sleep 30
+    touchRunProgress mgr "m-tool" (nowSec - 120)
+    let toolCnt ← tickLocalHarnessSupervisor app nowIso (some nowSec) (some 30)
+    let toolSt ← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-tool';"
+    check (toolCnt == 0 && toolSt == "active")
+      s!"RUN-02 left a run with a tool call in flight alone (claimed={toolCnt} st={toolSt})"
+    for (_, runRef) in (← mgr.runsRef.get).filter (fun p => p.1 == "m-tool") do
+      runRef.modify fun r => { r with activities := r.activities.map fun a => { a with done := true } }
+    let toolDoneCnt ← tickLocalHarnessSupervisor app nowIso (some nowSec) (some 30)
+    check (toolDoneCnt == 1) s!"RUN-02 claimed the run once its tool call ended and it stayed silent (got {toolDoneCnt})"
+
+    let askCli := s!"{workDir}/ask_cli.sh"
+    IO.FS.writeFile askCli
+      ("#!/bin/sh\nread -r _init\nread -r _user\n" ++
+       "printf '%s\\n' '{\"type\":\"control_request\",\"request_id\":\"req-wait-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"Pick one?\"}]}}}'\n" ++
+       "read -r _resp\nsleep 30\n")
+    discard <| IO.Process.output { cmd := "/bin/chmod", args := #["+x", askCli] }
+    missionSql store.missionsDb "m-ask" "active" "local" 1
+    addRun store.missionsDb "r-ask" "m-ask" "1" "running"
+    let .ok _ ← startHarnessTurn mgr "m-ask" "claudecode" askCli workDir "plan it" 1 none none none .supervised "local"
+      | throw (IO.userError "r18 liveness: startHarnessTurn ask failed")
+    for _ in [:100] do
+      if !(← pendingControlRequestsFor mgr "m-ask").isEmpty then break
+      IO.sleep 30
+    touchRunProgress mgr "m-ask" (nowSec - 120)
+    let askCnt ← tickLocalHarnessSupervisor app nowIso (some nowSec) (some 30)
+    let answered ← respondToControlRequest mgr "m-ask" "req-wait-1" (.obj #[("answers", .obj #[("Pick one?", .str "A")])])
+    check (askCnt == 0 && answered)
+      s!"RUN-02 kept an unanswered question open and delivered its answer (claimed={askCnt} answered={answered})"
+    let realNow ← coreEpochSec
+    let afterAnswer ← tickLocalHarnessSupervisor app nowIso (some realNow) (some 30)
+    let laterSilent ← tickLocalHarnessSupervisor app nowIso (some (realNow + 60)) (some 30)
+    check (afterAnswer == 0 && laterSilent == 1)
+      s!"RUN-02 restarted the silence clock at the answer (after={afterAnswer} later={laterSilent})"
+
     -- 2. RUN-01: drainLocalHarnessRunsOnShutdown stops real active local process, revokes proxy token, and writes core_shutdown receipt
     missionSql store.missionsDb "m-drain" "active" "local" 1
     addRun store.missionsDb "r-drain" "m-drain" "1" "running"

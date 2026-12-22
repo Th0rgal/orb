@@ -416,6 +416,10 @@ structure LocalRunState where
 def LocalRunState.blocksPlanReplay (s : LocalRunState) : Bool :=
   s.stopping || !s.text.isEmpty || !s.activities.isEmpty
 
+/-- A tool call has started and not finished. Harnesses print nothing while one runs. -/
+def LocalRunState.toolInFlight (s : LocalRunState) : Bool :=
+  s.activities.any (!·.done)
+
 def LocalRunState.toPollJVal (s : LocalRunState) : JVal := Id.run do
   let mut fields : Array (String × JVal) := #[
     ("text", .str s.text),
@@ -1253,6 +1257,8 @@ def respondToControlRequest
     pure matched?
   let some pending := pending?
     | return false
+  -- The run was waiting on the user, so its silence is counted from the answer.
+  touchRunProgress mgr id (← nowEpoch)
   let (line, approvedPlan) := buildClaudeControlResponse pending answer
   if approvedPlan then
     entry.implementPlanRef.set true

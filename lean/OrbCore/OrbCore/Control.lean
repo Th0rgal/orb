@@ -3196,7 +3196,8 @@ private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.Warm
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
     processes exceeding `MISSION_STUCK_SECONDS` (default 900s, min 30s), while leaving
-    explicitly paused/awaiting/terminal missions untouched. -/
+    explicitly paused/awaiting/terminal missions untouched. A live run with a tool call in
+    flight or a question open to the user is waiting, not stuck, however long it is silent. -/
 def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     (nowEpochOverride? : Option UInt64 := none)
     (stuckSecondsOverride? : Option UInt64 := none) : IO Nat := do
@@ -3222,6 +3223,8 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
+    if !procDead && (run.toolInFlight ||
+        !(← OrbBin.ClaudeControl.pendingControlRequestsFor mgr mid).isEmpty) then continue
     let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
       | continue
     let claim ← execParamQuery st.store.missionsDb
