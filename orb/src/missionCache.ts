@@ -2097,8 +2097,9 @@ type PrefetchTask = {
   ctl: AbortController;
   priority: RequestPriority;
   adopted: boolean;
+  fetchingNetwork?: boolean;
   countedInPrefetch: boolean;
-  promise: Promise<TranscriptSnap | null>;
+  promise: Promise<TranscriptJobResult | null>;
 };
 const prefetchQueue=new Map<string,string>();
 const prefetchTasks=new Map<string,PrefetchTask>();
@@ -2112,7 +2113,7 @@ function cancelPrefetch(scope:string){
   task.ctl.abort();
  }
 }
-function adoptPrefetch(scope:string):Promise<TranscriptSnap|null>|undefined{
+function adoptPrefetch(scope:string):Promise<TranscriptJobResult|null>|undefined{
  prefetchQueue.delete(scope);
  const task=prefetchTasks.get(scope);
  if(!task)return undefined;
@@ -2149,6 +2150,10 @@ export function refreshTranscript(id:string,forceFull=false,priority?:RequestPri
      (isMissionWarmLive(id) || streamModule.livePresentationSocket?.()) && !pendingMissionDetailRefresh(id)) return Promise.resolve(ready);
  const scope=key(id),initial=jobs.get(scope)?.pending.get('initial');
  if(!forceFull&&initial&&!peekReadyTranscript(id))return initial;
+ if(!forceFull && prefetchTasks.get(scope)?.fetchingNetwork){
+  const adopted=adoptPrefetch(scope)!;
+  return transcriptJob(id,"refresh",async()=> (await adopted) ?? fetchTranscript(id,{priority}));
+ }
  if(!forceFull&&!peekReadyTranscript(id)&&prefetchTasks.has(scope))return loadTranscript(id);
  cancelPrefetch(scope);
  return transcriptJob(id,'refresh',()=>fetchTranscript(id,forceFull?{forceFull:true}:priority?{priority}:undefined));
@@ -2163,7 +2168,7 @@ export function loadTranscript(id:string):Promise<TranscriptSnap>{
  return transcriptJob(id,'initial',async()=>{
   if(adopted){
    const prefetched=await adopted;
-   if(prefetched)return {snapshot:prefetched,fromDisk:dirtyMissions.has(scope)};
+   if(prefetched)return prefetched;
   }
   const hydrated=await hydrateTranscriptFromDisk(id);
   if(hydrated)return {snapshot:hydrated,fromDisk:true};
@@ -2194,6 +2199,10 @@ export function selectLivePrefetchIds(missions: ReadonlyArray<{ id: string; stat
   .map(m => m.id);
 }
 // Keep speculative reads in the `P2` priority lane so foreground `P1` loads never queue behind them.
+function needsPrefetch(scope:string,id:string){
+ const ready=peekReadyTranscript(id);
+ return !ready || (liveMissionIds.has(scope) && dirtyMissions.has(scope) && !active.has(scope));
+}
 function pumpPrefetch(){
  if(!untrack(isBackgroundSyncActive))return;
  if(typeof document!=="undefined"&&(document.hidden||document.visibilityState==="hidden"))return;
@@ -2204,22 +2213,25 @@ function pumpPrefetch(){
  while(prefetchActive<maxConc&&prefetchQueue.size){
   const [scope,id]=prefetchQueue.entries().next().value!;
   prefetchQueue.delete(scope);
-  if(scope!==key(id)||peekReadyTranscript(id)||jobs.has(scope)||prefetchTasks.has(scope))continue;
+  if(scope!==key(id)||!needsPrefetch(scope,id)||jobs.has(scope)||prefetchTasks.has(scope))continue;
   const ctl=new AbortController();
   const version=connectionVersionSafe();
   prefetchActive++;
   const task:PrefetchTask={ctl,priority:"p2",adopted:false,countedInPrefetch:true,promise:Promise.resolve(null)};
   prefetchTasks.set(scope,task);
-  task.promise=(async():Promise<TranscriptSnap|null>=>{
+  task.promise=(async():Promise<TranscriptJobResult|null>=>{
    const hydrated=await hydrateTranscriptFromDisk(id);
    if(ctl.signal.aborted||version!==connectionVersionSafe())return null;
-   const fromDisk=Boolean(hydrated);
-   const snap=hydrated??await fetchTranscript(id,{
+   // A restored tail can supply since_seq, but cannot prove a live mission is current.
+   const fromDisk=!!hydrated && !liveMissionIds.has(scope);
+   task.fetchingNetwork=!fromDisk;
+   const snap=fromDisk ? hydrated : await fetchTranscript(id,{
     priority:()=>task.priority,
     signal:ctl.signal,
    });
    if(ctl.signal.aborted||version!==connectionVersionSafe())return null;
-   if(!jobs.has(scope)&&(!peekReadyTranscript(id)||fromDisk)){
+   const current=peekReadyTranscript(id);
+   if(!jobs.has(scope)&&(!current||hydrated===current)){
     if(fromDisk){
      dirtyMissions.add(scope);
     }else{
@@ -2234,7 +2246,7 @@ function pumpPrefetch(){
     reconcileWarmSubscriptions();
     if(!active.has(scope)&&cachePeek(scope)===undefined)prefetchPaused.set(scope,Date.now()+PREFETCH_PAUSE_MS);
    }
-   return snap;
+   return {snapshot:snap,fromDisk};
   })()
    .catch(err=>{
     if(!ctl.signal.aborted)prefetchPaused.set(scope,Date.now()+PREFETCH_RETRY_MS);
@@ -2260,7 +2272,7 @@ if(typeof document!=="undefined"){
 export function prefetchTranscript(id:string){
  if(isOptimisticMissionId(id))return;
  const scope=key(id);
- if(peekReadyTranscript(id)||jobs.has(scope)||prefetchTasks.has(scope))return;
+ if(!needsPrefetch(scope,id)||jobs.has(scope)||prefetchTasks.has(scope))return;
  const until=prefetchPaused.get(scope);if(until!==undefined&&until>Date.now())return;
  prefetchQueue.set(scope,id);
  pumpPrefetch();
