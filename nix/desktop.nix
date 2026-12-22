@@ -9,14 +9,19 @@ let
   # `.#orb-desktop.core` for live sidebar tests); building `orb-desktop`
   # itself never evaluates or compiles `OrbCore` or `OrbNode`.
   core = callPackage ./package.nix {inherit turbo-lean;};
+  uiManifest = [ ../orb/package.json ../orb/pnpm-lock.yaml ../orb/pnpm-workspace.yaml ];
+  uiSource = files: lib.fileset.toSource {
+    root = ../orb;
+    fileset = lib.fileset.unions (uiManifest ++ files);
+  };
   webUi = stdenv.mkDerivation {
     pname = "orb-ui";
     inherit (desktopBins) version;
-    src = ../orb;
+    src = uiSource [ ../orb/src ../orb/public ../orb/index.html ../orb/tsconfig.json ../orb/vite.config.ts ];
     pnpmDeps = fetchPnpmDeps {
       pname = "orb-desktop";
       inherit (desktopBins) version;
-      src = ../orb;
+      src = uiSource [];
       fetcherVersion = 5;
       hash = "sha256-Dd/+Hxbe0bef8hp/37aIfpVgqYuf0XXPspotz8rW5fw=";
     };
@@ -31,7 +36,15 @@ in
 stdenv.mkDerivation {
   pname = "orb-desktop";
   version = desktopBins.version;
-  src = ../.;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../macos_shell/icons/icon.png
+      ../scripts/orb-signer-linux.py
+      ../nix/orb-desktop.hyprland.conf
+      ../nix/orb-desktop.hyprland.lua
+    ];
+  };
   passthru = {inherit core desktopBins webUi orb-webview-host;};
   dontConfigure = true;
   dontBuild = true;
