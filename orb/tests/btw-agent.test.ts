@@ -1711,6 +1711,35 @@ it("a slower full read cannot call a thread complete after a partial read of new
   }
 });
 
+it("an older complete reply cannot hide the gap below newer partial turns", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const parent = "old-reply", at = "2026-01-01T00:00:00Z";
+  const mission = { id: "gap-child", backend: "pi", status: "completed", title: null, history: [], tags: [`btw-parent:${parent}`], created_at: at, updated_at: at };
+  const all = ["First", "Second", "Third"].flatMap((question, i) => [["user_message", question], ["assistant_message", `${question} answer`]]
+    .map(([event_type, content], j) => ({ event_type, content, sequence: i * 2 + j + 1, id: i * 2 + j + 1, timestamp: at })));
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const open = vi.spyOn(stream, "getMissionOpenBundle")
+    .mockImplementationOnce(async () => { await held; return { protocol: 1, mission, events: all.slice(0, 2) } as never; })
+    .mockResolvedValueOnce({ protocol: 1, mission, has_more: true, events: all.slice(4) } as never);
+  vi.mocked(api).mockResolvedValue([mission] as never);
+  vi.mocked(stream.getMissionEvents).mockImplementation(async (_id, options) =>
+    all.filter(event => event.sequence > ((options as { since?: number })?.since ?? 0)) as never);
+  const pointer = { mission_id: mission.id, max_seq: 2, unread_count: 0, preview: "", status: "completed", updated_at: at };
+  try {
+    const older = reconcileBtwServerHistory(parent, [], undefined, { force: true, priority: "p2", pointer });
+    expect((await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer: { ...pointer, max_seq: 6 } })).authoritative).toBe(false);
+    release();
+    expect((await older).authoritative).toBe(false);
+    const full = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
+    expect(full.authoritative).toBe(true);
+    expect(full.history.map(turn => turn.question)).toEqual(["First", "Second", "Third"]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
 it("reads the whole thread again after a partial pointer read", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");

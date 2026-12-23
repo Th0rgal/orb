@@ -1,4 +1,5 @@
 import { isRecord, readJson, readString, removeKey, writeJson, writeString } from "./storage";
+import { invalidateReads } from "./sharedReads";
 import { missionAssignedNode, missionNode } from "./machines/nodes";
 import { isQueued, WORKING_STATUSES } from "./missionStatus";
 import { swallow } from "./log";
@@ -185,9 +186,11 @@ async function currentSide(parent:string,s:BtwSession,signal?:AbortSignal,versio
 }
 const locks=new Map<string,Promise<void>>();
 const launchErrors=new Map<string,{error:string;notSent:boolean}>();
-/** Counts turns started per conversation: one thread runs many, so its id cannot tell them apart. */
+/** Counts turns started per conversation: one thread runs many, so its id cannot tell them apart.
+ * Later reads must not join a request sent before the turn. */
 const launches=new Map<string,number>();
-function saveLaunch(parent:string,s:BtwSession){const key=storageKey(parent);launches.set(key,(launches.get(key)??0)+1);save(parent,s);}
+const launchCount=(parent:string)=>launches.get(storageKey(parent))??0;
+function saveLaunch(parent:string,s:BtwSession){launches.set(storageKey(parent),launchCount(parent)+1);invalidateReads();save(parent,s);}
 export function btwLaunchPending(parent:string):Promise<void>|undefined{return locks.get(storageKey(parent));}
 export function btwLastLaunchError(parent:string):{error:string;notSent:boolean}|undefined{return launchErrors.get(storageKey(parent));}
 // A promoted follow-up retains the snapshot it already carried. Remap each
@@ -1612,10 +1615,10 @@ export async function reconcileBtwServerHistory(
  const known = btwSession(parent);
  const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
  /** This read cannot judge a question launched after it began. */
- const launch = launches.get(storageKey(parent));
+ const launch = launchCount(parent);
  const outdated = () => {
   const now = btwSession(parent);
-  return signal?.aborted || connectionVersion() !== version || launches.get(storageKey(parent)) !== launch ||
+  return signal?.aborted || connectionVersion() !== version || launchCount(parent) !== launch ||
    (now?.active && (now.id !== known?.id || !known.active));
  };
  if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
@@ -1647,9 +1650,12 @@ export async function reconcileBtwServerHistory(
     if (outdated() || !open?.mission || open.mission.id !== pointer.mission_id)
      return { history: localHistory, authoritative: false };
     // A copy, taken now: a full read or live events may have extended the cached map meanwhile.
-    const events = new Map(open.reset ? undefined : liveThreadEventCache.get(cacheKey));
-    for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(events, ev);
-    indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more) };
+    const now = open.reset ? undefined : liveThreadEventCache.get(cacheKey);
+    const events = new Map(now), rows = [...(open.spine ?? []), ...open.events];
+    // An older complete reply does not fill the gap below newer partial rows.
+    const reach = partial(now) ? maxDurableBtwSequence(now!) ?? 0 : 0;
+    for (const ev of rows) upsertBtwStoredRow(events, ev);
+    indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more || (reach && !rows.some(ev => ev.sequence >= reach))) };
     indexedThreads.set(events, indexed);
     setBounded(liveThreadEventCache, cacheKey, events, 64);
    }

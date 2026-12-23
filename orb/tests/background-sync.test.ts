@@ -622,12 +622,17 @@ describe("warm background sync & off-mode quickness", () => {
     vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
     const parent = "live-turn-parent", child = "live-turn-child", at = "2026-01-01T00:00:00Z";
     const mission = { id: child, status: "active", backend: "pi", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
-    let held: Promise<void> | undefined, waiting = false;
+    let held: Promise<void> | undefined, waiting = false, listHeld: Promise<void> | undefined, lists = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/queue?")) return Response.json([]);
       if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
-      if (url.includes("tag=btw-parent")) return Response.json([mission]);
+      if (url.includes("tag=btw-parent")) {
+        const body = [{ ...mission }];
+        lists++;
+        await listHeld;
+        return Response.json(body);
+      }
       if (url.includes("/events?")) {
         if (held && url.includes(child)) { waiting = true; await held; }
         return new Response(JSON.stringify([{ id: 4, mission_id: child, sequence: 4, event_type: "user_message", timestamp: at, content: "A", metadata: {} }]), { headers: {
@@ -658,6 +663,25 @@ describe("warm background sync & off-mode quickness", () => {
       finish();
       expect((await older).authoritative).toBe(false);
       expect(btwSession(parent)).toMatchObject({ question: "B", active: true });
+
+      // A later read must not join a list request sent before turn C.
+      held = undefined;
+      mission.status = "completed";
+      let answer!: () => void;
+      listHeld = new Promise<void>(resolve => { answer = resolve; });
+      const sent = lists;
+      const before = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(lists).toBe(sent + 1));
+      send({ type: "assistant_message", id: "b2", sequence: 7, content: "Answer B", success: true, at });
+      send({ type: "user_message", id: "c", sequence: 8, content: "C", at: "2026-01-01T00:02:00Z" });
+      await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "C", active: true }));
+      mission.status = "active";
+      const after = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await new Promise(r => setTimeout(r, 10));
+      answer();
+      await Promise.all([before, after]);
+      expect(lists).toBe(sent + 2);
+      expect(btwSession(parent)?.active).toBe(true);
     } finally {
       detach();
       release();
