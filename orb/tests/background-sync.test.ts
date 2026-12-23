@@ -696,11 +696,13 @@ describe("warm background sync & off-mode quickness", () => {
     const mission = { id: child, status: "active", backend: "pi", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
     const user = (sequence: number, content: string) =>
       ({ id: sequence, mission_id: child, sequence, event_type: "user_message", timestamp: at, content, metadata: {} });
+    let held: Promise<void> | undefined, waiting = false;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/queue?")) return Response.json([]);
       if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
       if (url.includes("tag=btw-parent")) return Response.json([mission]);
+      if (held && url.includes(`/missions/${child}/events?`)) { waiting = true; await held; }
       const rows = mission.status === "active" ? [user(4, "First")]
         : [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }];
       if (url.includes(`/missions/${child}`) && !url.includes("/events?")) return Response.json(mission);
@@ -743,6 +745,22 @@ describe("warm background sync & off-mode quickness", () => {
         await new Promise(r => setTimeout(r, 30));
       }
       expect(peekWarmBtwState(parent)?.clean).toBe(false);
+
+      // The full read that repairs it keeps what live events add while it loads.
+      mission.status = "active";
+      let finish!: () => void;
+      held = new Promise<void>(resolve => { finish = resolve; });
+      const repair = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      const send = (data: object) => sock.onmessage?.({ data: JSON.stringify({ mission_id: child, ...data }) });
+      send({ type: "user_message", id: "next", sequence: 90, content: "Next", at: "2026-01-01T00:03:00Z" });
+      send({ type: "mission_status_changed", status: "active" });
+      await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
+      finish();
+      await repair;
+      send({ type: "assistant_message", id: "next-a", sequence: 91, content: "Next answer", success: true, at });
+      send({ type: "mission_status_changed", status: "completed" });
+      await vi.waitFor(() => expect(peekWarmBtwState(parent)?.history.at(-1)).toMatchObject({ question: "Next", answer: "Next answer" }));
     } finally {
       open.mockRestore();
       detach();

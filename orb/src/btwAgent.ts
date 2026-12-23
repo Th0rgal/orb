@@ -1287,7 +1287,7 @@ function reduceLiveBtwStreamEvents(
  entry.latestMission = missionMeta;
  entry.latest = childMissionId;
 
- const events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
+ const events = [...known.values()];
  if (!events.some(isTurnUserEvent)) {
   if (statusChangedTo && !ACTIVE.includes(statusChangedTo) && existingSession?.id === childMissionId && existingSession.active) {
    const cleared: BtwSession = { ...existingSession, active: false };
@@ -1783,28 +1783,30 @@ export async function reconcileBtwServerHistory(
     // truncated final answers); older historical terminal threads fetch only
     // conversational message rows without retaining raw event maps (matching mobile #1605).
     let events: StoredEvent[];
+    const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
+    const load = (since?: number) => getMissionEvents(m.id, { view: 'history', types, since, priority });
     try {
      let cachedKnown = liveThreadEventCache.get(cacheKey);
-     const before = cachedKnown;
+     const before = cachedKnown, seen = new Set(before?.values());
      if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
      } else if (!keepLiveCache && !cachedKnown) {
-      events = await getMissionEvents(m.id, { view: 'history', types: BTW_TERMINAL_EVENT_TYPES, priority });
+      events = await load();
      } else {
       let known = cachedKnown ?? new Map<number, StoredEvent>();
       const maxKnown = maxDurableBtwSequence(known);
-      const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
-      const load = (since?: number) => getMissionEvents(m.id, { view: 'history', types, since, priority });
       let rows = await load(maxKnown);
       if (maxKnown !== undefined && rows.length && Math.max(...rows.map(e => e.sequence)) < maxKnown) {
        known = new Map<number, StoredEvent>();
        rows = await load();
       }
       for (const ev of rows) upsertBtwStoredRow(known, ev);
-      events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
-      const now = liveThreadEventCache.get(cacheKey);
-      if (now !== before && partial(now)) authoritative = false;
+      const now = liveThreadEventCache.get(cacheKey), gap = now !== before && partial(now);
+      // Live rows that arrived during the read follow it directly: never drop them.
+      if (now && !gap) for (const ev of [...now.values()]) if (!seen.has(ev)) upsertBtwStoredRow(known, ev);
+      events = [...known.values()];
+      if (gap) authoritative = false;
       else {
        indexedThreads.set(known, { mission: m, truncated: false });
        setBounded(liveThreadEventCache, cacheKey, known, 64);
