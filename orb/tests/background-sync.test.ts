@@ -616,7 +616,7 @@ describe("warm background sync & off-mode quickness", () => {
     });
   });
 
-  it("does not call a partial /btw read complete because live events caught up", async () => {
+  it.each(["live events", "the watcher"])("does not call a partial /btw read complete because %s saw the turn finish", async via => {
     setConnection("http://unified.test", "jwt-tok");
     setMultiplexSyncEnabledForTest(true);
     vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
@@ -629,7 +629,10 @@ describe("warm background sync & off-mode quickness", () => {
       if (url.includes("/queue?")) return Response.json([]);
       if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
       if (url.includes("tag=btw-parent")) return Response.json([mission]);
-      if (url.includes("/events?")) return new Response(JSON.stringify([user(4, "First")]), { headers: {
+      const rows = mission.status === "active" ? [user(4, "First")]
+        : [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }];
+      if (url.includes(`/missions/${child}`) && !url.includes("/events?")) return Response.json(mission);
+      if (url.includes("/events?")) return new Response(JSON.stringify(rows), { headers: {
         "Content-Type": "application/json", "X-Orb-Events-Protocol": "1", "X-Has-More": "false",
         "X-Next-Cursor": "4", "X-Page-Max-Sequence": "4", "X-Max-Sequence": "4" } });
       return Response.json({ id: parent, tags: [] });
@@ -649,9 +652,16 @@ describe("warm background sync & off-mode quickness", () => {
       expect(peekWarmBtwState(parent)?.clean).toBe(true);
       const pointer = { mission_id: child, max_seq: 80, unread_count: 0, preview: "", status: "active", updated_at: at };
       expect((await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer })).authoritative).toBe(false);
-      sock.onmessage?.({ data: JSON.stringify({ type: "assistant_message", mission_id: child, id: "a", sequence: 81, content: "Latest answer", success: true, at }) });
-      sock.onmessage?.({ data: JSON.stringify({ type: "mission_status_changed", mission_id: child, status: "completed" }) });
-      await new Promise(r => setTimeout(r, 30));
+      if (via === "the watcher") {
+        mission.status = "completed";
+        const seen: string[] = [];
+        await watchBtw(parent, new AbortController().signal, event => seen.push(event.type));
+        expect(seen).toContain("done");
+      } else {
+        sock.onmessage?.({ data: JSON.stringify({ type: "assistant_message", mission_id: child, id: "a", sequence: 81, content: "Latest answer", success: true, at }) });
+        sock.onmessage?.({ data: JSON.stringify({ type: "mission_status_changed", mission_id: child, status: "completed" }) });
+        await new Promise(r => setTimeout(r, 30));
+      }
       expect(peekWarmBtwState(parent)?.clean).toBe(false);
     } finally {
       open.mockRestore();

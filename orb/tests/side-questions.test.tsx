@@ -658,8 +658,8 @@ it('settles a restored question from a full read, never from the cached pointer'
  }finally{pointer.mockRestore();}
 });
 
-it.each([[1,'Existing answer.'],[9,/Couldn’t check whether this was already answered/]] as const)('Retry never resends on an incomplete check (%i incomplete reads)',async(incomplete,shown)=>{
- const parentId='retry-incomplete-'+incomplete;
+it.each([[1,'Existing answer.',false],[9,/Couldn’t check whether this was already answered/,false],[9,/Couldn’t check whether this was already answered/,true]] as const)('Retry never resends on an incomplete check (%i incomplete reads, %s, second read rejects: %s)',async(incomplete,shown,rejects)=>{
+ const parentId=`retry-incomplete-${incomplete}-${rejects}`;
  const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
  await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
   pending:{question:'Already answered?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
@@ -668,8 +668,8 @@ it.each([[1,'Existing answer.'],[9,/Couldn’t check whether this was already an
  render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
  await screen.findByText(/Side question interrupted/);
  let reads=0;
- serverReconcile.fn=async()=>reads++<incomplete?{history:[],authoritative:false}
-  :{history:[{id:'t1',question:'Already answered?',answer:'Existing answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};
+ serverReconcile.fn=async()=>{if(rejects&&reads===1){reads++;throw new Error('unreadable');}return reads++<incomplete?{history:[],authoritative:false}
+  :{history:[{id:'t1',question:'Already answered?',answer:'Existing answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};};
  fireEvent.click(screen.getByRole('button',{name:'Retry'}));
  expect(await screen.findByText(shown)).toBeTruthy();
  expect(send).not.toHaveBeenCalled();

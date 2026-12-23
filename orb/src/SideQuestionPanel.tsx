@@ -727,7 +727,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   if(retryTurn&&!notSent()&&'reconcileBtwServerHistory' in btwMod&&typeof btwMod.reconcileBtwServerHistory==='function'){
    const current=key(),missionId=p.mission;
    setBusy(true);setError('');setRunStatus('Reconnecting…');
-   const check=()=>btwMod.reconcileBtwServerHistory(missionId,history(),undefined,{force:true}).catch(()=>undefined);
+   const check=()=>btwMod.reconcileBtwServerHistory(missionId,history(),undefined,{force:true}).catch(()=>({history:history(),authoritative:false} as Awaited<ReturnType<typeof btwMod.reconcileBtwServerHistory>>));
    let reconciled=await check();
    if(reconciled?.authoritative===false&&current===key())reconciled=await check();
    if(current!==key())return false;

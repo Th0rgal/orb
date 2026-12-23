@@ -1051,7 +1051,7 @@ function recordWarmBtwTurnCompleted(
  if (!nextActive && existing.latestMission && (!latestId || existing.latestMission.id === latestId)) {
   existing.latestMission = { ...existing.latestMission, status: "completed" };
  }
- existing.dirty = !existing.caughtUp;
+ if (!refreshPartial(existing, liveThreadEventCache.get(`${existing.connVer}:${existing.latest}`))) existing.dirty = !existing.caughtUp;
  reconcileWarmBtwFollows();
 }
 
@@ -1061,6 +1061,14 @@ function scheduleWarmBtwRefresh(entry: WarmBtwEntry): void {
   entry.refreshTimer = undefined;
   void reconcileBtwServerHistory(entry.parent, entry.history, undefined, { force: true }).catch(() => {});
  }, 300);
+}
+
+/** Partial history stays dirty until a full read replaces it. */
+function refreshPartial(entry: WarmBtwEntry, events?: Map<number, StoredEvent>): boolean {
+ if (!partial(events)) return false;
+ entry.dirty = true;
+ scheduleWarmBtwRefresh(entry);
+ return true;
 }
 
 function maxDurableBtwSequence(known: Map<number, StoredEvent>): number | undefined {
@@ -1340,10 +1348,7 @@ function reduceLiveBtwStreamEvents(
      lastSequence: effectiveLastSeq,
     }
   : undefined;
- if (partial(known)) {
-  entry.dirty = true;
-  scheduleWarmBtwRefresh(entry);
- } else if (entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
+ if (!refreshPartial(entry, known) && entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
   entry.dirty = false;
  }
 
@@ -1613,7 +1618,6 @@ export async function reconcileBtwServerHistory(
   if (cached && !cached.dirty && !cached.activeSession) {
    return {
     history: cached.history.length ? cached.history : localHistory,
-    activeSession: cached.activeSession,
     latest: cached.latest,
     authoritative: true,
    };
@@ -1779,17 +1783,13 @@ export async function reconcileBtwServerHistory(
       let known = cachedKnown ?? new Map<number, StoredEvent>();
       const maxKnown = maxDurableBtwSequence(known);
       const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
-      if (maxKnown !== undefined) {
-       const delta = await getMissionEvents(m.id, { view: 'history', types, since: maxKnown, priority });
-       if (delta.length && Math.max(...delta.map(e => e.sequence)) < maxKnown) {
-        known = new Map<number, StoredEvent>();
-        for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
-       } else {
-        for (const ev of delta) upsertBtwStoredRow(known, ev);
-       }
-      } else {
-       for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
+      const load = (since?: number) => getMissionEvents(m.id, { view: 'history', types, since, priority });
+      let rows = await load(maxKnown);
+      if (maxKnown !== undefined && rows.length && Math.max(...rows.map(e => e.sequence)) < maxKnown) {
+       known = new Map<number, StoredEvent>();
+       rows = await load();
       }
+      for (const ev of rows) upsertBtwStoredRow(known, ev);
       events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
       indexedThreads.set(known, { mission: m, truncated: false });
       setBounded(liveThreadEventCache, cacheKey, known, 64);
