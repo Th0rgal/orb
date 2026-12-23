@@ -1085,13 +1085,9 @@ function rowIdentity(row: StoredEvent): string | undefined {
 }
 
 function maxDurableBtwSequence(known: Map<number, StoredEvent>): number | undefined {
- let max: number | undefined;
- for (const [seq, row] of known) {
-  if (seq > 0 && !isProvisional(row)) {
-   max = max === undefined ? seq : Math.max(max, seq);
-  }
- }
- return max;
+ let max = 0;
+ for (const [seq, row] of known) if (!isProvisional(row)) max = Math.max(max, seq);
+ return max || undefined;
 }
 
 function nextProvisionalBtwSeq(known: Map<number, StoredEvent>): number {
@@ -1107,21 +1103,18 @@ function upsertBtwStoredRow(
  for (const [seq, existing] of [...known]) {
   if (existing.event_type !== incoming.event_type) continue;
   const existingProvisional = isProvisional(existing), existingIdentity = rowIdentity(existing);
-  const sameByIdentity = Boolean(incomingIdentity && existingIdentity && incomingIdentity === existingIdentity);
-  const sameUnidentifiedProvisional =
-   !incomingProvisional &&
-   existingProvisional &&
-   !incomingIdentity &&
-   !existingIdentity &&
-   existing.content === incoming.content;
-  // The guess is the lowest number the row can get, so an equal row from there on is its stored copy.
-  if (incomingProvisional && !existingProvisional && !(incomingIdentity && existingIdentity) &&
-   seq >= incoming.sequence && existing.content === incoming.content) return { alreadyDurable: true };
-  if (sameByIdentity || sameUnidentifiedProvisional) {
-   if (incomingProvisional && !existingProvisional) {
-    // Already have the durable sequenced row; ignore a late unsequenced copy.
-    return { alreadyDurable: true };
-   }
+  const lateCopy = incomingProvisional && !existingProvisional;
+  if (
+   incomingIdentity && existingIdentity
+    ? incomingIdentity === existingIdentity
+    : existing.content === incoming.content &&
+      (lateCopy
+       ? // The guess is the lowest number the row can get, so an equal row from there on is its stored copy.
+         seq >= incoming.sequence
+       : !incomingProvisional && existingProvisional && !incomingIdentity && !existingIdentity)
+  ) {
+   // Already have the durable sequenced row; ignore a late unsequenced copy.
+   if (lateCopy) return { alreadyDurable: true };
    if (seq !== incoming.sequence) {
     // Preserve repairedFinal content if the provisional row already repaired a truncated final.
     if (
