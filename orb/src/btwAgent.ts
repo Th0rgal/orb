@@ -1078,10 +1078,16 @@ function refreshPartial(entry: WarmBtwEntry, events?: Map<number, StoredEvent>):
  return true;
 }
 
+const isProvisional = (row: StoredEvent) => (row.metadata as { provisional?: boolean } | undefined)?.provisional === true;
+function rowIdentity(row: StoredEvent): string | undefined {
+ const clientId = (row.metadata as { client_message_id?: unknown } | undefined)?.client_message_id;
+ return row.event_id || (typeof clientId === "string" ? clientId : undefined);
+}
+
 function maxDurableBtwSequence(known: Map<number, StoredEvent>): number | undefined {
  let max: number | undefined;
  for (const [seq, row] of known) {
-  if (seq > 0 && (row.metadata as { provisional?: boolean } | undefined)?.provisional !== true) {
+  if (seq > 0 && !isProvisional(row)) {
    max = max === undefined ? seq : Math.max(max, seq);
   }
  }
@@ -1100,25 +1106,11 @@ function upsertBtwStoredRow(
  known: Map<number, StoredEvent>,
  incoming: StoredEvent,
 ): { alreadyDurable: boolean } {
- const incomingProvisional =
-  (incoming.metadata as { provisional?: boolean } | undefined)?.provisional === true;
- const incomingMetaClientId =
-  typeof (incoming.metadata as { client_message_id?: unknown } | undefined)?.client_message_id ===
-  "string"
-   ? (incoming.metadata as { client_message_id: string }).client_message_id
-   : undefined;
- const incomingIdentity = incoming.event_id || incomingMetaClientId;
+ const incomingProvisional = isProvisional(incoming), incomingIdentity = rowIdentity(incoming);
 
  for (const [seq, existing] of [...known]) {
   if (existing.event_type !== incoming.event_type) continue;
-  const existingProvisional =
-   (existing.metadata as { provisional?: boolean } | undefined)?.provisional === true;
-  const existingMetaClientId =
-   typeof (existing.metadata as { client_message_id?: unknown } | undefined)?.client_message_id ===
-   "string"
-    ? (existing.metadata as { client_message_id: string }).client_message_id
-    : undefined;
-  const existingIdentity = existing.event_id || existingMetaClientId;
+  const existingProvisional = isProvisional(existing), existingIdentity = rowIdentity(existing);
   const sameByIdentity = Boolean(incomingIdentity && existingIdentity && incomingIdentity === existingIdentity);
   const sameUnidentifiedProvisional =
    !incomingProvisional &&
@@ -1143,6 +1135,12 @@ function upsertBtwStoredRow(
     known.delete(seq);
    }
   }
+ }
+ // A provisional number is only a guess: never take a slot another row owns.
+ const owner = incomingProvisional && known.get(incoming.sequence);
+ if (owner) {
+  if (owner.event_type === incoming.event_type && owner.content === incoming.content) return { alreadyDurable: true };
+  incoming = { ...incoming, sequence: nextProvisionalBtwSeq(known) };
  }
  known.set(incoming.sequence, incoming);
  return { alreadyDurable: false };
@@ -1804,7 +1802,7 @@ export async function reconcileBtwServerHistory(
       for (const ev of rows) upsertBtwStoredRow(known, ev);
       const now = liveThreadEventCache.get(cacheKey), gap = now !== before && partial(now);
       // Live rows that arrived during the read follow it directly: never drop them.
-      if (now && !gap) for (const ev of [...now.values()]) if (!seen.has(ev)) upsertBtwStoredRow(known, ev);
+      if (now && now !== known && !gap) for (const ev of [...now.values()]) if (!seen.has(ev)) upsertBtwStoredRow(known, ev);
       events = [...known.values()];
       if (gap) authoritative = false;
       else {

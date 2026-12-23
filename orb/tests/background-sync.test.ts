@@ -696,15 +696,15 @@ describe("warm background sync & off-mode quickness", () => {
     const mission = { id: child, status: "active", backend: "pi", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
     const user = (sequence: number, content: string) =>
       ({ id: sequence, mission_id: child, sequence, event_type: "user_message", timestamp: at, content, metadata: {} });
-    let held: Promise<void> | undefined, waiting = false;
+    let held: Promise<void> | undefined, waiting = false, stored: object[] | undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/queue?")) return Response.json([]);
       if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
       if (url.includes("tag=btw-parent")) return Response.json([mission]);
       if (held && url.includes(`/missions/${child}/events?`)) { waiting = true; await held; }
-      const rows = mission.status === "active" ? [user(4, "First")]
-        : [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }];
+      const rows = stored ?? (mission.status === "active" ? [user(4, "First")]
+        : [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }]);
       if (url.includes(`/missions/${child}`) && !url.includes("/events?")) return Response.json(mission);
       if (url.includes("/events?")) return new Response(JSON.stringify(rows), { headers: {
         "Content-Type": "application/json", "X-Orb-Events-Protocol": "1", "X-Has-More": "false",
@@ -748,12 +748,15 @@ describe("warm background sync & off-mode quickness", () => {
 
       // The full read that repairs it keeps what live events add while it loads.
       mission.status = "active";
+      stored = [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" },
+        user(82, "Middle"), { ...user(83, "Middle answer"), event_type: "assistant_message" }];
       let finish!: () => void;
       held = new Promise<void>(resolve => { finish = resolve; });
       const repair = reconcileBtwServerHistory(parent, [], undefined, { force: true });
       await vi.waitFor(() => expect(waiting).toBe(true));
       const send = (data: object) => sock.onmessage?.({ data: JSON.stringify({ mission_id: child, ...data }) });
-      send({ type: "user_message", id: "next", sequence: 90, content: "Next", at: "2026-01-01T00:03:00Z" });
+      // Unnumbered at first, so its guessed number (82) collides with a stored row.
+      send({ type: "user_message", id: "next", content: "Next", at: "2026-01-01T00:03:00Z" });
       send({ type: "mission_status_changed", status: "active" });
       await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
       finish();
@@ -761,6 +764,7 @@ describe("warm background sync & off-mode quickness", () => {
       send({ type: "assistant_message", id: "next-a", sequence: 91, content: "Next answer", success: true, at });
       send({ type: "mission_status_changed", status: "completed" });
       await vi.waitFor(() => expect(peekWarmBtwState(parent)?.history.at(-1)).toMatchObject({ question: "Next", answer: "Next answer" }));
+      expect(peekWarmBtwState(parent)?.history.at(-2)).toMatchObject({ question: "Middle", answer: "Middle answer" });
     } finally {
       open.mockRestore();
       detach();
