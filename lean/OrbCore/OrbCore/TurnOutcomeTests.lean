@@ -3449,10 +3449,18 @@ def run : IO Unit := do
            (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-initial-goal-stop';" #[]) == "0")
            "late initial acceptance cannot undo Stop or erase the mission"
          newMission "m-btw-disk" "[\"remote-node:mockgoalchecks\"]"
-         let diskBody := "{\"id\":\"m-btw-disk-child\",\"backend\":\"pi\",\"side_question\":\"Progress?\",\"idempotency_key\":\"btw-disk-key\"}"
+         -- The side route requires ownership even for the fixture admin.
+         let .ok _ ← execParamQuery db
+           "UPDATE missions SET owner_user_id='goal-test-admin' WHERE id='m-btw-disk';" #[]
+           | throw (IO.userError "side question fixture owner")
+         let diskBody := "{\"id\":\"m-btw-disk-child\",\"backend\":\"pi\",\"side_context_mode\":\"incremental\",\"side_question\":\"Progress?\",\"idempotency_key\":\"btw-disk-key\"}"
          -- Manual Retry must be able to submit the same key after cleanup.
          for _ in [:2] do
-           let asking ← IO.asTask (send "/api/control/missions/m-btw-disk/btw/agent" diskBody)
+           let asking ← IO.asTask do
+             let response ← send "/api/control/missions/m-btw-disk/btw/agent" diskBody
+             if response.status != 422 then
+               IO.eprintln s!"Unexpected disk refusal status {response.status}"
+             return response
            withMockNodeRequest checksFd fun conn req => do
              check (req.method == "POST" && req.path == "/jobs") "side question reaches the parent node"
              mockNodeReply conn "422 Unprocessable Entity" "insufficient free disk space below min_free_disk_bytes floor"
