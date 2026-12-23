@@ -688,7 +688,8 @@ describe("warm background sync & off-mode quickness", () => {
     }
   });
 
-  it.each(["live events", "the watcher"])("does not call a partial /btw read complete because %s saw the turn finish", async via => {
+  it.each([["live events", false], ["the watcher", false], ["live events", true]] as const)(
+    "does not call a partial /btw read complete because %s saw the turn finish (next question before the repair: %s)", async (via, early) => {
     setConnection("http://unified.test", "jwt-tok");
     setMultiplexSyncEnabledForTest(true);
     vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
@@ -752,12 +753,19 @@ describe("warm background sync & off-mode quickness", () => {
         user(82, "Middle"), { ...user(83, "Middle answer"), event_type: "assistant_message" }];
       let finish!: () => void;
       held = new Promise<void>(resolve => { finish = resolve; });
-      const repair = reconcileBtwServerHistory(parent, [], undefined, { force: true });
-      await vi.waitFor(() => expect(waiting).toBe(true));
       const send = (data: object) => sock.onmessage?.({ data: JSON.stringify({ mission_id: child, ...data }) });
       // Unnumbered at first, so its guessed number (82) collides with a stored row.
-      send({ type: "user_message", id: "next", content: "Next", at: "2026-01-01T00:03:00Z" });
-      send({ type: "mission_status_changed", status: "active" });
+      const next = () => {
+        send({ type: "user_message", id: "next", content: "Next", at: "2026-01-01T00:03:00Z" });
+        send({ type: "mission_status_changed", status: "active" });
+      };
+      if (early) {
+        next();
+        await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
+      }
+      const repair = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      if (!early) next();
       await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
       finish();
       await repair;

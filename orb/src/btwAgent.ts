@@ -1095,11 +1095,7 @@ function maxDurableBtwSequence(known: Map<number, StoredEvent>): number | undefi
 }
 
 function nextProvisionalBtwSeq(known: Map<number, StoredEvent>): number {
- let max = 0;
- for (const seq of known.keys()) {
-  if (seq > max) max = seq;
- }
- return max + 1;
+ return Math.max(0, ...known.keys()) + 1;
 }
 
 function upsertBtwStoredRow(
@@ -1118,6 +1114,9 @@ function upsertBtwStoredRow(
    !incomingIdentity &&
    !existingIdentity &&
    existing.content === incoming.content;
+  // The guess is the lowest number the row can get, so an equal row from there on is its stored copy.
+  if (incomingProvisional && !existingProvisional && !(incomingIdentity && existingIdentity) &&
+   seq >= incoming.sequence && existing.content === incoming.content) return { alreadyDurable: true };
   if (sameByIdentity || sameUnidentifiedProvisional) {
    if (incomingProvisional && !existingProvisional) {
     // Already have the durable sequenced row; ignore a late unsequenced copy.
@@ -1137,11 +1136,7 @@ function upsertBtwStoredRow(
   }
  }
  // A provisional number is only a guess: never take a slot another row owns.
- const owner = incomingProvisional && known.get(incoming.sequence);
- if (owner) {
-  if (owner.event_type === incoming.event_type && owner.content === incoming.content) return { alreadyDurable: true };
-  incoming = { ...incoming, sequence: nextProvisionalBtwSeq(known) };
- }
+ if (incomingProvisional && known.has(incoming.sequence)) incoming = { ...incoming, sequence: nextProvisionalBtwSeq(known) };
  known.set(incoming.sequence, incoming);
  return { alreadyDurable: false };
 }
@@ -1785,7 +1780,9 @@ export async function reconcileBtwServerHistory(
     const load = (since?: number) => getMissionEvents(m.id, { view: 'history', types, since, priority });
     try {
      let cachedKnown = liveThreadEventCache.get(cacheKey);
-     const before = cachedKnown, seen = new Set(before?.values());
+     const before = cachedKnown;
+     // Unnumbered rows may not be stored yet, so the read cannot replace them.
+     const seen = new Set([...(before?.values() ?? [])].filter(ev => !isProvisional(ev)));
      if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
@@ -1801,7 +1798,7 @@ export async function reconcileBtwServerHistory(
       }
       for (const ev of rows) upsertBtwStoredRow(known, ev);
       const now = liveThreadEventCache.get(cacheKey), gap = now !== before && partial(now);
-      // Live rows that arrived during the read follow it directly: never drop them.
+      // Live rows the read could not include: never drop them.
       if (now && now !== known && !gap) for (const ev of [...now.values()]) if (!seen.has(ev)) upsertBtwStoredRow(known, ev);
       events = [...known.values()];
       if (gap) authoritative = false;
