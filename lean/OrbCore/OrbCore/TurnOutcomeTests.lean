@@ -3448,6 +3448,19 @@ def run : IO Unit := do
            (← cellOf db "SELECT status || ':' || terminal_reason FROM missions WHERE id='m-initial-goal-stop';" #[]) == "interrupted:remote_goal_stopped" &&
            (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-initial-goal-stop';" #[]) == "0")
            "late initial acceptance cannot undo Stop or erase the mission"
+         newMission "m-btw-disk" "[\"remote-node:mockgoalchecks\"]"
+         let diskBody := "{\"id\":\"m-btw-disk-child\",\"backend\":\"pi\",\"side_question\":\"Progress?\",\"idempotency_key\":\"btw-disk-key\"}"
+         -- Manual Retry must be able to submit the same key after cleanup.
+         for _ in [:2] do
+           let asking ← IO.asTask (send "/api/control/missions/m-btw-disk/btw/agent" diskBody)
+           withMockNodeRequest checksFd fun conn req => do
+             check (req.method == "POST" && req.path == "/jobs") "side question reaches the parent node"
+             mockNodeReply conn "422 Unprocessable Entity" "insufficient free disk space below min_free_disk_bytes floor"
+           let response ← IO.ofExcept asking.get
+           let body := (String.fromUTF8? response.body).getD ""
+           check (response.status == 422 && body.contains "remote_disk_floor" && body.contains "Free up space" &&
+             (← cellOf db "SELECT COUNT(*) FROM missions WHERE id='m-btw-disk-child';" #[]) == "0")
+             "disk refusal preserves the cause and removes the unstarted side mission"
          -- Production order of 30 Nov 2026: a launch is refused after its mission row was written
          -- and its first event streamed, and the transport repeats the request with the same key.
          let unbornNotices ← IO.mkRef (#[] : Array String)

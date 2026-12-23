@@ -91,6 +91,14 @@ Once Core accepts a `/btw` turn (`POST /api/control/missions/:id/btw/agent` or
    links while preserving immediate event-driven resyncs (`streamMission` /
    `watchBtw` completion).
 
+### Remote disk refusal
+
+When the parent machine refuses a side job because the reservation would breach
+its free-space floor, Core removes the unstarted child and releases the launch
+key. Return HTTP 422 with an actionable disk-space message. Clients keep the
+question for manual Retry and make no automatic resends. A genuine transport
+failure retains the existing backoff and reconciliation rules.
+
 ## 3. Transient network resilience in `watchBtw` & idempotent `Retry` (P1)
 
 1. **Transient poll retry in `watchBtw`**:
