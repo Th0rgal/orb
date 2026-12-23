@@ -427,7 +427,7 @@ it.each([19, 21])("fences local interruption on the actual post-flush revision %
 
 const restoredChild = { ...mission, id:"child", parent_mission_id:"source", tags:["fork-of:source"],
   status:"awaiting_user", model_effort:"high", superseded_by_mission_id:"" };
-async function resumeFixture(started: boolean, child: api.Mission = restoredChild, source = {...mission,status:"interrupted"}, known = true) {
+async function resumeFixture(started: boolean, child: api.Mission | null = restoredChild, source = {...mission,status:"interrupted"}, known = true, shown: api.Mission = mission) {
   const { transferScope } = await import("../src/forkTransfer");
   localStorage.setItem(transferScope(mission.id), JSON.stringify({
     // Older writers did not necessarily serialize the fields in our order.
@@ -435,14 +435,48 @@ async function resumeFixture(started: boolean, child: api.Mission = restoredChil
     destinationId: known ? "child" : undefined,
     payload:{id:"child",idempotency_key:"child",backend:"grok",model_override:"grok-4.6",model_effort:"high"},
   }));
-  vi.spyOn(api,"getMission").mockImplementation(async id => id === mission.id ? source : child);
+  vi.spyOn(api,"getMission").mockImplementation(async id => {
+    if (id !== mission.id && !child) throw new api.ApiError(404, "{}");
+    return id === mission.id ? source : child!;
+  });
   const archive=vi.spyOn(api,"archiveMission").mockResolvedValue(undefined);
   const fork=vi.spyOn(forkApi,"forkMission").mockResolvedValue(restoredChild);
   const stop=vi.spyOn(forkApi,"cancelTransferSource");
   const opened=vi.fn(), close=vi.fn();
-  render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={close} onFork={opened} />);
+  render(() => <ForkMission mission={shown} choices={choices} destination="Core" onClose={close} onFork={opened} />);
   return {archive,fork,stop,opened,close};
 }
+
+// Mission cb59518a: the fork reply was lost, then the original ran 39 more turns.
+it.each([[true, true], [false, true], [true, false]])("unlocks the menu when the original outlived an unfinished transfer (fork created %s, view current %s)", async (created, current) => {
+  const moved = { ...mission, status: "completed", state_revision: 99, run_generation: 43 };
+  const child = created ? { ...restoredChild, state_revision: 57, run_generation: 28 } : null;
+  const { opened, fork, stop, archive } = await resumeFixture(false, child, moved, false, current ? moved : mission);
+  // A view from before those turns learns it from Retry.
+  if (!current) fireEvent.click(screen.getByText("Retry transfer"));
+  await waitFor(() => expect((screen.getByRole("menuitem", { name: "Grok Build" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(transferForSource("source")).toBeUndefined();
+  expect(Object.keys(localStorage).filter(key => key.startsWith("orb.handoff"))).toEqual([]);
+  expect(screen.queryByText("Retry transfer")).toBeNull();
+  if (created) {
+    fireEvent.click(screen.getByText("Open it (Grok Build)"));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ id: "child" }));
+  } else expect(screen.queryByText(/Open it/)).toBeNull();
+  for (const write of [fork, stop, archive]) expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps an unfinished transfer while the original has not run again or cannot be read", async () => {
+  await resumeFixture(false, restoredChild, { ...mission, status: "interrupted", state_revision: 21 }, false);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(transferForSource("source")).toBeTruthy();
+  expect(api.getMission).not.toHaveBeenCalled();
+  cleanup(); resetTransfersForTest();
+  vi.mocked(api.getMission).mockRejectedValue(new Error("offline"));
+  render(() => <ForkMission mission={{ ...mission, run_generation: 43 }} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(transferForSource("source")).toBeTruthy();
+  expect(screen.getByText("Retry transfer")).toBeTruthy();
+});
 
 it.each([false,true])("reopens a saved archive destination after reload (conflict %s)", async conflict => {
   const {archive,opened,close,fork,stop}=await resumeFixture(true);
