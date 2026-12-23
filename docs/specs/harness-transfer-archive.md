@@ -158,6 +158,19 @@ read or a newer receipt keeps the transfer locked. A new selection creates
 a fresh fork ID. Reload alone never discards a pending archive or treats
 a lost reply as a conflict. Retry the original archive to check its status.
 
+**T6a. The original conversation outlives an unfinished transfer.** A fork
+reply can be lost while the user keeps working in the original. The saved
+request then names a version Core will never accept again, and it must not lock
+the agent menu. When the menu opens, or on Retry, a client that finds a request
+that never reached a running destination reads the source again. Desktop does so
+on opening only if the conversation it shows has already run again. If the source is
+still the original, is not archived, and has a higher `run_generation` than the
+saved one, the client forgets the request and enables every agent. If the
+request had created a conversation, the menu says so, and desktop links to it.
+Nothing is stopped, archived or deleted. An offline read, a newer receipt or
+another window's transfer keeps the request. A destination that started running
+still needs the review above, because its archive may be pending.
+
 **T7. Reopening the original ends the replacement.** Changing an archived
 source back to a non-archived status clears a `superseded_by_mission_id` that
 points at one of its own forks, so the conversation can be resumed and shows
@@ -193,7 +206,6 @@ is terminal everywhere Core reads job state, so the archive fence then admits.
 (`SM-20`, `Orb.ManagedNode`) has no `lost` phase and is not consulted, since
 there is no node left to hold that ledger.
 
-## Where it lives
 ## Where it lives
 
 - Core: `setMissionStatusFromClientCascade` and `adoptTransferSuccessorUnlocked`

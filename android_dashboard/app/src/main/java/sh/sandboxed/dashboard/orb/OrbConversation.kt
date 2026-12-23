@@ -6056,6 +6056,7 @@ private fun OrbConversationAgentSheetHost(
     var loading by remember(journal) { mutableStateOf(journal != null && !isCloudHandoffSheet) }
     var loadFailed by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     var corrupt by remember(journal, isCloudHandoffSheet) { mutableStateOf<OrbTransferJournal.Corrupt?>(null) }
+    var earlierFork by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     LaunchedEffect(journal, isCloudHandoffSheet) {
         if (journal != null && !isCloudHandoffSheet) {
             try {
@@ -6071,6 +6072,23 @@ private fun OrbConversationAgentSheetHost(
                 onErrorMessageChanged("Could not read the pending transfer. Reopen the agent picker to retry.")
             } finally { loading = false }
         }
+    }
+    // Offline: keep the saved request and its retry.
+    LaunchedEffect(journal, isCloudHandoffSheet, loading) {
+        val stored = receipt
+        if (journal == null || isCloudHandoffSheet || loading || isSending || stored == null) return@LaunchedEffect
+        try {
+            val created = journal.releaseAbandoned(stored) { id, _, _ ->
+                OrbJSON.dict(core.request("/api/control/missions/${core.encodeComponent(id)}",
+                    explicitBaseURL = endpoint, explicitToken = bearer, stillCurrent = active))
+                    ?: throw OrbError("Transfer response unavailable.")
+            }
+            if (created != null && active()) {
+                earlierFork = created
+                receipt = null
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
     }
     // Inspecting a target must not change the original conversation's harness.
     val original = activeCloudProvider ?: selectedBackend
@@ -6228,7 +6246,9 @@ private fun OrbConversationAgentSheetHost(
         reviewAction = reviewAction,
         transferUnavailable = loadFailed,
         busy = isSending || loading,
-        transferError = listOfNotNull(preview, errorMessage).joinToString("\n"),
+        transferError = listOfNotNull(preview, errorMessage,
+            "An earlier transfer already opened another conversation. You can find it in your list.".takeIf { earlierFork && saved == null }
+        ).joinToString("\n"),
         onTransfer = if (currentMission != null && (!isCloudHandoffSheet || canCloudHandoff)) ({
             val targetBackend = if (effectiveBackend in setOf("cursor_cloud", "grok_bot", "hermes") || effectiveBackend.startsWith("cloud_")) {
                 backends.firstOrNull()?.str("id", "slug") ?: "claudecode"

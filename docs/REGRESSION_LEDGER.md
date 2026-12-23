@@ -48,6 +48,7 @@ Validated by `python3 scripts/check_regression_ledger.py` (unit tests: `python3 
 | REG-025 | core | A running mission showed no tool calls, only its last words of thought (mission `3dd81381`) | Core stored every Claude thought fragment as an event, and `/open` returned the newest 200 events whatever their type | `docs/specs/transcript-monotonicity.md` | `lean/OrbCore/OrbCore/TurnOutcomeTests.lean`, `orb/tests/remote-activity.test.tsx` |
 | REG-026 | desktop | Finished tool calls were renamed `tool` | A stored result without a name was given the placeholder, which then replaced the call's name | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx` |
 | REG-027 | desktop | "Working on…" stayed empty while the agent worked | Live events were held until `/open` answered, so a stalled read hid all of them without saying so | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx`, `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbTranscriptLatticeTest.kt` |
+| REG-028 | desktop | "Transfer to another agent" stayed locked with "The original or destination conversation changed" (mission `cb59518a`) | A lost fork reply left a saved request that only its original version could finish, and it kept the menu locked after the conversation moved on | `docs/specs/harness-transfer-archive.md` | `orb/tests/fork.test.tsx`, `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbTransferJournalTest.kt` |
 
 ## Adding an Entry
 
