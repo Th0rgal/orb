@@ -394,17 +394,29 @@ def update_agy():
     Gemini 4 Argon) because it was copied once and never reconciled."""
     if not AGY.exists():
         return {'skipped': 'not installed'}
-    version = lambda: subprocess.run([str(AGY), '--version'], capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[:1]
-    before = version()
-    shutil.copy2(AGY, AGY.with_name('agy.previous'))
-    out = subprocess.run([str(AGY), 'update'], capture_output=True, text=True, timeout=600, env={**os.environ, 'HOME': '/root'})
-    if out.returncode != 0:
-        raise RuntimeError((out.stderr or out.stdout).strip()[-250:])
-    after = version()
-    if not after:
-        shutil.copy2(AGY.with_name('agy.previous'), AGY)
-        raise RuntimeError('updated agy does not report a version; restored previous binary')
-    return {'version': after[0], 'previous': before[0] if before else None, 'path': str(AGY)}
+    def version(path):
+        result = subprocess.run([str(path), '--version'], check=True, capture_output=True,
+                                text=True, timeout=30)
+        lines = result.stdout.strip().splitlines()
+        if not lines:
+            raise RuntimeError('agy did not report a version')
+        return lines[0]
+
+    before = version(AGY)
+    # The self-updater can exit successfully after installing an invalid ELF.
+    # Run it on a separate inode on the destination filesystem.
+    with tempfile.TemporaryDirectory(dir=AGY.parent, prefix='.agy-') as tmp:
+        staged = Path(tmp) / 'agy'
+        shutil.copy2(AGY, staged)
+        subprocess.run([str(staged), 'update'], check=True, capture_output=True,
+                       timeout=600, env={**os.environ, 'HOME': '/root'})
+        after = version(staged)
+        if after != before:
+            backup = Path(tmp) / 'previous'
+            shutil.copy2(AGY, backup)
+            backup.replace(AGY.with_name('agy.previous'))
+            staged.replace(AGY)
+    return {'version': after, 'previous': before, 'path': str(AGY)}
 
 
 def give_tree_to(user, root=ROOT):
