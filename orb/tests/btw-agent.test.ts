@@ -1674,6 +1674,43 @@ it("does not end a second turn on the same thread with a read that began during 
   expect(btwSession(parent)).toMatchObject({ id: child.id, question: "B", active: true });
 });
 
+it("a slower full read cannot call a thread complete after a partial read of newer turns", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const parent = "partial-during-full", at = "2026-01-01T00:00:00Z";
+  const mission = { id: "racing-child", backend: "pi", status: "completed", title: null, history: [], tags: [`btw-parent:${parent}`], created_at: at, updated_at: at };
+  const all = ["First", "Second", "Third"].flatMap((question, i) => [["user_message", question], ["assistant_message", `${question} answer`]]
+    .map(([event_type, content], j) => ({ event_type, content, sequence: i * 2 + j + 1, id: i * 2 + j + 1, timestamp: at })));
+  let stored = all.slice(0, 2), held: Promise<void> | undefined;
+  vi.mocked(api).mockImplementation(async () => [{ ...mission }] as never);
+  vi.mocked(stream.getMissionEvents).mockImplementation(async (_id, options) => {
+    const page = stored.filter(event => event.sequence > ((options as { since?: number })?.since ?? 0));
+    await held;
+    return page as never;
+  });
+  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValue({ protocol: 1, mission, has_more: true, events: all.slice(4) } as never);
+  const pointer = { mission_id: mission.id, max_seq: 6, unread_count: 0, preview: "", status: "completed", updated_at: at };
+  try {
+    expect((await reconcileBtwServerHistory(parent, [], undefined, { force: true })).authoritative).toBe(true);
+    let release!: () => void;
+    held = new Promise<void>(resolve => { release = resolve; });
+    mission.updated_at = "2026-01-01T00:01:00Z";
+    const calls = vi.mocked(stream.getMissionEvents).mock.calls.length;
+    const slow = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+    await vi.waitFor(() => expect(vi.mocked(stream.getMissionEvents).mock.calls.length).toBeGreaterThan(calls));
+    stored = all;
+    expect((await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer })).authoritative).toBe(false);
+    release(); held = undefined;
+    expect((await slow).authoritative).toBe(false);
+    mission.updated_at = "2026-01-01T00:02:00Z";
+    const full = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
+    expect(full.authoritative).toBe(true);
+    expect(full.history.map(turn => turn.question)).toEqual(["First", "Second", "Third"]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
 it("reads the whole thread again after a partial pointer read", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");

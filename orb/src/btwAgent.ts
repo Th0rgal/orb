@@ -45,6 +45,7 @@ export type QueuedBtwCursor={id:string;before?:ConversationCursor;after:Conversa
 export type BtwSession={id:string;question:string;harness:string;model:string;local:boolean;active:boolean;baseline:number;startedAt?:string;afterSequence?:number;placement?:string;conversationCursor?:ConversationCursor;pendingCursor?:ConversationCursor;queuedCursor?:ConversationCursor;queuedCursors?:QueuedBtwCursor[];contextBytes?:number;contextVersion?:number;launchPending?:boolean;brokenSession?:boolean;freshSession?:boolean;turnCount?:number;lastSequence?:number};
 const storageKey=(parent:string)=>'agent:'+sideQuestionKey(parent);
 export function btwSession(parent:string):BtwSession|undefined{sessionRevision();const s=readJson<BtwSession|undefined>(storageKey(parent),undefined,isRecord);return s?{...s}:undefined;}
+function saveBroken(parent:string,s:BtwSession){s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);}
 function save(parent:string,s:BtwSession){writeJson(storageKey(parent),s);setSessionRevision(v=>v+1);}
 function removeSession(parent:string){removeKey(storageKey(parent));setSessionRevision(v=>v+1);}
 /** Arm the next side question on `parent` to launch a clean `/btw` mission while
@@ -243,7 +244,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   if(signal.aborted||connectionVersion()!==version)return;
   s.active=false;delete s.startedAt;
   syncSessionCursors(parent,s);
-  if(state.error||state.exit_code||!state.text.trim()){s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);throw new Error(state.error||'The side agent stopped without a response.');}
+  if(state.error||state.exit_code||!state.text.trim()){saveBroken(parent,s);throw new Error(state.error||'The side agent stopped without a response.');}
   if(s.pendingCursor){s.conversationCursor=s.pendingCursor;delete s.pendingCursor;}
   if(s.queuedCursors?.length){
    const liveLocalIds=new Set<string>(queuedLocalMessages(s.id).filter(row=>row.state!=='error').map(row=>row.id));
@@ -383,11 +384,11 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    syncSessionCursors(parent,s);
    s.active=false;delete s.startedAt;
    if(['failed','interrupted','cancelled'].includes(mission.status)){
-    s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);
+    saveBroken(parent,s);
     throw new Error(mission.remote_job?.error||mission.status_message||`Side agent ${mission.status}.`);
    }
    if(!text.trim()){
-    s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);
+    saveBroken(parent,s);
     const reason=mission.remote_job?.error||mission.status_message;
     const hint=toolItems.length>0
      ?'Check its activity for tool errors, then retry.'
@@ -1366,7 +1367,7 @@ function reduceLiveBtwStreamEvents(
    (entry.activeSession.startedAt && cur.startedAt !== entry.activeSession.startedAt) ||
    cur.question !== entry.activeSession.question
   ) {
-   save(
+   saveLaunch(
     entry.parent,
     cur?.id === entry.activeSession.id
      ? syncSessionCursors(entry.parent, { ...cur, ...entry.activeSession })
@@ -1638,14 +1639,15 @@ export async function reconcileBtwServerHistory(
   let pages: Mission[][];
   if (pointer) {
    const cacheKey = version + ":" + pointer.mission_id;
-   const events = liveThreadEventCache.get(cacheKey) ?? new Map<number, StoredEvent>();
-   let indexed = indexedThreads.get(events);
-   const covered = maxDurableBtwSequence(events);
+   const cached = liveThreadEventCache.get(cacheKey);
+   let indexed = cached && indexedThreads.get(cached);
+   const covered = cached && maxDurableBtwSequence(cached);
    if (!indexed || covered == null || covered < pointer.max_seq || known?.active || options?.force) {
     const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
     if (outdated() || !open?.mission || open.mission.id !== pointer.mission_id)
      return { history: localHistory, authoritative: false };
-    if (open.reset) events.clear();
+    // A copy, taken now: a full read or live events may have extended the cached map meanwhile.
+    const events = new Map(open.reset ? undefined : liveThreadEventCache.get(cacheKey));
     for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(events, ev);
     indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more) };
     indexedThreads.set(events, indexed);
@@ -1777,6 +1779,7 @@ export async function reconcileBtwServerHistory(
     let events: StoredEvent[];
     try {
      let cachedKnown = liveThreadEventCache.get(cacheKey);
+     const before = cachedKnown;
      if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
@@ -1794,8 +1797,12 @@ export async function reconcileBtwServerHistory(
       }
       for (const ev of rows) upsertBtwStoredRow(known, ev);
       events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
-      indexedThreads.set(known, { mission: m, truncated: false });
-      setBounded(liveThreadEventCache, cacheKey, known, 64);
+      const now = liveThreadEventCache.get(cacheKey);
+      if (now !== before && partial(now)) authoritative = false;
+      else {
+       indexedThreads.set(known, { mission: m, truncated: false });
+       setBounded(liveThreadEventCache, cacheKey, known, 64);
+      }
      }
     } catch {
      authoritative = false;
@@ -1839,7 +1846,7 @@ export async function reconcileBtwServerHistory(
    existing.id !== latestActive.id ||
    (latestActive.startedAt && existing.startedAt !== latestActive.startedAt))
  ) {
-  save(parent, existing?.id === latestActive.id ? syncSessionCursors(parent, { ...existing, ...latestActive }) : latestActive);
+  saveLaunch(parent, existing?.id === latestActive.id ? syncSessionCursors(parent, { ...existing, ...latestActive }) : latestActive);
  } else if (latest && RESUMABLE.includes(latest.status) && !existing?.active) {
   const local = isClientPlacement(latest);
   const latestParsed = byId.get(latest.id);
