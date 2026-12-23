@@ -1773,8 +1773,8 @@ export async function reconcileBtwServerHistory(
     try {
      let cachedKnown = liveThreadEventCache.get(cacheKey);
      const before = cachedKnown;
-     // Unnumbered rows may not be stored yet, so the read cannot replace them.
-     const seen = new Set([...(before?.values() ?? [])].filter(ev => !isProvisional(ev)));
+     // Unnumbered rows may not be stored yet, and a finished thread's read leaves out text_delta: keep both.
+     const seen = new Set([...(before?.values() ?? [])].filter(ev => !isProvisional(ev) && ev.event_type !== "text_delta"));
      if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
