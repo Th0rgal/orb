@@ -517,9 +517,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
       try{launchErr=btwMod.btwLastLaunchError?.(missionId);}catch{}
       awaitingServerPending=false;
       setBusy(false);setStartedAt(undefined);setRunStatus('');
-      const lost=!launchErr&&pendingQ&&reconciled.asked&&!reconciled.asked.includes(pendingQ);
-      setNotSent(!!(lost||launchErr?.notSent));
-      setError(lost?'Your question didn’t reach Orb. Retry to send it.':launchErr?.error||interruptedError);
+      setNotSent(!!launchErr?.notSent);setError(launchErr?.error||interruptedError);
      }
     }
    };
@@ -561,16 +559,18 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     const mine=++generation;inFlight++;
     if(initialCold)setInitialSyncPending(true);
     const opts=force&&background?{force:true,priority:'p2' as const}:force?{force:true}:background?{priority:'p2' as const}:undefined;
+    let pointer:Awaited<ReturnType<typeof activeBtwForOpen>>;
     const read = async () => {
+     pointer = await activeBtwForOpen(missionId);
      // Only a full read can say what became of a restored question.
-     const active = awaitingServerPending ? undefined : activeBtwForOpen(missionId);
-     const pointer = active instanceof Promise ? await active : active;
+     if(awaitingServerPending)pointer=undefined;
      if(stale || key()!==current || mine!==generation)return;
      return reconcile(missionId,local,undefined,pointer ? {...opts, pointer} : opts);
     };
     void read().then(reconciled=>{
      if(!reconciled)return;
      if(stale||key()!==current||mine!==generation)return;
+     if(pointer&&awaitingServerPending){resync?.();return;}
      applyReconciled(reconciled);
     }).catch(e=>{
      if(!stale&&key()===current&&mine===generation&&awaitingServerPending&&!asking){

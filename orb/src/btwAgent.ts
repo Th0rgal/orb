@@ -743,7 +743,7 @@ export function btwThreadChain(parent:string,priority?:RequestPriority):Promise<
  return chain;
 }
 
-type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number;asked:string[]};
+type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number};
 const terminalThreadCache=new Map<string,ParsedBtwThread>();
 const liveThreadEventCache=new Map<string,Map<number,StoredEvent>>();
 // Keep the verified mission and completeness attached to the event cache's lifetime.
@@ -755,7 +755,6 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  const ordered=[...events].sort((a,b)=>a.sequence-b.sequence);
  const lastSequence=ordered.at(-1)?.sequence??0;
  const turns:(SideExchange&{sortAt:string})[]=[];
- const asked:string[]=[];
  let curQuestion='',curAt='',curSeq=0,curEventId:string|undefined;
  let curAnswers:string[]=[];let curFinal:string|undefined;let curDelta:string|undefined;
  const flush=()=>{
@@ -779,7 +778,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    if(!isTurnUserEvent(ev))continue;
    if(curQuestion)flush();
    curAnswers=[];curFinal=undefined;curDelta=undefined;
-   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;asked.push(curQuestion.trim());
+   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
    const metaClientId=typeof (ev.metadata as {client_message_id?:unknown}|undefined)?.client_message_id==='string'
     ?(ev.metadata as {client_message_id:string}).client_message_id
     :undefined;
@@ -800,7 +799,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  }else if(curQuestion){
   flush();
  }
- return {turns,active,lastSequence,asked};
+ return {turns,active,lastSequence};
 }
 
 export async function reconnectBtwSession(parent:string,sideId:string):Promise<BtwSession>{
@@ -1591,13 +1590,19 @@ export async function reconcileBtwServerHistory(
  localHistory: SideExchange[],
  signal?: AbortSignal,
  options?: { force?: boolean; priority?: RequestPriority; pointer?: import("./transcriptLattice").ActiveBtw },
-): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean; asked?: string[] }> {
+): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean }> {
  const version = connectionVersion();
  const k = `${version}:${parent}`;
  const priority = options?.priority;
  // The pointer comes from the parent's cached snapshot. It proves nothing about another thread in use here.
  const known = btwSession(parent);
  const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
+ /** This read cannot judge a question launched after it began. */
+ const outdated = () => {
+  const now = btwSession(parent);
+  return signal?.aborted || connectionVersion() !== version ||
+   (now?.active && (now.id !== known?.id || now.startedAt !== known.startedAt));
+ };
  if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
   const cached = warmBtwByParent.get(k);
   if (cached && !cached.dirty && !cached.activeSession) {
@@ -1685,9 +1690,7 @@ export async function reconcileBtwServerHistory(
    if (!(err instanceof ApiError && err.status === 404)) authoritative = false;
   }
  }
- if (signal?.aborted || connectionVersion() !== version) return { history: localHistory, authoritative: false };
- /** Every question Core received, answered or not. */
- const asked: string[] = [];
+ if (outdated()) return { history: localHistory, authoritative: false };
  const finalize = (result: {
   history: SideExchange[];
   activeSession?: BtwSession;
@@ -1696,7 +1699,7 @@ export async function reconcileBtwServerHistory(
   baseHistory?: SideExchange[];
  }) => {
   if (authoritative) {
-   return { ...storeWarmBtwResult(version, parent, result), authoritative: true, asked: pointer ? undefined : asked };
+   return { ...storeWarmBtwResult(version, parent, result), authoritative: true };
   }
   const existingWarm = warmBtwByParent.get(k);
   if (existingWarm) {
@@ -1761,7 +1764,9 @@ export async function reconcileBtwServerHistory(
     // conversational message rows without retaining raw event maps (matching mobile #1605).
     let events: StoredEvent[];
     try {
-     const cachedKnown = liveThreadEventCache.get(cacheKey);
+     let cachedKnown = liveThreadEventCache.get(cacheKey);
+     // A partial pointer read misses older turns, which a delta never fills in.
+     if (!pointer && cachedKnown && indexedThreads.get(cachedKnown)?.truncated) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
      } else if (!keepLiveCache && !cachedKnown) {
@@ -1782,7 +1787,7 @@ export async function reconcileBtwServerHistory(
        for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
       }
       events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
-      indexedThreads.set(known, { mission: m, truncated: indexedThreads.get(known)?.truncated ?? false });
+      indexedThreads.set(known, { mission: m, truncated: false });
       setBounded(liveThreadEventCache, cacheKey, known, 64);
      }
     } catch {
@@ -1792,20 +1797,19 @@ export async function reconcileBtwServerHistory(
     if (signal?.aborted || connectionVersion() !== version) return;
     const parsed = parseBtwThread(m, events);
     byId.set(m.id, parsed);
-    if (!live) {
+    if (!live && (!pointer || authoritative)) {
      setBounded(terminalThreadCache, cacheKey, { stamp, ...parsed }, 256);
     }
    }
   }),
  );
- if (signal?.aborted || connectionVersion() !== version) return { history: localHistory, authoritative: false };
+ if (outdated()) return { history: localHistory, authoritative: false };
  const serverTurns: (SideExchange & { sortAt: string })[] = [];
  let latestActive: BtwSession | undefined;
  for (const m of sorted) {
   const parsed = byId.get(m.id);
   if (!parsed) continue;
   serverTurns.push(...parsed.turns);
-  asked.push(...parsed.asked);
   if (parsed.active) latestActive = parsed.active;
  }
  let existing = btwSession(parent);
