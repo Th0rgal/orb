@@ -1078,6 +1078,9 @@ function refreshPartial(entry: WarmBtwEntry, events?: Map<number, StoredEvent>):
  return true;
 }
 
+/** `row` holds the whole answer of which Core stored only the end (`repairedFinal`). */
+const isRepaired = (row: StoredEvent, stored?: StoredEvent) => stored?.event_type === "assistant_message" &&
+ row.event_type === "assistant_message" && row.content.length > stored.content.length && row.content.endsWith(stored.content);
 const isProvisional = (row: StoredEvent) => (row.metadata as { provisional?: boolean } | undefined)?.provisional === true;
 function rowIdentity(row: StoredEvent): string | undefined {
  const clientId = (row.metadata as { client_message_id?: unknown } | undefined)?.client_message_id;
@@ -1117,13 +1120,7 @@ function upsertBtwStoredRow(
    if (lateCopy) return { alreadyDurable: true };
    if (seq !== incoming.sequence) {
     // Preserve repairedFinal content if the provisional row already repaired a truncated final.
-    if (
-     incoming.event_type === "assistant_message" &&
-     existing.content.length > incoming.content.length &&
-     existing.content.endsWith(incoming.content)
-    ) {
-     incoming = { ...incoming, content: existing.content };
-    }
+    if (isRepaired(existing, incoming)) incoming = { ...incoming, content: existing.content };
     known.delete(seq);
    }
   }
@@ -1424,20 +1421,21 @@ export function reconcileWarmBtwFollows(): void {
     const cachedSince =
      (known ? maxDurableBtwSequence(known) : undefined) ??
      (terminalThreadCache.get(cacheKey)?.lastSequence || btwSession(entry.parent)?.lastSequence);
+    const lost = () => {
+     entry.caughtUp = false;
+     entry.dirty = true;
+     liveThreadTextReducers.delete(cacheKey);
+    };
     const handlers = {
      onEvent: (ev: StreamEvent) => reduceLiveBtwStreamEvents(entry, wantFollowId, [ev]),
      onBatch: (evs: StreamEvent[]) => reduceLiveBtwStreamEvents(entry, wantFollowId, evs),
      onLagged: () => {
-      entry.caughtUp = false;
-      entry.dirty = true;
-      liveThreadTextReducers.delete(cacheKey);
+      lost();
       scheduleWarmBtwRefresh(entry);
      },
      onReady: () => {},
      onDisconnected: () => {
-      entry.caughtUp = false;
-      entry.dirty = true;
-      liveThreadTextReducers.delete(cacheKey);
+      lost();
      },
      onCaughtUp: () => {
       entry.caughtUp = true;
@@ -1602,6 +1600,7 @@ export async function reconcileBtwServerHistory(
  const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
  /** This read cannot judge a question launched after it began. */
  const launch = launchCount(parent);
+ const discarded = { history: localHistory, authoritative: false };
  const outdated = () => {
   const now = btwSession(parent);
   return signal?.aborted || connectionVersion() !== version || launchCount(parent) !== launch ||
@@ -1634,7 +1633,7 @@ export async function reconcileBtwServerHistory(
    if (!indexed || covered == null || covered < pointer.max_seq || known?.active || options?.force) {
     const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
     if (outdated() || !open?.mission || open.mission.id !== pointer.mission_id)
-     return { history: localHistory, authoritative: false };
+     return discarded;
     // A copy, taken now: a full read or live events may have extended the cached map meanwhile.
     const now = open.reset ? undefined : liveThreadEventCache.get(cacheKey);
     const events = new Map(now), rows = [...(open.spine ?? []), ...open.events];
@@ -1697,7 +1696,7 @@ export async function reconcileBtwServerHistory(
    if (!(err instanceof ApiError && err.status === 404)) authoritative = false;
   }
  }
- if (outdated()) return { history: localHistory, authoritative: false };
+ if (outdated()) return discarded;
  const finalize = (result: {
   history: SideExchange[];
   activeSession?: BtwSession;
@@ -1792,7 +1791,8 @@ export async function reconcileBtwServerHistory(
       for (const ev of rows) upsertBtwStoredRow(known, ev);
       const now = liveThreadEventCache.get(cacheKey), gap = now !== before && partial(now);
       // Live rows the read could not include: never drop them.
-      if (now && now !== known && !gap) for (const ev of [...now.values()]) if (!seen.has(ev)) upsertBtwStoredRow(known, ev);
+      if (now && now !== known && !gap) for (const ev of [...now.values()])
+       if (!seen.has(ev) || isRepaired(ev, known.get(ev.sequence))) upsertBtwStoredRow(known, ev);
       events = [...known.values()];
       if (gap) authoritative = false;
       else {
@@ -1807,13 +1807,13 @@ export async function reconcileBtwServerHistory(
     if (outdated()) return;
     const parsed = parseBtwThread(m, events);
     byId.set(m.id, parsed);
-    if (!live && (!pointer || authoritative)) {
+    if (!live && authoritative) {
      setBounded(terminalThreadCache, cacheKey, { stamp, ...parsed }, 256);
     }
    }
   }),
  );
- if (outdated()) return { history: localHistory, authoritative: false };
+ if (outdated()) return discarded;
  const serverTurns: (SideExchange & { sortAt: string })[] = [];
  let latestActive: BtwSession | undefined;
  for (const m of sorted) {

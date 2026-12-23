@@ -688,7 +688,7 @@ describe("warm background sync & off-mode quickness", () => {
     }
   });
 
-  it.each([["live events", false], ["the watcher", false], ["live events", true]] as const)(
+  it.each([["live events", false], ["the watcher", false], ["live events", true], ["live events", "repaired"]] as const)(
     "does not call a partial /btw read complete because %s saw the turn finish (next question before the repair: %s)", async (via, early) => {
     setConnection("http://unified.test", "jwt-tok");
     setMultiplexSyncEnabledForTest(true);
@@ -698,6 +698,7 @@ describe("warm background sync & off-mode quickness", () => {
     const user = (sequence: number, content: string) =>
       ({ id: sequence, mission_id: child, sequence, event_type: "user_message", timestamp: at, content, metadata: {} });
     let held: Promise<void> | undefined, waiting = false, stored: object[] | undefined;
+    const whole = "Step. ".repeat(60) + "Latest answer";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/queue?")) return Response.json([]);
@@ -741,11 +742,22 @@ describe("warm background sync & off-mode quickness", () => {
         await watchBtw(parent, new AbortController().signal, event => seen.push(event.type));
         expect(seen).toContain("done");
       } else {
+        if (early === "repaired") sock.onmessage?.({ data: JSON.stringify({ type: "text_delta", mission_id: child, content: whole }) });
         sock.onmessage?.({ data: JSON.stringify({ type: "assistant_message", mission_id: child, id: "a", sequence: 81, content: "Latest answer", success: true, at }) });
         sock.onmessage?.({ data: JSON.stringify({ type: "mission_status_changed", mission_id: child, status: "completed" }) });
         await new Promise(r => setTimeout(r, 30));
       }
       expect(peekWarmBtwState(parent)?.clean).toBe(false);
+
+      if (early === "repaired") {
+        // Core stored only the end of the answer; the streamed whole must survive the full read.
+        mission.status = "completed";
+        stored = [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }];
+        const full = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
+        expect(full.authoritative).toBe(true);
+        expect(full.history.at(-1)?.answer).toBe(whole);
+        return;
+      }
 
       // The full read that repairs it keeps what live events add while it loads.
       mission.status = "active";

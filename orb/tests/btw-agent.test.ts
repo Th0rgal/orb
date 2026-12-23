@@ -1702,7 +1702,7 @@ it("a slower full read cannot call a thread complete after a partial read of new
     expect((await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer })).authoritative).toBe(false);
     release(); held = undefined;
     expect((await slow).authoritative).toBe(false);
-    mission.updated_at = "2026-01-01T00:02:00Z";
+    // Same activity stamp: the rejected read must not be served from the finished-thread cache.
     const full = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
     expect(full.authoritative).toBe(true);
     expect(full.history.map(turn => turn.question)).toEqual(["First", "Second", "Third"]);
