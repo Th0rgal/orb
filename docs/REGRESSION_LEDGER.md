@@ -49,6 +49,7 @@ Validated by `python3 scripts/check_regression_ledger.py` (unit tests: `python3 
 | REG-026 | desktop | Finished tool calls were renamed `tool` | A stored result without a name was given the placeholder, which then replaced the call's name | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx` |
 | REG-027 | desktop | "Working on…" stayed empty while the agent worked | Live events were held until `/open` answered, so a stalled read hid all of them without saying so | `docs/specs/transcript-monotonicity.md` | `orb/tests/remote-activity.test.tsx`, `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbTranscriptLatticeTest.kt` |
 | REG-028 | desktop | "Transfer to another agent" stayed locked with "The original or destination conversation changed" (mission `cb59518a`) | A lost fork reply left a saved request that only its original version could finish, and it kept the menu locked after the conversation moved on | `docs/specs/harness-transfer-archive.md` | `orb/tests/fork.test.tsx`, `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbTransferJournalTest.kt` |
+| REG-029 | desktop | `/btw` kept showing "Side question interrupted" for questions that were running or never sent (mission `91c9dfe8`) | The main conversation's cached pointer to an older side thread was treated as proof that the current one had ended, and an unsent question got the same message | `docs/specs/side-questions.md` | `orb/tests/btw-agent.test.ts`, `orb/tests/side-questions.test.tsx` |
 
 ## Adding an Entry
 

@@ -278,6 +278,11 @@ fabricates an interruption or drops completed turns:
      open (without flashing the stale error banner while reconnecting) and on
      `Retry` (adopting Core's completed answer instead of sending a duplicate
      follow-up if Core already finished the turn).
+   A cached parent snapshot names one side thread (`active_btw`). A client uses
+   it only for the thread it already has in use, and never to settle a restored
+   question: a snapshot older than the current thread would end a question that
+   is still running. If the full read shows that Core never received a restored
+   question, the panel says it was not sent instead of "interrupted".
 3. **Partial or failed HTTP reads stay dirty and non-authoritative**:
    - `btwThreadChain` never memoizes a degraded fallback when `getMission` fails
      transiently; any failure in `btwThreadChain`, `?tag=btw-parent:...`, direct

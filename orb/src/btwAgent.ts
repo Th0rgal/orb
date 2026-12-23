@@ -576,28 +576,18 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
      continue;
     }
     // Stop, a new connection, or a refusal: never resend on our own.
-    if(launchSignal.aborted||connectionVersion()!==version||!isTransientNetworkError(error)||attempt>=BTW_SEND_RETRY_MS.length){
-     const wrapped=notSent(error);
-     launchErrors.set(key,{error:wrapped.message,notSent:true});
-     throw wrapped;
-    }
+    if(launchSignal.aborted||connectionVersion()!==version||!isTransientNetworkError(error)||attempt>=BTW_SEND_RETRY_MS.length)throw notSent(error);
     note('btw-send-retry',{attempt:attempt+1,error:error instanceof Error?`${error.name}: ${error.message}`.slice(0,200):String(error).slice(0,200)});
     receive({type:'status',text:BTW_INTERRUPTED});
     await pause(BTW_SEND_RETRY_MS[attempt],launchSignal);
-    if(launchSignal.aborted){
-     const wrapped=notSent(new Error('Side question cancelled.'));
-     launchErrors.set(key,{error:wrapped.message,notSent:true});
-     throw wrapped;
-    }
+    if(launchSignal.aborted)throw notSent(new Error('Side question cancelled.'));
    }
   }
  }catch(error){
-  if(!launchErrors.has(key)){
-   launchErrors.set(key,{
-    error:error instanceof Error?error.message:String(error),
-    notSent:(error as {notSent?:unknown})?.notSent===true,
-   });
-  }
+  launchErrors.set(key,{
+   error:error instanceof Error?error.message:String(error),
+   notSent:(error as {notSent?:unknown})?.notSent===true,
+  });
   throw error;
  }finally{locks.delete(key);unlock();}
  if(signal.aborted)return;
@@ -753,7 +743,7 @@ export function btwThreadChain(parent:string,priority?:RequestPriority):Promise<
  return chain;
 }
 
-type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number};
+type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number;asked:string[]};
 const terminalThreadCache=new Map<string,ParsedBtwThread>();
 const liveThreadEventCache=new Map<string,Map<number,StoredEvent>>();
 // Keep the verified mission and completeness attached to the event cache's lifetime.
@@ -765,6 +755,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  const ordered=[...events].sort((a,b)=>a.sequence-b.sequence);
  const lastSequence=ordered.at(-1)?.sequence??0;
  const turns:(SideExchange&{sortAt:string})[]=[];
+ const asked:string[]=[];
  let curQuestion='',curAt='',curSeq=0,curEventId:string|undefined;
  let curAnswers:string[]=[];let curFinal:string|undefined;let curDelta:string|undefined;
  const flush=()=>{
@@ -788,7 +779,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    if(!isTurnUserEvent(ev))continue;
    if(curQuestion)flush();
    curAnswers=[];curFinal=undefined;curDelta=undefined;
-   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
+   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;asked.push(curQuestion.trim());
    const metaClientId=typeof (ev.metadata as {client_message_id?:unknown}|undefined)?.client_message_id==='string'
     ?(ev.metadata as {client_message_id:string}).client_message_id
     :undefined;
@@ -809,7 +800,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  }else if(curQuestion){
   flush();
  }
- return {turns,active,lastSequence};
+ return {turns,active,lastSequence,asked};
 }
 
 export async function reconnectBtwSession(parent:string,sideId:string):Promise<BtwSession>{
@@ -1600,11 +1591,14 @@ export async function reconcileBtwServerHistory(
  localHistory: SideExchange[],
  signal?: AbortSignal,
  options?: { force?: boolean; priority?: RequestPriority; pointer?: import("./transcriptLattice").ActiveBtw },
-): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean }> {
+): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean; asked?: string[] }> {
  const version = connectionVersion();
  const k = `${version}:${parent}`;
  const priority = options?.priority;
- if (!options?.pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !btwSession(parent)?.active) {
+ // The pointer comes from the parent's cached snapshot. It proves nothing about another thread in use here.
+ const known = btwSession(parent);
+ const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
+ if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
   const cached = warmBtwByParent.get(k);
   if (cached && !cached.dirty && !cached.activeSession) {
    return {
@@ -1617,7 +1611,6 @@ export async function reconcileBtwServerHistory(
  }
  let authoritative = true;
  let rows: Mission[] = [];
- const pointer = options?.pointer;
  const chain = pointer ? [parent] : await btwThreadChain(parent, priority).catch(() => {
   authoritative = false;
   return [parent];
@@ -1627,18 +1620,18 @@ export async function reconcileBtwServerHistory(
   let pages: Mission[][];
   if (pointer) {
    const cacheKey = version + ":" + pointer.mission_id;
-   const known = liveThreadEventCache.get(cacheKey) ?? new Map<number, StoredEvent>();
-   let indexed = indexedThreads.get(known);
-   const covered = maxDurableBtwSequence(known);
-   if (!indexed || covered == null || covered < pointer.max_seq || options?.force) {
+   const events = liveThreadEventCache.get(cacheKey) ?? new Map<number, StoredEvent>();
+   let indexed = indexedThreads.get(events);
+   const covered = maxDurableBtwSequence(events);
+   if (!indexed || covered == null || covered < pointer.max_seq || known?.active || options?.force) {
     const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
     if (signal?.aborted || connectionVersion() !== version || !open?.mission || open.mission.id !== pointer.mission_id)
      return { history: localHistory, authoritative: false };
-    if (open.reset) known.clear();
-    for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(known, ev);
+    if (open.reset) events.clear();
+    for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(events, ev);
     indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more) };
-    indexedThreads.set(known, indexed);
-    setBounded(liveThreadEventCache, cacheKey, known, 64);
+    indexedThreads.set(events, indexed);
+    setBounded(liveThreadEventCache, cacheKey, events, 64);
    }
    authoritative = !indexed.truncated;
    pages = [[indexed.mission]];
@@ -1693,6 +1686,8 @@ export async function reconcileBtwServerHistory(
   }
  }
  if (signal?.aborted || connectionVersion() !== version) return { history: localHistory, authoritative: false };
+ /** Every question Core received, answered or not. */
+ const asked: string[] = [];
  const finalize = (result: {
   history: SideExchange[];
   activeSession?: BtwSession;
@@ -1701,7 +1696,7 @@ export async function reconcileBtwServerHistory(
   baseHistory?: SideExchange[];
  }) => {
   if (authoritative) {
-   return { ...storeWarmBtwResult(version, parent, result), authoritative: true };
+   return { ...storeWarmBtwResult(version, parent, result), authoritative: true, asked: pointer ? undefined : asked };
   }
   const existingWarm = warmBtwByParent.get(k);
   if (existingWarm) {
@@ -1810,6 +1805,7 @@ export async function reconcileBtwServerHistory(
   const parsed = byId.get(m.id);
   if (!parsed) continue;
   serverTurns.push(...parsed.turns);
+  asked.push(...parsed.asked);
   if (parsed.active) latestActive = parsed.active;
  }
  let existing = btwSession(parent);

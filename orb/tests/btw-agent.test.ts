@@ -1579,6 +1579,32 @@ it("reads the indexed active /btw thread without discovering tags or ancestors",
   expect(getMission).not.toHaveBeenCalled();
 });
 
+// Mission 91c9dfe8: the parent's cached pointer still names the previous thread.
+it("never ends a newer running side question because the cached pointer names an older thread", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const parent = "stale-pointer-parent", tags = [`btw-parent:${parent}`];
+  localStorage.setItem("agent:" + sideQuestionKey(parent), JSON.stringify({ id: "new-child", question: "Newer question",
+    harness: "pi", model: "builtin/smart", local: false, active: true, baseline: 0, turnCount: 1 }));
+  const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValue({ protocol: 1,
+    mission: { id: "old-child", backend: "pi", status: "completed", title: null, history: [], created_at: "", updated_at: "" },
+    events: [{ event_type: "user_message", content: "Old question", sequence: 1, id: 1, timestamp: "" },
+      { event_type: "assistant_message", content: "Old answer", sequence: 2, id: 2, timestamp: "" }] });
+  vi.mocked(api).mockResolvedValue([{ id: "new-child", backend: "pi", model_override: "builtin/smart", status: "active", tags,
+    title: null, history: [], created_at: "2026-01-01T00:01:00Z", updated_at: "2026-01-01T00:01:00Z" }] as never);
+  vi.mocked(stream.getMissionEvents).mockResolvedValue([
+    { event_type: "user_message", content: "Newer question", sequence: 1, id: 3, timestamp: "2026-01-01T00:01:00Z" }] as never);
+  const pointer = { mission_id: "old-child", max_seq: 2, unread_count: 0, preview: "Old answer", status: "completed", updated_at: "" };
+  try {
+    const result = await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer });
+    expect(result.activeSession).toMatchObject({ id: "new-child", question: "Newer question", active: true });
+    expect(btwSession(parent)).toMatchObject({ id: "new-child", active: true });
+    expect(result.asked).toEqual(["Newer question"]);
+  } finally {
+    open.mockRestore();
+  }
+});
+
 it("rejects a child open for another mission without replacing local side history", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");

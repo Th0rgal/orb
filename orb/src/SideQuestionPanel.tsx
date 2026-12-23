@@ -318,7 +318,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   const initialHistory=warmNow&&(warmNow.clean||warmNow.history.length>cleanHistory.length)?mergeLocalAttachments(warmNow.history,cleanHistory):cleanHistory;
   if(warmNow?.latest)setSideSessionId(warmNow.latest);
   let launching:Promise<void>|undefined;
-  try{if('btwLaunchPending' in btwMod&&typeof btwMod.btwLaunchPending==='function')launching=btwMod.btwLaunchPending(missionId);}catch{}
+  try{launching=btwMod.btwLaunchPending?.(missionId);}catch{}
   let reconcileServer:typeof btwMod.reconcileBtwServerHistory|undefined;
   try{if('reconcileBtwServerHistory' in btwMod)reconcileServer=btwMod.reconcileBtwServerHistory;}catch{}
   const hasReconcile=typeof reconcileServer==='function';
@@ -387,11 +387,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      return;
     }
     let launchErr:{error:string;notSent:boolean}|undefined;
-    try{
-     if('btwLastLaunchError' in btwMod&&typeof btwMod.btwLastLaunchError==='function'){
-      launchErr=btwMod.btwLastLaunchError(missionId);
-     }
-    }catch{}
+    try{launchErr=btwMod.btwLastLaunchError?.(missionId);}catch{}
     if(launchErr?.notSent){
      setBusy(false);setStartedAt(undefined);setRunStatus('');setNotSent(true);setError(launchErr.error);
     }else if(hasReconcile){
@@ -501,7 +497,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      }
     }else if(awaitingServerPending&&!asking&&!reconciled.activeSession){
      let inflightLaunch:Promise<void>|undefined;
-     try{if('btwLaunchPending' in btwMod&&typeof btwMod.btwLaunchPending==='function')inflightLaunch=btwMod.btwLaunchPending(missionId);}catch{}
+     try{inflightLaunch=btwMod.btwLaunchPending?.(missionId);}catch{}
      if(inflightLaunch){
       setBusy(true);setRunStatus('Starting side agent…');
       void inflightLaunch.then(()=>{
@@ -518,11 +514,12 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
       setBusy(true);setRunStatus('Connection interrupted — reconnecting…');
      }else{
       let launchErr:{error:string;notSent:boolean}|undefined;
-      try{if('btwLastLaunchError' in btwMod&&typeof btwMod.btwLastLaunchError==='function')launchErr=btwMod.btwLastLaunchError(missionId);}catch{}
+      try{launchErr=btwMod.btwLastLaunchError?.(missionId);}catch{}
       awaitingServerPending=false;
       setBusy(false);setStartedAt(undefined);setRunStatus('');
-      if(launchErr?.notSent){setNotSent(true);setError(launchErr.error);}
-      else setError(launchErr?.error||interruptedError);
+      const lost=!launchErr&&pendingQ&&reconciled.asked&&!reconciled.asked.includes(pendingQ);
+      setNotSent(!!(lost||launchErr?.notSent));
+      setError(lost?'Your question didn’t reach Orb. Retry to send it.':launchErr?.error||interruptedError);
      }
     }
    };
@@ -565,7 +562,8 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     if(initialCold)setInitialSyncPending(true);
     const opts=force&&background?{force:true,priority:'p2' as const}:force?{force:true}:background?{priority:'p2' as const}:undefined;
     const read = async () => {
-     const active = activeBtwForOpen(missionId);
+     // Only a full read can say what became of a restored question.
+     const active = awaitingServerPending ? undefined : activeBtwForOpen(missionId);
      const pointer = active instanceof Promise ? await active : active;
      if(stale || key()!==current || mine!==generation)return;
      return reconcile(missionId,local,undefined,pointer ? {...opts, pointer} : opts);

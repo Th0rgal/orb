@@ -6,7 +6,7 @@ import { SideQuestions, type SideQuestionsHandle } from '../src/SideQuestionPane
 import { askSide, boundedHistory, sideContext } from '../src/sideQuestionClient';
 import { resetSideQuestionStorageForTest } from '../src/sideQuestionStorage';
 const serverReconcile=vi.hoisted(()=>({
- fn:async(_parent:string,local:any[],_signal?:AbortSignal,_options?:{force?:boolean})=>({history:local} as {history:any[];activeSession?:any;latest?:string;authoritative?:boolean}),
+ fn:async(_parent:string,local:any[],_signal?:AbortSignal,_options?:{force?:boolean})=>({history:local} as {history:any[];activeSession?:any;latest?:string;authoritative?:boolean;asked?:string[]}),
  reconnect:async(_parent:string,sideId:string)=>({id:sideId,question:'Running side question',harness:'opencode',model:'builtin/smart',local:false,active:false,baseline:0}),
 }));
 const warmMock=vi.hoisted(()=>({
@@ -638,6 +638,21 @@ it('keeps awaitingServerPending in reconnecting state on non-authoritative recon
  }finally{
   spy.mockRestore();
  }
+});
+
+it.each([
+ ['never received',['Earlier question'],/didn’t reach Orb/,'Question not sent'],
+ ['received but never answered',['Lost question'],/Side question interrupted/,'Couldn’t complete side question'],
+] as const)('says what happened to a restored question Core %s',async(_name,asked,message,title)=>{
+ const parentId='restored-'+asked[0];
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Lost question',answer:'',error:'Side question interrupted. Retry to request a complete answer.',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ serverReconcile.fn=async()=>({history:[{id:'t1',question:'Earlier question',answer:'Earlier answer.'}],authoritative:true,asked:[...asked]});
+ render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+ expect(await screen.findByText(message)).toBeTruthy();
+ expect(screen.getByText(title)).toBeTruthy();
+ expect(screen.getByText('Lost question')).toBeTruthy();
 });
 
 it('disambiguates duplicate question prompts ("and now?") and makes Retry adopt Core completion without resending',async()=>{
