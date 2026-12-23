@@ -291,6 +291,7 @@ structure App where
   canForward : Bool := false
   /-- The page's sidebar listener is installed. -/
   listening : Bool := false
+  systemTheme : Option String := none
   /-- A sidebar row shows a running spinner, so the window animates. -/
   running : Bool := false
   /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
@@ -812,12 +813,26 @@ def hoverReplayAt? (app : App) (sbWi : Int) (paletteOpen : Bool) : Option (Int �
     some (app.pointer.1 - sbWi, app.pointer.2)
   else none
 
+/-- The host can report the portal scheme before WebKit has a document. -/
+private def publishSystemTheme (app : App) : IO Unit := do
+  let some scheme := app.systemTheme | return ()
+  if app.wv.raw != 0 && !app.demoMode then
+    runJs app.wv ("document.documentElement.dataset.systemTheme=" ++ WpeSidebar.lit scheme ++
+      ";window.dispatchEvent(new Event('orb-system-theme'))")
+
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
   match cmd with
+  | "__leanui_theme" =>
+    let some scheme := args.getStr?.toOption | return (app, false)
+    unless scheme == "dark" || scheme == "light" do return (app, false)
+    let next := { app with systemTheme := some scheme }
+    if app.listening then publishSystemTheme next
+    return (next, false)
   | "__leanui_loaded" =>
+    publishSystemTheme app
     let mut nextPending := app.pendingSelect
     if app.wv.raw != 0 then
       runJs app.wv WpeSidebar.jsHoverReplay
@@ -1860,6 +1875,11 @@ def selfTest : IO Unit := do
   let (aLoaded, _) ← handleMessage { app0 with listening := false } "{\"command\":\"__leanui_loaded\"}"
   unless aLoaded.listening do
     throw (IO.userError "WpeShell: __leanui_loaded did not restore listening state")
+  let (dark, _) ← handleMessage app0 "{\"command\":\"__leanui_theme\",\"args\":\"dark\"}"
+  let (loaded, _) ← handleMessage dark "{\"command\":\"__leanui_loaded\"}"
+  let (light, _) ← handleMessage loaded "{\"command\":\"__leanui_theme\",\"args\":\"light\"}"
+  unless loaded.systemTheme == some "dark" && light.systemTheme == some "light" do
+    throw (IO.userError "WpeShell: lost system theme across page load or live switch")
   -- Sidebar & divider cursor shapes.
   let sb : WpeSidebar.Model :=
     { rowMeta := #[{ rid := "m:1", kind := "mission", target := "m:1", expandable := false }]

@@ -25,6 +25,9 @@ export function getThemePref(): ThemePref {
 
 function resolved(pref: ThemePref): "light" | "dark" {
   if (pref !== "auto") return pref;
+  // Headless WPE can keep reporting light after the desktop portal switches.
+  const system = document.documentElement.dataset.systemTheme;
+  if (system === "dark" || system === "light") return system;
   return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -34,7 +37,7 @@ function apply(pref: ThemePref) {
   }
   const theme = resolved(pref);
   document.documentElement.dataset.theme = theme;
-  // The Linux GTK shell draws its sidebar natively and needs the resolved theme.
+  // The Linux shell draws its sidebar natively and needs the resolved theme.
   try {
     (window as { webkit?: { messageHandlers?: { orbNative?: { postMessage(m: unknown): void } } } })
       .webkit?.messageHandlers?.orbNative?.postMessage({ command: "set_window_theme", args: { theme } });
@@ -61,7 +64,9 @@ export function initTheme() {
     document.documentElement.dataset.platform = detectDesktopPlatform();
   }
   apply(getThemePref());
-  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  const syncAuto = () => {
     if (getThemePref() === "auto") apply("auto");
-  });
+  };
+  window.addEventListener("orb-system-theme", syncAuto);
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", syncAuto);
 }
