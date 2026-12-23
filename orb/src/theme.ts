@@ -23,20 +23,21 @@ export function getThemePref(): ThemePref {
   return v === "light" || v === "dark" ? v : "auto";
 }
 
-function resolved(pref: ThemePref): "light" | "dark" {
+function resolved(pref: ThemePref, system?: string): "light" | "dark" {
   if (pref !== "auto") return pref;
   // Headless WPE can keep reporting light after the desktop portal switches.
-  const system = document.documentElement.dataset.systemTheme;
   if (system === "dark" || system === "light") return system;
   return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
 function apply(pref: ThemePref) {
-  if (!document.documentElement.dataset.platform) {
-    document.documentElement.dataset.platform = detectDesktopPlatform();
+  const data = document.documentElement.dataset;
+  const pre = data.platform;
+  if (pre !== "macos" && pre !== "linux" && pre !== "other") {
+    data.platform = detectDesktopPlatform();
   }
-  const theme = resolved(pref);
-  document.documentElement.dataset.theme = theme;
+  const theme = resolved(pref, data.systemTheme);
+  data.theme = theme;
   // The Linux shell draws its sidebar natively and needs the resolved theme.
   try {
     (window as { webkit?: { messageHandlers?: { orbNative?: { postMessage(m: unknown): void } } } })
@@ -59,10 +60,6 @@ export function setThemePref(pref: ThemePref) {
 }
 
 export function initTheme() {
-  const pre = document.documentElement.dataset.platform;
-  if (pre !== "macos" && pre !== "linux" && pre !== "other") {
-    document.documentElement.dataset.platform = detectDesktopPlatform();
-  }
   apply(getThemePref());
   const syncAuto = () => {
     if (getThemePref() === "auto") apply("auto");
