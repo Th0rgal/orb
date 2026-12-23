@@ -37,6 +37,8 @@ import {
   savePersistedTranscript,
 } from "../src/persistentCache";
 import {
+  heldAfterHistory,
+  storedToStream,
   getMissionOpenBundle,
   resetMissionOpenCapabilityForTest,
   setMultiplexSyncEnabledForTest,
@@ -370,7 +372,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     } finally { stop(); }
   });
 
-  it("reconciles multiplex fallback IDs and canonical inbox pushes against stored answers", async () => {
+  it("reconciles multiplex fallback IDs for answers and six hourly reminders against history", async () => {
     const { checkInitialPage } = await import("../src/answerRecovery");
     let socket: { onmessage?: (ev: { data: string }) => void } | undefined;
     vi.stubGlobal("WebSocket", class {
@@ -416,6 +418,27 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
           expect(verdict(stored, received.at(-1)!)).toBe(value === true ? "accept" : "conflict");
         }
       }
+
+      const history: StreamEvent[] = [];
+      const start = received.length;
+      for (const sequence of [11077, 11105, 11123, 11141, 11344, 11408]) {
+        const wake = { mission_id: "m", sequence, timestamp: "", event_type: "user_message",
+          content: "Check progress", metadata: { source: "wakeup", presentation: "automatic_reminder",
+            origin: "time", delay_seconds: 3600 } };
+        history.push(storedToStream({ ...wake, id: sequence + 100000 })!,
+          { type: "assistant_message", sequence: sequence + 1, data: { content: "Answer " + sequence } });
+        send({ ...wake, type: "user_message", id: "seq-" + sequence,
+          id_synthetic: sequence === 11077 ? undefined : true });
+      }
+      const live = received.slice(start);
+      expect(live).toHaveLength(6);
+      const replay = buildTranscript([...history, ...heldAfterHistory(history, live)]);
+      expect(replay.filter(row => row.kind === "user")).toHaveLength(6);
+      expect(replay.at(-1)).toMatchObject({ kind: "text", text: "Answer 11408" });
+      expect(heldAfterHistory(history, live)).toEqual([]);
+      expect(buildTranscript([...history, ...live])).toHaveLength(12);
+      send({ type: "user_message", mission_id: "m", sequence: 11530, id: "seq-11530", id_synthetic: false });
+      expect(received.at(-1)?.data.id).toBe("seq-11530");
     } finally { stop(); }
   });
 
