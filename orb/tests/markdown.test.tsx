@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { render } from "@solidjs/testing-library";
 import { parseMarkdown, MdView, loadKatex, markdownText } from "../src/Markdown";
@@ -430,4 +431,22 @@ describe("LaTeX in mission replies", () => {
     expect(container.querySelector("pre")?.textContent).toBe("$$2^{64}$$");
     expect(container.querySelector(".katex-error")).toBeNull();
   });
+});
+
+it("keeps a /btw selection across bold and plain text while later blocks stream", () => {
+  const paragraph = "Target **8–16 concurrent tasks**, where resources permit, with a suffix long enough to wrap across lines in a narrow side panel.";
+  const [text, update] = createSignal(paragraph + "\n\nExamples:");
+  const {container} = render(() => <MdView compact searchable text={text()} />);
+  const p = container.querySelector("p")!;
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(p);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const expected = paragraph.replaceAll("**", "");
+  expect(selection.toString()).toBe(expected);
+  update(text() + "\n\n- One\n- Two");
+  expect(container.querySelectorAll("li")).toHaveLength(2);
+  expect(selection.toString()).toBe(expected);
+  selection.removeAllRanges();
 });

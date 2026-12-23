@@ -941,8 +941,8 @@ it('transitions watchBtw from Turn 1 to dequeued Turn 2, merges concurrent queue
   await vi.advanceTimersByTimeAsync(11000);
   await watching;
   expect(sinceArgs).toEqual([undefined,1,3]);
-  expect(received).toContainEqual({type:'turn',question:'Second question',messageId:'msg-2',startedAt:'2026-11-01T00:00:03Z',completed:{question:'First question',answer:'First answer.'}});
-  expect(received.at(-1)).toEqual({type:'done',answer:'Second answer.'});
+  expect(received).toContainEqual({type:'turn',question:'Second question',messageId:'msg-2',startedAt:'2026-11-01T00:00:03Z',completed:expect.objectContaining({question:'First question',answer:'First answer.',at:'2026-11-01T00:00:01Z',answeredAt:'2026-11-01T00:00:02Z'})});
+  expect(received.at(-1)).toEqual({type:'done',answer:'Second answer.',answeredAt:'2026-11-01T00:00:04Z'});
   expect(btwSession('handoff-parent')?.conversationCursor).toEqual({sequence:9,visibleHash:'h9'});
   expect(btwSession('handoff-parent')?.queuedCursors).toBeUndefined();
  }finally{abort.abort();await watching.catch(()=>{});vi.useRealTimers();}
@@ -1390,7 +1390,7 @@ it('pairs an auto-recovered /btw answer with the user question instead of [Autom
   id:'btw:fc153ce6-2a61-43a6-8e2f-e01cbc263661:274',
   question:'où en est le run sur babylon ?',
   answer:'Oui, ça a nettement progressé ces deux dernières heures sur `babylon`.',
-  at:'2026-11-07T04:47:37Z',
+  at:'2026-11-07T04:47:37Z',answeredAt:'2026-11-07T04:55:02Z',
   userEventId:'8652b679-ee6e-4b49-9429-b09ec99e08a9',
  }]);
  const reconnected=await reconnectBtwSession('23bad383-5b27-4b83-9a84-d86d34223509','fc153ce6-2a61-43a6-8e2f-e01cbc263661');
