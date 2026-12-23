@@ -675,6 +675,21 @@ it.each([[1,'Existing answer.',false],[9,/Couldn’t check whether this was alre
  expect(send).not.toHaveBeenCalled();
 });
 
+it('keeps an answer that arrived while a discarded read was in flight',async()=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ let settled=false;
+ serverReconcile.fn=async(_parent,local)=>{await held;settled=true;return {history:local,authoritative:false};};
+ vi.stubGlobal('fetch',vi.fn(async()=>response([{type:'done',answer:'Fresh answer.'}])));
+ let handle!:SideQuestionsHandle;
+ render(()=><SideQuestions mission="discarded-read" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
+ await handle.ask('Quick one?');
+ await screen.findByText('Fresh answer.');
+ release();
+ await waitFor(()=>expect(settled).toBe(true));
+ await new Promise(resolve=>setTimeout(resolve,10));
+ expect(screen.getByText('Fresh answer.')).toBeTruthy();
+});
+
 it('disambiguates duplicate question prompts ("and now?") and makes Retry adopt Core completion without resending',async()=>{
  const parentId='dup-and-retry';
  const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');

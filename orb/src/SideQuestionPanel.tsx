@@ -571,7 +571,8 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      if(!reconciled)return;
      if(stale||key()!==current||mine!==generation)return;
      if(pointer&&awaitingServerPending){resync?.();return;}
-     applyReconciled(reconciled);
+     // A discarded read hands back the history it started from: keep any answer shown since.
+     applyReconciled(reconciled.authoritative===false&&reconciled.history===local?{...reconciled,history:history()}:reconciled);
     }).catch(e=>{
      if(!stale&&key()===current&&mine===generation&&awaitingServerPending&&!asking){
       if(isTransientNetworkError(e)){

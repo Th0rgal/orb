@@ -184,6 +184,9 @@ async function currentSide(parent:string,s:BtwSession,signal?:AbortSignal,versio
 }
 const locks=new Map<string,Promise<void>>();
 const launchErrors=new Map<string,{error:string;notSent:boolean}>();
+/** Counts turns started per conversation: one thread runs many, so its id cannot tell them apart. */
+const launches=new Map<string,number>();
+function saveLaunch(parent:string,s:BtwSession){const key=storageKey(parent);launches.set(key,(launches.get(key)??0)+1);save(parent,s);}
 export function btwLaunchPending(parent:string):Promise<void>|undefined{return locks.get(storageKey(parent));}
 export function btwLastLaunchError(parent:string):{error:string;notSent:boolean}|undefined{return launchErrors.get(storageKey(parent));}
 // A promoted follow-up retains the snapshot it already carried. Remap each
@@ -350,7 +353,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     s.question=nextQuestion;
     if(latestUser.timestamp){s.startedAt=latestUser.timestamp;reportedStart=latestUser.timestamp;}else delete s.startedAt;
     commitBtwDeliveredCursor(s,latestUser.event_id??undefined);
-    save(parent,s);
+    saveLaunch(parent,s);
     if(finished)recordWarmBtwTurnCompleted(parent,finished,s.id,s);
     live=new TranscriptReducer();streamed={answer:'',narration:[]};previous=undefined;
     setLiveThoughts(all=>({...all,[s.id]:[]}));
@@ -534,7 +537,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    // Core owns placement. A stale local view must not launch a native run for
    // a side session Core already started elsewhere.
    if(local&&!isClientPlacement(m))local=false;
-   s={id:m.id,question,harness:config.harness,model:effectiveModel,local,placement,active:!local,baseline:0,turnCount:1,startedAt:m.created_at||new Date().toISOString()};save(parent,s);removeKey(attemptKey);accepted=true;
+   s={id:m.id,question,harness:config.harness,model:effectiveModel,local,placement,active:!local,baseline:0,turnCount:1,startedAt:m.created_at||new Date().toISOString()};saveLaunch(parent,s);removeKey(attemptKey);accepted=true;
   };
   if(!reuse)await createSide();
   else{
@@ -544,7 +547,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    try{
     if(!local)await sendMissionMessage(next.id,prompt,undefined,clientMessageId);
     removeKey(msgAttemptKey);
-    s=next;save(parent,s);accepted=!local;
+    s=next;saveLaunch(parent,s);accepted=!local;
     reusedExisting=true;
    }catch(error){
     if(isIdempotencyConflictError(error))removeKey(msgAttemptKey);
@@ -703,7 +706,7 @@ export async function queueBtwFollowUp(
      const rest=cleaned.queuedCursors.filter(entry=>entry.id!==id);
      if(rest.length)cleaned.queuedCursors=rest;else delete cleaned.queuedCursors;
     }
-    save(parent,cleaned);
+    saveLaunch(parent,cleaned);
     noteWarmBtwSessionStarted(parent,cleaned);
    }
    return {id,missionId:current.id,prompt,queued:receipt.queued,local:false};
@@ -1608,9 +1611,10 @@ export async function reconcileBtwServerHistory(
  const known = btwSession(parent);
  const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
  /** This read cannot judge a question launched after it began. */
+ const launch = launches.get(storageKey(parent));
  const outdated = () => {
   const now = btwSession(parent);
-  return signal?.aborted || connectionVersion() !== version ||
+  return signal?.aborted || connectionVersion() !== version || launches.get(storageKey(parent)) !== launch ||
    (now?.active && (now.id !== known?.id || !known.active));
  };
  if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
@@ -1725,7 +1729,6 @@ export async function reconcileBtwServerHistory(
    authoritative: false,
   };
  };
- if (!rows.length) return finalize({ history: localHistory });
  const valid = rows.filter(
   m =>
    m &&

@@ -1645,6 +1645,35 @@ it("accepts a finished answer when only the start time was corrected during the 
   expect(btwSession(parent)?.active).toBe(false);
 });
 
+it("does not end a second turn on the same thread with a read that began during the first", async () => {
+  const stream = await import("../src/stream");
+  const { askBtwAgent, reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const parent = "same-thread-parent", at = "2026-01-01T00:00:00Z", tags = [`btw-parent:${parent}`];
+  const child = { id: "same-thread-child", backend: "pi", model_override: "builtin/smart", status: "awaiting_user", tags, title: null, history: [], created_at: at, updated_at: at };
+  vi.mocked(getMission).mockImplementation(async id => (id === parent ? { ...child, id: parent, status: "active", tags: [] } : child) as never);
+  vi.mocked(sendMissionMessage).mockResolvedValue({ id: "msg", queued: false } as never);
+  vi.mocked(api).mockImplementation(async path => (String(path).endsWith("/btw/agent") ? child : [{ ...child, status: "completed" }]) as never);
+  const stop = new AbortController();
+  stop.abort();
+  const launchSignal = new AbortController().signal;
+  await askBtwAgent(parent, "A", "", [], stop.signal, () => {}, [], launchSignal);
+  expect(btwSession(parent)).toMatchObject({ id: child.id, active: true });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(stream.getMissionEvents).mockImplementation(async (_id, options) => {
+    if (!(options as { limit?: number })?.limit) await held;
+    return [{ event_type: "user_message", content: "A", sequence: 1, id: 1, timestamp: at }, { event_type: "assistant_message", content: "Answer A", sequence: 2, id: 2, timestamp: at }] as never;
+  });
+  const read = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+  await vi.waitFor(() => expect(stream.getMissionEvents).toHaveBeenCalled());
+  await askBtwAgent(parent, "B", "", [], stop.signal, () => {}, [], launchSignal);
+  expect(sendMissionMessage).toHaveBeenCalled();
+  expect(btwSession(parent)).toMatchObject({ id: child.id, question: "B", active: true });
+  release();
+  expect((await read).authoritative).toBe(false);
+  expect(btwSession(parent)).toMatchObject({ id: child.id, question: "B", active: true });
+});
+
 it("reads the whole thread again after a partial pointer read", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");
