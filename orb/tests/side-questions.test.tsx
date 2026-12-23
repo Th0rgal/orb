@@ -658,6 +658,23 @@ it('settles a restored question from a full read, never from the cached pointer'
  }finally{pointer.mockRestore();}
 });
 
+it.each([[1,'Existing answer.'],[9,/Couldn’t check whether this was already answered/]] as const)('Retry never resends on an incomplete check (%i incomplete reads)',async(incomplete,shown)=>{
+ const parentId='retry-incomplete-'+incomplete;
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Already answered?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ const send=vi.fn(async()=>response([{type:'done',answer:'Duplicate'}]));vi.stubGlobal('fetch',send);
+ serverReconcile.fn=async()=>({history:[],authoritative:true});
+ render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+ await screen.findByText(/Side question interrupted/);
+ let reads=0;
+ serverReconcile.fn=async()=>reads++<incomplete?{history:[],authoritative:false}
+  :{history:[{id:'t1',question:'Already answered?',answer:'Existing answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};
+ fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+ expect(await screen.findByText(shown)).toBeTruthy();
+ expect(send).not.toHaveBeenCalled();
+});
+
 it('disambiguates duplicate question prompts ("and now?") and makes Retry adopt Core completion without resending',async()=>{
  const parentId='dup-and-retry';
  const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');

@@ -1626,6 +1626,25 @@ it("does not end a side question launched while an older thread was being read",
   }
 });
 
+it("accepts a finished answer when only the start time was corrected during the read", async () => {
+  const stream = await import("../src/stream");
+  const { reconcileBtwServerHistory } = await import("../src/btwAgent");
+  const parent = "corrected-start", key = "agent:" + sideQuestionKey(parent), at = "2026-01-01T00:01:00Z";
+  const session = (startedAt: string) => localStorage.setItem(key, JSON.stringify({ id: "same-child", question: "Q",
+    harness: "pi", model: "builtin/smart", local: false, active: true, baseline: 0, startedAt }));
+  session("2026-01-01T00:00:58Z");
+  vi.mocked(api).mockImplementation(async () => {
+    session(at);
+    return [{ id: "same-child", status: "completed", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at }] as never;
+  });
+  vi.mocked(stream.getMissionEvents).mockResolvedValue([
+    { event_type: "user_message", content: "Q", sequence: 1, id: 1, timestamp: at },
+    { event_type: "assistant_message", content: "A", sequence: 2, id: 2, timestamp: at }] as never);
+  const result = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
+  expect(result).toMatchObject({ authoritative: true, history: [{ question: "Q", answer: "A" }] });
+  expect(btwSession(parent)?.active).toBe(false);
+});
+
 it("reads the whole thread again after a partial pointer read", async () => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");

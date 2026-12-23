@@ -282,7 +282,8 @@ fabricates an interruption or drops completed turns:
    it only for the thread it already has in use, and never to settle a restored
    question: a snapshot older than the current thread would end a question that
    is still running. A read also never judges a question launched after the read
-   began, and a partial read is never reused as a complete one.
+   began, and a partial read is never reused as a complete one, including by live
+   updates. `Retry` sends again only after a complete check found no answer.
 3. **Partial or failed HTTP reads stay dirty and non-authoritative**:
    - `btwThreadChain` never memoizes a degraded fallback when `getMission` fails
      transiently; any failure in `btwThreadChain`, `?tag=btw-parent:...`, direct

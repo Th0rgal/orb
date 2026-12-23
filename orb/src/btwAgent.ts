@@ -748,6 +748,8 @@ const terminalThreadCache=new Map<string,ParsedBtwThread>();
 const liveThreadEventCache=new Map<string,Map<number,StoredEvent>>();
 // Keep the verified mission and completeness attached to the event cache's lifetime.
 const indexedThreads = new WeakMap<Map<number, StoredEvent>, { mission: Mission; truncated: boolean }>();
+/** Misses older turns, which newer events never fill in: only a full read may call it complete. */
+const partial = (events?: Map<number, StoredEvent>) => !!events && !!indexedThreads.get(events)?.truncated;
 const liveThreadTextReducers=new Map<string,TranscriptReducer>();
 export function resetBtwThreadCache(){terminalThreadCache.clear();liveThreadEventCache.clear();liveThreadTextReducers.clear();resetWarmBtwForTest();}
 const btwActivity=(m:Mission)=>(m as Mission&{last_activity_at?:string}).last_activity_at||m.updated_at||m.created_at||'';
@@ -1285,7 +1287,7 @@ function reduceLiveBtwStreamEvents(
  const parsed = parseBtwThread(missionMeta, events);
  const durableLastSequence = maxDurableBtwSequence(known) ?? 0;
  const live = ACTIVE.includes(missionMeta.status);
- if (!live && durableLastSequence > 0) {
+ if (!live && durableLastSequence > 0 && !partial(known)) {
   const stamp = `${btwActivity(missionMeta)}\u0000${missionMeta.status}`;
   setBounded(
    terminalThreadCache,
@@ -1338,7 +1340,10 @@ function reduceLiveBtwStreamEvents(
      lastSequence: effectiveLastSeq,
     }
   : undefined;
- if (entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
+ if (partial(known)) {
+  entry.dirty = true;
+  scheduleWarmBtwRefresh(entry);
+ } else if (entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
   entry.dirty = false;
  }
 
@@ -1442,7 +1447,7 @@ export function reconcileWarmBtwFollows(): void {
       const hasEvents =
        Boolean(knownNow && [...knownNow.values()].some(isTurnUserEvent)) ||
        terminalThreadCache.has(cacheKey);
-      if (hasEvents && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
+      if (hasEvents && !partial(knownNow) && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
        entry.dirty = false;
       } else if (entry.dirty) {
        scheduleWarmBtwRefresh(entry);
@@ -1601,7 +1606,7 @@ export async function reconcileBtwServerHistory(
  const outdated = () => {
   const now = btwSession(parent);
   return signal?.aborted || connectionVersion() !== version ||
-   (now?.active && (now.id !== known?.id || now.startedAt !== known.startedAt));
+   (now?.active && (now.id !== known?.id || !known.active));
  };
  if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
   const cached = warmBtwByParent.get(k);
@@ -1630,7 +1635,7 @@ export async function reconcileBtwServerHistory(
    const covered = maxDurableBtwSequence(events);
    if (!indexed || covered == null || covered < pointer.max_seq || known?.active || options?.force) {
     const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
-    if (signal?.aborted || connectionVersion() !== version || !open?.mission || open.mission.id !== pointer.mission_id)
+    if (outdated() || !open?.mission || open.mission.id !== pointer.mission_id)
      return { history: localHistory, authoritative: false };
     if (open.reset) events.clear();
     for (const ev of [...(open.spine ?? []), ...open.events]) upsertBtwStoredRow(events, ev);
@@ -1744,7 +1749,7 @@ export async function reconcileBtwServerHistory(
   Array.from({ length: Math.min(4, prioritized.length) }, async () => {
    while (cursor < prioritized.length) {
     const m = prioritized[cursor++];
-    if (signal?.aborted || connectionVersion() !== version) return;
+    if (outdated()) return;
     const live = ACTIVE.includes(m.status);
     const keepLiveCache = live || m.id === latestId;
     const cacheKey = `${version}:${m.id}`,
@@ -1765,8 +1770,7 @@ export async function reconcileBtwServerHistory(
     let events: StoredEvent[];
     try {
      let cachedKnown = liveThreadEventCache.get(cacheKey);
-     // A partial pointer read misses older turns, which a delta never fills in.
-     if (!pointer && cachedKnown && indexedThreads.get(cachedKnown)?.truncated) cachedKnown = undefined;
+     if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
      } else if (!keepLiveCache && !cachedKnown) {
@@ -1794,7 +1798,7 @@ export async function reconcileBtwServerHistory(
      authoritative = false;
      continue;
     }
-    if (signal?.aborted || connectionVersion() !== version) return;
+    if (outdated()) return;
     const parsed = parseBtwThread(m, events);
     byId.set(m.id, parsed);
     if (!live && (!pointer || authoritative)) {

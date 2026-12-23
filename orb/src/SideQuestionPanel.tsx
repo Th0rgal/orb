@@ -727,7 +727,9 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   if(retryTurn&&!notSent()&&'reconcileBtwServerHistory' in btwMod&&typeof btwMod.reconcileBtwServerHistory==='function'){
    const current=key(),missionId=p.mission;
    setBusy(true);setError('');setRunStatus('Reconnecting…');
-   const reconciled=await btwMod.reconcileBtwServerHistory(missionId,history(),undefined,{force:true}).catch(()=>undefined);
+   const check=()=>btwMod.reconcileBtwServerHistory(missionId,history(),undefined,{force:true}).catch(()=>undefined);
+   let reconciled=await check();
+   if(reconciled?.authoritative===false&&current===key())reconciled=await check();
    if(current!==key())return false;
    if(reconciled){
     if(reconciled.latest)setSideSessionId(prev=>prev||reconciled.latest!);
@@ -744,6 +746,11 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     if(reconciled.activeSession&&reconciled.activeSession.question.trim()===text){
      watchActiveSession?.(reconciled.activeSession,retryAttachments);
      return true;
+    }
+    // The answer may exist: never ask twice on an unfinished check.
+    if(reconciled.authoritative===false){
+     setBusy(false);setRunStatus('');setError('Couldn’t check whether this was already answered. Retry in a moment.');
+     return false;
     }
    }
   }
