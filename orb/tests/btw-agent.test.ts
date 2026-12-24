@@ -1740,17 +1740,19 @@ it("an older complete reply cannot hide the gap below newer partial turns", asyn
   }
 });
 
-it("a full read keeps the streamed text that completes a stored answer", async () => {
+it.each([false, true])("a full read keeps the streamed text that completes a stored answer (newer thread exists: %s)", async newer => {
   const stream = await import("../src/stream");
   const { reconcileBtwServerHistory } = await import("../src/btwAgent");
-  const parent = "delta-then-full", at = "2026-01-01T00:00:00Z", whole = "Step. ".repeat(60) + "All done.";
+  const parent = `delta-then-full-${newer}`, at = "2026-01-01T00:00:00Z", whole = "Step. ".repeat(60) + "All done.";
   const mission = { id: "delta-child", backend: "pi", status: "completed", title: null, history: [], tags: [`btw-parent:${parent}`], created_at: at, updated_at: at };
   const row = (sequence: number, event_type: string, content: string) => ({ event_type, content, sequence, id: sequence, timestamp: at });
   const rows = [row(1, "user_message", "First"), row(2, "assistant_message", "First answer"),
     row(3, "user_message", "Second"), row(4, "text_delta", whole), row(5, "assistant_message", "All done.")];
   const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValue({ protocol: 1, mission, has_more: true, events: rows.slice(2) } as never);
-  vi.mocked(api).mockResolvedValue([mission] as never);
-  vi.mocked(stream.getMissionEvents).mockImplementation(async (_id, options) => {
+  const later = "2026-01-01T01:00:00Z", sibling = { ...mission, id: "newer-child", created_at: later, updated_at: later };
+  vi.mocked(api).mockResolvedValue((newer ? [mission, sibling] : [mission]) as never);
+  vi.mocked(stream.getMissionEvents).mockImplementation(async (id, options) => {
+    if (id === sibling.id) return [] as never;
     const { since = 0, types = "" } = (options ?? {}) as { since?: number; types?: string };
     return rows.filter(ev => ev.sequence > since && types.split(",").includes(ev.event_type)) as never;
   });

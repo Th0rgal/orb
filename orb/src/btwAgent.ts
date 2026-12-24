@@ -1778,7 +1778,7 @@ export async function reconcileBtwServerHistory(
      if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
      if (pointer && cachedKnown) {
       events = [...cachedKnown.values()];
-     } else if (!keepLiveCache && !cachedKnown) {
+     } else if (!keepLiveCache && !before) {
       events = await load();
      } else {
       let known = cachedKnown ?? new Map<number, StoredEvent>();
