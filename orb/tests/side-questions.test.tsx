@@ -65,6 +65,7 @@ it('keeps the side answer separate and transfers only through an explicit draft 
  const transfer=vi.fn();let handle!:SideQuestionsHandle;
  render(()=><SideQuestions mission="side-test" items={[]} ref={h=>handle=h} onTransfer={transfer}/>);
  handle.ask('Status?');await screen.findByText('The build passed.');
+ expect(document.querySelectorAll('[data-side-turn] time')).toHaveLength(2);
  expect(transfer).not.toHaveBeenCalled();fireEvent.click(screen.getByText('Use in agent draft ↗'));
  expect(transfer).toHaveBeenCalledWith(expect.stringContaining('The build passed.'));
 });
@@ -198,13 +199,19 @@ it('reconnects an existing side session inside /btw without forking into the sid
  vi.stubGlobal('fetch',vi.fn(async()=>response([{type:'error',message:`A side agent is already queued or running for this conversation (${id}). Reconnect to or stop that side session before starting another; this question was not sent.`}])));
  const reconnectSpy=vi.fn(async(_parent:string,sideId:string)=>({id:sideId,question:'Earlier question',harness:'opencode',model:'builtin/smart',local:false,active:false,baseline:0}));
  serverReconcile.reconnect=reconnectSpy;
- serverReconcile.fn=async()=>({history:[{id:'turn-1',question:'Earlier question',answer:'Side synthesis ready.'}],latest:id});
+ const at=new Date(Date.now()-3900000).toISOString(),answeredAt=new Date(Date.now()-3600000).toISOString();
+ serverReconcile.fn=async()=>({history:[{id:'turn-1',question:'Earlier question',answer:'Side synthesis ready.',at,answeredAt}],latest:id});
  let handle!:SideQuestionsHandle;
  render(()=><SideQuestions mission="0c532a32-2fb5-4fd6-ba6b-b9820d12c097" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
  await handle.ask('Follow-up side question');
  fireEvent.click(await screen.findByText('Open existing side agent'));
  await waitFor(()=>expect(reconnectSpy).toHaveBeenCalledWith('0c532a32-2fb5-4fd6-ba6b-b9820d12c097',id));
  expect(await screen.findByText('Side synthesis ready.')).toBeTruthy();
+ const times=Array.from(document.querySelectorAll<HTMLTimeElement>('[data-side-turn] time'));
+ expect(times.map(t=>t.dateTime)).toEqual([at,answeredAt]);
+ expect(times[1].textContent).toBe('1h ago');
+ fireEvent.pointerEnter(times[1].parentElement!);
+ expect((await screen.findByRole('tooltip')).textContent).toContain('Worked for 5m');
  const input=screen.getByPlaceholderText('Ask a side question…') as HTMLTextAreaElement;
  await waitFor(()=>expect(input.value).toBe('Follow-up side question'));
 });
