@@ -88,7 +88,8 @@ internal sealed class OrbMdBlock {
     data class Heading(val level: Int, val text: String) : OrbMdBlock()
     data class Paragraph(val text: String) : OrbMdBlock()
     data class CodeBlock(val language: String, val code: String) : OrbMdBlock()
-    data class ListBlock(val ordered: Boolean, val items: List<String>) : OrbMdBlock()
+    /** `start`: the number of the first item of an ordered list. */
+    data class ListBlock(val ordered: Boolean, val items: List<String>, val start: Int = 1) : OrbMdBlock()
     data class Quote(val text: String) : OrbMdBlock()
     /** All-empty `headers`: a loose pipe table without a header row (hidden). */
     data class Table(val headers: List<String>, val rows: List<List<String>>, val rightAligned: List<Boolean> = emptyList()) : OrbMdBlock()
@@ -199,7 +200,7 @@ internal fun OrbNativeMarkdown(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = if (block.ordered) "${itemIdx + 1}." else "•",
+                                    text = if (block.ordered) "${block.start + itemIdx}." else "•",
                                     color = OrbStyle.textSecondary,
                                     fontSize = 14.sp,
                                     lineHeight = 21.sp
@@ -720,6 +721,22 @@ internal fun isMdBlockStandaloneImage(trimmed: String): Boolean =
 internal fun isMdBlockDisplayMathStart(trimmed: String): Boolean =
     isDisplayMathStart(trimmed)
 
+private val orderedItem = Regex("""^\d{1,3}\. """)
+
+/** The text of an indented line that goes on with the list item above it, else null. */
+internal fun listContinuation(line: String): String? {
+    val t = line.trim()
+    if (t.isEmpty() || !line[0].isWhitespace()) return null
+    val startsBlock = t == "---" || t == "***" ||
+        listOf("```", "~~~", "- ", "* ", "> ").any(t::startsWith) || orderedItem.containsMatchIn(t) ||
+        isMdTableRow(t) || isDisplayMathStart(t) || parseStandaloneImage(t) != null
+    return if (startsBlock) null else t
+}
+
+internal fun MutableList<String>.continueLast(text: String) {
+    this[lastIndex] += "\n" + text
+}
+
 internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
     val blocks = mutableListOf<OrbMdBlock>()
     val lines = OrbCodeFences.normalize(source).split("\n")
@@ -832,8 +849,10 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
                 val t = lines[idx].trim()
                 if (t.startsWith("- ") || t.startsWith("* ")) {
                     items.add(t.drop(2))
-                    idx++
-                } else break
+                } else {
+                    items.continueLast(listContinuation(lines[idx]) ?: break)
+                }
+                idx++
             }
             blocks.add(OrbMdBlock.ListBlock(false, items))
             continue
@@ -846,10 +865,12 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
                 val d = t.indexOf(". ")
                 if (d in 1..3 && t.substring(0, d).all { it.isDigit() }) {
                     items.add(t.substring(d + 2))
-                    idx++
-                } else break
+                } else {
+                    items.continueLast(listContinuation(lines[idx]) ?: break)
+                }
+                idx++
             }
-            blocks.add(OrbMdBlock.ListBlock(true, items))
+            blocks.add(OrbMdBlock.ListBlock(true, items, start = trimmed.substring(0, dotIdx).toInt()))
             continue
         }
         val paraLines = mutableListOf<String>()
