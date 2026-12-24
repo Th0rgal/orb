@@ -90,6 +90,10 @@ def waitingForDisk (sup : RemoteJobSupervisor) (mid node : String) (now : UInt64
   sup.diskWaits.atomically do
     return (← get).any fun w => w.1 == mid && w.2.1 == node && now < w.2.2
 
+def clearDiskWait (sup : RemoteJobSupervisor) (mid node : String) : IO Unit :=
+  sup.diskWaits.atomically do
+    modify fun waits => waits.filter fun w => w.1 != mid || w.2.1 != node
+
 private def diskClock : IO UInt64 := do
   return ((← IO.monoMsNow) / 1000).toUInt64
 
@@ -4849,6 +4853,7 @@ partial def spawnRemoteJobPoller
                 }
                 match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir followSpec nowSec with
                 | .ok _ =>
+                  clearDiskWait sup missionId effNodeId
                   if let some cleanObj := goalActivatedObj? then
                     emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
                       (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
@@ -5713,6 +5718,7 @@ def tickRemoteFollowupPump
     }
     match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir spec nowSec with
     | .ok _ =>
+      clearDiskWait sup mid effNode
       if let some cleanObj := goalActivatedObj? then
         emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
           (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),

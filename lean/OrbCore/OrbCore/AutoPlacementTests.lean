@@ -331,6 +331,9 @@ private def gatewayTests (root : String) : IO Unit := do
       (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" "remote_dispatch_uncertain:x" tick).isSome &&
       (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 60)).isNone)
       "disk delay expires, is scoped to the destination and never absorbs uncertainty"
+    OrbCore.RemoteDispatch.clearDiskWait dummySup "idle-bab" "babylon"
+    check (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 61)).isSome
+      "a successful dispatch resets the notice for a subsequent refusal"
     let csRecovered ← candidates store nodes
     check (choose (csRecovered.filter (·.id == "babylon")) #[] == some "babylon") "R19: recovered node eligible again"
     check (choose (csRecovered.filter (·.id == "nippur")) #[] == none) "R19: independent operator cordon preserved on recovery"
