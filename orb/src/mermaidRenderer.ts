@@ -229,7 +229,14 @@ async function run(raw: string, theme: MermaidTheme, maxWidth?: number): Promise
       });
       const svg = sanitizeSvg(purifier, result.svg, theme);
       const dims = size(svg);
-      if (dims.width && dims.height) return { ok: true, svg, ...dims };
+      if (dims.width && dims.height) {
+        // Verify the sanitized image in the same decoder used by the transcript
+        // before publishing it. Yield between diagrams in a large message.
+        const image = new Image();
+        image.src = svgDataUrl(svg);
+        await image.decode();
+        if (image.naturalWidth > 0) return { ok: true, svg, ...dims };
+      }
     } catch (error) {
       // A limit is a hard stop, even if the fallback parser would accept the diagram.
       if (error instanceof Error && "code" in error && error.code === "limit") return { ok: false, error: errorMessage(error) };

@@ -23,6 +23,22 @@ it("marks unterminated fences as still streaming", () => {
   expect(parseMarkdown("```mermaid\nflowchart LR\n```")).toEqual([{ t: "pre", lang: "mermaid", text: "flowchart LR" }]);
 });
 
+it("repairs a syntax error before falling back if the browser rejects the Pele image", async () => {
+  const { renderAsync } = await import("pele/lazy");
+  const pele = vi.mocked(renderAsync);
+  pele.mockRejectedValueOnce(Object.assign(new Error("Label"), { code: "syntax" }))
+      .mockResolvedValueOnce({ svg: '<svg viewBox="0 0 42 17"><text>Label</text></svg>' } as Awaited<ReturnType<typeof renderAsync>>);
+  const decode = vi.fn().mockRejectedValue(new Error("Invalid image"));
+  vi.stubGlobal("Image", class { decode = decode; });
+  try {
+    const result = await renderMermaid("graph TD\nA -->|SOLVED (ok)| B", theme);
+    expect(pele).toHaveBeenLastCalledWith('graph TD\nA -->|"SOLVED (ok)"| B', expect.anything());
+    expect(decode).toHaveBeenCalledOnce();
+    expect(result.ok && result.width).toBe(120);
+    expect(renderFn).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("does not retry a Pele resource limit through Mermaid", async () => {
   const { renderAsync } = await import("pele/lazy");
   vi.mocked(renderAsync).mockRejectedValueOnce(Object.assign(new Error("Too many edges"), { code: "limit" }));

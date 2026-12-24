@@ -209,8 +209,12 @@ test("the diagrams of a real message all render as loaded images", async ({ page
     await expect(block, `diagram ${i + 1}`).toHaveAttribute("data-state", "ready", { timeout: 15_000 });
     const img = block.locator("img.mermaid-svg");
     await img.scrollIntoViewIfNeeded();
-    await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), { message: `diagram ${i + 1} decodes` }).toBe(true);
-    if (i === 0) expect(decodeURIComponent((await img.getAttribute("src"))!)).toContain("pele-flowchart");
+    const decoded = await img.evaluate(async (el: HTMLImageElement) => {
+      await el.decode();
+      return el.complete && el.naturalWidth > 0;
+    });
+    expect(decoded, `diagram ${i + 1} decodes`).toBe(true);
+    if (i === 0) expect(decodeURIComponent((await img.getAttribute("src"))!)).toContain("SOLVED");
     const box = (await img.boundingBox())!;
     expect(box.height, `diagram ${i + 1} height`).toBeGreaterThan(40);
     await block.screenshot({ path: path.join(shots, `mission-${i + 1}.png`) });
