@@ -140,6 +140,29 @@ internal class OrbTransferJournal(root: File, account: String, private val sourc
         }
     }
 
+    /** Forget a fork request whose original conversation has since run again. Its reply was lost, and
+     * Core only accepts the exact version it was saved for, so it can never finish. No remote writes.
+     * Returns null when the request may still be live, else whether it had created a conversation. */
+    suspend fun releaseAbandoned(expected: OrbTransferReceipt, request: TransferRequest): Boolean? {
+        if (expected.stage != OrbTransferReceipt.Stage.Prepared || !busy.add(digest)) return null
+        try {
+            val row = detail(source, request)
+            if (!original(row) || OrbTransferVersion.read(row).generation <= expected.version.generation) return null
+            val created = try {
+                val fork = detail(expected.id, request)
+                fork["parent_mission_id"] == source && "fork-of:$source" in OrbJSON.strList(fork, "tags") && original(fork)
+            } catch (e: OrbError) {
+                if (e.status != 404) throw e
+                false
+            }
+            if (load() != expected) return null
+            withContext(Dispatchers.IO) { check(file.delete()) }
+            return created
+        } finally {
+            busy.remove(digest)
+        }
+    }
+
     private suspend fun prepare(backend: String, model: String, request: TransferRequest): OrbTransferReceipt {
         val row = detail(source, request)
         if (!original(row)) throw OrbError("The original conversation changed. Reopen it before transferring.")

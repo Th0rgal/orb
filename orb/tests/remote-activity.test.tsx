@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import type { Mission } from "../src/api";
 import { NativeMissionView } from "../src/mission/MissionView";
@@ -7,6 +7,9 @@ import { joinCachedThoughts, markThoughtPieces } from "../src/thoughtPieces";
 import { storedToStream, type StoredEvent, type StreamEvent } from "../src/stream";
 import { buildTranscript, applyStreamEvents, rehydrateTranscript } from "../src/transcriptModel";
 import { join } from "../src/transcriptLattice";
+
+// The view loads this dialog lazily: finish loading it before the test environment goes away.
+beforeAll(async () => { await import("../src/ChangeMachine"); });
 
 const streamMock = vi.hoisted(() => ({
   onEvent: undefined as undefined | ((ev: any) => void),

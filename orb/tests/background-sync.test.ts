@@ -616,6 +616,182 @@ describe("warm background sync & off-mode quickness", () => {
     });
   });
 
+  it("does not end a turn that live events started while an older read was in flight", async () => {
+    setConnection("http://unified.test", "jwt-tok");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
+    const parent = "live-turn-parent", child = "live-turn-child", at = "2026-01-01T00:00:00Z";
+    const mission = { id: child, status: "active", backend: "pi", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
+    let held: Promise<void> | undefined, waiting = false, listHeld: Promise<void> | undefined, lists = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/queue?")) return Response.json([]);
+      if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
+      if (url.includes("tag=btw-parent")) {
+        const body = [{ ...mission }];
+        lists++;
+        await listHeld;
+        return Response.json(body);
+      }
+      if (url.includes("/events?")) {
+        if (held && url.includes(child)) { waiting = true; await held; }
+        return new Response(JSON.stringify([{ id: 4, mission_id: child, sequence: 4, event_type: "user_message", timestamp: at, content: "A", metadata: {} }]), { headers: {
+          "Content-Type": "application/json", "X-Orb-Events-Protocol": "1", "X-Has-More": "false",
+          "X-Next-Cursor": "4", "X-Page-Max-Sequence": "4", "X-Max-Sequence": "4" } });
+      }
+      return Response.json({ id: parent, tags: [] });
+    }));
+    const release = retainTranscript(parent);
+    await loadTranscript(parent);
+    const detach = attachMissionStream(parent, { onEvent: () => {}, onBatch: () => {}, onLagged: () => {}, onReady: () => {}, onDisconnected: () => {} });
+    try {
+      await vi.waitFor(() => expect(FakeSyncSocket.instances).toHaveLength(1));
+      const sock = FakeSyncSocket.instances[0];
+      await reconcileBtwServerHistory(parent, []);
+      await vi.waitFor(() => expect(sock.sent).toContainEqual(expect.objectContaining({ op: "subscribe", mission_id: child })));
+      await new Promise(r => setTimeout(r, 10));
+      let finish!: () => void;
+      held = new Promise<void>(resolve => { finish = resolve; });
+      mission.status = "completed";
+      const older = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      const send = (data: object) => sock.onmessage?.({ data: JSON.stringify({ mission_id: child, ...data }) });
+      send({ type: "assistant_message", id: "a", sequence: 5, content: "Answer A", success: true, at });
+      send({ type: "user_message", id: "b", sequence: 6, content: "B", at: "2026-01-01T00:01:00Z" });
+      send({ type: "mission_status_changed", status: "active" });
+      await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "B", active: true }));
+      finish();
+      expect((await older).authoritative).toBe(false);
+      expect(btwSession(parent)).toMatchObject({ question: "B", active: true });
+
+      // A later read must not join a list request sent before turn C.
+      held = undefined;
+      mission.status = "completed";
+      let answer!: () => void;
+      listHeld = new Promise<void>(resolve => { answer = resolve; });
+      const sent = lists;
+      const before = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(lists).toBe(sent + 1));
+      send({ type: "assistant_message", id: "b2", sequence: 7, content: "Answer B", success: true, at });
+      send({ type: "user_message", id: "c", sequence: 8, content: "C", at: "2026-01-01T00:02:00Z" });
+      await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "C", active: true }));
+      mission.status = "active";
+      const after = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await new Promise(r => setTimeout(r, 10));
+      answer();
+      await Promise.all([before, after]);
+      expect(lists).toBe(sent + 2);
+      expect(btwSession(parent)?.active).toBe(true);
+    } finally {
+      detach();
+      release();
+    }
+  });
+
+  it.each([["live events", false], ["the watcher", false], ["live events", true], ["live events", "repaired"]] as const)(
+    "does not call a partial /btw read complete because %s saw the turn finish (next question before the repair: %s)", async (via, early) => {
+    setConnection("http://unified.test", "jwt-tok");
+    setMultiplexSyncEnabledForTest(true);
+    vi.stubGlobal("WebSocket", FakeSyncSocket as unknown as typeof WebSocket);
+    const parent = "partial-live-parent", child = "partial-live-child", at = "2026-01-01T00:00:00Z";
+    const mission = { id: child, status: "active", backend: "pi", tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
+    const user = (sequence: number, content: string) =>
+      ({ id: sequence, mission_id: child, sequence, event_type: "user_message", timestamp: at, content, metadata: {} });
+    let held: Promise<void> | undefined, waiting = false, stored: object[] | undefined;
+    const whole = "Step. ".repeat(60) + "Latest answer";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/queue?")) return Response.json([]);
+      if (url.includes("/snapshot?")) return new Response("none", { status: 404 });
+      if (url.includes("tag=btw-parent")) return Response.json([mission]);
+      if (held && url.includes(`/missions/${child}/events?`)) { waiting = true; await held; }
+      const rows = stored ?? (mission.status === "active" ? [user(4, "First")]
+        : [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }]);
+      if (url.includes(`/missions/${child}`) && !url.includes("/events?")) return Response.json(mission);
+      if (url.includes("/events?")) return new Response(JSON.stringify(rows), { headers: {
+        "Content-Type": "application/json", "X-Orb-Events-Protocol": "1", "X-Has-More": "false",
+        "X-Next-Cursor": "4", "X-Page-Max-Sequence": "4", "X-Max-Sequence": "4" } });
+      return Response.json({ id: parent, tags: [] });
+    }));
+    const release = retainTranscript(parent);
+    await loadTranscript(parent);
+    const detach = attachMissionStream(parent, { onEvent: () => {}, onBatch: () => {}, onLagged: () => {}, onReady: () => {}, onDisconnected: () => {} });
+    const stream = await import("../src/stream");
+    const open = vi.spyOn(stream, "getMissionOpenBundle").mockResolvedValue(
+      { protocol: 1, mission, has_more: true, events: [user(80, "Latest")] } as never);
+    try {
+      await vi.waitFor(() => expect(FakeSyncSocket.instances).toHaveLength(1));
+      const sock = FakeSyncSocket.instances[0];
+      await reconcileBtwServerHistory(parent, []);
+      await vi.waitFor(() => expect(sock.sent).toContainEqual(expect.objectContaining({ op: "subscribe", mission_id: child })));
+      await new Promise(r => setTimeout(r, 10));
+      expect(peekWarmBtwState(parent)?.clean).toBe(true);
+      const pointer = { mission_id: child, max_seq: 80, unread_count: 0, preview: "", status: "active", updated_at: at };
+      // A live answer that lands while the partial read is in flight is kept.
+      open.mockImplementationOnce(async () => {
+        sock.onmessage?.({ data: JSON.stringify({ type: "assistant_message", mission_id: child, id: "early", sequence: 5, content: "First answer", success: true, at }) });
+        await new Promise(r => setTimeout(r, 30));
+        return { protocol: 1, mission, has_more: true, events: [user(80, "Latest")] } as never;
+      });
+      const partialRead = await reconcileBtwServerHistory(parent, [], undefined, { force: true, pointer });
+      expect(partialRead.authoritative).toBe(false);
+      expect(partialRead.history).toMatchObject([{ question: "First", answer: "First answer" }]);
+      if (via === "the watcher") {
+        mission.status = "completed";
+        const seen: string[] = [];
+        await watchBtw(parent, new AbortController().signal, event => seen.push(event.type));
+        expect(seen).toContain("done");
+      } else {
+        if (early === "repaired") sock.onmessage?.({ data: JSON.stringify({ type: "text_delta", mission_id: child, content: whole }) });
+        sock.onmessage?.({ data: JSON.stringify({ type: "assistant_message", mission_id: child, id: "a", sequence: 81, content: "Latest answer", success: true, at }) });
+        sock.onmessage?.({ data: JSON.stringify({ type: "mission_status_changed", mission_id: child, status: "completed" }) });
+        await new Promise(r => setTimeout(r, 30));
+      }
+      expect(peekWarmBtwState(parent)?.clean).toBe(false);
+
+      if (early === "repaired") {
+        // Core stored only the end of the answer; the streamed whole must survive the full read.
+        mission.status = "completed";
+        stored = [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" }];
+        const full = await reconcileBtwServerHistory(parent, [], undefined, { force: true });
+        expect(full.authoritative).toBe(true);
+        expect(full.history.at(-1)?.answer).toBe(whole);
+        return;
+      }
+
+      // The full read that repairs it keeps what live events add while it loads.
+      mission.status = "active";
+      stored = [user(80, "Latest"), { ...user(81, "Latest answer"), event_type: "assistant_message" },
+        user(82, "Middle"), { ...user(83, "Middle answer"), event_type: "assistant_message" }];
+      let finish!: () => void;
+      held = new Promise<void>(resolve => { finish = resolve; });
+      const send = (data: object) => sock.onmessage?.({ data: JSON.stringify({ mission_id: child, ...data }) });
+      // Unnumbered at first, so its guessed number (82) collides with a stored row.
+      const next = () => {
+        send({ type: "user_message", id: "next", content: "Next", at: "2026-01-01T00:03:00Z" });
+        send({ type: "mission_status_changed", status: "active" });
+      };
+      if (early) {
+        next();
+        await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
+      }
+      const repair = reconcileBtwServerHistory(parent, [], undefined, { force: true });
+      await vi.waitFor(() => expect(waiting).toBe(true));
+      if (!early) next();
+      await vi.waitFor(() => expect(btwSession(parent)).toMatchObject({ question: "Next", active: true }));
+      finish();
+      await repair;
+      send({ type: "assistant_message", id: "next-a", sequence: 91, content: "Next answer", success: true, at });
+      send({ type: "mission_status_changed", status: "completed" });
+      await vi.waitFor(() => expect(peekWarmBtwState(parent)?.history.at(-1)).toMatchObject({ question: "Next", answer: "Next answer" }));
+      expect(peekWarmBtwState(parent)?.history.at(-2)).toMatchObject({ question: "Middle", answer: "Middle answer" });
+    } finally {
+      open.mockRestore();
+      detach();
+      release();
+    }
+  });
+
   it("preserves repairedFinal answers on prior turns when a subsequent /btw turn streams live", async () => {
     setConnection("http://repaired.test", "jwt-tok");
     setMultiplexSyncEnabledForTest(true);

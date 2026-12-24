@@ -59,6 +59,30 @@ class OrbTransferJournalTest {
     private suspend fun send(request: TransferRequest = core) =
         open().transfer("codex", "model", request) { previews.add(it.stage) }
 
+    /** The fork reply was lost, then the original conversation kept running (mission cb59518a). */
+    @Test fun aTransferTheOriginalOutlivedNoLongerBlocksTheNextOne() = runBlocking {
+        for (forkExists in listOf(true, false)) {
+            target = null
+            current = version
+            val lost: TransferRequest = { id, suffix, body ->
+                if (suffix == "/fork") { if (forkExists) core(id, suffix, body); throw OrbError("timeout") }
+                core(id, suffix, body)
+            }
+            assertTrue(runCatching { send(lost) }.isFailure)
+            val saved = open().load()!!
+            assertEquals(OrbTransferReceipt.Stage.Prepared, saved.stage)
+            // Same run: the retry can still finish it.
+            assertNull(open().releaseAbandoned(saved, core))
+            // Offline: nothing is forgotten.
+            current = version.copy(revision = version.revision + 79, generation = version.generation + 39)
+            assertTrue(runCatching { open().releaseAbandoned(saved) { _, _, _ -> throw OrbError("offline") } }.isFailure)
+            assertEquals(saved, open().load())
+            assertEquals(forkExists, open().releaseAbandoned(saved, core))
+            assertNull(open().load())
+        }
+        assertTrue(archives.isEmpty())
+    }
+
     @Test fun runningSourceUsesInitialFenceAndArchivesOnlyTheCommittedStopVersion() = runBlocking {
         var running = true
         val initial = OrbTransferVersion(8, version.generation - 1)

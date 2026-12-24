@@ -19,6 +19,7 @@ import {
   observeTransferDestination,
   putTransfer,
   recordForkConflict,
+  releaseAbandonedTransfer,
   restoreTransfer,
   sourceStopped,
   transferScope,
@@ -71,6 +72,8 @@ export function ForkMission(p: {
   const [modelAnchor, setModelAnchor] = createSignal<HTMLButtonElement>();
   const [effortAnchor, setEffortAnchor] = createSignal<HTMLButtonElement>();
   const [busy, setBusy] = createSignal(false), [error, setError] = createSignal("");
+  /** The conversation an abandoned transfer had already created. */
+  const [earlier, setEarlier] = createSignal<Mission>();
   const [localTargetId, setLocalTargetId] = createSignal(p.targetId ?? p.targets?.[0]?.id ?? "");
   createEffect(() => { if (p.targetId !== undefined) setLocalTargetId(p.targetId); });
   const activeTargetId = () => p.targetId !== undefined ? p.targetId : localTargetId();
@@ -95,8 +98,13 @@ export function ForkMission(p: {
     if (pickerScope?.key === key && pickerScope.version === version) return;
     pickerScope = { key, version };
     setError("");
+    setEarlier(undefined);
     try { restoreTransfer(p.mission.id); }
     catch (e) { setError(String(e)); }
+    const saved = transferForSource(p.mission.id);
+    // Read Core only when this conversation visibly ran again. Offline, or while another
+    // window is transferring, the saved request and its Retry stay.
+    if (saved?.stage === "source_stopped" && (p.mission.run_generation ?? 0) > (saved.fence?.expected_run_generation ?? Infinity)) void withTransferLock(async () => { await release(saved); }).catch(() => {});
   }));
   // The harness catalog refreshes while the menu is open (e.g. late Antigravity models),
   // which re-renders the rows. Hand open submenus the live row so they stay beside it.
@@ -112,6 +120,14 @@ export function ForkMission(p: {
     const owner = pickerScope;
     return () => !disposed && p.mission.id === sourceId && !!owner?.key && owner === pickerScope &&
       owner.version === connectionVersion() && transferScope(sourceId) === owner.key;
+  };
+
+  /** Unlock the menu when the saved transfer can no longer finish. */
+  const release = async (attempt: HarnessTransfer) => {
+    const current = pickerGuard(attempt.sourceId);
+    const released = await releaseAbandonedTransfer(attempt, current);
+    if (released && current()) { setError(""); setEarlier(released.destination); }
+    return !!released;
   };
 
   const openDestination = async (attempt: HarnessTransfer) => {
@@ -259,6 +275,8 @@ export function ForkMission(p: {
             checkPending(attempt);
           } else if (stopped.id !== sourceId || !sourceStopped(stopped) || (stopped.superseded_by_mission_id ?? "") !== "" ||
               stopped.state_revision !== fence.expected_state_revision || stopped.run_generation !== fence.expected_run_generation) {
+            if (await release(current).catch(() => false)) return;
+            if (!active() || !stillCurrent()) return;
             const message = "The original or destination conversation changed. Review both before continuing.";
             putTransfer({ ...current, conflict: true, error: message });
             setError(message);
@@ -392,6 +410,12 @@ export function ForkMission(p: {
     </Show>
     <Show keyed when={(showArchiveRetry() || !!existing()?.destinationId) && existing()}>
       {attempt => <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => void openDestination(attempt)}>Open destination preview</button>}
+    </Show>
+    <Show keyed when={!existing() && earlier()}>
+      {child => <>
+        <div class="menu-group" role="status">An earlier transfer already opened another conversation.</div>
+        <button type="button" class="menu-item" role="menuitem" disabled={busy()} onClick={() => p.onFork(child)}>Open it ({p.choices.find(choice => choice.backend.id === child.backend)?.backend.name ?? child.backend})</button>
+      </>}
     </Show>
     <Show when={displayError() && !modelAnchor()}><ErrorNotice error={displayError()} /></Show>
     <Show when={busy()}><div class="menu-group" role="status">{isCloudSource() ? "Starting workspace…" : "Transferring…"}</div></Show>
