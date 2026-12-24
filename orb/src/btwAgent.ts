@@ -5,7 +5,7 @@ import { isQueued, WORKING_STATUSES } from "./missionStatus";
 import { swallow } from "./log";
 import {deliverAssistantText,flushClientLink} from './clientLink';
 import {prepareBtwContext,type ConversationCursor} from './btwContext';
-import {ApiError,api,getMission,cancelMission,sendMissionMessage,appendClientTranscript,setClientMissionStatus,type Mission,connectionVersion,hasTypedSuperseded,isClientPlacement,isTransientNetworkError,supersededSuccessorId} from './api';
+import {ApiError,api,errorBody,getMission,cancelMission,sendMissionMessage,appendClientTranscript,setClientMissionStatus,type Mission,connectionVersion,hasTypedSuperseded,isClientPlacement,isTransientNetworkError,supersededSuccessorId} from './api';
 import {note} from './diagnostics';
 import {btwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
 import {forkSource} from './missionTree';
@@ -427,6 +427,11 @@ export const BTW_INTERRUPTED='Connection interrupted — retrying…';
 export const BTW_SEND_RETRY_MS=[1000,2000,4000,8000,15000];
 function notSent(error:unknown):BtwNotSentError{
  if(error instanceof BtwNotSentError)return error;
+ if(error instanceof ApiError&&error.status===422){
+  const body=errorBody(error);
+  const detail=body?.code==='remote_disk_floor'?body.error:body?.message;
+  if(typeof detail==='string'&&detail.trim())return new BtwNotSentError(detail,{cause:error});
+ }
  const message=isTransientNetworkError(error)
   ?'Connection interrupted — your question was not sent. Retry to send it.'
   :error instanceof Error?error.message:String(error);
