@@ -96,7 +96,8 @@ class InstructionChecks(unittest.TestCase):
         self.binary = Path(tmp.name) / "probe"
 
     def compile(self, source):
-        subprocess.run(["cc", "-march=x86-64", "-mtune=generic", "-O2",
+        # Only GNU ld writes the baseline ISA note; the lean.ci image defaults to mold.
+        subprocess.run(["cc", "-fuse-ld=bfd", "-march=x86-64", "-mtune=generic", "-O2",
                         "-nostdlib", "-Wl,-e,main", "-Wl,-z,x86-64-baseline", "-x", "c", "-", "-o", self.binary],
                        check=True, text=True, input=source)
 
