@@ -640,6 +640,56 @@ it('keeps awaitingServerPending in reconnecting state on non-authoritative recon
  }
 });
 
+it('settles a restored question from a full read, never from the cached pointer',async()=>{
+ const cache=await import('../src/missionCache');
+ const pointer=vi.spyOn(cache,'activeBtwForOpen').mockReturnValue({mission_id:'older',status:'completed',max_seq:2,unread_count:0,updated_at:'',preview:''});
+ const parentId='restored-with-pointer',seen:unknown[]=[];
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Still running?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ serverReconcile.fn=async(_parent,_local,_signal,options)=>{
+  seen.push((options as {pointer?:unknown})?.pointer);
+  return {history:[{id:'t1',question:'Still running?',answer:'Finished answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};
+ };
+ try{
+  render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+  expect(await screen.findByText('Finished answer.')).toBeTruthy();
+  expect(seen[0]).toBeUndefined();
+ }finally{pointer.mockRestore();}
+});
+
+it.each([[1,'Existing answer.',false],[9,/Couldn’t check whether this was already answered/,false],[9,/Couldn’t check whether this was already answered/,true]] as const)('Retry never resends on an incomplete check (%i incomplete reads, %s, second read rejects: %s)',async(incomplete,shown,rejects)=>{
+ const parentId=`retry-incomplete-${incomplete}-${rejects}`;
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Already answered?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ const send=vi.fn(async()=>response([{type:'done',answer:'Duplicate'}]));vi.stubGlobal('fetch',send);
+ serverReconcile.fn=async()=>({history:[],authoritative:true});
+ render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+ await screen.findByText(/Side question interrupted/);
+ let reads=0;
+ serverReconcile.fn=async()=>{if(rejects&&reads===1){reads++;throw new Error('unreadable');}return reads++<incomplete?{history:[],authoritative:false}
+  :{history:[{id:'t1',question:'Already answered?',answer:'Existing answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};};
+ fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+ expect(await screen.findByText(shown)).toBeTruthy();
+ expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps an answer that arrived while a discarded read was in flight',async()=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ let settled=false;
+ serverReconcile.fn=async(_parent,local)=>{await held;settled=true;return {history:local,authoritative:false};};
+ vi.stubGlobal('fetch',vi.fn(async()=>response([{type:'done',answer:'Fresh answer.'}])));
+ let handle!:SideQuestionsHandle;
+ render(()=><SideQuestions mission="discarded-read" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
+ await handle.ask('Quick one?');
+ await screen.findByText('Fresh answer.');
+ release();
+ await waitFor(()=>expect(settled).toBe(true));
+ await new Promise(resolve=>setTimeout(resolve,10));
+ expect(screen.getByText('Fresh answer.')).toBeTruthy();
+});
+
 it('disambiguates duplicate question prompts ("and now?") and makes Retry adopt Core completion without resending',async()=>{
  const parentId='dup-and-retry';
  const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
