@@ -456,7 +456,7 @@ private def probeNodeStartup (path : String) : IO (Except String Unit) := do
 /-- Atomically install executable file `srcPath` with mode `0755` to `dstPath` in constant memory,
     backing up any existing `dstPath` to `prevPath`. -/
 def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String)
-    (probeNode : Bool := false) : IO (Except String Unit) := do
+    (probeNode : Bool := false) (expectedCliVersion : Option String := none) : IO (Except String Unit) := do
   let dst := System.FilePath.mk dstPath
   let prev := System.FilePath.mk prevPath
   if let some par := dst.parent then
@@ -477,6 +477,11 @@ def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String)
     if let .error e ← probeNodeStartup tmpNew.toString then
       discard <| (IO.FS.removeFile tmpNew).toBaseIO
       return .error e
+  if let some expected := expectedCliVersion then
+    let actual ← probeCliVersion tmpNew.toString
+    unless cliVersionMatches actual expected do
+      discard <| (IO.FS.removeFile tmpNew).toBaseIO
+      return .error s!"staged CLI failed --version or did not match {expected}"
   -- A partial backup must never replace .prev or permit promotion.
   if ← dst.pathExists then
     let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
@@ -1185,12 +1190,7 @@ def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Ar
       out := out.push (name, "")
       continue
     if let some binPath ← resolveCliBinPath? stateDir bin then
-      match ← (IO.Process.output { cmd := "timeout", args := #["3s", binPath, "--version"] }).toBaseIO with
-      | .ok res =>
-        if res.exitCode == 0 then
-          let firstLine := ((res.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
-          ver := normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
-      | .error _ => pure ()
+      ver ← probeCliVersion binPath
     out := out.push (name, ver)
   cliVersionCache.atomically (set (nowSec, out))
   return out
@@ -1306,7 +1306,9 @@ private def installHarnessAt
   let targetLink := (binDir / spec.bin).toString
   if spec.format == "raw" then
     let binDest := (destDir / spec.bin).toString
-    match ← atomicSwapExecutableFromFile binDest (binDest ++ ".prev") archivePath with
+    let expected := if spec.bin == "agy" then some spec.version else none
+    match ← atomicSwapExecutableFromFile binDest (binDest ++ ".prev") archivePath
+        (expectedCliVersion := expected) with
     | .error e => return .error e
     | .ok () =>
       let _ ← IO.Process.output { cmd := "ln", args := #["-sfn", binDest, targetLink] }
