@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectDesktopPlatform, initTheme, setThemePref } from "../src/theme";
 
 describe("detectDesktopPlatform", () => {
@@ -43,6 +43,38 @@ describe("detectDesktopPlatform", () => {
     setThemePref("dark");
     expect(document.documentElement.dataset.platform).toBe("linux");
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("follows WPE switches with a stale media query and remembers changes during manual mode", () => {
+    const root = document.documentElement.dataset;
+    const publish = (scheme: string) => {
+      root.systemTheme = scheme;
+      window.dispatchEvent(new Event("orb-system-theme"));
+    };
+    const messages: string[] = [];
+    const postMessage = ({ args }: { args: { theme: string } }) => messages.push(args.theme);
+    vi.stubGlobal("webkit", { messageHandlers: { orbNative: { postMessage } } });
+    try {
+      localStorage.removeItem("orb-theme");
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {} }));
+      root.systemTheme = "dark";
+      initTheme();
+      expect(root.theme).toBe("dark");
+      publish("light");
+      expect(root.theme).toBe("light");
+      publish("dark");
+      expect(root.theme).toBe("dark");
+      setThemePref("dark");
+      publish("light");
+      expect(root.theme).toBe("dark");
+      setThemePref("auto");
+      expect(root.theme).toBe("light");
+      expect(messages.at(-1)).toBe("light");
+    } finally {
+      delete root.systemTheme;
+      vi.unstubAllGlobals();
+      localStorage.removeItem("orb-theme");
+    }
   });
 
   it("scopes macOS traffic-light inset strictly to macOS and defaults flush-left on Linux/other", () => {
