@@ -750,6 +750,16 @@ it('resends a side question after an aborted request with the same client messag
   expect(events.at(-1).type).toBe('done');
  }finally{vi.useRealTimers();}
 });
+it('keeps a disk refusal for manual retry without resending the question',async()=>{
+ vi.mocked(getMission).mockResolvedValue({id:'disk-parent',status:'active',history:[],tags:[],title:null,created_at:'',updated_at:''});
+ const message='The machine needs more free disk space to start this job. Free up space and retry.';
+ vi.mocked(api).mockRejectedValueOnce(new ApiError(422,JSON.stringify({code:'remote_disk_floor',error:message})));
+ const receive=vi.fn();
+ await expect(askBtwAgent('disk-parent','Q','context',[],new AbortController().signal,receive))
+  .rejects.toMatchObject({notSent:true,message});
+ expect(api).toHaveBeenCalledTimes(1);
+ expect(receive).not.toHaveBeenCalledWith({type:'status',text:'Connection interrupted — retrying…'});
+});
 it('reports a question that never reached Core as not sent once retries are exhausted',async()=>{
  vi.useFakeTimers();
  try{
