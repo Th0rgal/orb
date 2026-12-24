@@ -5,6 +5,7 @@
 import Orb.Kernel
 import OrbBin.Json
 import OrbBin.PosixExt
+import OrbBin.SkillFrontmatter
 import OrbCore.Spec
 
 namespace OrbCore.Skills
@@ -237,34 +238,6 @@ def effectiveAudience (markdown : String) : Array String :=
     let clean := a.trimAscii.toString.toLower
     if clean.isEmpty then none else some clean
 
-/-- First non-empty `description:` in YAML frontmatter, else the first paragraph (≤220 chars). -/
-def extractDescription (content : String) : Option String := Id.run do
-  let text := (content.replace "\r\n" "\n").replace "\uFEFF" ""
-  if text.startsWith "---\n" then
-    let rest := (text.drop 4).toString
-    let lines := rest.splitOn "\n"
-    let mut inFm := true
-    let mut desc? : Option String := none
-    let mut body : Array String := #[]
-    for line in lines do
-      if inFm then
-        if line == "---" then inFm := false
-        else if line.startsWith "description:" then
-          let v := unquoteYamlScalar ((line.drop 12).toString)
-          if !v.isEmpty then desc? := some v
-      else
-        body := body.push line
-    if let some d := desc? then return some d
-    let paragraph := ((String.intercalate "\n" body.toList).trimAscii.toString.splitOn "\n\n").head?.getD ""
-    let p := paragraph.trimAscii.toString
-    if p.isEmpty then return none
-    return some (if p.length > 220 then (p.take 220).toString else p)
-  else
-    let p := text.trimAscii.toString
-    if p.isEmpty then return none
-    let paragraph := (p.splitOn "\n\n").head?.getD p
-    return some (if paragraph.length > 220 then (paragraph.take 220).toString else paragraph)
-
 /-- Record a context-delivered skill (`skills/<name>/SKILL.md`), clearing it from `missing`. -/
 def extendContext (plan : SkillDeliveryPlan) (name : String) (description : Option String) : SkillDeliveryPlan :=
   if !nameCharsValid name then plan
@@ -311,7 +284,7 @@ def scanSkillDir (dir : System.FilePath) (requireMissionAudience : Bool := false
       if !entrySt.isSymlink && st.exists_ && st.isReg && !st.isSymlink then
         let raw ← try IO.FS.readFile md catch _ => pure ""
         if !requireMissionAudience || (effectiveAudience raw).contains "mission" then
-          out := out.push (name, extractDescription raw, md.toString)
+          out := out.push (name, OrbBin.SkillFrontmatter.skillDescription raw, md.toString)
   return out
 
 /-- Resolve the active Library checkout root on Core (`LIBRARY_PATH`, `.sandboxed-sh/library`,

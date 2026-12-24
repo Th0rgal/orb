@@ -637,7 +637,7 @@ it('clears a pending native launch for a side session Core never placed on this 
 // Side-context archives (btwContext is mocked above; these use the real module).
 
 it("a long conversation is archived in bounded parts without freezing the page", async () => {
-  const { archiveParts } = await vi.importActual<typeof import("../src/btwContext")>("../src/btwContext");
+  const { archiveParts } = await vi.importActual<typeof import("../src/btwArchive")>("../src/btwArchive");
   const rows = Array.from({ length: 4000 }, (_, i) => `[${i}] tool_result: ${"é".repeat(1500)}`);
   const written: Record<string, string> = {};
   const started = performance.now();
@@ -650,7 +650,7 @@ it("a long conversation is archived in bounded parts without freezing the page",
 });
 
 it("one oversized row is split on character boundaries", async () => {
-  const { archiveParts } = await vi.importActual<typeof import("../src/btwContext")>("../src/btwContext");
+  const { archiveParts } = await vi.importActual<typeof import("../src/btwArchive")>("../src/btwArchive");
   const written: Record<string, string> = {};
   const paths = await archiveParts("t", ["é".repeat(5 * 1024 * 1024)], async (name, text) => { written[name] = text; return name; });
   expect(paths).toEqual(["t.0", "t.1"]);
@@ -749,6 +749,16 @@ it('resends a side question after an aborted request with the same client messag
   for(const call of vi.mocked(sendMissionMessage).mock.calls)expect(call[3]).toBe('turn-1');
   expect(events.at(-1).type).toBe('done');
  }finally{vi.useRealTimers();}
+});
+it('keeps a disk refusal for manual retry without resending the question',async()=>{
+ vi.mocked(getMission).mockResolvedValue({id:'disk-parent',status:'active',history:[],tags:[],title:null,created_at:'',updated_at:''});
+ const message='The machine needs more free disk space to start this job. Free up space and retry.';
+ vi.mocked(api).mockRejectedValueOnce(new ApiError(422,JSON.stringify({code:'remote_disk_floor',error:message})));
+ const receive=vi.fn();
+ await expect(askBtwAgent('disk-parent','Q','context',[],new AbortController().signal,receive))
+  .rejects.toMatchObject({notSent:true,message});
+ expect(api).toHaveBeenCalledTimes(1);
+ expect(receive).not.toHaveBeenCalledWith({type:'status',text:'Connection interrupted — retrying…'});
 });
 it('reports a question that never reached Core as not sent once retries are exhausted',async()=>{
  vi.useFakeTimers();
@@ -941,8 +951,8 @@ it('transitions watchBtw from Turn 1 to dequeued Turn 2, merges concurrent queue
   await vi.advanceTimersByTimeAsync(11000);
   await watching;
   expect(sinceArgs).toEqual([undefined,1,3]);
-  expect(received).toContainEqual({type:'turn',question:'Second question',messageId:'msg-2',startedAt:'2026-11-01T00:00:03Z',completed:{question:'First question',answer:'First answer.'}});
-  expect(received.at(-1)).toEqual({type:'done',answer:'Second answer.'});
+  expect(received).toContainEqual({type:'turn',question:'Second question',messageId:'msg-2',startedAt:'2026-11-01T00:00:03Z',completed:expect.objectContaining({question:'First question',answer:'First answer.',at:'2026-11-01T00:00:01Z',answeredAt:'2026-11-01T00:00:02Z'})});
+  expect(received.at(-1)).toEqual({type:'done',answer:'Second answer.',answeredAt:'2026-11-01T00:00:04Z'});
   expect(btwSession('handoff-parent')?.conversationCursor).toEqual({sequence:9,visibleHash:'h9'});
   expect(btwSession('handoff-parent')?.queuedCursors).toBeUndefined();
  }finally{abort.abort();await watching.catch(()=>{});vi.useRealTimers();}
@@ -1390,7 +1400,7 @@ it('pairs an auto-recovered /btw answer with the user question instead of [Autom
   id:'btw:fc153ce6-2a61-43a6-8e2f-e01cbc263661:274',
   question:'où en est le run sur babylon ?',
   answer:'Oui, ça a nettement progressé ces deux dernières heures sur `babylon`.',
-  at:'2026-11-07T04:47:37Z',
+  at:'2026-11-07T04:47:37Z',answeredAt:'2026-11-07T04:55:02Z',
   userEventId:'8652b679-ee6e-4b49-9429-b09ec99e08a9',
  }]);
  const reconnected=await reconnectBtwSession('23bad383-5b27-4b83-9a84-d86d34223509','fc153ce6-2a61-43a6-8e2f-e01cbc263661');

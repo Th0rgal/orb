@@ -36,6 +36,14 @@ class OrbStreamTextTest {
         }
     }
 
+    @Test
+    fun linesThatStartWithAHashAreShown() {
+        assertEquals(
+            listOf(OrbMdBlock.Paragraph("Merged:\n#2957 and\n#2958"), OrbMdBlock.Heading(5, "Next"), OrbMdBlock.Paragraph("#!/bin/sh")),
+            parseMdBlocks("Merged:\n#2957 and\n#2958\n##### Next\n#!/bin/sh")
+        )
+    }
+
     /** At every streamed prefix, the incremental blocks equal a full parse. */
     @Test
     fun incrementalBlocksEqualFullParse() {
@@ -284,15 +292,28 @@ class OrbStreamTextTest {
     }
 
     @Test
+    fun listsKeepTheirNumbersAndWrappedLines() {
+        assertEquals(
+            listOf(
+                OrbMdBlock.ListBlock(true, listOf("Run")), OrbMdBlock.CodeBlock("sh", "make"),
+                OrbMdBlock.ListBlock(true, listOf("Wait until\nit is done", "Ship"), start = 2),
+                OrbMdBlock.ListBlock(false, listOf("then\nrest"))
+            ),
+            parseMdBlocks("1. Run\n```sh\nmake\n```\n2. Wait until\n   it is done\n3. Ship\n- then\n  rest")
+        )
+    }
+
+    @Test
     fun openTailCapPreservesParagraphContinuationAndBlockParityAcrossStrides() {
         val pad = "Paragraph prefix padding to exceed the 128-byte open tail cap cleanly without any blank line before the tricky continuation token arrives in the stream."
         val docs = listOf(
-            "$pad\n---\n1. continued item\n>\nstill same paragraph\n##### ignored h5\n#alsoIgnored\n#\nafter non-heading hash",
+            "$pad\n---\n1. continued item\n>\nstill same paragraph\n##### small heading\n#2958 is text\n#\nafter a line that is no heading",
             "$pad\n---",
             "$pad\n1. item that continues paragraph",
             "$pad\n>",
+            "$pad\n- one\n  goes on\n- two\n  ends in```sh\nls\n```\n4. four\n   goes on\n5. five\n   ends in```sh\nls\n```\n6. six",
             "$pad\n~~~\ncol1 | col2 | col3\nval1 | val2 | val3\n~~~\n\ncol1 | col2 | col3\n10 | 20 | 30\n",
-            "$pad\nprose before glued fence```kotlin\nval x = 1\n```\n##### skipped\nnext paragraph\nprose```mermaid\ngraph TD\nA-->B\n"
+            "$pad\nprose before glued fence```kotlin\nval x = 1\n```\n##### small heading\nnext paragraph\nprose```mermaid\ngraph TD\nA-->B\n"
         )
         for (stride in listOf(1, 5, 19)) {
             for ((idx, doc) in docs.withIndex()) {

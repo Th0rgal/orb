@@ -16,6 +16,17 @@ describe("frontmatter metadata", () => {
     expect(effectiveAudience(none)).toEqual(["mission", "local"]);
   });
 
+  it.each([
+    ["description: >-\n  Reads PDFs.\n\n  Use for forms.\nversion: 1", "Reads PDFs. Use for forms."],
+    ["description: |2+\n    Two\n    lines", "Two lines"],
+    ["description: Reads PDFs when\n  the user asks", "Reads PDFs when the user asks"],
+    ['description: "Say \\"hi\\"\n  twice" # note', 'Say "hi" twice'],
+    ["description: 'It''s one'", "It's one"],
+    ["description: Fixes #12: > all", "Fixes #12: > all"],
+  ])("reads the description in %j", (yaml, description) => {
+    expect(parseSkillMeta(`---\nname: a\n${yaml}\n---\nBody\n`)).toMatchObject({ name: "a", description });
+  });
+
   it("adds metadata.sandboxed while keeping other keys and the body", () => {
     const src = "---\nname: a\ndescription: x\nallowed-tools: [Bash]\n---\n# Body\n\ntext\n";
     const out = setSandboxedMeta(src, ["local", "coordinator"], "global");
@@ -29,6 +40,23 @@ describe("frontmatter metadata", () => {
     expect(out).toBe("---\nname: a\nmetadata:\n  owner: me\n  sandboxed:\n    audience: [mission, local]\n    tier: 2\n  other: y\n---\nBody\n");
     // Idempotent.
     expect(setSandboxedMeta(out, ["mission", "local"], null)).toBe(out);
+  });
+
+  it.each([
+    ["a list right below its key",
+      "metadata:\n  sandboxed:\n    audience:\n    - mission\n    - local\n    tier: 2",
+      "metadata:\n  sandboxed:\n    audience: [local]\n    tier: 2"],
+    ["metadata on one line",
+      'metadata: {version: "1,0", tags: [a, b]}',
+      'metadata:\n  version: "1,0"\n  tags: [a, b]\n  sandboxed:\n    audience: [local]'],
+    ["metadata on one line that names the audience",
+      "metadata: {author: me, sandboxed: {audience: [mission]}}\nlicense: MIT",
+      "metadata:\n  author: me\n  sandboxed:\n    audience: [local]\nlicense: MIT"],
+    ["a description that mentions metadata",
+      "description: |\n  Reads\n  metadata: of files\nlicense: MIT",
+      "description: |\n  Reads\n  metadata: of files\nlicense: MIT\nmetadata:\n  sandboxed:\n    audience: [local]"],
+  ])("keeps the rest of the frontmatter with %s", (_, before, after) => {
+    expect(setSandboxedMeta(`---\nname: a\n${before}\n---\nBody\n`, ["local"], null)).toBe(`---\nname: a\n${after}\n---\nBody\n`);
   });
 
   it("creates frontmatter when missing", () => {

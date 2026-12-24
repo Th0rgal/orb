@@ -602,6 +602,7 @@ internal class OrbStreamBlocks(
     private var capOpenMathHasLines = false
     private val capOpenQuoteAcc = StringBuilder()
     private val capOpenListItems = mutableListOf<String>()
+    private var capOpenListStart = 1
     private val capOpenTableRows = mutableListOf<List<String>>()
 
     /** UTF-8 bytes scanned by the checkpointed commit scanner (`Orb.Stream.CheckpointedScan`). */
@@ -819,7 +820,7 @@ internal class OrbStreamBlocks(
                     }
                     CAP_OPEN_ORDERED_LIST -> {
                         ensureCapPrefix()
-                        capPrefixBlocks!!.add(OrbMdBlock.ListBlock(true, capOpenListItems.toList()))
+                        capPrefixBlocks!!.add(OrbMdBlock.ListBlock(true, capOpenListItems.toList(), capOpenListStart))
                     }
                     CAP_OPEN_TABLE -> {
                         ensureCapPrefix()
@@ -926,11 +927,19 @@ internal class OrbStreamBlocks(
                                 capCursorUtf8 += lineBytes
                                 continue
                             }
+                            val more = listContinuation(gluedInList?.let { line.substring(0, it.offset) } ?: line)
+                            if (gluedInList == null && more != null) {
+                                capOpenListItems.continueLast(more)
+                                capCursorOffset = nl + 1
+                                capCursorUtf8 += lineBytes
+                                continue
+                            }
                             if (gluedInList != null) {
                                 val prose = line.substring(0, gluedInList.offset)
                                 val pt = prose.trim()
-                                if (pt.startsWith("- ") || pt.startsWith("* ")) {
-                                    capOpenListItems.add(pt.drop(2))
+                                val item = pt.startsWith("- ") || pt.startsWith("* ")
+                                if (item || more != null) {
+                                    if (item) capOpenListItems.add(pt.drop(2)) else capOpenListItems.continueLast(more!!)
                                     flushCapOpenBlock()
                                     capOpenKind = CAP_OPEN_CODE
                                     capOpenCodeLang = line.substring(gluedInList.offset).trim().drop(3).trim()
@@ -946,6 +955,7 @@ internal class OrbStreamBlocks(
                         }
                         CAP_OPEN_ORDERED_LIST -> {
                             val gluedInOrd = OrbCodeFences.splitGlued(line)
+                            val more = listContinuation(gluedInOrd?.let { line.substring(0, it.offset) } ?: line)
                             if (gluedInOrd == null) {
                                 val d = trimmed.indexOf(". ")
                                 if (d in 1..3 && trimmed.substring(0, d).all { it.isDigit() }) {
@@ -954,11 +964,18 @@ internal class OrbStreamBlocks(
                                     capCursorUtf8 += lineBytes
                                     continue
                                 }
+                                if (more != null) {
+                                    capOpenListItems.continueLast(more)
+                                    capCursorOffset = nl + 1
+                                    capCursorUtf8 += lineBytes
+                                    continue
+                                }
                             } else {
                                 val pt = line.substring(0, gluedInOrd.offset).trim()
                                 val d = pt.indexOf(". ")
-                                if (d in 1..3 && pt.substring(0, d).all { it.isDigit() }) {
-                                    capOpenListItems.add(pt.substring(d + 2))
+                                val item = d in 1..3 && pt.substring(0, d).all { it.isDigit() }
+                                if (item || more != null) {
+                                    if (item) capOpenListItems.add(pt.substring(d + 2)) else capOpenListItems.continueLast(more!!)
                                     flushCapOpenBlock()
                                     capOpenKind = CAP_OPEN_CODE
                                     capOpenCodeLang = line.substring(gluedInOrd.offset).trim().drop(3).trim()
@@ -1028,8 +1045,6 @@ internal class OrbStreamBlocks(
                     if (capParaHasLines && !breaksParagraph(proseTrim)) {
                         capParaAcc.append('\n').append(prose)
                         flushCapPara()
-                    } else if (capParaHasLines && proseTrim.startsWith("#") && !isHeading(proseTrim)) {
-                        flushCapPara()
                     } else {
                         flushCapPara()
                         capDelta += utf8Length(prose)
@@ -1053,13 +1068,11 @@ internal class OrbStreamBlocks(
                     continue
                 }
 
-                if (trimmed.startsWith("#")) {
+                val heading = mdHeading(trimmed)
+                if (heading != null) {
                     flushCapPara()
                     ensureCapPrefix()
-                    if (isHeading(trimmed)) {
-                        val hashes = trimmed.takeWhile { it == '#' }.length
-                        capPrefixBlocks!!.add(OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1)))
-                    }
+                    capPrefixBlocks!!.add(heading)
                     capCursorOffset = nl + 1
                     capCursorUtf8 += lineBytes
                     continue
@@ -1141,6 +1154,7 @@ internal class OrbStreamBlocks(
                     capOpenKind = CAP_OPEN_ORDERED_LIST
                     capOpenListItems.clear()
                     capOpenListItems.add(trimmed.substring(dotIdx + 2))
+                    capOpenListStart = trimmed.substring(0, dotIdx).toInt()
                     capCursorOffset = nl + 1
                     capCursorUtf8 += lineBytes
                     continue
@@ -1203,10 +1217,7 @@ internal class OrbStreamBlocks(
             while (idx < remLines.size) {
                 val l = remLines[idx]
                 val t = l.trim()
-                if (breaksParagraph(t)) {
-                    if (t.startsWith("#") && !isHeading(t)) idx++
-                    break
-                }
+                if (breaksParagraph(t)) break
                 mergedPara.append('\n').append(l)
                 idx++
             }
@@ -1291,8 +1302,10 @@ internal class OrbStreamBlocks(
                     val t = remLines[idx].trim()
                     if (t.startsWith("- ") || t.startsWith("* ")) {
                         items.add(t.drop(2))
-                        idx++
-                    } else break
+                    } else {
+                        items.continueLast(listContinuation(remLines[idx]) ?: break)
+                    }
+                    idx++
                 }
                 val rest = if (idx < remLines.size) parseMdBlocks(remLines.subList(idx, remLines.size).joinToString("\n")) else emptyList()
                 return listOf(OrbMdBlock.ListBlock(false, items)) + rest
@@ -1305,11 +1318,13 @@ internal class OrbStreamBlocks(
                     val d = t.indexOf(". ")
                     if (d in 1..3 && t.substring(0, d).all { it.isDigit() }) {
                         items.add(t.substring(d + 2))
-                        idx++
-                    } else break
+                    } else {
+                        items.continueLast(listContinuation(remLines[idx]) ?: break)
+                    }
+                    idx++
                 }
                 val rest = if (idx < remLines.size) parseMdBlocks(remLines.subList(idx, remLines.size).joinToString("\n")) else emptyList()
-                return listOf(OrbMdBlock.ListBlock(true, items)) + rest
+                return listOf(OrbMdBlock.ListBlock(true, items, capOpenListStart)) + rest
             }
             CAP_OPEN_TABLE -> {
                 val rows = ArrayList<List<String>>(capOpenTableRows.size + 8)
@@ -1332,7 +1347,7 @@ internal class OrbStreamBlocks(
         CAP_OPEN_MATH -> OrbMdBlock.MathBlock(capOpenMathAcc.toString().trim(), complete = false)
         CAP_OPEN_QUOTE -> OrbMdBlock.Quote(capOpenQuoteAcc.toString())
         CAP_OPEN_UNORDERED_LIST -> OrbMdBlock.ListBlock(false, capOpenListItems.toList())
-        CAP_OPEN_ORDERED_LIST -> OrbMdBlock.ListBlock(true, capOpenListItems.toList())
+        CAP_OPEN_ORDERED_LIST -> OrbMdBlock.ListBlock(true, capOpenListItems.toList(), capOpenListStart)
         CAP_OPEN_TABLE -> buildTableBlock(capOpenTableRows)
         else -> OrbMdBlock.Paragraph("")
     }
@@ -1410,16 +1425,10 @@ internal class OrbStreamBlocks(
             return dotIdx in 1..3 && trimmed.substring(0, dotIdx).all { it.isDigit() }
         }
 
-        private fun isHeading(trimmed: String): Boolean {
-            if (!trimmed.startsWith("#")) return false
-            val hashes = trimmed.takeWhile { it == '#' }.length
-            return hashes in 1..4 && trimmed.length > hashes && trimmed[hashes] == ' '
-        }
-
         private fun breaksParagraph(trimmed: String): Boolean =
             trimmed.isEmpty() ||
                 trimmed.startsWith("```") ||
-                trimmed.startsWith("#") ||
+                mdHeading(trimmed) != null ||
                 trimmed.startsWith("- ") ||
                 trimmed.startsWith("* ") ||
                 trimmed.startsWith("> ") ||
