@@ -58,6 +58,62 @@ describe("parseUnifiedDiff and pairSplitRows", () => {
     expect(split[2].left).toBeUndefined();
     expect(split[2].right?.text).toBe("const extra = 4;");
   });
+
+  it("keeps removed and added lines that look like file headers", () => {
+    const [file] = parseUnifiedDiff(
+      [
+        "diff --git a/notes.sql b/notes.sql",
+        "--- a/notes.sql",
+        "+++ b/notes.sql",
+        "@@ -1,3 +1,3 @@",
+        "--- a/b split",
+        "+++ b/a split",
+        " select 1;",
+        "-select 2;",
+        "+select 3;",
+      ].join("\n"),
+    );
+    expect(file.path).toBe("notes.sql");
+    expect(file.oldPath).toBeUndefined();
+    expect(file.hunks[0].lines).toEqual([
+      { kind: "del", oldLine: 1, text: "-- a/b split" },
+      { kind: "add", newLine: 1, text: "++ b/a split" },
+      { kind: "ctx", oldLine: 2, newLine: 2, text: "select 1;" },
+      { kind: "del", oldLine: 3, text: "select 2;" },
+      { kind: "add", newLine: 3, text: "select 3;" },
+    ]);
+  });
+
+  it("reads the names git quotes, pads or repeats", () => {
+    const names = (raw: string[]) =>
+      parseUnifiedDiff(raw.join("\n")).map((f) => [f.oldPath, f.path]);
+    expect(
+      names([
+        'diff --git "a/caf\\303\\251 \\"1\\".txt" "b/caf\\303\\251 \\"1\\".txt"',
+        '--- "a/caf\\303\\251 \\"1\\".txt"',
+        '+++ "b/caf\\303\\251 \\"1\\".txt"',
+        "diff --git a/my file.txt b/my file.txt",
+        "--- a/my file.txt\t",
+        "+++ b/my file.txt\t",
+        "diff --git a/a b/run.sh b/a b/run.sh",
+        "old mode 100644",
+        "new mode 100755",
+        'diff --git a/plain.txt "b/\\346\\226\\260.txt"',
+        "similarity index 100%",
+        "rename from plain.txt",
+        'rename to "\\346\\226\\260.txt"',
+        "diff --git a/gone.txt b/gone.txt",
+        "--- a/gone.txt",
+        "+++ /dev/null",
+      ]),
+    ).toEqual([
+      [undefined, 'café "1".txt'],
+      [undefined, "my file.txt"],
+      [undefined, "a b/run.sh"],
+      ["plain.txt", "新.txt"],
+      [undefined, "gone.txt"],
+    ]);
+  });
 });
 
 describe("DiffViewer checkpoint diff and atomic restore", () => {
