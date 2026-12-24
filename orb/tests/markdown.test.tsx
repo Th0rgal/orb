@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { render } from "@solidjs/testing-library";
 import { parseMarkdown, MdView, loadKatex, markdownText } from "../src/Markdown";
+import { parseInlineAst } from "../src/markdownAst";
 import { RICH_TAG } from "../src/richTags";
 beforeAll(() => loadKatex());
 import { MATH_REPLY } from "./markdown-math.fixture";
@@ -61,6 +62,73 @@ describe("parseMarkdown", () => {
       aligns: ["right", "left", "right", "right", "left", "left"],
     });
     expect((blocks[1] as { rows: string[][] }).rows).toHaveLength(2);
+  });
+
+  it("keeps an escaped pipe inside its table cell", () => {
+    const src = [
+      "| Flag | Values |",
+      "|---|---|",
+      "| `--mode` | `fast \\| safe` |",
+      "| `--level` | low \\| high |",
+      "| ends with | a \\|",
+    ].join("\n");
+    expect(parseMarkdown(src)).toMatchObject([
+      {
+        t: "table",
+        heads: ["Flag", "Values"],
+        rows: [["`--mode`", "`fast | safe`"], ["`--level`", "low | high"], ["ends with", "a |"]],
+      },
+    ]);
+    const { container } = render(() => <MdView text={src} />);
+    expect([...container.querySelectorAll("tbody td:last-child")].map((td) => td.textContent)).toEqual([
+      "fast | safe",
+      "low | high",
+      "a |",
+    ]);
+  });
+
+  it("shows an image whose target has spaces, parentheses, angle brackets or a title", () => {
+    expect(parseInlineAst("![shot](/tmp/Screenshot (1).png)")).toEqual([
+      { t: "workspace_img", path: "/tmp/Screenshot (1).png", alt: "shot" },
+    ]);
+    expect(parseInlineAst("![](</tmp/My Shots/a b.png>)")).toEqual([
+      { t: "workspace_img", path: "/tmp/My Shots/a b.png", alt: "a b.png" },
+    ]);
+    expect(parseInlineAst('![chart](out/chart.png "Last week")')).toEqual([
+      { t: "workspace_img", path: "out/chart.png", alt: "chart" },
+    ]);
+    expect(parseInlineAst("![logo](https://example.com/Logo_(2).png).")).toEqual([
+      { t: "ext_img", src: "https://example.com/Logo_(2).png", alt: "logo" },
+      { t: "ref_text", text: "." },
+    ]);
+    expect(markdownText('See ![chart](out/my chart.png "Last week") here')).toBe("See  here");
+  });
+
+  it("leaves the title out of a link's target", () => {
+    const { container } = render(() => (
+      <MdView text={`[docs](https://example.com/a "The docs"), [site](<https://example.com/b>)`} />
+    ));
+    expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
+      "https://example.com/a",
+      "https://example.com/b",
+    ]);
+    expect(parseInlineAst("[notes](docs/notes.md 'Notes')")).toMatchObject([{ t: "file_link", raw: "docs/notes.md" }]);
+  });
+
+  it("keeps asterisks with spaces around them as text", () => {
+    const src = "5 * 3 * 2 = 30, 2 ** 3 ** 2, and *this* is **bold**.";
+    const { container } = render(() => <MdView text={src} />);
+    expect(container.textContent).toBe("5 * 3 * 2 = 30, 2 ** 3 ** 2, and this is bold.");
+    expect(container.querySelector("em")?.textContent).toBe("this");
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
+    expect(markdownText(src)).toBe("5 * 3 * 2 = 30, 2 ** 3 ** 2, and this is bold.");
+  });
+
+  it("reads `1)` lines as a numbered list", () => {
+    expect(parseMarkdown("Two options:\n1) keep it\n2) drop it")).toMatchObject([
+      { t: "p", text: "Two options:" },
+      { t: "ol", start: 1, items: ["keep it", "drop it"] },
+    ]);
   });
 
   it("renders the vanity Hex zeros estimate as an HTML table", () => {
