@@ -19,6 +19,9 @@ object OrbMath {
     const val MAX_DEPTH = 16
     const val MAX_SPAN_CHARS = 8192
 
+    /** The marks Markdown lets a backslash escape, as desktop does, without `\(` and `\[`, which open math. */
+    private const val ESCAPABLE = "\\`*_{}#+.!|>$-"
+
     val cache = OrbTextCache<OrbMathResult>(512)
 
     fun usesWebRenderer(@Suppress("UNUSED_PARAMETER") source: String): Boolean = false
@@ -122,6 +125,102 @@ object OrbMath {
             hasMathOp = inner.any { it in "\\^_{}=+-*/<>|" }
         )
 
+    /** A `[label](url "title")` in the text, and the offset after it. */
+    data class LinkSpan(val label: String, val url: String, val end: Int)
+
+    /** Never let malformed inline markup consume the next paragraph or scan the whole transcript. */
+    private fun inlineLimit(raw: String, start: Int): Int =
+        start + minOf(raw.length - start, MAX_SPAN_CHARS)
+
+    private fun ticksEnd(raw: String, start: Int, limit: Int = raw.length): Int {
+        var i = start
+        while (i < limit && raw[i] == '`') i++
+        return i
+    }
+
+    /** Only an entire run of exactly the opening width closes an inline code span. */
+    private fun matchingTicks(raw: String, body: Int, width: Int, limit: Int): Int {
+        var i = body
+        while (i < limit) {
+            when (raw[i]) {
+                '\n', '\r' -> return -1
+                '`' -> {
+                    val end = ticksEnd(raw, i, limit)
+                    if (end == limit && raw.getOrNull(end) == '`') return -1
+                    if (end - i == width) return i
+                    i = end
+                }
+                else -> i++
+            }
+        }
+        return -1
+    }
+
+    /** Scan labels and emphasis with the same code and escape rules as the tokenizer. */
+    private fun markAfter(raw: String, mark: String, from: Int): Int {
+        val limit = inlineLimit(raw, from)
+        var nested = 0
+        var i = from
+        while (i <= limit - mark.length) {
+            if (raw.startsWith(mark, i)) {
+                if (nested == 0) return i
+                nested--
+            }
+            when (raw[i]) {
+                '\n', '\r' -> return -1
+                '[' -> if (mark == "]") nested++
+                '\\' -> if (i + 1 < limit && raw[i + 1] in ESCAPABLE) i++
+                '`' -> {
+                    val body = ticksEnd(raw, i, limit)
+                    val end = matchingTicks(raw, body, body - i, limit)
+                    i = if (end < 0) body else end + (body - i)
+                    continue
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    /** Keep parentheses in destinations, but ignore those inside angle brackets and quoted titles. */
+    fun linkAt(raw: String, open: Int): LinkSpan? {
+        if (raw.getOrNull(open) != '[') return null
+        val labelEnd = markAfter(raw, "]", open + 1)
+        if (labelEnd < 0 || raw.getOrNull(labelEnd + 1) != '(') return null
+        val start = labelEnd + 2
+        val limit = inlineLimit(raw, start)
+        var nested = 0
+        var fallback = -1
+        var i = start
+        var quoted: Char? = if (raw.getOrNull(start) == '<') '>' else null
+        var title = -1
+        fun link(end: Int): LinkSpan {
+            val url = raw.substring(start, if (title >= 0) title else end).trim().removeSurrounding("<", ">")
+            return LinkSpan(raw.substring(open + 1, labelEnd), url, end + 1)
+        }
+        while (i < limit) {
+            val ch = raw[i]
+            when {
+                ch == '\n' || ch == '\r' -> break
+                quoted != null -> if (ch == quoted) quoted = null
+                ch == ')' -> {
+                    if (nested == 0) return link(i)
+                    if (fallback < 0) fallback = i
+                    nested--
+                }
+                title >= 0 -> if (!ch.isWhitespace()) return null
+                ch == '(' -> nested++
+                (ch == '"' || ch == '\'') && i > start && raw[i - 1].isWhitespace() && nested == 0 -> {
+                    title = i
+                    quoted = ch
+                }
+            }
+            i++
+        }
+        // Preserve the legacy interpretation of a literal unmatched opening parenthesis.
+        return if (fallback >= 0 && title < 0) link(fallback) else null
+    }
+
     fun tokenizeInline(raw: String, depth: Int = 0): List<OrbInlineToken> {
         if (raw.isEmpty() || depth > 6) return if (raw.isEmpty()) emptyList() else listOf(OrbInlineToken.Text(raw))
         val out = mutableListOf<OrbInlineToken>()
@@ -138,25 +237,27 @@ object OrbMath {
         while (i < n) {
             val ch = raw[i]
 
-            // Escaped dollar `\$` renders as literal `$`
-            if (ch == '\\' && i + 1 < n && raw[i + 1] == '$') {
-                plain.append('$')
+            // An escaped mark stands for itself: `\$5`, `snake\_case`, `2 \* 3`.
+            if (ch == '\\' && i + 1 < n && raw[i + 1] in ESCAPABLE) {
+                plain.append(raw[i + 1])
                 i += 2
                 continue
             }
 
             // Inline code span `...`
             if (ch == '`') {
-                var ticks = 1
-                while (i + ticks < n && raw[i + ticks] == '`') ticks++
-                val fence = raw.substring(i, i + ticks)
-                val end = raw.indexOf(fence, i + ticks)
-                if (end >= 0) {
+                val body = ticksEnd(raw, i)
+                val width = body - i
+                val end = matchingTicks(raw, body, width, inlineLimit(raw, i))
+                if (end < 0) {
+                    plain.append(raw, i, body)
+                    i = body
+                } else {
                     flushPlain()
-                    out.add(OrbInlineToken.Code(raw.substring(i + ticks, end)))
-                    i = end + ticks
-                    continue
+                    out.add(OrbInlineToken.Code(raw.substring(body, end)))
+                    i = end + width
                 }
+                continue
             }
 
             // Inline/display `$$...$$`
@@ -213,46 +314,36 @@ object OrbMath {
 
             // Inline image `![alt](url)`
             if (ch == '!' && i + 1 < n && raw[i + 1] == '[') {
-                val closeBracket = raw.indexOf(']', i + 2)
-                if (closeBracket >= i + 2 && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
-                    val closeParen = raw.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 1) {
-                        val alt = raw.substring(i + 2, closeBracket)
-                        val url = raw.substring(closeBracket + 2, closeParen).trim()
-                        flushPlain()
-                        out.add(OrbInlineToken.Image(alt, url))
-                        i = closeParen + 1
-                        continue
-                    }
+                linkAt(raw, i + 1)?.let { (alt, url, end) ->
+                    flushPlain()
+                    out.add(OrbInlineToken.Image(alt, url))
+                    i = end
+                    continue
                 }
             }
 
             // Link `[label](url)`
             if (ch == '[') {
-                val closeBracket = raw.indexOf(']', i + 1)
-                if (closeBracket > i && closeBracket + 1 < n && raw[closeBracket + 1] == '(') {
-                    val closeParen = raw.indexOf(')', closeBracket + 2)
-                    if (closeParen > closeBracket + 1) {
-                        val label = raw.substring(i + 1, closeBracket)
-                        val url = raw.substring(closeBracket + 2, closeParen).trim()
-                        flushPlain()
-                        out.add(
-                            OrbInlineToken.Link(
-                                label = label,
-                                url = url,
-                                isSafe = isSafeHref(url),
-                                isArtifact = isArtifactHref(url)
-                            )
+                linkAt(raw, i)?.let { (label, url, end) ->
+                    flushPlain()
+                    out.add(
+                        OrbInlineToken.Link(
+                            label = label,
+                            url = url,
+                            isSafe = isSafeHref(url),
+                            isArtifact = isArtifactHref(url)
                         )
-                        i = closeParen + 1
-                        continue
-                    }
+                    )
+                    i = end
+                    continue
                 }
             }
 
             // Bold `**...**`
             if (ch == '*' && i + 1 < n && raw[i + 1] == '*') {
-                val end = raw.indexOf("**", i + 2)
+                var end = markAfter(raw, "**", i + 2)
+                // `***both***`: the last two of the three close the bold.
+                if (end > i + 2 && raw.startsWith("***", end) && raw[i + 2] == '*') end++
                 if (end > i + 2) {
                     flushPlain()
                     out.add(OrbInlineToken.Bold(raw.substring(i + 2, end)))
@@ -263,7 +354,7 @@ object OrbMath {
 
             // Italic `*...*` (non-whitespace bounded)
             if (ch == '*' && i + 1 < n && !raw[i + 1].isWhitespace() && raw[i + 1] != '*') {
-                val end = raw.indexOf('*', i + 1)
+                val end = markAfter(raw, "*", i + 1)
                 if (end > i + 1 && !raw[end - 1].isWhitespace()) {
                     flushPlain()
                     out.add(OrbInlineToken.Italic(raw.substring(i + 1, end)))

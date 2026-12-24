@@ -63,6 +63,27 @@ class OrbRichTextRoutingTest {
         assertEquals(listOf(false, true, false), table.rightAligned)
     }
 
+    @Test fun escapedMarksAndCodeInsideEmphasis() {
+        fun tokens(source: String) = OrbMath.tokenizeInline(source)
+        assertEquals(listOf(OrbInlineToken.Text("snake_case, 2 * 3 and `x`")), tokens("""snake\_case, 2 \* 3 and \`x\`"""))
+        assertEquals(listOf(OrbInlineToken.Math("x", display = false, complete = true)), tokens("""\(x\)"""))
+        assertEquals(listOf(OrbInlineToken.Italic("""a\*b""")), tokens("""*a\*b*"""))
+        assertEquals(listOf(OrbInlineToken.Bold("run `ls **`")), tokens("**run `ls **`**"))
+        assertEquals(listOf(OrbInlineToken.Bold("*both*"), OrbInlineToken.Text(".")), tokens("***both***."))
+    }
+
+    @Test fun inlineClosersRespectWholeCodeRunsAndLineBounds() {
+        val code = "``a`**]``"
+        assertEquals(listOf(OrbInlineToken.Code("a`**]")), OrbMath.tokenizeInline(code))
+        assertEquals(listOf(OrbInlineToken.Bold("run $code here")), OrbMath.tokenizeInline("**run $code here**"))
+        assertEquals(listOf(OrbInlineToken.Italic("run `here")), OrbMath.tokenizeInline("*run `here*"))
+        assertEquals("a.pdf", OrbMath.linkAt("[$code](a.pdf)", 0)?.url)
+        assertEquals(null, OrbMath.linkAt("[label\n](a.pdf)", 0))
+        assertEquals(null, OrbMath.linkAt("[label](<a\nb.pdf>)", 0))
+        assertEquals(null, OrbMath.linkAt("[label](<" + "a".repeat(OrbMath.MAX_SPAN_CHARS) + ">)", 0))
+        assertEquals(listOf(OrbInlineToken.Text("*old\nnew*")), OrbMath.tokenizeInline("*old\nnew*"))
+    }
+
     @Test fun unsafeLinksAndMalformedOrBoundedMathDegradeCleanly() {
         val unsafeTokens = OrbMath.tokenizeInline("[bad](javascript:alert(1)) and [data](data:text/html,x)")
         val links = unsafeTokens.filterIsInstance<OrbInlineToken.Link>()

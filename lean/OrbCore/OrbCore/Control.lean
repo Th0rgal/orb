@@ -3196,7 +3196,8 @@ private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.Warm
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
     processes exceeding `MISSION_STUCK_SECONDS` (default 900s, min 30s), while leaving
-    explicitly paused/awaiting/terminal missions untouched. -/
+    explicitly paused/awaiting/terminal missions untouched. Live foreground tools get
+    the remote hung-run budget when longer. Interactive questions wait for an answer. -/
 def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     (nowEpochOverride? : Option UInt64 := none)
     (stuckSecondsOverride? : Option UInt64 := none) : IO Nat := do
@@ -3208,6 +3209,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     | none =>
       let envVal := ((← IO.getEnv "MISSION_STUCK_SECONDS").bind String.toNat?).getD 900
       pure (max 30 envVal).toUInt64
+  let toolSecs := max stuckSecs (← OrbCore.RemoteDispatch.hungRunSecs)
   let runs ← mgr.runsRef.get
   let activeGroups ← mgr.activeGroupsRef.get
   let warmProcs ← mgr.warmProcsRef.get
@@ -3222,7 +3224,12 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
-    let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
+    if !procDead && !(← OrbBin.ClaudeControl.pendingControlRequestsFor mgr mid).isEmpty then continue
+    -- An answer can arrive during the process probe. Re-read its progress stamp.
+    let current ← runRef.get
+    if current.done || current.stopping || current.generation != run.generation then continue
+    let limit := if current.toolInFlight then toolSecs else stuckSecs
+    let some reason := localHarnessVerdict? procDead nowSec current.lastProgressEpoch limit
       | continue
     let claim ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
