@@ -701,6 +701,13 @@ private fun parseStandaloneImage(trimmed: String): Pair<String, String>? {
     return alt to url
 }
 
+/** `# Title`. A line like `#2958 is merged` is text. */
+internal fun mdHeading(trimmed: String): OrbMdBlock.Heading? {
+    val hashes = trimmed.takeWhile { it == '#' }.length
+    if (hashes !in 1..6 || trimmed.getOrNull(hashes) != ' ') return null
+    return OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1))
+}
+
 private fun isDisplayMathStart(trimmed: String): Boolean =
     trimmed.startsWith("$$") || trimmed.startsWith("\\[")
 
@@ -741,13 +748,10 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
             idx++
             continue
         }
-        if (trimmed.startsWith("#")) {
-            val hashes = trimmed.takeWhile { it == '#' }.length
-            if (hashes in 1..4 && trimmed.length > hashes && trimmed[hashes] == ' ') {
-                blocks.add(OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1)))
-                idx++
-                continue
-            }
+        mdHeading(trimmed)?.let { heading ->
+            blocks.add(heading)
+            idx++
+            continue
         }
         if (isDisplayMathStart(trimmed)) {
             val openDelim = if (trimmed.startsWith("$$")) "$$" else "\\["
@@ -854,7 +858,7 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
             val t = l.trim()
             if (t.isEmpty() ||
                 t.startsWith("```") ||
-                t.startsWith("#") ||
+                mdHeading(t) != null ||
                 t.startsWith("- ") ||
                 t.startsWith("* ") ||
                 t.startsWith("> ") ||
