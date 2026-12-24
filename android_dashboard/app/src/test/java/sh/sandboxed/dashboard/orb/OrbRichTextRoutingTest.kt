@@ -63,6 +63,15 @@ class OrbRichTextRoutingTest {
         assertEquals(listOf(false, true, false), table.rightAligned)
     }
 
+    @Test fun escapedMarksAndCodeInsideEmphasis() {
+        fun tokens(source: String) = OrbMath.tokenizeInline(source)
+        assertEquals(listOf(OrbInlineToken.Text("snake_case, 2 * 3 and `x`")), tokens("""snake\_case, 2 \* 3 and \`x\`"""))
+        assertEquals(listOf(OrbInlineToken.Math("x", display = false, complete = true)), tokens("""\(x\)"""))
+        assertEquals(listOf(OrbInlineToken.Italic("""a\*b""")), tokens("""*a\*b*"""))
+        assertEquals(listOf(OrbInlineToken.Bold("run `ls **`")), tokens("**run `ls **`**"))
+        assertEquals(listOf(OrbInlineToken.Bold("*both*"), OrbInlineToken.Text(".")), tokens("***both***."))
+    }
+
     @Test fun unsafeLinksAndMalformedOrBoundedMathDegradeCleanly() {
         val unsafeTokens = OrbMath.tokenizeInline("[bad](javascript:alert(1)) and [data](data:text/html,x)")
         val links = unsafeTokens.filterIsInstance<OrbInlineToken.Link>()
