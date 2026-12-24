@@ -67,3 +67,13 @@ Every open conversation `(missionId, epoch)` separates three orthogonal dimensio
 
 - **Lean Proof & Kernel Gate:** `lean/OrbCore/OrbCore/Spec/TranscriptLattice.lean` + `liborb_kernel` exports + shared fixture `shared/orb-spec/fixtures/transcript-lattice.json` executed by Lean, Vitest (`orb/tests/`), and JUnit (`android_dashboard/`).
 - **Chaos Replay (`c1797eda`):** 50-turn / 600-tool / 6-trailing-reminder fixture replayed under randomized disk, `/open`, `gap_spine`, `loadOlder`, and WS arrival orders asserting 0 turn shrinks, 0 bubble↔reminder flips, 0 downward context regressions, 0 reconnect skeletons, `< 64 KiB` cold `/open`, `0` idle-reopen HTTP GETs on live WS, and Android Frame-0 `alpha == 1f` with `0` background SSE connections.
+
+### Scheduled messages on reconnect
+
+A multiplex `seq-N` placeholder identifies the same log position as stored
+sequence N. It is not a client message ID. Replay of a delivered reminder
+must keep its original position, including when a reconnect races the open
+response. Six hourly wakes interleaved with answers must still end on the
+last answer. Two identical instructions at different sequences remain two
+turns. Preserve explicit client IDs, genuine opaque IDs and pending sends.
+See the multiplex replay in `orb/tests/zero-wait-perf.test.ts`.
