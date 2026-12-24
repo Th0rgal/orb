@@ -137,3 +137,17 @@ settlement or restart recovery, and a retry cannot displace a timer. A new
 turn fences an armed retry with `stale_run_generation`. Transfer leaves it
 on the source, where archive retires it with `owner_terminal`. A retry on the
 destination does not occupy its timer slot.
+
+## RUN-02 local tool silence
+
+`tickLocalHarnessSupervisor` in `OrbCore/Control.lean` checks unfinished
+foreground tools against the longer of the ordinary local silence interval
+and the existing `ORB_HUNG_RUN_SECS` limit (default one hour). A stale
+activity cannot postpone interruption beyond that interval. Completing the
+tool restores the ordinary interval. A live interactive request waits for
+an answer, which restarts the silence clock. Neither condition changes the
+exit grace for a dead process. Only active missions at the observed
+generation can be claimed.
+
+`R18LivenessTests.testLocalSupervisionAndScopes` exercises the tool deadline,
+a completed tool, and a pending question with a real answer.

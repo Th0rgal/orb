@@ -416,6 +416,10 @@ structure LocalRunState where
 def LocalRunState.blocksPlanReplay (s : LocalRunState) : Bool :=
   s.stopping || !s.text.isEmpty || !s.activities.isEmpty
 
+/-- A tool call has started and not finished. Harnesses print nothing while one runs. -/
+def LocalRunState.toolInFlight (s : LocalRunState) : Bool :=
+  s.activities.any fun a => !a.done && !a.background
+
 def LocalRunState.toPollJVal (s : LocalRunState) : JVal := Id.run do
   let mut fields : Array (String × JVal) := #[
     ("text", .str s.text),
@@ -1249,6 +1253,8 @@ def respondToControlRequest
     let ps ← entry.pendingReqsRef.get
     let matched? := ps.find? (fun p => p.requestId == requestId)
     if let some m := matched? then
+      -- Publish progress before the supervisor can see the question disappear.
+      touchRunProgress mgr id (← nowEpoch)
       entry.pendingReqsRef.set (ps.filter (fun p => p.requestId != m.requestId))
     pure matched?
   let some pending := pending?
