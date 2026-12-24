@@ -628,6 +628,10 @@ jobs:
     if: (needs.plan.outputs.run_policy_lint == 'true')
     steps:
       - uses: actions/checkout@v6
+      # The lean.ci image's own Python has no pip.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: ./.github/actions/setup-turbo-lean
 
       - name: Install policy test dependencies
