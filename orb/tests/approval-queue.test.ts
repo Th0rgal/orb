@@ -4,10 +4,21 @@ vi.mock('../src/deviceApproval',()=>({signedApi:vi.fn(),ApprovalCancelled:class 
 import {signedApi} from '../src/deviceApproval';
 import {api,ApiError} from '../src/api';
 import fixture from '../../shared/orb-spec/fixtures/approvals.json';
-import {MAX_BATCH,approvalDigest,approveItems,canonicalSubjectId,getApprovalQueue,legacyItem,riskOf,normalBatch,allBatch,denyItem,itemDetail,itemRequester,itemTitle,queueSummary,signingReason,type ApprovalItem,type RequesterSubject} from '../src/approvalQueue';
+import {MAX_BATCH,answerDecision,approvalDigest,approveItems,canonicalSubjectId,getApprovalQueue,legacyItem,riskOf,normalBatch,allBatch,denyItem,itemDetail,itemRequester,itemTitle,queueSummary,signingReason,type ApprovalItem,type RequesterSubject} from '../src/approvalQueue';
 const item=(c:any,n=0):ApprovalItem=>({id:`i${n}`,reason:'',created_at:'',digest:`d${n}`,...c.item});
 afterEach(()=>{vi.mocked(signedApi).mockReset();vi.mocked(api).mockReset();});
 describe('approval queue',()=>{
+ it('keeps decisions out of signed batches and answers only the selected option',async()=>{
+  const decision={kind:'decision',id:'q',mission_id:'m',digest:'digest',question:'Which?',options:['A','B','C']};
+  const access=item(fixture.labels[0]);
+  vi.mocked(api).mockResolvedValueOnce({items:[decision,access]});
+  const {items,decisions}=await getApprovalQueue();
+  expect(allBatch(items)).toEqual([access]);
+  expect(decisions).toEqual([decision]);
+  await answerDecision(decisions[0],'B');
+  expect(api).toHaveBeenLastCalledWith('/api/approvals/decisions/q/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({choice:'B',expected_digest:'digest'})});
+  expect(signedApi).not.toHaveBeenCalled();
+ });
  it('labels every kind like iOS and Android',()=>{
   for(const c of fixture.labels){
    const i=item(c);

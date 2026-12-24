@@ -73,15 +73,34 @@ export function legacyItem(kind: ApprovalKind, r: PrivilegeRequest | SecretAcces
   };
 }
 
+export interface MissionDecision {
+  kind: "decision";
+  id: string;
+  mission_id: string;
+  question: string;
+  options: string[];
+  digest: string;
+}
+
+export function answerDecision(decision: MissionDecision, choice: string) {
+  if (!decision.options.includes(choice) || !decision.digest) throw new Error("Invalid decision answer");
+  return api(`/api/approvals/decisions/${encodeURIComponent(decision.id)}/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ choice, expected_digest: decision.digest }),
+  });
+}
+
 /**
  * Every pending approval. A Core that predates the queue answers 404; then
  * the per-kind lists the earlier clients used build the same items, each
  * list on its own so one failure never hides the others' requests.
  */
-export async function getApprovalQueue(): Promise<{ items: ApprovalItem[] }> {
+export async function getApprovalQueue(): Promise<{ items: ApprovalItem[]; decisions: MissionDecision[] }> {
+  const decisions: MissionDecision[] = [];
   try {
     const res = await api<{
-      items: ApprovalItem[];
+      items: (ApprovalItem | MissionDecision)[];
       privilege_requests?: unknown[];
       secret_requests?: unknown[];
       mission_access_requests?: unknown[];
@@ -93,9 +112,20 @@ export async function getApprovalQueue(): Promise<{ items: ApprovalItem[] }> {
     // A body with neither `items` nor the per-kind lists is not a queue. Reading it as
     // "nothing pending" would dismiss the card and hide the error of a failed approval.
     if (!Array.isArray(res?.items) && !hasPerKindLists) throw new Error("Core returned a malformed approval queue.");
-    const rawItems = Array.isArray(res?.items) ? res.items : [];
+    const rawItems: ApprovalItem[] = [];
+    for (const i of Array.isArray(res?.items) ? res.items : []) {
+      if (i.kind !== "decision") {
+        rawItems.push(i);
+        continue;
+      }
+      if (!i.id || !i.digest || typeof i.mission_id !== "string" || typeof i.question !== "string" || !Array.isArray(i.options) ||
+          !i.options.every((choice) => typeof choice === "string")) {
+        throw new Error("Core returned a malformed decision.");
+      }
+      decisions.push(i);
+    }
     const isTransitionalStub =
-      rawItems.length === 0 && hasPerKindLists;
+      rawItems.length === 0 && decisions.length === 0 && hasPerKindLists;
     // If every item carries canonical `kind`, `tier`, `risk`, and `request` (and not an empty
     // transitional stub from a pre-parity Core), use the queue directly; otherwise fall back.
     if (
@@ -108,7 +138,7 @@ export async function getApprovalQueue(): Promise<{ items: ApprovalItem[] }> {
           !!i.request,
       )
     ) {
-      return { items: rawItems };
+      return { items: rawItems, decisions };
     }
   } catch (e) {
     if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
@@ -120,7 +150,7 @@ export async function getApprovalQueue(): Promise<{ items: ApprovalItem[] }> {
     ...(missions.status === "fulfilled" ? missions.value.requests.filter((r) => r.state === "pending").map((r) => legacyItem("mission_access", r)) : []),
   ];
   if (!items.length && [privilege, secrets, missions].every((x) => x.status === "rejected")) throw (privilege as PromiseRejectedResult).reason;
-  return { items: items.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)) };
+  return { decisions, items: items.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0)) };
 }
 
 const SECRET_VERB: Record<string, string> = { read: "Read", write: "Store", delete: "Delete", move: "Move" };

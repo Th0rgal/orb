@@ -21,6 +21,17 @@ object OrbApprovalQueue {
     fun queueItems(response: Map<String, Any?>): List<Map<String, Any?>> =
         OrbJSON.dictList(response["items"]) + OrbJSON.dictList(response["desktop_controls"])
 
+    fun splitQueue(items: List<Map<String, Any?>>) = items.partition { it["kind"] == "decision" }
+
+    fun answer(i: Map<String, Any?>, choice: String, encode: (String) -> String): Pair<String, Map<String, String>> {
+        val id = str(i, "id")
+        val digest = str(i, "digest")
+        require(i["kind"] == "decision" && id.isNotBlank() && digest.isNotBlank())
+        require(choice in (i["options"] as? List<*>).orEmpty())
+        return "/api/approvals/decisions/${encode(id)}/answer" to
+            mapOf("choice" to choice, "expected_digest" to digest)
+    }
+
     private fun str(m: Map<String, Any?>, k: String): String = (m[k] as? String).orEmpty()
 
     private fun mission(title: String, id: String) = title.ifBlank { "Mission ${id.take(8)}" }
