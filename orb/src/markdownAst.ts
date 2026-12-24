@@ -28,10 +28,10 @@ export function normalizeMarkdownFileUrl(raw: string): string {
   }
 }
 
-/** File URLs go through Orb's scoped file resolver, never webview navigation. */
-export function fileLinkTarget(raw: string): string {
-  const unwrapped = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
-  return normalizeMarkdownFileUrl(unwrapped);
+/** The target of a link or image, without its angle brackets and optional title. */
+function linkTarget(raw: string): string {
+  const target = raw.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "");
+  return target.startsWith("<") && target.endsWith(">") ? target.slice(1, -1) : target;
 }
 
 export type InlineNode =
@@ -110,20 +110,22 @@ export function parseInlineAst(text: string, links = true): InlineNode[] {
 function inlineMarkdownAst(text: string, links = true): InlineNode[] {
   const out: InlineNode[] = [];
   const pattern =
-    /(?<![\\*])\*\*(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n]|\*(?!\*))*?(?<=\S)\*\*|(?<![\\*])\*(?!\*)(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n])+?(?<=\S)\*(?!\*)|!\[([^\]]*)\]\(([^)\s]+)\)|(?<![\\!])\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`]*`|\\\((.+?)\\\)|(?<![\\$])\$\$([^\n]+?)\$\$(?!\$)|(?<![\w\\$])\$(?![\s$])([^$\n]+?)(?<!\s)\$(?![\w$])/g;
+    /(?<![\\*])\*\*(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n]|\*(?!\*))*?(?<=\S)\*\*|(?<![\\*])\*(?!\*)(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n])+?(?<=\S)\*(?!\*)|!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?<![\\!])\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`]*`|\\\((.+?)\\\)|(?<![\\$])\$\$([^\n]+?)\$\$(?!\$)|(?<![\w\\$])\$(?![\s$])([^$\n]+?)(?<!\s)\$(?![\w$])/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index! > last) out.push(...inlineTextAst(text.slice(last, match.index), links));
     if (match[0].startsWith("**")) out.push({ t: "strong", children: parseInlineAst(match[0].slice(2, -2), links) });
     else if (match[0].startsWith("*")) out.push({ t: "em", children: parseInlineAst(match[0].slice(1, -1), links) });
     else if (match[0].startsWith("![")) {
-      if (/^https?:\/\//i.test(match[2])) {
-        out.push({ t: "ext_img", src: match[2], alt: match[1] });
-      } else if (links && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(match[2])) {
+      const target = linkTarget(match[2]);
+      if (/^https?:\/\//i.test(target)) {
+        out.push({ t: "ext_img", src: target, alt: match[1] });
+      } else if (links && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(target)) {
+        // File URLs go through Orb's scoped file resolver, never webview navigation.
         out.push({
           t: "workspace_img",
-          path: fileLinkTarget(match[2]),
-          alt: match[1] || match[2].split("/").pop() || match[2],
+          path: normalizeMarkdownFileUrl(target),
+          alt: match[1] || target.split("/").pop() || target,
         });
       } else {
         out.push({ t: "text", text: match[0] });
@@ -140,7 +142,7 @@ function inlineMarkdownAst(text: string, links = true): InlineNode[] {
 function inlineTextAst(text: string, links = true): InlineNode[] {
   const out: InlineNode[] = [];
   const re =
-    /(?<!\\)(?:\*\*(.+?)\*\*|`([^`]+)`|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*([^*\n]+)\*)/g;
+    /(?<!\\)(?:\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`]+)`|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*(?=\S)([^*\n]+)(?<=\S)\*)/g;
   let last = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push(...plainInlineAst(text.slice(last, m.index), links));
@@ -159,9 +161,10 @@ function inlineTextAst(text: string, links = true): InlineNode[] {
     else if (m[1] !== undefined) out.push({ t: "strong", children: parseInlineAst(m[1], links) });
     else if (m[2] !== undefined) out.push({ t: "code", text: m[2], linkRef: links });
     else {
-      const safe = safeHref(m[4]);
+      const target = linkTarget(m[4]);
+      const safe = safeHref(target);
       const children = parseInlineAst(m[3], false);
-      if (!safe) out.push({ t: "file_link", raw: fileLinkTarget(m[4]), children });
+      if (!safe) out.push({ t: "file_link", raw: normalizeMarkdownFileUrl(target), children });
       else out.push({ t: "link", href: safe, children });
     }
     last = m.index + m[0].length;
@@ -192,10 +195,9 @@ export type Block =
     };
 
 function tableCells(line: string): string[] {
-  let t = line.trim();
-  if (t.startsWith("|")) t = t.slice(1);
-  if (t.endsWith("|")) t = t.slice(0, -1);
-  return t.split("|").map((c) => c.trim());
+  const t = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  // GFM: `\|` is a pipe inside the cell, in code spans too.
+  return t.split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
 }
 function sepAlign(cell: string): Align | null {
   const n = cell.replace(/\s/g, "").replace(/[−–—]/g, "-");
@@ -243,7 +245,7 @@ function listMarker(line: string): { kind: "ul" | "ol"; indent: number; start?: 
   if (isHrLine(line)) return null;
   const ul = /^( *)[-*+]\s+(.*)$/.exec(line);
   if (ul) return { kind: ul ? "ul" : "ol", indent: ul[1].length, rest: ul[2] };
-  const ol = /^( *)(\d+)\.\s+(.*)$/.exec(line);
+  const ol = /^( *)(\d+)[.)]\s+(.*)$/.exec(line);
   if (ol) return { kind: "ol", indent: ol[1].length, start: Number(ol[2]), rest: ol[3] };
   return null;
 }
@@ -515,7 +517,7 @@ export function markdownText(source: string, parse: (src: string) => Block[] = p
         parseRichTag(type, attrs, inner, richTagSpan(tag, type, attrs, off, text.length))?.label ?? tag,
       )
       .replace(
-        /(?<!\\)(?:\*\*(.+?)\*\*|`([^`]+)`|!\[([^\]]*)\]\(([^)\s]+)\)|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*([^*\n]+)\*)/g,
+        /(?<!\\)(?:\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`]+)`|!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*(?=\S)([^*\n]+)(?<=\S)\*)/g,
         (match, bold, code, _alt, imgSrc, label, _href, citation, italic) => {
           if (citation !== undefined) {
             const quoted = [...citation.matchAll(/([a-z_]+)\s*=\s*("(?:\\.|[^"\\])*")/g)].find((a) => a[1] === "path")?.[2];
@@ -525,7 +527,10 @@ export function markdownText(source: string, parse: (src: string) => Block[] = p
             } catch {}
             return citation;
           }
-          if (imgSrc !== undefined) return /^https?:\/\//i.test(imgSrc) || !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(imgSrc) ? "" : match;
+          if (imgSrc !== undefined) {
+            const target = linkTarget(imgSrc);
+            return /^https?:\/\//i.test(target) || !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(target) ? "" : match;
+          }
           if (bold !== undefined) return plain(bold);
           if (italic !== undefined) return plain(italic);
           if (code !== undefined) return code;
