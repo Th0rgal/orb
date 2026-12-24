@@ -73,11 +73,16 @@ def newRemoteJobSupervisor (jwtSecret : String := "") (devMode : Bool := false) 
   let diskWaits ← Std.Mutex.new (#[] : Array (String × String × UInt64))
   return { mu := mu, diskWaits := diskWaits, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
 
+-- OrbNode rejects this reservation before inserting a job. A 5xx here would
+-- make clients retry a definite refusal and report a lost connection.
+def diskFloorRefusal : String :=
+  "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+
 /-- The node refused before inserting a job. Keep the durable row waiting.
     This short-lived hint only throttles dispatch on its original destination. -/
 def queueNotice? (sup : RemoteJobSupervisor) (mid node reason : String) (now : UInt64) : IO (Option String) := do
   if reason == "google_ai_plan_login_in_use" then return none
-  unless reason == "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor" do
+  unless reason == diskFloorRefusal do
     return some s!"Queued follow-up dispatch will be retried: {reason}"
   sup.diskWaits.atomically do
     let recent := (← get).filter fun w => w.2.2 + 120 > now

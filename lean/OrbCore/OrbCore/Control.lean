@@ -4419,11 +4419,6 @@ def updateMissionBoundManagedNode (store : CoreStore) (missionId concreteNode no
     #[missionId, newTagsJson, nowIso]
   return newTagsJson
 
--- OrbNode rejects this reservation before inserting a job. A 5xx here would
--- make clients retry a definite refusal and report a lost connection.
-private def diskFloorRefusal : String :=
-  "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
-
 private def remoteDispatchHttpStatus (error : String) : Nat :=
   if error == diskFloorRefusal then 422
   else if error == "node_owner_required" then 403
