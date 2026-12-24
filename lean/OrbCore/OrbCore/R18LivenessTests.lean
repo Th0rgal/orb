@@ -898,8 +898,8 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       s!"RUN-02 left a run with a tool call in flight alone (claimed={toolCnt} st={toolSt})"
     let some toolRun ← getRunState? mgr "m-tool"
       | throw (IO.userError "r18 liveness: tool state missing")
-    let finished := { toolRun with activities := toolRun.activities.map fun a => { a with done := true } }
-    let background := { toolRun with activities := toolRun.activities.map fun a => { a with background := true } }
+    let finished := { toolRun with activities := toolRun.activities.map fun (a : LocalActivityItem) => { a with done := true } }
+    let background := { toolRun with activities := toolRun.activities.map fun (a : LocalActivityItem) => { a with background := true } }
     check (toolRun.toolInFlight && !finished.toolInFlight && !background.toolInFlight)
       "RUN-02 only unfinished foreground tools extend the silence budget"
     let deadline := nowSec - 120 + (← OrbCore.RemoteDispatch.hungRunSecs)
