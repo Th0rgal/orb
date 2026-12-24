@@ -133,7 +133,7 @@ def build_stock(out, expected_names):
             "-Wno-unused-label",
             "-Wno-unused-parameter",
             "-Wno-unused-variable",
-            # Lean v4.36.0 can emit join-point arguments that are assigned but
+            # Lean can emit join-point arguments that are assigned but
             # never read; the generated kernel C is compiled verbatim.
             "-Wno-unused-but-set-variable",
             f"-I{cabi_dir}",
