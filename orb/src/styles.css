@@ -2184,7 +2184,7 @@ button.fork-trigger:hover { color: var(--fg); }
 .st-text { position:relative;overflow:visible; }
 .st-text .md { min-width:0; }
 .response-actions { position:absolute;right:6px;bottom:2px;z-index:2;margin:0;min-height:0;opacity:0;transition:opacity .14s ease; }
-.st-text:hover .response-actions, .st-text:focus-within .response-actions, .response-actions:has(.response-copy[aria-label="Response copied"]), .response-actions:has(.response-copy-error) { opacity:1; }
+.btw-thread :is(.btw-question,.btw-answer):is(:hover,:focus-within) .response-actions, .st-text:hover .response-actions, .st-text:focus-within .response-actions, .response-actions:has(.response-copy[aria-label="Response copied"]), .response-actions:has(.response-copy-error) { opacity:1; }
 .response-actions .response-copy { width:24px;height:24px;padding:0;background:var(--bg-elev);border:1px solid var(--stroke-soft);box-shadow:0 1px 4px rgb(0 0 0 / 10%); }
 .response-actions .response-copy:hover { background:var(--bg-active);border-color:var(--stroke); }
 .response-time { display:inline-flex;align-items:center;height:24px;padding:0 2px;color:var(--fg-3);font-size:12px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:default;transition:color .12s ease; }
@@ -2938,8 +2938,10 @@ select.orb-select-native:disabled { cursor: default; }
 .btw-panel .composer { font-size:13px; }
 
 .btw-thread .user { margin:0 0 20px; }
+.btw-question,.btw-answer { position:relative; }
+.btw-question .response-actions { bottom:-20px; }
 .btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) { padding-bottom:2px; }
-.btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) > .user { margin-bottom:6px; }
+.btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) > .btw-question:not(:has(time)) > .user { margin-bottom:6px; }
 .btw-thread > .agent-activity .agent-activity-content { margin:2px 0 8px; }
 .btw-panel textarea.prompt-editor { max-height:none; font:inherit; line-height:inherit; }
 

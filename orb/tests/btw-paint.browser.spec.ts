@@ -159,3 +159,32 @@ test("multi-Mermaid and tall code blocks in /btw scroll up via instant scrollBy 
   expect(dragResult.selected).toContain("Step 2:");
   expect(dragResult.selected).not.toContain("Step 420:");
 });
+
+for (const theme of ["dark", "light"] as const) test(`/btw shows question and response times on hover (${theme})`, async ({page}) => {
+  await page.addInitScript(id => {
+    const key = "orb.btw:v1:" + JSON.stringify([location.origin, "authenticated", id]);
+    const history = [{
+      id: "timed", question: "When?", answer: "Ready.",
+      at: new Date(Date.now() - 3900000).toISOString(),
+      answeredAt: new Date(Date.now() - 3600000).toISOString(),
+    }];
+    localStorage.setItem(key, JSON.stringify({ history, open: true, docked: true, draft: "", queue: [] }));
+  }, sideMissionId);
+  await openConversation(page, theme, longConversation);
+  const thread = page.locator(".btw-sidebar .btw-thread");
+  for (const selector of [".btw-question", ".btw-answer"]) {
+    const row = thread.locator(selector).last();
+    const label = row.locator(".response-time");
+    await expect(label).toHaveText("1h ago");
+    await expect(row.locator(".response-actions")).toHaveCSS("opacity", "0");
+    await row.hover();
+    await expect(row.locator(".response-actions")).toHaveCSS("opacity", "1");
+    await label.hover();
+    const tip = page.locator("#btw-turn-time-tip");
+    await expect(tip).toBeVisible();
+    if (selector === ".btw-answer") await expect(tip).toContainText("Worked for 5m");
+    else await expect(tip).not.toContainText("Worked for");
+    await page.mouse.move(0, 0);
+    await expect(tip).toBeHidden();
+  }
+});
