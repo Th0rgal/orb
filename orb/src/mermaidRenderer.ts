@@ -218,9 +218,14 @@ async function run(raw: string, theme: MermaidTheme, maxWidth?: number): Promise
   if (!/^\s*---/.test(source) && !/<(?!br\s*\/?>)[a-z][^>]*>/i.test(source)) {
     try {
       const [{ renderAsync }, { default: purifier }] = await Promise.all([import("pele/lazy"), import("dompurify")]);
-      const result = await renderAsync(source, {
+      const render = (text: string) => renderAsync(text, {
         maxWidth, fontFamily: theme.fontFamily, fontSize: 14,
         links: false, images: false, limit: MAX_SOURCE, maxEdges: 800,
+      });
+      const result = await render(source).catch(error => {
+        const repaired = error.code === "syntax" ? quoteEdgeLabels(source) : source;
+        if (repaired === source) throw error;
+        return render(repaired);
       });
       const svg = sanitizeSvg(purifier, result.svg, theme);
       const dims = size(svg);
