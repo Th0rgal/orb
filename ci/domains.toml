@@ -157,6 +157,7 @@ paths = [
   "orb/src/App.tsx",
   "orb/package.json",
   "orb/pnpm-lock.yaml",
+  "orb/pnpm-workspace.yaml",
   "orb/vite.config.ts",
 ]
 jobs = ["orb-unit", "orb-browser", "orb-performance"]

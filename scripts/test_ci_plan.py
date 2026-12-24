@@ -587,6 +587,12 @@ class PlanTest(unittest.TestCase):
                   "orb/src/VirtualTurns.tsx"):
             self.assertIn("orb-performance", jobs([p]), p)
 
+    def test_desktop_dependency_inputs_select_browser_performance_and_nix(self):
+        nix = (ROOT / ".github/workflows/nix.yml").read_text()
+        for path in ("orb/package.json", "orb/pnpm-lock.yaml", "orb/pnpm-workspace.yaml"):
+            self.assertTrue({"orb-unit", "orb-browser", "orb-performance"} <= set(jobs([path])), path)
+            self.assertEqual(nix.count(f"      - '{path}'"), 2, path)
+
     def test_wakeup_mcp_runs_desktop_shell(self):
         for p in ("scripts/wakeup_mcp.py", "orb/tests/wakeup_mcp_test.py"):
             self.assertIn("orb-desktop-shell", jobs([p]), p)

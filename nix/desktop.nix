@@ -23,7 +23,7 @@ let
       inherit (desktopBins) version;
       src = uiSource [];
       fetcherVersion = 5;
-      hash = "sha256-Dd/+Hxbe0bef8hp/37aIfpVgqYuf0XXPspotz8rW5fw=";
+      hash = "sha256-SXch5FjgfTkWAWJBHz8TAY2l4gcXZyW3y0mMxX6BtZ8=";
     };
     nativeBuildInputs = [nodejs pnpm pnpmConfigHook];
     ORB_BUILD_ID = revision;
