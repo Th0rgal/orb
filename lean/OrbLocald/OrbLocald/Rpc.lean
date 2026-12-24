@@ -8,6 +8,7 @@ import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.Sqlite
 import OrbBin.GitWorkspace
+import OrbBin.SkillFrontmatter
 import OrbBin.ClaudeControl
 import OrbBin.HarnessProxy
 import OrbBin.GoogleAiPlan
@@ -250,33 +251,6 @@ def validSkillIdentifier (name : String) : Bool :=
     name.toList.all fun c =>
       ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z') || ('0' ≤ c && c ≤ '9') || c == '.' || c == '_' || c == '-'
 
-private def extractSkillDescription (content : String) : Option String := Id.run do
-  let text := content.replace "\r\n" "\n"
-  if text.startsWith "---\n" then
-    let rest := (text.drop 4).toString
-    let lines := rest.splitOn "\n"
-    let mut inFm := true
-    let mut desc? : Option String := none
-    let mut body : Array String := #[]
-    for line in lines do
-      if inFm then
-        if line == "---" then inFm := false
-        else if line.startsWith "description:" then
-          let raw := ((line.drop 12).toString).trimAscii.toString
-          let v := if raw.startsWith "\"" && raw.endsWith "\"" && raw.length ≥ 2 then ((raw.drop 1).dropEnd 1).toString else raw
-          if !v.isEmpty then desc? := some v
-      else
-        body := body.push line
-    if let some d := desc? then return some d
-    let p := (((String.intercalate "\n" body.toList).trimAscii.toString.splitOn "\n\n").head?.getD "").trimAscii.toString
-    if p.isEmpty then return none
-    return some (if p.length > 220 then (p.take 220).toString else p)
-  else
-    let p := text.trimAscii.toString
-    if p.isEmpty then return none
-    let paragraph := (p.splitOn "\n\n").head?.getD p
-    return some (if paragraph.length > 220 then (paragraph.take 220).toString else paragraph)
-
 /-- Project skills (`cwd/<projectRel>`) win over global skills (`home/<globalRel>`), sorted by skill name. -/
 def invocableSkillsIn (home cwd : System.FilePath) (harness : String) : IO (Except String (Array InvocableSkill)) := do
   let some (globalRel, projectRel) := harnessSkillTargets harness
@@ -291,7 +265,7 @@ def invocableSkillsIn (home cwd : System.FilePath) (harness : String) : IO (Exce
         let st ← OrbBin.PosixExt.statPath md.toString
         if st.exists_ && st.isReg && !st.isSymlink then
           let raw ← try IO.FS.readFile md catch _ => pure ""
-          found := found.push { name := name, description := extractSkillDescription raw, path := md.toString }
+          found := found.push { name := name, description := OrbBin.SkillFrontmatter.skillDescription raw, path := md.toString }
   return .ok (found.qsort (fun a b => a.name < b.name))
 
 def selectLocalSkillsIn (home cwd : System.FilePath) (harness prompt : String) : IO (Except String (Array (String × String × UInt8))) := do
@@ -3717,7 +3691,7 @@ private def buildLocalSkillsReport
   -- `(name, desc?, harnesses, managed, preview?, staleHarnesses, editedCopy?, removedFromLib)`
   let mut discoveredMap : Array (String × Option String × Array String × Bool × Option String × Array String × Option (String × String × String) × Bool) := #[]
   for entry in catalog do
-    let desc? := extractSkillDescription entry.content
+    let desc? := OrbBin.SkillFrontmatter.skillDescription entry.content
     let prev := (entry.content.take 4000).toString
     discoveredMap := discoveredMap.push (entry.name, desc?, #[], false, some prev, #[], none, false)
   let mut staleAgentsManaged : Array String := #[]
@@ -3737,7 +3711,7 @@ private def buildLocalSkillsReport
               let md := ent.path / "SKILL.md"
               let mst ← OrbBin.PosixExt.statPath md.toString
               let content ← if mst.exists_ && mst.isReg && !mst.isSymlink then (try IO.FS.readFile md catch _ => pure "") else pure ""
-              let desc? := extractSkillDescription content
+              let desc? := OrbBin.SkillFrontmatter.skillDescription content
               let preview? := if content.isEmpty then none else some (content.take 4000).toString
               let catEntry? := catalog.find? (fun e => e.name == sname)
               let removedHere := !(catEntry?.map (·.inLibrary) |>.getD false) && sname != "development-identity"
@@ -3791,7 +3765,7 @@ private def buildLocalSkillsReport
                   staleManaged := staleManaged.push sname
                   if !(catEntry?.map (·.inLibrary) |>.getD false) && sname != "development-identity" then
                     removedHere := true
-            let desc? := extractSkillDescription content
+            let desc? := OrbBin.SkillFrontmatter.skillDescription content
             let preview := (content.take 4000).toString
             if let some idx := discoveredMap.findIdx? (fun (dn, _, _, _, _, _, _, _) => dn == sname) then
               let (dn, dd, dhs, dm, dp, dstale, dedit, drem) := discoveredMap[idx]!

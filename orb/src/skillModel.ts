@@ -41,6 +41,16 @@ function unquote(value: string): string {
   return v;
 }
 
+/** A quoted value up to its closing quote, with the escapes of that kind of YAML string read. */
+function unquoteScalar(value: string): string {
+  const quoted = /^"((?:[^"\\]|\\.)*)|^'((?:[^']|'')*)/.exec(value);
+  if (!quoted) return value;
+  const text = quoted[1] !== undefined
+    ? quoted[1].replace(/\\(.)/g, (_, c: string) => (c === "n" || c === "t" ? " " : c))
+    : quoted[2].replace(/''/g, "'");
+  return text.trim();
+}
+
 function inlineList(value: string): string[] {
   const v = value.trim();
   const inner = v.startsWith("[") && v.endsWith("]") ? v.slice(1, -1) : v;
@@ -83,15 +93,13 @@ export function parseSkillMeta(markdown: string): SkillMeta {
     if (indentOf(line) !== 0) continue;
     const m = /^(name|description):\s*(.*)$/.exec(line);
     if (!m) continue;
-    let value = m[2].trim();
-    if (["|", ">", "|-", ">-", ""].includes(value)) {
-      const parts: string[] = [];
-      while (i + 1 < yaml.length && (yaml[i + 1].startsWith(" ") || yaml[i + 1].startsWith("\t") || !yaml[i + 1].trim())) {
-        i++;
-        if (yaml[i].trim()) parts.push(yaml[i].trim());
-      }
-      value = parts.join(" ");
-    } else value = unquote(value);
+    // A long value is written over several lines, with or without `>` or `|` after the key.
+    const parts = [m[2].trim()];
+    while (i + 1 < yaml.length && /^(?:\s|$)/.test(yaml[i + 1])) parts.push(yaml[++i].trim());
+    const block = /^[|>][\d+-]*$/.test(parts[0]);
+    if (block) parts.shift();
+    const text = parts.filter(Boolean).join(" ");
+    const value = block ? text : unquoteScalar(text);
     if (m[1] === "name") meta.name = value || undefined;
     else meta.description = value || undefined;
   }
