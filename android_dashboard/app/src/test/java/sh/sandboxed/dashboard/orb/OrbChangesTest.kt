@@ -71,6 +71,22 @@ class OrbChangesTest {
     }
 
     @Test
+    fun unifiedDiffParserReadsNamesAsGitWritesThem() {
+        fun paths(vararg lines: String) = OrbUnifiedDiffParser.parse(lines.joinToString("\n")).map { it.path }
+        assertEquals(listOf("café 📦.txt"), paths("""diff --git "a/caf\303\251 \360\237\223\246.txt" "b/caf\303\251 \360\237\223\246.txt""""))
+        assertEquals(listOf("""say "hi"\now.txt"""), paths("""diff --git "a/say \"hi\"\\now.txt" "b/say \"hi\"\\now.txt""""))
+        assertEquals(listOf("a b/run.sh"), paths("diff --git a/a b/run.sh b/a b/run.sh", "old mode 100644", "new mode 100755"))
+        assertEquals(
+            listOf("été.txt", "plain.txt"),
+            paths(
+                """diff --git a/summer.txt "b/\303\251t\303\251.txt"""", "similarity index 100%",
+                "rename from summer.txt", """rename to "\303\251t\303\251.txt"""",
+                "diff --git a/plain.txt b/plain.txt"
+            )
+        )
+    }
+
+    @Test
     fun nativePermissionRequestExposesAllowForSession() {
         val ev = OrbRow(
             "ev-1",
