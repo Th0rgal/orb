@@ -147,6 +147,39 @@ object OrbUnifiedDiffParser {
         return token.drop(1).substringBefore(',').toIntOrNull() ?: 1
     }
 
+    private val gitEscape = Regex("""\\([0-7]{3})|\\(.)""")
+
+    /**
+     * The name inside git's quotes. Git quotes a name with a quote, a backslash, a control or a
+     * non-ASCII character, and writes the bytes of the last two in octal (`"b/caf\303\251.txt"`).
+     */
+    private fun unquoteGitName(name: String): String {
+        if (name.length < 2 || !name.startsWith('"') || !name.endsWith('"')) return name
+        // One char per byte until every escape is read: the octal ones are pieces of UTF-8.
+        val bytes = String(name.substring(1, name.length - 1).toByteArray(), Charsets.ISO_8859_1)
+        return gitEscape.replace(bytes) { m ->
+            val (octal, letter) = m.destructured
+            val code = octal.toIntOrNull(8) ?: when (letter) {
+                "a" -> 7; "b" -> 8; "t" -> 9; "n" -> 10; "v" -> 11; "f" -> 12; "r" -> 13
+                else -> letter[0].code
+            }
+            code.toChar().toString()
+        }.toByteArray(Charsets.ISO_8859_1).decodeToString()
+    }
+
+    private val headerNames = Regex("""^("(?:[^"\\]|\\.)*"|a/.+?) ("(?:[^"\\]|\\.)*"|b/.+)$""")
+
+    /**
+     * The new path of a `diff --git` line. When it equals the old one, comparing the two halves
+     * tells the ` b/` between them from one inside them.
+     */
+    private fun headerPath(rest: String): String {
+        val half = rest.length / 2
+        if (half > 2 && rest.startsWith("a/") && rest.substring(half) == " b/" + rest.substring(2, half)) return rest.substring(half + 3)
+        val name = headerNames.find(rest)?.groupValues?.get(2) ?: rest.substringAfterLast(' ')
+        return unquoteGitName(name).removePrefix("b/")
+    }
+
     fun parse(raw: String): List<OrbParsedFileDiff> {
         if (raw.isBlank()) return emptyList()
         val lines = raw.replace("\r\n", "\n").split('\n')
@@ -197,13 +230,7 @@ object OrbUnifiedDiffParser {
         for (line in lines) {
             if (line.startsWith("diff --git ")) {
                 flushFile()
-                val rest = line.removePrefix("diff --git ")
-                val sepIdx = rest.indexOf(" b/")
-                curPath = if (sepIdx >= 0) {
-                    rest.substring(sepIdx + 3)
-                } else {
-                    rest.substringAfterLast(' ').removePrefix("b/").ifEmpty { "unknown" }
-                }
+                curPath = headerPath(line.removePrefix("diff --git ")).ifEmpty { "unknown" }
                 continue
             }
             if (curPath.isEmpty()) continue
@@ -211,7 +238,7 @@ object OrbUnifiedDiffParser {
             if (line.startsWith("deleted file mode ")) { curStatus = "D"; continue }
             if (line.startsWith("rename from ")) { curStatus = "R"; continue }
             if (line.startsWith("rename to ")) {
-                curPath = line.removePrefix("rename to ").trim()
+                curPath = unquoteGitName(line.removePrefix("rename to "))
                 continue
             }
             if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) {
