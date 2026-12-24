@@ -73,6 +73,7 @@ stdenv.mkDerivation {
     # LeanUI + WPE WebKit, no GTK (docs/ui/leanui-wpe.md P4): default Linux desktop shell.
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-wpe" \
       --add-flags "--leanui-wpe" \
+      --set LEANUI_WEBVIEW_EMIT_THEME 1 \
       --set ORB_WEBVIEW_HOST "${orb-webview-host}/bin/orb-webview-host" \
       --set ORB_LOCALD_BIN "$out/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
       --set ORB_SIGNER_BIN "$out/bin/orb-signer" \
