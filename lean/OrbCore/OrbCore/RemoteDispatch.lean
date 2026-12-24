@@ -56,6 +56,7 @@ open OrbCore.TelemetryAndVoice
 
 structure RemoteJobSupervisor where
   mu                : Std.Mutex (Array String)
+  diskWaits         : Std.Mutex (Array (String × String × UInt64))
   boundPortRef      : IO.Ref UInt16
   jwtSecret         : String
   devMode           : Bool
@@ -69,7 +70,37 @@ structure RemoteJobSupervisor where
 def newRemoteJobSupervisor (jwtSecret : String := "") (devMode : Bool := false) (telemetrySink? : Option TelemetrySink := none) : IO RemoteJobSupervisor := do
   let mu ← Std.Mutex.new (#[] : Array String)
   let portRef ← IO.mkRef (0 : UInt16)
-  return { mu := mu, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+  let diskWaits ← Std.Mutex.new (#[] : Array (String × String × UInt64))
+  return { mu := mu, diskWaits := diskWaits, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+
+-- OrbNode rejects this reservation before inserting a job. A 5xx here would
+-- make clients retry a definite refusal and report a lost connection.
+def diskFloorRefusal : String :=
+  "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+
+/-- The node refused before inserting a job. Keep the durable row waiting.
+    This short-lived hint only throttles dispatch on its original destination. -/
+def queueNotice? (sup : RemoteJobSupervisor) (mid node reason : String) (now : UInt64) : IO (Option String) := do
+  if reason == "google_ai_plan_login_in_use" then return none
+  unless reason == diskFloorRefusal do
+    return some s!"Queued follow-up dispatch will be retried: {reason}"
+  sup.diskWaits.atomically do
+    let recent := (← get).filter fun w => w.2.2 + 120 > now
+    let same := fun (w : String × String × UInt64) => w.1 == mid && w.2.1 == node
+    set ((recent.filter fun w => !same w).push (mid, node, now + 60))
+    if recent.any same then return none
+    return some "Follow-up queued. The worker needs more free disk space. Orb will retry automatically."
+
+def waitingForDisk (sup : RemoteJobSupervisor) (mid node : String) (now : UInt64) : IO Bool :=
+  sup.diskWaits.atomically do
+    return (← get).any fun w => w.1 == mid && w.2.1 == node && now < w.2.2
+
+def clearDiskWait (sup : RemoteJobSupervisor) (mid node : String) : IO Unit :=
+  sup.diskWaits.atomically do
+    modify fun waits => waits.filter fun w => w.1 != mid || w.2.1 != node
+
+private def diskClock : IO UInt64 := do
+  return ((← IO.monoMsNow) / 1000).toUInt64
 
 private def claimPolledJob (sup : RemoteJobSupervisor) (jobId : String) : IO Bool :=
   sup.mu.atomically do
@@ -4784,6 +4815,7 @@ partial def spawnRemoteJobPoller
               let nextQueued? ←
                 if codexCrash || hold?.isSome || (backend == "antigravity" && (planErr?.bind antigravityFailureParkSecs?).isSome) ||
                     !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
+                else if ← waitingForDisk sup missionId effNodeId (← diskClock) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
@@ -4826,6 +4858,7 @@ partial def spawnRemoteJobPoller
                 }
                 match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir followSpec nowSec with
                 | .ok _ =>
+                  clearDiskWait sup missionId effNodeId
                   if let some cleanObj := goalActivatedObj? then
                     emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
                       (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
@@ -4847,6 +4880,7 @@ partial def spawnRemoteJobPoller
                   | .error e =>
                     IO.eprintln s!"[orb-core] queue confirmDelivered failed for {missionId}/{nextMsgId}: {e}"
                 | .error dispErr =>
+                  let notice? ← queueNotice? sup missionId effNodeId dispErr (← diskClock)
                   if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
                     if let some cleanObj := goalActivatedObj? then
                       emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
@@ -4867,10 +4901,10 @@ partial def spawnRemoteJobPoller
                         "UPDATE missions SET status='awaiting_user', terminal_reason='queue_dispatch_retry', state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER) AND status IN ('active','pending');"
                         #[missionId, nowIso, s!"{effGen}"]
                     discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-                  -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-                  unless dispErr == "google_ai_plan_login_in_use" do
+                  -- Known capacity refusals leave the message queued.
+                  if let some notice := notice? then
                     emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                      (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
+                      (renderCompact (.obj #[("message", .str notice)])) nowIso
                 if backend == "antigravity" then clearAntigravityTurn sup.providerHub? missionId jobId
                 return ()
               | _, _ =>
@@ -5655,6 +5689,7 @@ def tickRemoteFollowupPump
     -- Do not claim or emit repeated retry errors every 2s while the destination node is confirmed hung.
     let nodeHung ← try (pure (← nodeApiHangCause? store effNode).isSome) catch _ => pure false
     if nodeHung then continue
+    if ← waitingForDisk sup mid effNode (← diskClock) then continue
     let some (qUid, nextMsgId, nextPrompt) ← claimNextQueuedFollowup? store mid gen nowIso | continue
     let mut sid? : Option String := none
     if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
@@ -5688,6 +5723,7 @@ def tickRemoteFollowupPump
     }
     match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir spec nowSec with
     | .ok _ =>
+      clearDiskWait sup mid effNode
       if let some cleanObj := goalActivatedObj? then
         emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
           (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
@@ -5712,6 +5748,7 @@ def tickRemoteFollowupPump
         IO.eprintln s!"[orb-core] pump queue confirmDelivered failed for {mid}/{nextMsgId}: {e}"
       pumped := pumped + 1
     | .error e =>
+      let notice? ← queueNotice? sup mid effNode e (← diskClock)
       if e.startsWith "remote_dispatch_uncertain:" || e.startsWith "remote_accept_persist_failed:" then
         if let some cleanObj := goalActivatedObj? then
           emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
@@ -5728,10 +5765,10 @@ def tickRemoteFollowupPump
              "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER);")
             #[mid, if prevGoalMode then "1" else "0", prevGoalObjective, nowIso, s!"{effGen}"]
         discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-      -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-      unless e == "google_ai_plan_login_in_use" do
+      -- Known capacity refusals leave the message queued.
+      if let some notice := notice? then
         emitMissionEventAndBroadcast store broadcastHub? mid "error"
-          (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
+          (renderCompact (.obj #[("message", .str notice)])) nowIso
   return pumped
 
 /-- How far back a restart looks for follow-ups it left unanswered (a stop drains for at most a minute). -/
