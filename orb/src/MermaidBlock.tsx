@@ -39,7 +39,22 @@ export function MermaidBlock(p: { text: string; complete: boolean }) {
   watchTheme();
   const theme = createMemo<MermaidTheme>(() => { themeTick(); return orbMermaidTheme(); }, orbMermaidTheme(), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const source = () => p.text.replace(/\s+$/, "");
-  const [result, setResult] = createSignal<MermaidResult | undefined>(p.complete ? cachedMermaid(source(), theme()) : undefined);
+  // Share layout across nearby widths so dragging a splitter doesn't re-render every pixel.
+  let block!: HTMLDivElement;
+  const [layoutWidth, setLayoutWidth] = createSignal<number>();
+  onMount(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const measure = (contentWidth: number) => {
+      const width = contentWidth - 32; // inline canvas padding
+      if (width > 0) setLayoutWidth(width < 640 ? Math.max(240, Math.floor(width / 80) * 80) : undefined);
+    };
+    // Restore the right cached aspect ratio before a virtualized row paints.
+    measure(block.clientWidth);
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width));
+    observer.observe(block);
+    onCleanup(() => observer.disconnect());
+  });
+  const [result, setResult] = createSignal<MermaidResult | undefined>();
   const [choice, setChoice] = createSignal<"diagram" | "code" | undefined>();
   const [feedback, setFeedback] = createSignal("");
   const [expanded, setExpanded] = createSignal(false);
@@ -49,10 +64,10 @@ export function MermaidBlock(p: { text: string; complete: boolean }) {
   createEffect(() => {
     const text = source(), complete = p.complete, t = theme();
     if (!complete) return;
-    const hit = cachedMermaid(text, t);
+    const width = layoutWidth(), hit = cachedMermaid(text, t, width);
     if (hit) { setResult(hit); return; }
     let live = true;
-    const timer = setTimeout(() => void renderMermaid(text, t).then((r) => { if (live) setResult(r); }), RENDER_DELAY);
+    const timer = setTimeout(() => void renderMermaid(text, t, width).then((r) => { if (live) setResult(r); }), RENDER_DELAY);
     onCleanup(() => { live = false; clearTimeout(timer); });
   });
 
@@ -66,7 +81,7 @@ export function MermaidBlock(p: { text: string; complete: boolean }) {
   };
 
   return (
-    <div class="md-code-block mermaid-block" data-view={view()} data-state={!p.complete ? "streaming" : failed() ? "error" : svg() ? "ready" : "rendering"}>
+    <div ref={block} class="md-code-block mermaid-block" data-view={view()} data-state={!p.complete ? "streaming" : failed() ? "error" : svg() ? "ready" : "rendering"}>
       <div class="mermaid-head">
         <span class="mermaid-label">Mermaid</span>
         <div class="mermaid-toggle" role="group" aria-label="Mermaid view">
