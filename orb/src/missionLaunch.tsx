@@ -8,7 +8,7 @@ import { remoteContinuation } from "./remoteContinuation";
 import { missionClientLabel } from "./thisDevice";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
 import { Show, Suspense, lazy, type JSX } from "solid-js";
-import { ApiError, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
+import { ApiError, errorBody, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
 import { isAntigravityVerificationText, LOCAL_ANTIGRAVITY_VERIFY_URL } from "./accountAction";
 import { goalObjective, GoalTag, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import type { StreamItem } from "./Transcript";
@@ -193,19 +193,6 @@ export type LaunchRefusal =
   | { kind: "project_cap"; active: number; cap: number; message: string }
   | { kind: "project_blocked"; status: string; message: string }
   | { kind: "other"; message: string };
-
-/** Best-effort parse of a structured core error body. */
-function errorBody(error: unknown): Record<string, unknown> | null {
-  if (!(error instanceof ApiError)) return null;
-  const text = error.detail.trim();
-  if (!text.startsWith("{")) return null;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
 
 const numberOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 

@@ -938,6 +938,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Best-effort parse of a structured core error body. */
+export function errorBody(error: unknown): Record<string, unknown> | null {
+  if (!(error instanceof ApiError)) return null;
+  const text = error.detail.trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Typed `409 Conflict` classifications aligned with `OrbLocald.Spec.verifyLocalConflictDisposition` (`SM-23`, `SM-26`). */
 export type ConflictDispositionTag =
   | "stopping"
@@ -991,6 +1004,8 @@ export function noteAbort(request: string, reason: AbortReason, ms: number): voi
   note("request-aborted", entry);
   if (import.meta.env?.DEV) console.warn("[orb] request aborted", entry);
 }
+const isFetchFailure = (error: unknown) => error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+
 /** A failure that says nothing about the request itself: the connection
  * stalled, dropped or timed out, or a proxy answered for an unreachable Core.
  * Only idempotent operations may retry on it. */
@@ -998,7 +1013,7 @@ export function isTransientNetworkError(error: unknown): boolean {
   if (error instanceof ApiError) return GATEWAY_STATUSES.includes(error.status);
   if (error instanceof InvalidApiResponseError) return true;
   if (isAbortError(error)) return true;
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
@@ -1116,7 +1131,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
   if (error instanceof RequestTimeoutError || isAbortError(error)) return false;
   if (error instanceof InvalidApiResponseError) return error.streamReadFailed;
   // orb-locald already retried every edge for ~20 s before answering `upstream_unreachable`.
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 async function sendRequest<T>(

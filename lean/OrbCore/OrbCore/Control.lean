@@ -4419,11 +4419,14 @@ def updateMissionBoundManagedNode (store : CoreStore) (missionId concreteNode no
     #[missionId, newTagsJson, nowIso]
   return newTagsJson
 
-/-- Launch a read-only `/btw` side mission that answers `jv.side_question` about `srcMid`.
-    Shared by `POST /api/control/missions/:id/btw/agent` and the `ask_mission` MCP tool.
-    The caller has already been authorized for `srcMid`. Returns (HTTP status, JSON body). -/
+-- OrbNode rejects this reservation before inserting a job. A 5xx here would
+-- make clients retry a definite refusal and report a lost connection.
+private def diskFloorRefusal : String :=
+  "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+
 private def remoteDispatchHttpStatus (error : String) : Nat :=
-  if error == "node_owner_required" then 403
+  if error == diskFloorRefusal then 422
+  else if error == "node_owner_required" then 403
   else if error == "quota_wait_pending" || error.startsWith "remote_dispatch_busy:" then 409
   else if error.startsWith "REMOTE_HARNESS_UNSUPPORTED:" ||
           error.startsWith "REMOTE_PROMPT_REQUIRED:" ||
@@ -4462,22 +4465,27 @@ private def vpnExitShortageNote (st : CoreAppState) (error : String) : IO String
     explained in plain words and carries `retry_after_secs`; `error` keeps the code. `exitNote`
     (`vpnExitShortageNote`) says when the accounts need more exits than are configured. -/
 private def remoteDispatchErrorBody (error : String) (exitNote : String := "") : String :=
-  let vpnPrefix := "antigravity_vpn_unavailable:"
-  let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
-  match OrbCore.AccountVpnPool.transientRetrySecs? reason with
-  | none => s!"\{\"error\":{jsonEscape error}}"
-  | some secs =>
-    let cause :=
-      if reason == "airvpn_device_in_use" then
-        "AirVPN still lists an earlier connection of this account's VPN device"
-      else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
-      else "This account's VPN exit is in use by another account"
-    let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+  if error == diskFloorRefusal then
     renderCompact (.obj #[
-      ("error", .str error),
-      ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
-        (if exitNote.isEmpty then "" else " " ++ exitNote))),
-      ("retry_after_secs", .num (toString secs))])
+      ("code", .str "remote_disk_floor"),
+      ("error", .str "The machine needs more free disk space to start this job. Free up space and retry.")])
+  else
+    let vpnPrefix := "antigravity_vpn_unavailable:"
+    let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
+    match OrbCore.AccountVpnPool.transientRetrySecs? reason with
+    | none => s!"\{\"error\":{jsonEscape error}}"
+    | some secs =>
+      let cause :=
+        if reason == "airvpn_device_in_use" then
+          "AirVPN still lists an earlier connection of this account's VPN device"
+        else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
+        else "This account's VPN exit is in use by another account"
+      let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+      renderCompact (.obj #[
+        ("error", .str error),
+        ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
+          (if exitNote.isEmpty then "" else " " ++ exitNote))),
+        ("retry_after_secs", .num (toString secs))])
 
 private def hungNodeJsonBody (nodeId cause : String) : String :=
   renderCompact (.obj #[("error", .str cause), ("reason", .str "hung_node"), ("node_id", .str nodeId)])
@@ -4496,6 +4504,7 @@ private def resolveDirectTargetOrHungError (st : CoreAppState) (mid targetNode :
     return .error (503, hungNodeJsonBody effNode cause)
   return .ok effNode
 
+/-- Launch a read-only side mission for an authorized REST or ask_mission caller. -/
 private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (srcMid : String)
     (jv : JVal) (hdrIdemKey : String) (nowEpochSec : UInt64) : IO (Nat × String) := do
   let bodyIdemKey := ((jv.fieldStr? "idempotency_key").getD "").trimAscii.toString
