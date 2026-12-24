@@ -409,7 +409,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
     var bunkerState by remember { mutableStateOf(0) }
     var meshEpoch by remember { mutableStateOf<Int?>(null) }
     var meshVerified by remember { mutableStateOf(false) }
-    var queue by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
+    var pendingItems by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var devices by remember { mutableStateOf<List<Map<String, Any?>>>(emptyList()) }
     var mode by remember { mutableStateOf("") }
     var projects by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -468,14 +468,14 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
         // keeps what is on screen.
         var queueMissing = false
         queueTask.await()
-            .onSuccess { queue = it }
+            .onSuccess { pendingItems = it }
             .onFailure { e ->
                 if (e is CancellationException) throw e
                 if (e is OrbError) queueMissing = e.status == 404 || e.status == 405
             }
         if (queueMissing) {
             val secrets = brokerDict?.let { OrbJSON.dictList(it["requests"]) }.orEmpty()
-            queue = OrbApprovalQueue.legacyItems(privilege, secrets, access)
+            pendingItems = OrbApprovalQueue.legacyItems(privilege, secrets, access)
         }
 
         devicesTask.await()
@@ -712,6 +712,20 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
             }
 
             // 2. Unified Pending Approvals (shown only when non-empty)
+            val (decisions, queue) = OrbApprovalQueue.splitQueue(pendingItems)
+            decisions.forEach { decision ->
+                Card("Mission decision · ${(decision["mission_id"] as? String).orEmpty().take(8)}") {
+                    Text(decision["question"] as? String ?: "Missing question", color = Color.White)
+                    (decision["options"] as? List<*>)?.filterIsInstance<String>()?.forEach { choice ->
+                        TextButton(enabled = !busy && !(decision["question"] as? String).isNullOrBlank(), onClick = {
+                            act {
+                                val (path, body) = OrbApprovalQueue.answer(decision, choice) { core.encodeComponent(it) }
+                                core.request(path, "POST", rawBody = OrbJSON.stringify(body))
+                            }
+                        }) { Text(choice) }
+                    }
+                }
+            }
             if (queue.isNotEmpty()) {
                 Card("Pending approvals (${queue.size})") {
                     val normal = queue.filter { !OrbApprovalQueue.isCritical(it) }
