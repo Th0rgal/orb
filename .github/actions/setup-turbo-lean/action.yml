@@ -230,6 +230,12 @@ runs:
           cc_cache=miss
           ./scripts/ci_harden_ubuntu_apt.sh "${missing[@]}"
         fi
+        # lean.ci overflow VMs export an https:// remote, but ccache only speaks
+        # http:// and exits on any other scheme. Keep the local cache there.
+        if [[ "${CCACHE_REMOTE_STORAGE:-}" == https://* ]]; then
+          export CCACHE_REMOTE_STORAGE=
+          echo 'CCACHE_REMOTE_STORAGE=' >> "$GITHUB_ENV"
+        fi
         bash .github/actions/setup-turbo-lean/linux-compiler.sh
         {
           if [[ ( "$GITHUB_JOB" == test || "$GITHUB_JOB" == kernel-abi || "$GITHUB_JOB" == parity ) && "$RUNNER_NAME" == boost-jit-* ]]; then
