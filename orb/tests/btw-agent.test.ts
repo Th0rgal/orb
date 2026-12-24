@@ -637,7 +637,7 @@ it('clears a pending native launch for a side session Core never placed on this 
 // Side-context archives (btwContext is mocked above; these use the real module).
 
 it("a long conversation is archived in bounded parts without freezing the page", async () => {
-  const { archiveParts } = await vi.importActual<typeof import("../src/btwContext")>("../src/btwContext");
+  const { archiveParts } = await vi.importActual<typeof import("../src/btwArchive")>("../src/btwArchive");
   const rows = Array.from({ length: 4000 }, (_, i) => `[${i}] tool_result: ${"é".repeat(1500)}`);
   const written: Record<string, string> = {};
   const started = performance.now();
@@ -650,7 +650,7 @@ it("a long conversation is archived in bounded parts without freezing the page",
 });
 
 it("one oversized row is split on character boundaries", async () => {
-  const { archiveParts } = await vi.importActual<typeof import("../src/btwContext")>("../src/btwContext");
+  const { archiveParts } = await vi.importActual<typeof import("../src/btwArchive")>("../src/btwArchive");
   const written: Record<string, string> = {};
   const paths = await archiveParts("t", ["é".repeat(5 * 1024 * 1024)], async (name, text) => { written[name] = text; return name; });
   expect(paths).toEqual(["t.0", "t.1"]);

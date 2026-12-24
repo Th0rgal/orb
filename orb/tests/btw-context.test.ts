@@ -1,5 +1,6 @@
 import {it,expect,vi,afterEach} from 'vitest';
-import {contextSnapshot,publicEvents,conversationEvents,archiveBtwContext} from '../src/btwContext';
+import {contextSnapshot,publicEvents,conversationEvents} from '../src/btwContext';
+import {archiveBtwContext} from '../src/btwArchive';
 import type {Mission} from '../src/api';
 import {api} from '../src/api';
 import {transferFile} from '../src/uploads';
