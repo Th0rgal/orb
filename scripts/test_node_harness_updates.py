@@ -11,6 +11,30 @@ updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
 
 class UpdateSafety(unittest.TestCase):
+    def test_agy_promotes_only_a_runnable_update(self):
+        for broken in (True, False):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as directory:
+                live = Path(directory) / 'agy'
+                previous = live.with_name('agy.previous')
+                previous.write_bytes(b'older')
+                candidate = b'broken' if broken else b'#!/bin/sh\necho 1.6.3\n'
+                live.write_text(
+                    '#!/bin/sh\nif [ "$1" = --version ]; then echo 1.6.2; exit; fi\n'
+                    'cat > "$0.new" <<EOF\n' + candidate.decode() + '\nEOF\n'
+                    'chmod +x "$0.new" && mv "$0.new" "$0"\n')
+                live.chmod(0o755)
+                original = live.read_bytes()
+                with patch.object(updater, 'AGY', live):
+                    if broken:
+                        with self.assertRaises(OSError):
+                            updater.update_agy()
+                        self.assertEqual(live.read_bytes(), original)
+                        self.assertEqual(previous.read_bytes(), b'older')
+                    else:
+                        self.assertEqual(updater.update_agy()['version'], '1.6.3')
+                        self.assertEqual(previous.read_bytes(), original)
+                        self.assertEqual(live.read_bytes(), candidate + b'\n')
+
     def test_version_requires_component(self):
         with patch('sys.argv', ['updater', '--version', '1.2.3']):
             with self.assertRaises(SystemExit) as error: updater.main()

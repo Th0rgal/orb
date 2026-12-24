@@ -187,7 +187,7 @@ def loadCliBundleManifestJVal (dataRoot : String) : IO JVal := do
           return jv
   return defaultCliBundleManifestJVal
 
-private def probeAgyBinaryVersion (path : String) (fallback : String) : IO String := do
+private def probeAgyBinaryVersion (path : String) : IO String := do
   if let some envVer ← getEnvNonEmpty "ORB_CLI_BUNDLE_AGY_VERSION" then
     return envVer.trimAscii.toString
   let fp := System.FilePath.mk path
@@ -195,18 +195,12 @@ private def probeAgyBinaryVersion (path : String) (fallback : String) : IO Strin
     let cached? ← agyVersionCache.atomically do return (← get).get? path
     if let some (sz, mt, ver) := cached? then
       if sz == md.byteSize && mt == md.modified then
-        return if ver.isEmpty then fallback else ver
-    let mut probed := ""
-    match ← (IO.Process.output { cmd := "timeout", args := #["3s", path, "--version"] }).toBaseIO with
-    | .ok out =>
-      if out.exitCode == 0 then
-        let firstLine := ((out.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
-        probed := OrbNode.AutoUpdate.normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
-    | .error _ => pure ()
+        return ver
+    let probed ← OrbNode.AutoUpdate.probeCliVersion path
     agyVersionCache.atomically do
       modify (·.insert path (md.byteSize, md.modified, probed))
-    return if probed.isEmpty then fallback else probed
-  return fallback
+    return probed
+  return ""
 
 /-- When `cli_bundle.harnesses.agy` has no explicit download URL and Core has an `agy` binary
     for `normArch`, serve it directly from `/api/node-releases/binaries/agy?arch=<arch>` so
@@ -218,8 +212,8 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
   let curUrl := (agyEntry?.bind (·.fieldStr? "url")).getD ""
   if !curUrl.isEmpty then return cliBundle
   let some (agyPath, agySha, _) ← resolveReleaseBinaryPathMeta? "agy" normArch | return cliBundle
-  let curVer := (agyEntry?.bind (·.fieldStr? "version")).getD "1.5.18"
-  let agyVer ← probeAgyBinaryVersion agyPath curVer
+  let agyVer ← probeAgyBinaryVersion agyPath
+  if agyVer.isEmpty then return cliBundle
   let newAgy := JVal.obj #[
     ("bin", .str "agy"),
     ("version", .str agyVer),

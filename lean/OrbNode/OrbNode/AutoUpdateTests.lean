@@ -533,6 +533,26 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   let cliScriptBytes := "#!/bin/sh\necho \"9.9.9\"\n".toUTF8
   let cliSha := bytesToHexLower (sha256Bytes cliScriptBytes)
 
+  -- Repeated same-version downloads used to overwrite both agy and agy.prev.
+  let agyRoot := s!"{testDir}/staged-tools"
+  let agyBin := s!"{agyRoot}/bin"
+  let agyPath := s!"{agyRoot}/agy/9.9.9/agy"
+  let download := s!"{testDir}/agy-download"
+  let installAgy := fun (bytes : ByteArray) => do
+    IO.FS.writeBinFile download bytes
+    installDownloadedHarnessFromFile agyRoot agyBin {
+      name := "agy", bin := "agy", version := "9.9.9", sha256 := bytesToHexLower (sha256Bytes bytes)
+    } download
+  check "staged agy reports the requested version" (← installAgy cliScriptBytes).isOk
+  IO.FS.writeFile (agyPath ++ ".prev") "rollback"
+  for broken in #[mkDummyElf64 hostArch "invalid", "#!/bin/sh\necho 1.5.18\n".toUTF8] do
+    let result ← installAgy broken
+    check "hash-matching broken agy preserves both generations and launcher"
+      (!result.isOk && (← IO.FS.readBinFile s!"{agyBin}/agy") == cliScriptBytes &&
+       (← IO.FS.readFile (agyPath ++ ".prev")) == "rollback" &&
+       (← (System.FilePath.mk s!"{agyRoot}/agy/9.9.9").readDir).size == 2)
+
+
   let mockPort : UInt16 := 19537
   let lfd ← OrbNode.Posix.tcpListen "127.0.0.1" mockPort
   let stopRef ← IO.mkRef false
