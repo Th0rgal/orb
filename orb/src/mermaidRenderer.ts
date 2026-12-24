@@ -1,7 +1,7 @@
 // Load Pele by diagram type. Mermaid is a compatibility fallback and uses
 // global configuration, so keep renders serialized and cache each layout.
 export type MermaidTheme = Record<string, string>;
-export type MermaidResult = { ok: true; svg: string; width: number; height: number } | { ok: false; error: string };
+export type MermaidResult = { ok: true; svg: string; width: number; height: number; fixedLayout?: true } | { ok: false; error: string };
 
 type MermaidApi = typeof import("mermaid").default;
 type Purify = typeof import("dompurify").default;
@@ -23,7 +23,9 @@ export function hashSource(source: string): string {
 }
 
 function cacheKey(source: string, theme: MermaidTheme, maxWidth?: number): string {
-  return `${maxWidth ?? 0}:${hashSource(JSON.stringify(theme))}:${hashSource(source)}`;
+  const base = `${hashSource(JSON.stringify(theme))}:${hashSource(source)}`;
+  const standard = cache.get(base);
+  return maxWidth && !(standard?.ok && standard.fixedLayout) ? `${maxWidth}:${base}` : base;
 }
 
 function remember(key: string, value: MermaidResult) {
@@ -263,7 +265,7 @@ async function run(raw: string, theme: MermaidTheme, maxWidth?: number): Promise
     const clean = sanitizeSvg(purify, svg);
     const dims = size(clean);
     if (!clean || !dims.width || !dims.height) return { ok: false, error: "Mermaid produced an empty diagram" };
-    return { ok: true, svg: clean, ...dims };
+    return { ok: true, svg: clean, fixedLayout: true, ...dims };
   } catch (e) {
     return { ok: false, error: errorMessage(e) };
   } finally {
@@ -281,8 +283,14 @@ export function renderMermaid(source: string, theme: MermaidTheme = orbMermaidTh
   if (!source.trim()) return Promise.resolve({ ok: false, error: "Empty diagram" });
   const inFlight = pending.get(key);
   if (inFlight) return inFlight;
-  const job = queue.then(() => run(source, theme, maxWidth), () => run(source, theme, maxWidth)).catch((e) => ({ ok: false as const, error: errorMessage(e) }))
-    .then((result) => { pending.delete(key); remember(key, result); return result; });
+  // An earlier queued render may have discovered a width-independent fallback.
+  const render = () => cachedMermaid(source, theme, maxWidth) ?? run(source, theme, maxWidth);
+  const job = queue.then(render, render).catch((e): MermaidResult => ({ ok: false, error: errorMessage(e) }))
+    .then((result) => {
+      pending.delete(key);
+      remember(result.ok && result.fixedLayout ? cacheKey(source, theme) : key, result);
+      return result;
+    });
   queue = job;
   pending.set(key, job);
   return job;

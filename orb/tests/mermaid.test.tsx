@@ -36,6 +36,15 @@ it("returns the parser message for invalid source without rendering", async () =
   expect(renderFn).not.toHaveBeenCalled();
 });
 
+it("shares the fixed Mermaid fallback across queued and later pane widths", async () => {
+  const src = "graph TD\nA-->B";
+  const [a, b] = await Promise.all([renderMermaid(src, theme, 240), renderMermaid(src, theme, 400)]);
+  expect(a).toBe(b);
+  expect(cachedMermaid(src, theme, 560)).toBe(a);
+  expect(renderFn).toHaveBeenCalledTimes(1);
+  expect(mermaidCacheSize()).toBe(1);
+});
+
 it("caches by source and theme and shares concurrent renders", async () => {
   const [a, b] = await Promise.all([renderMermaid("graph TD\nA-->B", theme), renderMermaid("graph TD\nA-->B", theme)]);
   expect(a).toBe(b);

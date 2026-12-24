@@ -44,14 +44,17 @@ export function MermaidBlock(p: { text: string; complete: boolean }) {
   const [layoutWidth, setLayoutWidth] = createSignal<number>();
   onMount(() => {
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry.contentRect.width - 32; // inline canvas padding
+    const measure = (contentWidth: number) => {
+      const width = contentWidth - 32; // inline canvas padding
       if (width > 0) setLayoutWidth(width < 640 ? Math.max(240, Math.floor(width / 80) * 80) : undefined);
-    });
+    };
+    // Restore the right cached aspect ratio before a virtualized row paints.
+    measure(block.clientWidth);
+    const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width));
     observer.observe(block);
     onCleanup(() => observer.disconnect());
   });
-  const [result, setResult] = createSignal<MermaidResult | undefined>(p.complete ? cachedMermaid(source(), theme()) : undefined);
+  const [result, setResult] = createSignal<MermaidResult | undefined>();
   const [choice, setChoice] = createSignal<"diagram" | "code" | undefined>();
   const [feedback, setFeedback] = createSignal("");
   const [expanded, setExpanded] = createSignal(false);
