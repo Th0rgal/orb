@@ -5,6 +5,9 @@ import { MdView, parseMarkdown } from "../src/Markdown";
 import { mermaidRasterDensity } from "../src/MermaidBlock";
 import { safeCss, stripDirectives, cachedMermaid, clearMermaidCache, hashSource, mermaidCacheSize, renderMermaid, sanitizeSvg, setMermaidLoader, quoteEdgeLabels } from "../src/mermaidRenderer";
 
+// Exercise the compatibility path without a browser layout engine.
+vi.mock("pele/lazy", () => ({ renderAsync: vi.fn().mockRejectedValue(new Error("unsupported")) }));
+
 const theme = { primaryColor: "#123456" };
 let parse: ReturnType<typeof vi.fn>, renderFn: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -18,6 +21,13 @@ afterEach(() => { cleanup(); setMermaidLoader(undefined); });
 it("marks unterminated fences as still streaming", () => {
   expect(parseMarkdown("```mermaid\nflowchart LR\n  A-->B")).toEqual([{ t: "pre", lang: "mermaid", text: "flowchart LR\n  A-->B", open: true }]);
   expect(parseMarkdown("```mermaid\nflowchart LR\n```")).toEqual([{ t: "pre", lang: "mermaid", text: "flowchart LR" }]);
+});
+
+it("does not retry a Pele resource limit through Mermaid", async () => {
+  const { renderAsync } = await import("pele/lazy");
+  vi.mocked(renderAsync).mockRejectedValueOnce(Object.assign(new Error("Too many edges"), { code: "limit" }));
+  expect(await renderMermaid("graph TD\nA-->B", theme)).toEqual({ ok: false, error: "Too many edges" });
+  expect(parse).not.toHaveBeenCalled();
 });
 
 it("returns the parser message for invalid source without rendering", async () => {

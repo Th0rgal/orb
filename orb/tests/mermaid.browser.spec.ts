@@ -249,3 +249,29 @@ for (const width of [1100, 390]) {
     await page.keyboard.press("Escape");
   });
 }
+
+test("Pele reflows the same flowchart in a narrow pane and follows Orb's palette", async ({ page }) => {
+  await page.goto("/tests/mermaid.html?only=flowchart");
+  const image = page.locator("img.mermaid-svg");
+  await expect(image).toBeVisible();
+  const read = () => image.evaluate((img: HTMLImageElement) => {
+    const svg = new DOMParser().parseFromString(decodeURIComponent(img.src.split(",").slice(1).join(",")), "image/svg+xml").documentElement;
+    return {
+      pele: svg.classList.contains("pele-flowchart"),
+      foreground: (svg as SVGElement).style.getPropertyValue("--pele-fg"),
+      portrait: img.naturalHeight > img.naturalWidth,
+      labels: Array.from(svg.querySelectorAll("text"), t => t.textContent),
+    };
+  });
+  const wide = await read();
+  expect(wide.pele).toBe(true);
+  expect(wide.foreground).toMatch(/^#[a-f0-9]{6}$/i);
+  expect(wide.portrait).toBe(false);
+  await page.locator("main").evaluate(el => el.style.width = "390px");
+  await expect.poll(async () => (await read()).portrait).toBe(true);
+  expect((await read()).labels).toEqual(expect.arrayContaining(["Prompt", "Run tool", "Answer"]));
+  await page.evaluate(() => document.documentElement.dataset.theme = "light");
+  await expect.poll(async () => (await read()).foreground).not.toBe(wide.foreground);
+  await page.locator("main").evaluate(el => el.style.width = "");
+  await expect.poll(async () => (await read()).portrait).toBe(false);
+});

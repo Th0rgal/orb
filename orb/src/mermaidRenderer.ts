@@ -1,12 +1,5 @@
-// Mermaid rendering service for transcript diagrams.
-//
-// The `mermaid` package (≈ 1 MB) is imported lazily, the first time a
-// completed diagram is shown, so startup and plain transcripts never pay for
-// it. Results are cached by (theme, source) hash: a transcript re-render, a
-// row remounted by the virtual list or the same diagram in two messages reuse
-// the SVG instead of running layout again. Renders are serialised because
-// mermaid keeps global configuration and measures text in the live document.
-
+// Load Pele by diagram type. Mermaid is a compatibility fallback and uses
+// global configuration, so keep renders serialized and cache each layout.
 export type MermaidTheme = Record<string, string>;
 export type MermaidResult = { ok: true; svg: string; width: number; height: number } | { ok: false; error: string };
 
@@ -29,8 +22,8 @@ export function hashSource(source: string): string {
   return `${(h >>> 0).toString(36)}-${source.length.toString(36)}`;
 }
 
-function cacheKey(source: string, theme: MermaidTheme): string {
-  return `${hashSource(JSON.stringify(theme))}:${hashSource(source)}`;
+function cacheKey(source: string, theme: MermaidTheme, maxWidth?: number): string {
+  return `${maxWidth ?? 0}:${hashSource(JSON.stringify(theme))}:${hashSource(source)}`;
 }
 
 function remember(key: string, value: MermaidResult) {
@@ -40,8 +33,8 @@ function remember(key: string, value: MermaidResult) {
 }
 
 /** A finished render of this source in this theme, if one exists. Never starts a render. */
-export function cachedMermaid(source: string, theme: MermaidTheme): MermaidResult | undefined {
-  const key = cacheKey(source, theme), hit = cache.get(key);
+export function cachedMermaid(source: string, theme: MermaidTheme, maxWidth?: number): MermaidResult | undefined {
+  const key = cacheKey(source, theme, maxWidth), hit = cache.get(key);
   if (hit) remember(key, hit);
   return hit;
 }
@@ -165,7 +158,7 @@ function installHooks(purify: Purify) {
   });
 }
 
-export function sanitizeSvg(purify: Purify, svg: string): string {
+export function sanitizeSvg(purify: Purify, svg: string, theme?: MermaidTheme): string {
   installHooks(purify);
   const fragment = purify.sanitize(svg, {
     RETURN_DOM_FRAGMENT: true,
@@ -182,6 +175,17 @@ export function sanitizeSvg(purify: Purify, svg: string): string {
   // leaving only its alt text. Serialise the sanitised tree as XML instead.
   const root = [...fragment.childNodes].find((n): n is Element => n.nodeType === 1 && (n as Element).localName === "svg");
   if (!root) return "";
+  // Image documents cannot inherit the app's custom properties.
+  if (theme) {
+    const colors = {
+      bg: theme.background, fg: theme.textColor, muted: theme.signalColor,
+      line: theme.lineColor, border: theme.primaryBorderColor, surface: theme.primaryColor,
+      "surface-alt": theme.secondaryColor, accent: theme.pie1,
+    };
+    for (const [name, value] of Object.entries(colors)) {
+      if (/^#[0-9a-f]{6}$/i.test(value)) (root as SVGElement).style.setProperty(`--pele-${name}`, value);
+    }
+  }
   // Stamp intrinsic pixel dimensions from viewBox so <img> naturalWidth/Height and
   // 2D canvas drawImage match the diagram's geometry across WebKit, Chromium and Firefox.
   const vb = root.getAttribute("viewBox");
@@ -206,9 +210,26 @@ export function quoteEdgeLabels(source: string): string {
   return source.replace(/\|([^|"\n]*[()[\]{}][^|"\n]*)\|/g, '|"$1"|');
 }
 
-async function run(raw: string, theme: MermaidTheme): Promise<MermaidResult> {
-  const { mermaid, purify } = await load();
+async function run(raw: string, theme: MermaidTheme, maxWidth?: number): Promise<MermaidResult> {
   let source = stripDirectives(raw);
+  // Mermaid owns HTML labels and front matter. Pele emits plain SVG text.
+  if (!/^\s*---/.test(source) && !/<(?!br\s*\/?>)[a-z][^>]*>/i.test(source)) {
+    try {
+      const [{ renderAsync }, { default: purifier }] = await Promise.all([import("pele/lazy"), import("dompurify")]);
+      const result = await renderAsync(source, {
+        maxWidth, fontFamily: theme.fontFamily, fontSize: 14,
+        links: false, images: false, limit: MAX_SOURCE, maxEdges: 800,
+      });
+      const svg = sanitizeSvg(purifier, result.svg, theme);
+      const dims = size(svg);
+      if (dims.width && dims.height) return { ok: true, svg, ...dims };
+    } catch (error) {
+      // A limit is a hard stop, even if the fallback parser would accept the diagram.
+      if (error instanceof Error && "code" in error && error.code === "limit") return { ok: false, error: errorMessage(error) };
+      // Let the reference parser handle syntax differences and report errors.
+    }
+  }
+  const { mermaid, purify } = await load();
   const config = JSON.stringify(theme);
   if (configured !== config) {
     mermaid.initialize({
@@ -253,14 +274,14 @@ async function run(raw: string, theme: MermaidTheme): Promise<MermaidResult> {
 }
 
 /** Render (or reuse) a diagram. Concurrent requests for the same source share one render. */
-export function renderMermaid(source: string, theme: MermaidTheme = orbMermaidTheme()): Promise<MermaidResult> {
-  const key = cacheKey(source, theme), hit = cache.get(key);
+export function renderMermaid(source: string, theme: MermaidTheme = orbMermaidTheme(), maxWidth?: number): Promise<MermaidResult> {
+  const key = cacheKey(source, theme, maxWidth), hit = cache.get(key);
   if (hit) { remember(key, hit); return Promise.resolve(hit); }
   if (source.length > MAX_SOURCE) return Promise.resolve({ ok: false, error: `Diagram source is too large (${source.length} characters)` });
   if (!source.trim()) return Promise.resolve({ ok: false, error: "Empty diagram" });
   const inFlight = pending.get(key);
   if (inFlight) return inFlight;
-  const job = queue.then(() => run(source, theme), () => run(source, theme)).catch((e) => ({ ok: false as const, error: errorMessage(e) }))
+  const job = queue.then(() => run(source, theme, maxWidth), () => run(source, theme, maxWidth)).catch((e) => ({ ok: false as const, error: errorMessage(e) }))
     .then((result) => { pending.delete(key); remember(key, result); return result; });
   queue = job;
   pending.set(key, job);
