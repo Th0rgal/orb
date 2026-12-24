@@ -1140,7 +1140,7 @@ describe("warm background sync & off-mode quickness", () => {
     );
     const watchEvents: Array<{ type: string; answer?: string }> = [];
     await watchBtw(parentId, new AbortController().signal, (ev) => watchEvents.push(ev));
-    expect(watchEvents.at(-1)).toEqual({ type: "done", answer: "Status is healthy." });
+    expect(watchEvents.at(-1)).toEqual({ type: "done", answer: "Status is healthy.", answeredAt: "2026-11-06T12:00:05Z" });
     expect(peekWarmBtwState(parentId)?.history).toHaveLength(1);
     expect(peekWarmBtwState(parentId)?.history[0]?.id).toBe(`btw:${childId}:10`);
 

@@ -258,7 +258,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   }
   delete s.queuedCursor;
   delete s.brokenSession;save(parent,s);
-  recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${Date.now()}`,question:s.question,answer:state.text,...(s.startedAt?{at:s.startedAt}:{})},s.id);
+  recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${Date.now()}`,question:s.question,answer:state.text,answeredAt:new Date().toISOString(),at:reportedStart},s.id);
   receive({type:'done',answer:state.text});return;
  }
  let previous:string|undefined;
@@ -355,13 +355,13 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     const nextQuestion=extractBtwUserQuestion(latestUser.content)||s.question;
     syncSessionCursors(parent,s);
     s.question=nextQuestion;
-    if(latestUser.timestamp){s.startedAt=latestUser.timestamp;reportedStart=latestUser.timestamp;}else delete s.startedAt;
+    if(latestUser.timestamp){s.startedAt=latestUser.timestamp;reportedStart=latestUser.timestamp;}else {delete s.startedAt;reportedStart=undefined;}
     commitBtwDeliveredCursor(s,latestUser.event_id??undefined);
     saveLaunch(parent,s);
     if(finished)recordWarmBtwTurnCompleted(parent,finished,s.id,s);
     live=new TranscriptReducer();streamed={answer:'',narration:[]};previous=undefined;
     setLiveThoughts(all=>({...all,[s.id]:[]}));
-    receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished?{question:finished.question,answer:finished.answer,...(finished.narration?.length?{narration:finished.narration}:{})}:undefined});
+    receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished});
    }
   }else if(!reportedStart&&(s.turnCount??1)<=1&&!s.afterSequence&&mission.created_at){
    reportedStart=mission.created_at;s.startedAt=reportedStart;save(parent,s);
@@ -369,10 +369,11 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   }
   receive({type:'status',text:btwQueueStatus(mission)});
   const reducer=new TranscriptReducer();let final:string|undefined;let delta:string|undefined;
+  let answeredAt:string|undefined;
   for(const event of btwTurnEvents(events,s)){
    if(event.event_type==='assistant_message'&&isSyntheticRemoteAssistantNote(event.content))continue;
    if(event.event_type==='text_delta')delta=event.content;
-   if(event.event_type==='assistant_message')final=repairedFinal(event.content,delta);
+   if(event.event_type==='assistant_message'){final=repairedFinal(event.content,delta);answeredAt=event.timestamp;}
    const e=storedToStream(event);if(e)reducer.apply(e);}
   setAgentItems(all=>({...all,[s.id]:reducer.items}));
   const toolItems=reducer.items.filter((i):i is Extract<StreamItem,{kind:'tool'}>=>i.kind==='tool');
@@ -405,8 +406,9 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    if(maxSeq>0)s.lastSequence=maxSeq;
    delete s.queuedCursor;
    delete s.brokenSession;save(parent,s);
-   recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${activeUserSeq??maxSeq??Date.now()}`,question:s.question,answer:text,...(result.narration.length?{narration:result.narration}:{}),...(reportedStart?{at:reportedStart}:{})},s.id);
-   receive({type:'done',answer:text,...(result.narration.length?{narration:result.narration}:{})});return;
+   const completed={answer:text,...(answeredAt?{answeredAt}:{}),...(result.narration.length?{narration:result.narration}:{})};
+   recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${activeUserSeq??maxSeq??Date.now()}`,question:s.question,...completed,at:reportedStart},s.id);
+   receive({type:'done',...completed});return;
   }
   await new Promise<void>(resolve=>{
    const timer=setTimeout(done,5000);
@@ -769,7 +771,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  const ordered=[...events].sort((a,b)=>a.sequence-b.sequence);
  const lastSequence=ordered.at(-1)?.sequence??0;
  const turns:(SideExchange&{sortAt:string})[]=[];
- let curQuestion='',curAt='',curSeq=0,curEventId:string|undefined;
+ let curQuestion='',answerAt='',curAt='',curSeq=0,curEventId:string|undefined;
  let curAnswers:string[]=[];let curFinal:string|undefined;let curDelta:string|undefined;
  const flush=()=>{
   const q=curQuestion.trim(),{answer:a,narration}=sideAnswer(curAnswers,curFinal);
@@ -781,6 +783,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
     answer:a,
     ...(narration.length?{narration}:{}),
     ...(curAt?{at:curAt}:{}),
+    ...(answerAt?{answeredAt:answerAt}:{}),
     ...(curEventId?{userEventId:curEventId}:{}),
     sortAt:curAt,
    });
@@ -792,7 +795,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    if(!isTurnUserEvent(ev))continue;
    if(curQuestion)flush();
    curAnswers=[];curFinal=undefined;curDelta=undefined;
-   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
+   answerAt='';curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
    const metaClientId=typeof (ev.metadata as {client_message_id?:unknown}|undefined)?.client_message_id==='string'
     ?(ev.metadata as {client_message_id:string}).client_message_id
     :undefined;
@@ -801,6 +804,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    curDelta=ev.content;
   }else if((ev.event_type==='assistant_message'||ev.event_type==='assistant_message_canonical')&&!isSyntheticRemoteAssistantNote(ev.content)&&ev.content.trim()){
    const text=ev.event_type==='assistant_message'?repairedFinal(ev.content,curDelta).trim():ev.content.trim();
+   if(ev.event_type==='assistant_message'||!curFinal)answerAt=ev.timestamp;
    if(ev.event_type==='assistant_message')curFinal=text;
    if(curAnswers.at(-1)!==text)curAnswers.push(text);
   }

@@ -26,7 +26,8 @@ import { type LocalQueueEdit, queuedLocalMessages, sendQueuedNow } from './local
 import { messagePresentation } from './messagePresentation';
 import { ErrorToast } from './toast';
 import { usageTelemetry } from './usageTelemetry';
-import { UserTurn, ThoughtSequence } from "./Transcript";
+import { turnTiming } from "./turnTiming";
+import { UserTurn, ThoughtSequence, TurnTime, TurnTimes } from "./Transcript";
 import { MdView } from './Markdown';
 import { SideQuestionSkeleton } from './Skeleton';
 import { ErrorNotice } from './ErrorNotice';
@@ -257,7 +258,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     if(event.type==='turn'){
      if(event.completed){
       const doneTurn=event.completed;
-      setHistory(rows=>rows.some(row=>row.answer.trim()===doneTurn.answer.trim()&&row.question.trim()===doneTurn.question.trim())?rows:appendTurn(rows,{id:turnId(),question:doneTurn.question,answer:doneTurn.answer,...(doneTurn.narration?.length?{narration:doneTurn.narration}:{}),...(currentAttachments?.length?{attachments:currentAttachments}:{})}));
+      setHistory(rows=>rows.some(row=>row.answer.trim()===doneTurn.answer.trim()&&row.question.trim()===doneTurn.question.trim())?rows:appendTurn(rows,{id:turnId(),at:doneTurn.at??startedAt(),answeredAt:doneTurn.answeredAt,question:doneTurn.question,answer:doneTurn.answer,...(doneTurn.narration?.length?{narration:doneTurn.narration}:{}),...(currentAttachments?.length?{attachments:currentAttachments}:{})}));
      }
      pendingBaselineHistory=history();
      currentQuestion=event.question;
@@ -274,7 +275,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      // finished; never pair them, and let Core's history settle the turn.
      const narrated=event.narration?.length?{narration:event.narration}:{};
      const attached=currentAttachments?.length?{attachments:currentAttachments}:{};
-     setHistory(rows=>rows.some(row=>row.answer.trim()===event.answer.trim()&&row.question.trim()===currentQuestion.trim())?rows:appendTurn(rows,{id:turnId(),question:currentQuestion,answer:event.answer,...narrated,...attached}));
+     setHistory(rows=>rows.some(row=>row.answer.trim()===event.answer.trim()&&row.question.trim()===currentQuestion.trim())?rows:appendTurn(rows,{id:turnId(),at:startedAt(),answeredAt:event.answeredAt??new Date().toISOString(),question:currentQuestion,answer:event.answer,...narrated,...attached}));
      pendingBaselineHistory=[];
      setBusy(false);setStartedAt(undefined);setRunStatus('');setQuestion('');setAnswer('');setNarration([]);setPendingAttachments([]);setTurnId(crypto.randomUUID());resync?.();
      if(remoteQueuedIds().length){setTimeout(()=>{if(!stale)resync?.();},350);}
@@ -784,7 +785,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
    if(event.type==='turn'){
     if(event.completed){
      const doneTurn=event.completed;
-     setHistory(rows=>rows.some(row=>row.answer.trim()===doneTurn.answer.trim()&&row.question.trim()===doneTurn.question.trim())?rows:appendTurn(rows,{id:turnId(),question:doneTurn.question,answer:doneTurn.answer,...(doneTurn.narration?.length?{narration:doneTurn.narration}:{})}));
+     setHistory(rows=>rows.some(row=>row.answer.trim()===doneTurn.answer.trim()&&row.question.trim()===doneTurn.question.trim())?rows:appendTurn(rows,{id:turnId(),at:doneTurn.at??startedAt(),answeredAt:doneTurn.answeredAt,question:doneTurn.question,answer:doneTurn.answer,...(doneTurn.narration?.length?{narration:doneTurn.narration}:{})}));
     }
     pendingBaselineHistory=history();
     currentQuestion=event.question;
@@ -803,7 +804,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     setRunStatus('Starting side agent…');
    }
    if(event.type==='done'){
-    const next=appendTurn(history(),{id:turnId(),question:currentQuestion,answer:event.answer,...(event.narration?.length?{narration:event.narration}:{}),...(currentQuestion===text?{attachments}:{})});
+    const next=appendTurn(history(),{id:turnId(),at:startedAt(),answeredAt:event.answeredAt??new Date().toISOString(),question:currentQuestion,answer:event.answer,...(event.narration?.length?{narration:event.narration}:{}),...(currentQuestion===text?{attachments}:{})});
     pendingBaselineHistory=[];
     setHistory(next);setBusy(false);setStartedAt(undefined);setRunStatus('');
     setQuestion('');setAnswer('');setNarration([]);setPendingAttachments([]);setTurnId(crypto.randomUUID());
@@ -983,7 +984,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   const windowed=allHistory.slice(start);
   const uniqueIds=ensureUniqueIds(windowed.map((row,index)=>row.id??`saved:${loadedKey()}:${start+index}`));
   const rows=windowed.map((row,index)=>({...row,id:uniqueIds[index]}));
-  if((preparing()||busy()||error())&&!rows.some(row=>row.id===turnId()))rows.push({id:turnId(),question:question(),answer:answer(),narration:narration(),attachments:pendingAttachments(),pending:preparing()||busy(),error:error()} as typeof rows[number]);
+  if((preparing()||busy()||error())&&!rows.some(row=>row.id===turnId()))rows.push({id:turnId(),at:startedAt(),question:question(),answer:answer(),narration:narration(),attachments:pendingAttachments(),pending:preparing()||busy(),error:error()} as typeof rows[number]);
   setTurns(reconcile(rows,{key:'id'}));
  });
  const coldHydrating=()=>!history().length&&!question()&&!busy()&&!error()&&(loadedKey()!==key()||initialSyncPending());
@@ -1018,18 +1019,22 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
    <header data-orb-drag-region><div><strong>Side question</strong></div><div class="btw-actions"><Show when={canStartFreshSession()}><button class="icon-btn" aria-label="New side session" title={freshSession()?"Next question starts a new side session":"New side session"} disabled={busy()||!btwSession(p.mission)||freshSession()} onClick={startFreshSession}><Ic.PlusIcon size={15}/></button></Show><button class="icon-btn" aria-label="Close side questions" onClick={()=>{markClosed();hideSide();}}><Ic.CloseIcon size={16}/></button></div></header>
    <div class="btw-thread" ref={pin.ref} onScroll={pin.onScroll}>
     <Show when={hiddenCount()>0}><button type="button" class="btw-load-earlier" onClick={loadEarlierTurns}>Load earlier side questions ({hiddenCount()})</button></Show>
-    <For each={turns}>{exchange=>{
+    <TurnTimes id="btw-turn-time-tip"><For each={turns}>{exchange=>{
      const content=()=>remoteLog(exchange.answer);
      return <article data-side-turn={exchange.id}>
-     <UserTurn text={exchange.question} pending={exchange.pending&&!exchange.answer} onSend={text=>ask(text,[],[],exchange.attachments??[])}/>
+     <div class="btw-question"><UserTurn text={exchange.question} pending={exchange.pending&&!exchange.answer} onSend={text=>ask(text,[],[],exchange.attachments??[])}/>
+      <Show when={turnTiming(undefined,exchange.at)} keyed>{t=><div class="response-actions"><TurnTime timing={t} sent/></div>}</Show>
+     </div>
      <Show when={exchange.pending}><ThoughtSequence items={btwThoughts(p.mission)}/></Show>
      <Show when={exchange.narration?.length}><details class="btw-narration"><summary>{(exchange.narration?.length??0)===1?'1 progress update':`${exchange.narration?.length??0} progress updates`}</summary><For each={exchange.narration}>{note=><MdView compact text={note}/>}</For></details></Show>
-     <Show when={content().text}><MdView compact searchable text={content().text}/></Show>
+     <div class="btw-answer"><Show when={content().text}><MdView compact searchable text={content().text}/></Show>
      <Show when={content().details}><details class="legacy-log"><summary>Original execution log</summary><pre>{content().details}</pre></details></Show>
      <Show when={exchange.pending}><p class="sr-only" role="status">{preparing()?'Sending…':'Side agent is working…'}</p></Show>
      <Show when={exchange.error}><ErrorNotice error={exchange.error??''} title={notSent()?"Question not sent":"Couldn’t complete side question"}><button type="button" class="error-notice-link" onClick={retry} disabled={busy()}>Retry</button><button type="button" class="error-notice-link" onClick={dismiss} disabled={busy()}>Dismiss</button><Show when={exchange.error?.match(/A side agent is already queued or running for this conversation \(([0-9a-f-]{36})\)/)?.[1]}>{id=><button type="button" class="error-notice-link" onClick={()=>{void Promise.resolve(reconnectSession(id())).catch(e=>setError(String(e)));}}>Open existing side agent</button>}</Show></ErrorNotice></Show>
-     <Show when={!exchange.pending&&!exchange.error}><button class="btw-transfer" onClick={()=>p.onTransfer(`About this side question: ${exchange.question}\n\n${content().text||exchange.answer}`)}>Use in agent draft ↗</button></Show>
-    </article>;}}</For>
+     <Show when={!exchange.pending&&!exchange.error}><button class="btw-transfer" onClick={()=>p.onTransfer(`About this side question: ${exchange.question}\n\n${content().text||exchange.answer}`)}>Use in agent draft ↗</button>
+      <Show when={turnTiming(exchange.at,exchange.answeredAt)} keyed>{t=><div class="response-actions"><TurnTime timing={t}/></div>}</Show>
+     </Show>
+    </div></article>;}}</For></TurnTimes>
     <Show when={queue().length&&!hasQueueFollowUp()}><section class="followup-queue btw-queue" aria-label="Queued side questions" aria-live="polite">
      <header><span class="queue-count">{queue().length} Queued</span></header>
      <ol><For each={queue()}>{row=><li class="queue-row"><div class="queue-line"><span class="queue-text" title={row.question}>{row.question}</span><span class="queue-row-actions"><button type="button" title="Remove" aria-label={`Remove queued side question: ${row.question}`} onClick={()=>setQueue(rows=>rows.filter(other=>other.id!==row.id))}><Ic.TrashIcon size={14}/></button></span></div></li>}</For></ol>
