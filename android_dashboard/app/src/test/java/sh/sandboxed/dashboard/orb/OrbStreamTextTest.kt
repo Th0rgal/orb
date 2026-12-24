@@ -292,6 +292,18 @@ class OrbStreamTextTest {
     }
 
     @Test
+    fun listsKeepTheirNumbersAndWrappedLines() {
+        assertEquals(
+            listOf(
+                OrbMdBlock.ListBlock(true, listOf("Run")), OrbMdBlock.CodeBlock("sh", "make"),
+                OrbMdBlock.ListBlock(true, listOf("Wait until\nit is done", "Ship"), start = 2),
+                OrbMdBlock.ListBlock(false, listOf("then\nrest"))
+            ),
+            parseMdBlocks("1. Run\n```sh\nmake\n```\n2. Wait until\n   it is done\n3. Ship\n- then\n  rest")
+        )
+    }
+
+    @Test
     fun openTailCapPreservesParagraphContinuationAndBlockParityAcrossStrides() {
         val pad = "Paragraph prefix padding to exceed the 128-byte open tail cap cleanly without any blank line before the tricky continuation token arrives in the stream."
         val docs = listOf(
@@ -299,6 +311,7 @@ class OrbStreamTextTest {
             "$pad\n---",
             "$pad\n1. item that continues paragraph",
             "$pad\n>",
+            "$pad\n- one\n  goes on\n- two\n  ends in```sh\nls\n```\n4. four\n   goes on\n5. five\n   ends in```sh\nls\n```\n6. six",
             "$pad\n~~~\ncol1 | col2 | col3\nval1 | val2 | val3\n~~~\n\ncol1 | col2 | col3\n10 | 20 | 30\n",
             "$pad\nprose before glued fence```kotlin\nval x = 1\n```\n##### small heading\nnext paragraph\nprose```mermaid\ngraph TD\nA-->B\n"
         )
