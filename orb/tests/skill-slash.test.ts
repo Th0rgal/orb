@@ -18,6 +18,13 @@ describe("skill slash selection", () => {
     expect(selectedSkillNames("/skill:review /skill:review /skill:missing", available)).toEqual(["review"]);
   });
 
+  test("removing a skill keeps the rest of the draft as it was written", () => {
+    const code = "if x:\n    a  = 1\n    if y:\n        b = 2";
+    expect(removeSkill(`/skill:review ${code}`, "review")).toBe(code);
+    expect(removeSkill(`fix this /skill:review \n${code}`, "review")).toBe(`fix this\n${code}`);
+    expect(removeSkill("steps:\n  /skill:review first\n  then", "review")).toBe("steps:\n  first\n  then");
+  });
+
   test("filters delivered skills and validates the kernel limit", () => {
     expect(filterSkills([{ name: "review", description: "Read changes" }, { name: "other", description: null }], "read", [])).toEqual([{ name: "review", description: "Read changes" }]);
     const tooMany = Array.from({ length: 9 }, (_, index) => `/skill:skill-${index}`).join(" ");
