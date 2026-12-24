@@ -56,6 +56,7 @@ open OrbCore.TelemetryAndVoice
 
 structure RemoteJobSupervisor where
   mu                : Std.Mutex (Array String)
+  diskWaits         : Std.Mutex (Array (String × String × UInt64))
   boundPortRef      : IO.Ref UInt16
   jwtSecret         : String
   devMode           : Bool
@@ -69,7 +70,24 @@ structure RemoteJobSupervisor where
 def newRemoteJobSupervisor (jwtSecret : String := "") (devMode : Bool := false) (telemetrySink? : Option TelemetrySink := none) : IO RemoteJobSupervisor := do
   let mu ← Std.Mutex.new (#[] : Array String)
   let portRef ← IO.mkRef (0 : UInt16)
-  return { mu := mu, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+  let diskWaits ← Std.Mutex.new (#[] : Array (String × String × UInt64))
+  return { mu := mu, diskWaits := diskWaits, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+
+/-- The node refused before inserting a job. Keep the durable row waiting.
+    This short-lived hint only throttles dispatch on its original destination. -/
+def queueBackpressure (sup : RemoteJobSupervisor) (mid node reason : String) (now : UInt64) : IO Bool := do
+  if reason == "google_ai_plan_login_in_use" then return true
+  unless reason == "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor" do
+    return false
+  sup.diskWaits.atomically do
+    let live := (← get).filter fun w => w.2.2 > now && w.1 != mid
+    set (live.push (mid, node, now + 60))
+  return true
+
+def waitingForDisk (sup : RemoteJobSupervisor) (mid node : String) (now : UInt64) : IO Bool :=
+  sup.diskWaits.atomically do
+    return (← get).any fun w =>
+      w.1 == mid && w.2.1 == node && now < w.2.2 && w.2.2 - now ≤ 60
 
 private def claimPolledJob (sup : RemoteJobSupervisor) (jobId : String) : IO Bool :=
   sup.mu.atomically do
@@ -4847,6 +4865,7 @@ partial def spawnRemoteJobPoller
                   | .error e =>
                     IO.eprintln s!"[orb-core] queue confirmDelivered failed for {missionId}/{nextMsgId}: {e}"
                 | .error dispErr =>
+                  let waiting ← queueBackpressure sup missionId effNodeId dispErr nowSec
                   if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
                     if let some cleanObj := goalActivatedObj? then
                       emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
@@ -4867,8 +4886,8 @@ partial def spawnRemoteJobPoller
                         "UPDATE missions SET status='awaiting_user', terminal_reason='queue_dispatch_retry', state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER) AND status IN ('active','pending');"
                         #[missionId, nowIso, s!"{effGen}"]
                     discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-                  -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-                  unless dispErr == "google_ai_plan_login_in_use" do
+                  -- Known capacity refusals leave the message queued.
+                  unless waiting do
                     emitMissionEventAndBroadcast store broadcastHub? missionId "error"
                       (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
                 if backend == "antigravity" then clearAntigravityTurn sup.providerHub? missionId jobId
@@ -5655,6 +5674,7 @@ def tickRemoteFollowupPump
     -- Do not claim or emit repeated retry errors every 2s while the destination node is confirmed hung.
     let nodeHung ← try (pure (← nodeApiHangCause? store effNode).isSome) catch _ => pure false
     if nodeHung then continue
+    if ← waitingForDisk sup mid effNode nowSec then continue
     let some (qUid, nextMsgId, nextPrompt) ← claimNextQueuedFollowup? store mid gen nowIso | continue
     let mut sid? : Option String := none
     if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
@@ -5712,6 +5732,7 @@ def tickRemoteFollowupPump
         IO.eprintln s!"[orb-core] pump queue confirmDelivered failed for {mid}/{nextMsgId}: {e}"
       pumped := pumped + 1
     | .error e =>
+      let waiting ← queueBackpressure sup mid effNode e nowSec
       if e.startsWith "remote_dispatch_uncertain:" || e.startsWith "remote_accept_persist_failed:" then
         if let some cleanObj := goalActivatedObj? then
           emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
@@ -5728,8 +5749,8 @@ def tickRemoteFollowupPump
              "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER);")
             #[mid, if prevGoalMode then "1" else "0", prevGoalObjective, nowIso, s!"{effGen}"]
         discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-      -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-      unless e == "google_ai_plan_login_in_use" do
+      -- Known capacity refusals leave the message queued.
+      unless waiting do
         emitMissionEventAndBroadcast store broadcastHub? mid "error"
           (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
   return pumped
