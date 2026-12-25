@@ -53,6 +53,13 @@ class OrbSideAgentTest {
     }
 
     @Test
+    fun theAutomaticTurnAfterAnApprovalIsNotAQuestion() {
+        val live = mapOf("presentation" to "automatic_reminder", "origin" to "time", "delay_seconds" to 0)
+        assertTrue(OrbSideAgent.isAutomaticUserEvent("The user approved full access. Continue.", live))
+        assertFalse(OrbSideAgent.isAutomaticUserEvent("Continue.", mapOf("presentation" to "user", "origin" to "user")))
+    }
+
+    @Test
     fun onlyAKnownReadOnlySessionIsRotated() {
         assertTrue(OrbSideAgent.shouldRotateIdleSession("readonly", 1000, 0L))
         assertFalse(OrbSideAgent.shouldRotateIdleSession("readonly", 0, 0L))

@@ -141,6 +141,8 @@ object OrbSideAgent {
     fun isAutomaticUserEvent(content: String, metadata: Map<String, Any?> = emptyMap()): Boolean {
         val source = OrbJSON.str(metadata, "source")
         if (source != null && source in automaticUserSources) return true
+        // A live event carries Core's marker in its metadata and the source beside it.
+        if (OrbJSON.str(metadata, "presentation") == "automatic_reminder") return true
         if (metadata["backgroundWake"] != null) return true
         if (OrbJSON.bool(metadata, "resumePrompt") == true) return true
         val trimmed = content.trim()

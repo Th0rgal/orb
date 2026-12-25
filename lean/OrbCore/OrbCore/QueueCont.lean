@@ -928,7 +928,8 @@ def parseStopFence (body : ByteArray) : Except String (Option (Nat × Nat)) := d
 /-- Hosted Stop: interrupt + run-generation fence + continuation/outbox/queue revocation inside ONE `BEGIN IMMEDIATE` transaction. -/
 def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
     (terminalReason : String) (onlyWhenRunning : Bool)
-    (expected? : Option (Nat × Nat)) (nowSec : UInt64) : IO (Except String (UInt64 × UInt32)) :=
+    (expected? : Option (Nat × Nat)) (nowSec : UInt64) (allowSubmitting : Bool := false) :
+    IO (Except String (UInt64 × UInt32)) :=
   withImmediateTx st.missionsDb do
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT status,superseded_by_mission_id,COALESCE(owner_epoch,1),COALESCE(state_revision,0),COALESCE(not_before,0),COALESCE(resume_intent,0),COALESCE(run_generation,1) FROM missions WHERE id=?1;"
@@ -977,7 +978,7 @@ def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
       let .ok pending ← execParamQueryUnlocked st.missionsDb
           "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
         | return .error "interrupt_jobs_failed"
-      if pending.size > 1 then return .error "transfer_source_changed"
+      if pending.size > 1 && !allowSubmitting then return .error "transfer_source_changed"
       -- FLT-06 pollers deliver each intent by job ID. Never look up the
       -- latest job after committing the stop. FLT-05 owns uncertain rows.
       let jobs ← execParamQueryUnlocked st.missionsDb

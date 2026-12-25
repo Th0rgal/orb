@@ -6636,6 +6636,7 @@ def tickContinuationScheduler
                 let fencedRemote :=
                   dispErr == "remote_wakeup_dispatch_fenced" ||
                   dispErr == "remote_launch_intent_failed:wakeup_claim_fenced" ||
+                  dispErr.endsWith "remote_authority_revoked" ||
                   dispErr == "remote_goal_dispatch_fenced"
                 if !fencedRemote then
                   -- A transient failure of a re-armable wake-up is retried quietly (checked after

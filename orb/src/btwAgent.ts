@@ -1250,6 +1250,7 @@ function reduceLiveBtwStreamEvents(
       ...(hasDurableSeq ? {} : { provisional: true }),
       ...(ev.data.queued === true ? { queued: true } : {}),
       ...(typeof streamMeta?.source === "string" ? { source: streamMeta.source } : {}),
+      ...(streamMeta?.presentation === "automatic_reminder" ? { presentation: streamMeta.presentation } : {}),
       ...(streamMeta?.backgroundWake !== undefined ? { backgroundWake: streamMeta.backgroundWake } : {}),
       ...(streamMeta?.resumePrompt === true ? { resumePrompt: true } : {}),
       ...(typeof ev.data.client_message_id === "string"

@@ -1330,7 +1330,7 @@ def decideFullAccess (st : CoreStore) (reqId : String) (approve : Bool)
           return .error e
         -- The newest answer is the one the agent hears.
         if let .error e ← execParamQueryUnlocked st.missionsDb
-            "UPDATE mission_continuations SET phase=4,error='superseded',updated_at=?2 WHERE mission_id=?1 AND source='full-access' AND phase=1;"
+            "UPDATE mission_continuations SET phase=4,error='superseded',updated_at=?2 WHERE mission_id=?1 AND source='full-access' AND phase IN (1,2);"
             #[mid, nowIso] then
           return .error e
         let prompt := if approve then
