@@ -1545,6 +1545,7 @@ it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configur
  const body=JSON.parse(String((vi.mocked(api).mock.calls.find(c=>c[0]==='/api/control/missions/pi-parent/btw/agent')![1] as RequestInit).body));
  expect(body).toMatchObject({backend:'pi',model_override:'builtin/smart'});
  expect(body.side_question).toContain('call get_capabilities first');
+ expect(body.side_question).toContain('call request_full_access instead of saying you cannot');
  expect(btwSession('pi-parent')).toMatchObject({id:'pi-child',harness:'pi',model:'builtin/smart'});
  expect(fetchSpy).not.toHaveBeenCalled();
  fetchSpy.mockRestore();

@@ -11854,6 +11854,12 @@ private def dispatchResumeAndSettings
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    -- Revoking full access also ends a turn that is still running with the old tools.
+    if sCode == 200 && req.method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
+      if let some mid := (OrbBin.Json.parse sBody).toOption.bind (·.fieldStr? "stop_mission_id") then
+        discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Full access revoked"
+        if let .ok (gen, _) ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false none nowEpochSec then
+          if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid gen
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
         req.method == "GET" && cleanPath == "/api/approvals/queue" then do
         let items ← desktopApprovalItems st.store nowEpochSec

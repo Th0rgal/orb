@@ -903,7 +903,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "${OrbApprovalQueue.actorLabel(g)} → ${missionName(g["target_title"], g["target_mission_id"])}",
+                                        OrbApprovalQueue.actorLabel(g) + if (g["scope"] == "full") "" else " → ${missionName(g["target_title"], g["target_mission_id"])}",
                                         color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
                                     val accessScope = when (g["scope"]) { "control" -> "Control"; "full" -> "Full access"; else -> "Read only" }

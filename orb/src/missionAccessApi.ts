@@ -31,7 +31,7 @@ export interface MissionAccessRequest {
   target_title?: string | null;
   scope: AccessScope;
   reason: string;
-  ttl_hours?: number;
+  ttl_hours: number;
   state: AccessState;
   created_at: string;
   decided_at?: string | null;

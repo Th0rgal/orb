@@ -888,12 +888,12 @@ def dispatchMcpToolCall
     (toolName == "request_privileged_access" && (args.fieldStr? "scope").getD "" == "dev_operator")
   let ownsDevMission ← if devTool && !claims.isExternal && !callerMid.isEmpty then
     checkTenantMission callerMid false else pure false
-  if tenantScoped && #["request_mission_access", "list_mission_access", "request_full_access"].contains toolName &&
+  if tenantScoped && #["request_mission_access", "list_mission_access"].contains toolName &&
       (!userIsAdmin || !callerMid.isEmpty) then
     unless !callerMid.isEmpty && (← checkTenantMission callerMid false) do
       return mcpErr "not_found" "Mission not found"
   if !userIsAdmin && !legacyOwner && !ownsDevMission && (toolName.startsWith "secret_" ||
-      #["list_privileged_access", "request_privileged_access", "revoke_privileged_access",
+      #["request_full_access", "list_privileged_access", "request_privileged_access", "revoke_privileged_access",
         "execute_privileged_command", "get_dev_access", "deploy_dev", "read_dev_logs",
         "get_fleet_sweep", "reconcile_action", "list_cloud_accounts"].contains toolName) then
     return mcpErr "forbidden" "Administrator required"
@@ -3158,15 +3158,8 @@ def dispatchMcpToolCall
 
   | "request_full_access" =>
     if claims.isExternal || callerMid.isEmpty then
-      return mcpErr "side_agent_required" "Only a /btw side agent can ask for full access"
-    let ask := do mcpRequestFullAccess store store.rootDir callerMid ((args.fieldStr? "reason").getD "") (← coreEpochSec)
-    let mut res ← ask
-    -- A local side agent has no Core wake-up, so it waits here for the fingerprint.
-    for _ in [:25] do
-      if res.fieldStr? "status" != some "pending" || res.fieldBool? "auto_resume" == some true then break
-      IO.sleep 1000
-      res ← ask
-    return mcpOk res
+      return mcpErr "side_agent_required" "Only a /btw side agent running on an Orb machine can ask for full access"
+    return mcpOk (← mcpRequestFullAccess store store.rootDir callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId

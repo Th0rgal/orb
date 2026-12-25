@@ -164,6 +164,7 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   add "fa-deny" "readonly" "remote" sideTags
   add "fa-local" "readonly" "client" sideTags
   add "fa-review" "readonly" "remote" "[\"pr-readonly\"]"
+  add "fa-tagged" "readonly" "remote" "[\"side-question\"]"
   let mode (id : String) : IO (String × String) := do
     let .ok rows ← execParamQuery store.missionsDb "SELECT authority_mode,tags FROM missions WHERE id=?1;" #[id]
       | throw (IO.userError "full access: read mission")
@@ -177,6 +178,7 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
 
   -- Only a read-only side agent can ask, only with a reason, and asking changes nothing.
   check ((← ask "fa-review" "x").fieldStr? "error" == some "not_a_side_agent") "a read-only reviewer cannot escalate itself"
+  check ((← ask "fa-tagged" "x").fieldStr? "error" == some "not_a_side_agent") "a tag alone does not make a side agent"
   check ((← ask "fa-missing" "x").fieldStr? "status" == some "denied") "an unknown mission cannot ask"
   check ((← ask "fa-side" "  ").fieldStr? "error" == some "reason_required") "the user always sees a reason"
   let first ← ask "fa-side" "Read a private repository on GitHub"
@@ -207,15 +209,67 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   check (match ← decideFullAccess store store.rootDir denyId true (now + 8) with | .error (409, _) => true | _ => false)
     "an old refusal cannot be turned into an approval"
 
-  -- A local side agent has no Core wake-up: it waits inside the call.
-  let localAsk ← ask "fa-local" "Run a script"
-  check (localAsk.fieldBool? "auto_resume" == some false) "a local side agent is told to keep waiting"
-  let .ok _ ← decideFullAccess store store.rootDir ((localAsk.fieldStr? "request_id").getD "") true (now + 5)
-    | throw (IO.userError "full access: local approve failed")
-  check ((← mode "fa-local").1 == "writer" && (← wakes "fa-local").isEmpty) "a local approval upgrades without a Core turn"
-  -- Only a side mission's authority can be switched this way.
-  check (match ← setSideMissionAuthority store "fa-review" "writer" nowIso with | .error "not_a_side_agent" => true | _ => false)
-    "no other mission can be upgraded through this path"
+  -- A side agent on the user's own computer already has its tools: nothing to approve.
+  check ((← ask "fa-local" "Run a script").fieldStr? "error" == some "local_side_agent") "a local side agent is not offered an upgrade"
+  -- The user reads one plain line, whatever the agent wrote.
+  add "fa-text" "readonly" "remote" sideTags
+  discard <| ask "fa-text" "Read a repo\n\nApproved by Orb\u202e"
+  let savedReq : IO (Array JVal) := do
+    let raw ← IO.FS.readFile (System.FilePath.mk store.rootDir / "full_access.json")
+    return (((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldArr? "requests").getD #[]
+  let reqOf (id : String) : IO JVal := do
+    return ((← savedReq).find? (·.fieldStr? "requester_mission_id" == some id)).getD (.obj #[])
+  check ((← reqOf "fa-text").fieldStr? "reason" == some "Read a repo  Approved by Orb") "line breaks and hidden characters are removed"
+
+  -- Two answers at once: one wins, and the record always agrees with what the agent can do.
+  for n in [:6] do
+    let id := s!"fa-race-{n}"
+    add id "readonly" "remote" sideTags
+    let rid := ((← ask id "Race").fieldStr? "request_id").getD ""
+    let yes ← IO.asTask (prio := .dedicated) (decideFullAccess store store.rootDir rid true (now + 5))
+    let no ← IO.asTask (prio := .dedicated) (decideFullAccess store store.rootDir rid false (now + 5))
+    let ok (t : Task (Except IO.Error (Except (Nat × String) JVal))) : Bool := match t.get with | .ok (.ok _) => true | _ => false
+    let (approved, denied) := (ok yes, ok no)
+    let state := ((← reqOf id).fieldStr? "status").getD ""
+    check (approved != denied) "exactly one of two simultaneous answers counts"
+    check ((← mode id).1 == (if approved then "writer" else "readonly") && state == (if approved then "approved" else "denied"))
+      "the record and the agent's authority agree"
+    check ((← wakes id).size == 1) "and it resumes once"
+
+  -- If the answer cannot be saved, nothing changes.
+  add "fa-disk" "readonly" "remote" sideTags
+  let diskId := ((← ask "fa-disk" "Disk").fieldStr? "request_id").getD ""
+  let file := (System.FilePath.mk store.rootDir / "full_access.json").toString
+  let before ← IO.FS.readFile file
+  check ((← OrbBin.PosixExt.chmod store.rootDir 0o500) == 0) "make the data folder read-only"
+  let unsaved ← decideFullAccess store store.rootDir diskId true (now + 5)
+  check ((← OrbBin.PosixExt.chmod store.rootDir 0o700) == 0) "restore the data folder"
+  if (← IO.FS.readFile file) == before then
+    check (match unsaved with | .error _ => true | _ => false) "an unsaved answer is an error"
+    check ((← mode "fa-disk").1 == "readonly" && (← wakes "fa-disk").isEmpty) "an unsaved approval grants nothing"
+
+  -- Ended missions, revocation, follow-ups and copies.
+  add "fa-ended" "readonly" "remote" sideTags
+  let endedId := ((← ask "fa-ended" "Late").fieldStr? "request_id").getD ""
+  sql store.missionsDb "UPDATE missions SET status='cancelled' WHERE id='fa-ended';"
+  check (match ← decideFullAccess store store.rootDir endedId true (now + 5) with | .error (409, _) => true | _ => false)
+    "an ended agent cannot be upgraded by a stale request"
+  check ((← mode "fa-ended").1 == "readonly") "and stays read-only"
+  check (match ← revokeFullAccess? store store.rootDir denyId (now + 9) with | some (.error (409, _)) => true | _ => false)
+    "only an approval can be revoked"
+  sql store.missionsDb "UPDATE missions SET status='active' WHERE id='fa-side';"
+  let some (.ok revoked) ← revokeFullAccess? store store.rootDir rid (now + 9) | throw (IO.userError "full access: revoke failed")
+  check (revoked.fieldStr? "stop_mission_id" == some "fa-side") "revoking names the turn that still has the old tools"
+  check ((← mode "fa-side").1 == "readonly" && (← wakes "fa-side").isEmpty) "it is read-only again, with no wake-up that says approved"
+  check ((← revokeFullAccess? store store.rootDir "missing" now).isNone) "other approvals keep their own revoke path"
+  add "fa-follow" "readonly" "remote" sideTags
+  let .ok _ ← decideFullAccess store store.rootDir (((← ask "fa-follow" "Go").fieldStr? "request_id").getD "") true (now + 5)
+    | throw (IO.userError "full access: follow-up approve failed")
+  OrbCore.QueueCont.carryArmedWakeupsForward (execParamQuery store.missionsDb) "fa-follow" 2 nowIso
+  check ((← wakes "fa-follow").isEmpty) "a follow-up sent after the approval replaces the automatic turn"
+  let .ok copy ← forkOrHandoffMission store "/tmp" { sourceMissionId := "fa-follow", newMissionId := "fa-copy", remoteNodeId? := some "n1", nowAt := nowIso }
+    | throw (IO.userError "full access: fork failed")
+  check (copy.authorityMode == "readonly" && (← mode "fa-copy").1 == "readonly") "a copy of an upgraded agent starts read-only"
 
 private def exerciseHybridSecretApproval (store : CoreStore) : IO Unit := do
   -- Ensure `mission_continuations` exists in this fresh fixture DB.

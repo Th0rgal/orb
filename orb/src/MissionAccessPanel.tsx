@@ -111,7 +111,7 @@ export function MissionAccessPanel(p: { onError: (message: string) => void; init
           {(g) => (
             <div class="s-row" data-testid="mission-access-grant">
               <div class="s-row-text">
-                <div class="s-row-title">{who(g)} → {target(g)}</div>
+                <div class="s-row-title">{g.scope === "full" ? who(g) : `${who(g)} → ${target(g)}`}</div>
                 <div class="s-row-desc">{g.scope === "full" ? "Full access · until you revoke it" : `${g.scope === "control" ? "Control" : "Read only"} · ${until(g.expires_at, now())}`}</div>
               </div>
               <div class="s-row-ctrl">

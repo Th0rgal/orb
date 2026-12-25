@@ -2596,7 +2596,7 @@ def runRetrySourcesSql : String :=
 /-- Only this slot can be replaced, carried between turns or transferred.
     The prefix is a static SQL table alias (including the dot), never user input. -/
 def missionTimerSql (aliasPrefix : String) : String :=
-  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'full-access')"
 
 /-- Shared by restart and launch settlement. A run retry has its own occurrence
     identity, so another armed row cannot replace it. -/
