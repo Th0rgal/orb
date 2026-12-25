@@ -1771,9 +1771,9 @@ b26.i:                                            ; preds = %jp2.thread.i, %jp2.
 
 jp0.i:                                            ; preds = %b28.i, %jp1.i, %b16.i
   %jphi2_381620.i = phi i32 [ %jphi2_381621.i, %jp1.i ], [ %jphi2_381621.i, %b28.i ], [ %spec.select3.i, %b16.i ]
-  %jphi0_5.i = phi i32 [ 0, %jp1.i ], [ 0, %b28.i ], [ 65536, %b16.i ]
+  %jphi0_6.i = phi i32 [ 0, %jp1.i ], [ 0, %b28.i ], [ 65536, %b16.i ]
   %jphi0_8.i = phi i32 [ 805306368, %jp1.i ], [ %spec.select9.i, %b28.i ], [ 536870912, %b16.i ]
-  %0 = or i32 %jphi2_381620.i, %jphi0_5.i
+  %0 = or i32 %jphi2_381620.i, %jphi0_6.i
   %1 = or i32 %0, %jphi0_8.i
   %v12_40.i = or i32 %1, %switch.select.i
   %v15_43.i = or i32 %v12_40.i, 1
