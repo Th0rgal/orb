@@ -11861,14 +11861,16 @@ private def dispatchResumeAndSettings
       let stop? := (OrbBin.Json.parse sBody).toOption.bind (·.field? "stop")
       if let some mid := stop?.bind (·.fieldStr? "mission_id") then
         let gen := (stop?.bind (·.fieldNat? "run_generation")).getD 0
-        for _ in [:20] do
+        for attempt in [:10] do
           let some m ← getMission? st.store mid | break
           if m.runGeneration.toNat != gen || !#["active", "pending", "waiting_background"].contains m.status then break
-          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false (some (m.stateRevision.toNat, gen)) nowEpochSec with
+          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false
+              (if attempt < 9 then some (m.stateRevision.toNat, gen) else none) nowEpochSec with
           | .ok (nextGen, _) =>
             if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid nextGen
             break
-          -- The row moved, or a submission is settling: read it again.
+          -- The row moved, or a submission is settling: read it again. A submission can take much longer
+          -- than this request, and it is refused on its own, so the last try stops the mission regardless.
           | .error "transfer_source_changed" | .error "interrupt_cas_lost" => IO.sleep 100
           | .error _ => break
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&

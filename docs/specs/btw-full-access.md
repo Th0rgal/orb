@@ -29,7 +29,8 @@ more, the agent asks for it and the user answers with one fingerprint.
    was already starting without the tools does not.
 6. **How long.** Until the user revokes it (Settings → Approvals), which makes the
    mission read-only, closes Orb tools at once, stops the turn that is running
-   and refuses one that was already starting with the old tools. It never stops a
+   and refuses one that was already starting with the old tools, including a
+   scheduled wake-up, which is then dropped. It never stops a
    turn that starts afterwards. It cannot undo what the agent already did: files, pushes, missions and
    machines it started, or anything it left on that computer. Clients do not rotate an upgraded session, since a fresh one starts read-only.
 7. **Honest labels.** The request is listed only for clients that send

@@ -605,9 +605,9 @@ def registerContinuation
     let status := cell (mrs[1]!) 0
     let runGen := cellNat (mrs[1]!) 1 |>.toUInt64
     let effTrigger := if d.triggerKind == "job" then "durable_job_terminal" else d.triggerKind
-    -- Only internal run-owned writers may arm retries. Automation payloads
+    -- Only internal run-owned writers may arm retries, and only the user's answer arms `full-access`. Automation payloads
     -- supply their own source and must never overwrite a timer as a retry.
-    if status == "acknowledged" || runRetrySources.contains d.source then
+    if status == "acknowledged" || runRetrySources.contains d.source || d.source == "full-access" then
       return .error "continuation_arm_rejected"
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then

@@ -209,6 +209,15 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   check (match ← decideFullAccess store denyId true (now + 8) with | .error (409, _) => true | _ => false)
     "an old refusal cannot be turned into an approval"
 
+  -- Approved after an earlier refusal it has not heard yet: only the newest answer reaches it.
+  let laterId := ((← ask "fa-deny" "Push a branch" (now + 700)).fieldStr? "request_id").getD ""
+  let .ok _ ← decideFullAccess store laterId true (now + 705) | throw (IO.userError "full access: later approval failed")
+  let heard ← wakes "fa-deny"
+  check (heard.size == 1 && (heard[0]!).contains "approved full access") "an old refusal is not delivered after an approval"
+  let .ok idle ← execParamQuery store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id='fa-deny';" #[]
+    | throw (IO.userError "full access: read idle status")
+  check (((idle[1]?).bind (·[0]?)).getD "" == "awaiting_user:awaiting_wakeup") "an idle agent waits for its automatic turn"
+
   -- A side agent on the user's own computer already has its tools: nothing to approve.
   check ((← ask "fa-local" "Run a script").fieldStr? "error" == some "local_side_agent") "a local side agent is not offered an upgrade"
   -- The user reads one plain line, whatever the agent wrote.
@@ -255,6 +264,7 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   add "fa-ended" "readonly" "remote" sideTags
   let endedId := ((← ask "fa-ended" "Late").fieldStr? "request_id").getD ""
   sql store.missionsDb "UPDATE missions SET status='cancelled' WHERE id='fa-ended';"
+  check ((← ask "fa-ended" "Still here").fieldStr? "error" == some "mission_ended") "a stopped agent cannot ask again"
   check (match ← decideFullAccess store endedId true (now + 5) with | .error (409, _) => true | _ => false)
     "an ended agent cannot be upgraded by a stale request"
   check ((← mode "fa-ended").1 == "readonly") "and stays read-only"
@@ -266,10 +276,12 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   check (match ← revokeFullAccess? store denyId (now + 9) with | some (.error (409, _)) => true | _ => false)
     "only an approval can be revoked"
   sql store.missionsDb "UPDATE missions SET status='active' WHERE id='fa-side';"
-  for (job, state) in [("fa-job-running", "running"), ("fa-job-sending", "submitting"), ("fa-job-done", "succeeded")] do
+  for (job, state, built) in [("fa-job-running", "running", "writer"), ("fa-job-sending", "submitting", "writer"),
+      ("fa-job-reading", "submitting", "readonly"), ("fa-job-done", "succeeded", "writer")] do
     sql store.missionsDb
-      "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES(?1,'fa-side','n1',?2,'{}',?3,?3);"
-      #[job, state, nowIso]
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
+       "VALUES(?1,'fa-side','n1',?2,json_object('authority_mode',?4),?3,?3);")
+      #[job, state, nowIso, built]
   let some (.ok revoked) ← revokeFullAccess? store rid (now + 9) | throw (IO.userError "full access: revoke failed")
   let stop? := revoked.field? "stop"
   check (stop?.bind (·.fieldStr? "mission_id") == some "fa-side" && stop?.bind (·.fieldNat? "run_generation") == some 1)
@@ -281,6 +293,7 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
     return ((rows[1]?).bind (·[0]?)).getD ""
   check ((← jobState "fa-job-running") == "cancel_requested" && (← jobState "fa-job-done") == "succeeded") "its running job is told to stop"
   check (← launchRevokedUnlocked store "fa-side" "readonly" "fa-job-sending") "a launch already on its way cannot start"
+  check (!(← launchRevokedUnlocked store "fa-side" "readonly" "fa-job-reading")) "a read-only launch on its way is left alone"
   check (← launchRevokedUnlocked store "fa-side" "writer" "fa-job-new") "nor can one prepared with the old tools"
   check (!(← launchRevokedUnlocked store "fa-side" "readonly" "fa-job-new")) "a read-only turn still starts"
   check (!(← launchRevokedUnlocked store "fa-review" "writer" "fa-job-new")) "other missions are not affected"

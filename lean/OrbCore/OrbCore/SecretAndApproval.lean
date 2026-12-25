@@ -1263,6 +1263,8 @@ def mcpRequestFullAccess (st : CoreStore) (callerMid reason : String) (nowEpochS
     let m ← match ← sideMissionUnlocked st callerMid with
       | .ok m => pure m
       | .error e => return .error e
+    if sideMissionEnded m then
+      return .ok (refuse "mission_ended" "This side agent was stopped, so it cannot ask for anything.")
     if m.placement == "client" then
       return .ok (refuse "local_side_agent" "This side agent runs on the user's own computer with its normal tools, so there is nothing to request.")
     if m.mode != "readonly" then
@@ -1321,6 +1323,16 @@ def decideFullAccess (st : CoreStore) (reqId : String) (approve : Bool)
       if let .error e ← setSideAuthorityUnlocked st mid m (if approve then "writer" else "readonly") nowIso then
         return .error e
       if !sideMissionEnded m then
+        -- An idle agent now waits for a wake-up, as after `schedule_wakeup`. A finished Goal stays finished.
+        if let .error e ← execParamQueryUnlocked st.missionsDb
+            ("UPDATE missions SET goal_mode=CASE WHEN terminal_reason='remote_goal_complete' THEN 0 ELSE goal_mode END," ++
+             "status='awaiting_user',terminal_reason='awaiting_wakeup' WHERE id=?1 AND status='completed';") #[mid] then
+          return .error e
+        -- The newest answer is the one the agent hears.
+        if let .error e ← execParamQueryUnlocked st.missionsDb
+            "UPDATE mission_continuations SET phase=4,error='superseded',updated_at=?2 WHERE mission_id=?1 AND source='full-access' AND phase=1;"
+            #[mid, nowIso] then
+          return .error e
         let prompt := if approve then
             "The user approved full access. You can now run commands, edit files and use the network and GitHub like a normal mission. Continue the request you were working on."
           else "The user declined full access. Finish the request as well as you can read-only, and say what you could not do."
@@ -1363,7 +1375,8 @@ def revokeFullAccess? (st : CoreStore) (reqId : String) (nowEpochSec : UInt64) :
           #[mid, nowIso] then return .error e
       if let .error e ← write
           ("UPDATE remote_node_jobs SET payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.authority_revoked',1)," ++
-           "updated_at=?2 WHERE mission_id=?1 AND state IN ('submitting','uncertain');") #[mid, nowIso] then return .error e
+           "updated_at=?2 WHERE mission_id=?1 AND state IN ('submitting','uncertain') " ++
+           "AND COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.authority_mode') END,'')<>'readonly';") #[mid, nowIso] then return .error e
       if let .error e ← write
           ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 WHERE mission_id=?1 AND state NOT IN " ++
            "('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
