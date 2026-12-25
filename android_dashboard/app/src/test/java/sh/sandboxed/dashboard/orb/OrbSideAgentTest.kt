@@ -53,6 +53,14 @@ class OrbSideAgentTest {
     }
 
     @Test
+    fun onlyAKnownReadOnlySessionIsRotated() {
+        assertTrue(OrbSideAgent.shouldRotateIdleSession("readonly", 1000, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession("readonly", 0, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession("writer", 1000, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession(null, 1000, 0L))
+    }
+
+    @Test
     fun mergeTurnsDeduplicatesCollidingIdsAndBoundsVisibleWindow() {
         val perThread = (0 until 25).map { threadIdx ->
             val count = if (threadIdx == 0) 11 else 10

@@ -258,6 +258,11 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
   check (match ← decideFullAccess store endedId true (now + 5) with | .error (409, _) => true | _ => false)
     "an ended agent cannot be upgraded by a stale request"
   check ((← mode "fa-ended").1 == "readonly") "and stays read-only"
+  sql store.missionsDb "UPDATE missions SET status='completed' WHERE id='fa-ended';"
+  check (match ← decideFullAccess store endedId true (now + 6) with | .error (409, _) => true | _ => false)
+    "resuming the agent does not bring its old request back"
+  let renewed := ((← ask "fa-ended" "Another reason").fieldStr? "request_id").getD ""
+  check (!renewed.isEmpty && renewed != endedId) "it asks again with its current reason"
   check (match ← revokeFullAccess? store denyId (now + 9) with | some (.error (409, _)) => true | _ => false)
     "only an approval can be revoked"
   sql store.missionsDb "UPDATE missions SET status='active' WHERE id='fa-side';"

@@ -5117,6 +5117,7 @@ partial def submitRemoteMissionTurn
   let proxyTokSha := missionProxyTokenSha256 prep.proxyToken
   let preMeta := renderCompact (.obj #[
     ("backend", .str spec.backend),
+    ("authority_mode", .str spec.authorityMode),
     ("side_question", .bool spec.sideQuestion),
     ("submit_lease_expires", JVal.uint64 leaseExpires),
     ("goal_generation", spec.goalDispatch?.map (fun g => JVal.uint64 g.2) |>.getD .null),
@@ -5133,6 +5134,7 @@ partial def submitRemoteMissionTurn
   let intentRes ← match spec.goalDispatch? with
     | some (cid, gen) => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       let .ok owners ← query ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1) FROM missions m WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
         #[spec.missionId, s!"{gen}", if cid.isEmpty then "1" else "0"]
         | return .error "remote_goal_owner_read_failed"
@@ -5465,7 +5467,8 @@ def reconcileUncertainRemoteSubmissions
           "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
           | return .error "remote_dispatch_pending_read_failed"
         if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
-        if ← launchRevokedUnlocked store mid "readonly" jid then return .error "remote_authority_revoked"
+        let launchedAs := (metaJv.fieldStr? "authority_mode").getD ""
+        if ← launchRevokedUnlocked store mid launchedAs jid then return .error "remote_authority_revoked"
         let .ok gRows ← execParamQueryUnlocked store.missionsDb
           "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
           #[mid] | return .error "remote_dispatch_generation_read_failed"
@@ -5488,7 +5491,7 @@ def reconcileUncertainRemoteSubmissions
           | .error e => return .error e
           | .ok false => return .error "remote_goal_dispatch_fenced"
           | .ok true => pure ()
-        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso
+        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso launchedAs
         if let .error e ← insertMissionRunUnlocked
           store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
           s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e

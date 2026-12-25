@@ -152,6 +152,11 @@ object OrbSideAgent {
     fun shouldRotateSession(turnCount: Int, maxSequence: Long): Boolean =
         turnCount >= MAX_SESSION_TURNS || maxSequence >= MAX_SESSION_EVENTS
 
+    /** Approved full access belongs to its session: a fresh one would be read-only again. A row without
+     *  the field (a warm pointer) is unknown, so keep the session. */
+    fun shouldRotateIdleSession(authorityMode: String?, turnCount: Int, maxSequence: Long): Boolean =
+        authorityMode == "readonly" && shouldRotateSession(turnCount, maxSequence)
+
     private val syntheticNoteRegex = Regex(
         """^Remote (?:node '[^']+'|\w+) job [0-9a-f-]{36} (?:on node '[^']+' )?(?:finished with(?:out assistant text| state)|reached state) """
     )
@@ -1158,9 +1163,8 @@ fun OrbSideAgentSheet(
                 )
             } else 0L
             val boundSeqCursor = boundMaxSeq.takeIf { it > 0L }
-            // Approved full access belongs to this session: a fresh one would be read-only again. A row
-            // without the field (a warm pointer) is unknown, so keep the session.
-            val rotateIdle = !isTargetLive && currentBound?.str("authority_mode") == "readonly" && followUps.count == 0 && OrbSideAgent.shouldRotateSession(boundTurnCount, boundMaxSeq)
+            val rotateIdle = !isTargetLive && followUps.count == 0 &&
+                OrbSideAgent.shouldRotateIdleSession(currentBound?.str("authority_mode"), boundTurnCount, boundMaxSeq)
             val canReuse = !freshSession && !rotateIdle && (isTargetLive || followUps.count > 0 || currentStatus in OrbSideAgent.resumableStatuses)
 
             if (targetId != null && canReuse) {

@@ -466,8 +466,12 @@ private def runFleetProvSecChecks
   let (fullSt, fullBody) ← restSigned "/api/approvals/approve-all" (batch digest)
   check (fullSt == 200 && fullBody.contains "\"approved\":1" && (← sideMode) == "writer")
     s!"a signed approval upgrades the side agent (st={fullSt} body={fullBody})"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET status='active' WHERE id='m-r17-side';" #[]
   let (revokeSt, _) ← rest "DELETE" s!"/api/mission-access/{fullId}" ""
   check (revokeSt == 200 && (← sideMode) == "readonly") "revoking makes it read-only again"
+  let .ok stopped ← execParamQuery store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id='m-r17-side';" #[]
+    | throw (IO.userError "R17 side mission stop read")
+  check (((stopped[1]?).bind (·[0]?)).getD "" == "interrupted:full_access_revoked") "and ends the turn that was running with it"
   let (_, log) ← rest "GET" "/api/mission-access?full_access=1" ""
   let (_, oldLog) ← rest "GET" "/api/mission-access" ""
   check (log.contains fullId && log.contains "\"revoked\"" && !oldLog.contains fullId) "the activity log shows it, to clients that label it"

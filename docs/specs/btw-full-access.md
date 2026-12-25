@@ -20,7 +20,7 @@ more, the agent asks for it and the user answers with one fingerprint.
    turn change together or not at all. Two answers at once count once, and the
    record always matches what the agent can do. The mission's other tags stay, so
    it is the same `/btw` thread. A request whose mission ended or was deleted
-   reads "expired". No other mission changes, a copy of the agent starts
+   reads "expired", and resuming that mission does not bring it back. No other mission changes, a copy of the agent starts
    read-only, and secrets and root keep their own approvals.
 5. **When it applies.** Orb tools open immediately. The shell and file tools
    belong to the harness process, so they start with the next turn. Core starts
