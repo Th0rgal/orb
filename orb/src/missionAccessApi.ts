@@ -6,7 +6,8 @@ import { signedApi } from "./deviceApproval";
  * outside its tree. Approving needs this device's Touch ID signature (Core
  * always requires it); grants expire and can be revoked.
  */
-export type AccessScope = "read" | "control";
+/** `full`: a read-only `/btw` agent asks to become a full mission. Its target is itself. */
+export type AccessScope = "read" | "control" | "full";
 export type AccessState = "pending" | "approved" | "denied" | "expired" | "revoked";
 export type ExternalClientKind = "local_mcp" | "cli" | "ci" | "webhook";
 
@@ -30,7 +31,7 @@ export interface MissionAccessRequest {
   target_title?: string | null;
   scope: AccessScope;
   reason: string;
-  ttl_hours: number;
+  ttl_hours?: number;
   state: AccessState;
   created_at: string;
   decided_at?: string | null;
@@ -54,7 +55,7 @@ export interface MissionAccessSnapshot {
   audit: MissionAccessAudit[];
 }
 
-export const getMissionAccess = () => api<MissionAccessSnapshot>("/api/mission-access");
+export const getMissionAccess = () => api<MissionAccessSnapshot>("/api/mission-access?full_access=1");
 
 const answered = <T,>(id: string, result: Promise<T>) =>
   result.then((value) => { window.dispatchEvent(new CustomEvent("orb:mission-access-answered", { detail: { id } })); return value; });
@@ -131,7 +132,8 @@ export const approveMissionAccess = (r: MissionAccessRequest, ttlHours?: number)
     "POST",
     `/api/mission-access/${encodeURIComponent(r.id)}/approve`,
     { ttl_hours: ttlHours ?? r.ttl_hours },
-    `let ${actorLabel(r)} ${r.scope === "control" ? "control" : "read"} ${missionLabel(r.target_title, r.target_mission_id)}`,
+    r.scope === "full" ? `give ${actorLabel(r)} full access`
+      : `let ${actorLabel(r)} ${r.scope === "control" ? "control" : "read"} ${missionLabel(r.target_title, r.target_mission_id)}`,
   ));
 
 export const denyMissionAccess = (r: MissionAccessRequest) =>
@@ -145,6 +147,6 @@ export const denyMissionAccess = (r: MissionAccessRequest) =>
 export const revokeMissionAccess = (id: string) =>
   answered(id, api<MissionAccessRequest>(`/api/mission-access/${encodeURIComponent(id)}`, { method: "DELETE" }));
 
-/** Approved and not yet expired. */
+/** Approved and not yet expired. Full access lasts until it is revoked. */
 export const liveGrant = (r: MissionAccessRequest, now = Date.now()) =>
-  r.state === "approved" && !!r.expires_at && Date.parse(r.expires_at) > now;
+  r.state === "approved" && (r.scope === "full" || (!!r.expires_at && Date.parse(r.expires_at) > now));

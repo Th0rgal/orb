@@ -141,11 +141,11 @@ data class OrbDemoBundle(
         if (path == "/api/remote-nodes") return remoteNodes
         if (path == "/api/system/hermes-assistant/status") return assistantStatus
         if (path == "/api/control/inbox-state") return inboxState
-        if (path == "/api/approvals/queue") return mapOf("items" to approvalQueue, "desktop_controls" to emptyList<OrbDict>())
+        if (path.startsWith("/api/approvals/queue")) return mapOf("items" to approvalQueue, "desktop_controls" to emptyList<OrbDict>())
         if (path == "/api/approvals/devices") return mapOf("mode" to "off", "devices" to emptyList<OrbDict>())
         if (path == "/api/privilege-access") return mapOf("bunker_state" to 0, "requests" to emptyList<OrbDict>(), "bunker_incidents" to emptyList<OrbDict>())
         if (path == "/api/mesh/status") return mapOf("bunker_state" to 0, "enabled" to false)
-        if (path == "/api/mission-access") return mapOf("requests" to emptyList<OrbDict>(), "audit" to emptyList<OrbDict>())
+        if (path.startsWith("/api/mission-access")) return mapOf("requests" to emptyList<OrbDict>(), "audit" to emptyList<OrbDict>())
         if (path == "/api/bitwarden/requests" || path == "/api/bitwarden/pending") return mapOf("requests" to emptyList<OrbDict>())
         if (path == "/api/cloud/accounts") return mapOf("items" to emptyList<OrbDict>())
         if (path == "/api/cloud/usage") return mapOf("accounts" to emptyMap<String, Any?>())

@@ -60,10 +60,10 @@ describe('approval queue',()=>{
   const priv={id:'p1',state:'pending',scope:'service_deploy',target_host:'agent-core',requester_mission_id:'m1',requester_title:'Ship usage fix',reason:'deploy',ttl_minutes:240,session_scoped:true,created_at:'2026-10-27T10:00:00Z'};
   const access={id:'a1',state:'pending',scope:'read',requester_mission_id:'m2',requester_title:'Fleet health',target_mission_id:'t1',target_title:'Disk cleanup',reason:'r',ttl_hours:24,created_at:'2026-10-27T09:00:00Z'};
   vi.mocked(api).mockImplementation(async(path:string)=>{
-   if(path==='/api/approvals/queue')throw new (ApiError as any)(404,'Not Found');
+   if(path.startsWith('/api/approvals/queue'))throw new (ApiError as any)(404,'Not Found');
    if(path==='/api/privilege-access')return {bunker_state:0,requests:[priv,{...priv,id:'p0',state:'approved'}],audit:[],command_audit:[]};
    if(path==='/api/bitwarden/broker')throw new Error('Bitwarden is not configured');
-   if(path==='/api/mission-access')return {requests:[access],audit:[]};
+   if(path.startsWith('/api/mission-access'))return {requests:[access],audit:[]};
    throw new Error(path);
   });
   const {items}=await getApprovalQueue();
@@ -123,5 +123,15 @@ describe('approval queue',()=>{
   expect(ctrl.risk).toBe('elevated');
   expect(itemTitle(ctrl)).toBe('Control Disk cleanup');
   expect(itemDetail(ctrl)).toBe('Allows messages, answers, cancel and resume · 12 h');
+ });
+ it('offers full access for a /btw agent under its own label, and never as "read only"',async()=>{
+  const full=legacyItem('mission_access',{id:'a3',state:'pending',scope:'full',requester_mission_id:'s1',requester_title:'Bench · btw',target_mission_id:'s1',target_title:'Bench · btw',reason:'Read a private repository',created_at:''} as any);
+  expect([full.tier,full.risk]).toEqual(['full_access','elevated']);
+  expect(itemTitle(full)).toBe('Give Bench · btw full access');
+  expect(itemDetail(full)).toContain('until you revoke it');
+  vi.mocked(api).mockResolvedValueOnce({items:[full]});
+  await getApprovalQueue();
+  // Core lists it only for clients that ask, since older ones would mislabel it.
+  expect(api).toHaveBeenCalledWith('/api/approvals/queue?full_access=1');
  });
 });

@@ -20,7 +20,8 @@ function normalizeSchema(raw?: JsonObj): JsonObj {
 
 /** Orb MCP tools a read-only (plan, `/btw`) Pi turn keeps: reads of configuration, missions,
  * boards, machines, budgets, consult results and memory. Core refuses every mutating tool to a
- * read-only mission anyway (`isMutatingControlTool`); this keeps them out of the model's tools. */
+ * read-only mission anyway (`isMutatingControlTool`); this keeps them out of the model's tools.
+ * `request_full_access` changes nothing by itself: the user's fingerprint does. */
 export const READONLY_SANDBOXED_TOOLS: ReadonlySet<string> = new Set([
   "get_capabilities", "get_action", "wait_actions",
   "get_mission", "get_mission_events", "get_mission_health", "get_mission_diagnostics",
@@ -29,7 +30,7 @@ export const READONLY_SANDBOXED_TOOLS: ReadonlySet<string> = new Set([
   "list_managed_machines", "list_managed_snapshots", "get_compute_fleet", "get_budget",
   "get_consult_result", "get_cloud_execution", "list_cloud_accounts", "list_macbook_tethers",
   "list_workspaces", "get_workspace", "list_workspace_templates", "get_workspace_template",
-  "get_dev_access", "read_dev_logs", "list_privileged_access",
+  "get_dev_access", "read_dev_logs", "list_privileged_access", "request_full_access",
   "memory_recall", "memory_search_knowledge", "memory_get_knowledge_page", "memory_get_knowledge_tree",
 ]);
 

@@ -888,7 +888,7 @@ def dispatchMcpToolCall
     (toolName == "request_privileged_access" && (args.fieldStr? "scope").getD "" == "dev_operator")
   let ownsDevMission ← if devTool && !claims.isExternal && !callerMid.isEmpty then
     checkTenantMission callerMid false else pure false
-  if tenantScoped && #["request_mission_access", "list_mission_access"].contains toolName &&
+  if tenantScoped && #["request_mission_access", "list_mission_access", "request_full_access"].contains toolName &&
       (!userIsAdmin || !callerMid.isEmpty) then
     unless !callerMid.isEmpty && (← checkTenantMission callerMid false) do
       return mcpErr "not_found" "Mission not found"
@@ -3155,6 +3155,18 @@ def dispatchMcpToolCall
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
       else if !callerMid.isEmpty then "mission:" ++ callerMid else ""
     return mcpOk (← mcpRequestMissionAccess store.rootDir callerMid targetMid reason ttlHrs nowEpochSec callerSubject)
+
+  | "request_full_access" =>
+    if claims.isExternal || callerMid.isEmpty then
+      return mcpErr "side_agent_required" "Only a /btw side agent can ask for full access"
+    let ask := do mcpRequestFullAccess store store.rootDir callerMid ((args.fieldStr? "reason").getD "") (← coreEpochSec)
+    let mut res ← ask
+    -- A local side agent has no Core wake-up, so it waits here for the fingerprint.
+    for _ in [:25] do
+      if res.fieldStr? "status" != some "pending" || res.fieldBool? "auto_resume" == some true then break
+      IO.sleep 1000
+      res ← ask
+    return mcpOk res
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId

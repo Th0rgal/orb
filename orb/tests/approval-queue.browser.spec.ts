@@ -131,7 +131,7 @@ test('a Core without the queue still shows a pending privilege request, approved
  const card=page.getByTestId('approval-queue-card');
  await expect(card.locator('.toast-title strong')).toHaveText('Service deploy on agent-core');
  await expect(card.locator('.toast-sub')).toHaveText('asked by Ship usage fix');
- await expect.poll(()=>sent(page)).toContain('GET /api/approvals/queue');
+ await expect.poll(()=>sent(page)).toContain('GET /api/approvals/queue?full_access=1');
  await card.locator('.secret-bar').getByRole('button',{name:'Allow'}).click();
  await expect.poll(()=>sent(page)).toContain('POST /api/privilege-access/p9/approve');
  expect(await sent(page)).not.toContain('POST /api/approvals/approve-all');

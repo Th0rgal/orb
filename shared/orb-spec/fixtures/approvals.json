@@ -171,6 +171,11 @@
       "kind": "mission_access",
       "tier": "control_mission",
       "risk": "elevated"
+    },
+    {
+      "kind": "mission_access",
+      "tier": "full_access",
+      "risk": "elevated"
     }
   ],
   "labels": [
@@ -423,6 +428,24 @@
       "title": "Control Disk cleanup",
       "requester": "Fleet health",
       "detail": "Allows messages, answers, cancel and resume \u00b7 12 h"
+    },
+    {
+      "item": {
+        "kind": "mission_access",
+        "tier": "full_access",
+        "target": "5e6f7a8b-0000-4000-8000-000000000003",
+        "risk": "elevated",
+        "requester_title": "Disk cleanup \u00b7 btw",
+        "requester_mission_id": "5e6f7a8b-0000-4000-8000-000000000003",
+        "request": {
+          "scope": "full",
+          "target_title": "Disk cleanup \u00b7 btw",
+          "target_mission_id": "5e6f7a8b-0000-4000-8000-000000000003"
+        }
+      },
+      "title": "Give Disk cleanup \u00b7 btw full access",
+      "requester": "Disk cleanup \u00b7 btw",
+      "detail": "Can run commands, edit files, and use the network and GitHub \u00b7 until you revoke it"
     }
   ],
   "summaries": [

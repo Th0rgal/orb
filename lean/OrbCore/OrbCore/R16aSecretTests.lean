@@ -146,6 +146,77 @@ private def exercise (root : System.FilePath) (store : CoreStore) (mc : ManagedC
     stop.set true
     IO.ofExcept server.get
 
+/-- docs/specs/btw-full-access.md: one fingerprint turns a read-only `/btw` agent into a full mission. -/
+private def exerciseFullAccess (store : CoreStore) : IO Unit := do
+  let .ok () ← OrbCore.QueueCont.ensureQueueContSchema store
+    | throw (IO.userError "full access: ensureQueueContSchema failed")
+  let now : UInt64 := 1795800000
+  let nowIso := formatEpochIso8601Utc now
+  let add (id mode placement tags : String) : IO Unit := do
+    let .ok () ← insertNewMission store {
+        id, title := "Side · btw", status := "completed", backend := "pi", modelOverride := "", modelEffort := "",
+        workingDirectory := "/tmp", project := "", folder := "", createdAt := nowIso, updatedAt := nowIso,
+        totalCostCents := 0, authorityMode := mode, placementKind := placement, reservedDiskGib := 0,
+        nodeBootEpoch := store.bootEpoch, tagsJson := tags, track := "", repo := "", ownerUserId := "admin"
+      } | throw (IO.userError s!"full access: insert {id} failed")
+  let sideTags := "[\"pr-readonly\",\"side-question\",\"btw-parent:p\",\"remote-node:n1\"]"
+  add "fa-side" "readonly" "remote" sideTags
+  add "fa-deny" "readonly" "remote" sideTags
+  add "fa-local" "readonly" "client" sideTags
+  add "fa-review" "readonly" "remote" "[\"pr-readonly\"]"
+  let mode (id : String) : IO (String × String) := do
+    let .ok rows ← execParamQuery store.missionsDb "SELECT authority_mode,tags FROM missions WHERE id=?1;" #[id]
+      | throw (IO.userError "full access: read mission")
+    return (((rows[1]?).bind (·[0]?)).getD "", ((rows[1]?).bind (·[1]?)).getD "")
+  let wakes (id : String) : IO (Array String) := do
+    let .ok rows ← execParamQuery store.missionsDb
+        "SELECT prompt FROM mission_continuations WHERE mission_id=?1 AND phase=1 AND trigger_kind='time' AND source='full-access';" #[id]
+      | throw (IO.userError "full access: read continuations")
+    return (rows.extract 1 rows.size).filterMap (·[0]?)
+  let ask (id reason : String) (at' : UInt64 := now) := mcpRequestFullAccess store store.rootDir id reason at'
+
+  -- Only a read-only side agent can ask, only with a reason, and asking changes nothing.
+  check ((← ask "fa-review" "x").fieldStr? "error" == some "not_a_side_agent") "a read-only reviewer cannot escalate itself"
+  check ((← ask "fa-missing" "x").fieldStr? "status" == some "denied") "an unknown mission cannot ask"
+  check ((← ask "fa-side" "  ").fieldStr? "error" == some "reason_required") "the user always sees a reason"
+  let first ← ask "fa-side" "Read a private repository on GitHub"
+  let rid := (first.fieldStr? "request_id").getD ""
+  check (first.fieldStr? "status" == some "pending" && first.fieldBool? "auto_resume" == some true && !rid.isEmpty) "the request waits for the user"
+  check ((← ask "fa-side" "again").fieldStr? "request_id" == some rid) "asking twice shows one request"
+  check ((← mode "fa-side").1 == "readonly" && (← wakes "fa-side").isEmpty) "a pending request grants nothing"
+
+  -- Approval upgrades that mission only, and starts its next turn.
+  let .ok approved ← decideFullAccess store store.rootDir rid true (now + 5) | throw (IO.userError "full access: approve failed")
+  let (m, tags) ← mode "fa-side"
+  check (approved.fieldStr? "status" == some "approved" && m == "writer") "approval makes the side agent a full mission"
+  check (tags.contains "pr-writer" && !tags.contains "pr-readonly" && tags.contains "btw-parent:p" && tags.contains "remote-node:n1")
+    "its other tags survive, so it stays the same /btw thread"
+  check ((← mode "fa-deny").1 == "readonly") "other side agents stay read-only"
+  let woke ← wakes "fa-side"
+  check (woke.size == 1 && (woke[0]!).contains "approved full access") "approval resumes the agent once"
+  check ((← ask "fa-side" "more").fieldStr? "status" == some "approved") "an upgraded agent is told it already has access"
+  check (match ← decideFullAccess store store.rootDir rid true (now + 6) with | .error (409, _) => true | _ => false)
+    "a decided request cannot be approved again"
+
+  -- A refusal grants nothing, wakes the agent, and is not asked again right away.
+  let denyId := ((← ask "fa-deny" "Push a branch").fieldStr? "request_id").getD ""
+  let .ok _ ← decideFullAccess store store.rootDir denyId false (now + 5) | throw (IO.userError "full access: deny failed")
+  check ((← mode "fa-deny").1 == "readonly" && (← wakes "fa-deny").size == 1) "a refusal keeps it read-only and resumes it"
+  check ((← ask "fa-deny" "Push a branch" (now + 60)).fieldStr? "error" == some "declined") "a refusal is not asked again in a loop"
+  check ((← ask "fa-deny" "Push a branch" (now + 700)).fieldStr? "status" == some "pending") "it can be asked again later"
+  check (match ← decideFullAccess store store.rootDir denyId true (now + 8) with | .error (409, _) => true | _ => false)
+    "an old refusal cannot be turned into an approval"
+
+  -- A local side agent has no Core wake-up: it waits inside the call.
+  let localAsk ← ask "fa-local" "Run a script"
+  check (localAsk.fieldBool? "auto_resume" == some false) "a local side agent is told to keep waiting"
+  let .ok _ ← decideFullAccess store store.rootDir ((localAsk.fieldStr? "request_id").getD "") true (now + 5)
+    | throw (IO.userError "full access: local approve failed")
+  check ((← mode "fa-local").1 == "writer" && (← wakes "fa-local").isEmpty) "a local approval upgrades without a Core turn"
+  -- Only a side mission's authority can be switched this way.
+  check (match ← setSideMissionAuthority store "fa-review" "writer" nowIso with | .error "not_a_side_agent" => true | _ => false)
+    "no other mission can be upgraded through this path"
+
 private def exerciseHybridSecretApproval (store : CoreStore) : IO Unit := do
   -- Ensure `mission_continuations` exists in this fresh fixture DB.
   let .ok () ← OrbCore.QueueCont.ensureQueueContSchema store
@@ -224,6 +295,7 @@ def run : IO Unit := IO.FS.withTempDir fun root => do
   let .ok store ← openCoreStore (root / "core").toString | throw (IO.userError "R16a Core fixture store")
   try
     exerciseHybridSecretApproval store
+    exerciseFullAccess store
     let .ok mc ← openManagedComputeStore (root / "managed.db").toString
       | throw (IO.userError "R16a managed fixture store")
     try withFakeVault root (exercise root store mc)

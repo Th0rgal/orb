@@ -973,7 +973,7 @@ private def buildMissionAccessApprovalItem (rRaw : JVal) (nowIso : String) : JVa
   let rNorm := normalizeMissionAccessRequestJVal rRaw nowIso
   let rid := (rNorm.fieldStr? "id").getD ""
   let scope := (rNorm.fieldStr? "scope").getD "read"
-  let tier := if scope == "control" then "control_mission" else "read_mission"
+  let tier := if scope == "control" then "control_mission" else if scope == "full" then "full_access" else "read_mission"
   let targetMid := (rNorm.fieldStr? "target_mission_id").getD ""
   let ttlH := (rNorm.fieldNat? "ttl_hours").getD 24
   let mid := ((rNorm.fieldStr? "requester_mission_id").orElse (fun _ => rNorm.fieldStr? "mission_id") |>.getD "")
@@ -1159,6 +1159,116 @@ def notifyPrivilegeApprovalDecision
     discard <| appendMissionEvent st mid "privilege_approval_decided" evPayload nowIso
   if let some cb := onMissionEvent? then
     cb mid "privilege_approval_decided" evPayload
+
+/-! ## Full access for a `/btw` side agent (`request_full_access`, docs/specs/btw-full-access.md) -/
+
+/-- Switch one side mission between `readonly` and `writer`. The mission row is the only authority:
+    the tool gate reads it on every call and each new turn launches with it. -/
+def setSideMissionAuthority (st : CoreStore) (mid mode nowIso : String) : IO (Except String Unit) :=
+  withImmediateTx st.missionsDb do
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+        ("SELECT COALESCE(tags,'[]'),COALESCE(placement_kind,''),COALESCE(superseded_by_mission_id,'')," ++
+         "COALESCE(orphaned_at,''),COALESCE(reserved_disk_gib,0) FROM missions WHERE id=?1;") #[mid]
+      | return .error "mission_read_failed"
+    let some row := rows[1]? | return .error "mission_not_found"
+    let col (i : Nat) := (row[i]?).getD ""
+    let tags := parseStringJsonArray (col 0)
+    if !tags.contains "side-question" then return .error "not_a_side_agent"
+    let next := projectCompatibilityTagsJson mode (col 1) (col 2) (col 3) (((col 4).toNat?).getD 0).toUInt64 tags
+    match ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE missions SET authority_mode=?2,tags=?3,state_revision=state_revision+1,updated_at=?4 WHERE id=?1;")
+        #[mid, mode, next, nowIso] with
+    | .ok _ => return .ok ()
+    | .error e => return .error e
+
+private def isFullAccessRequest (r : JVal) : Bool := r.fieldStr? "scope" == some "full"
+
+/-- Clients released before full access label every such request "Read only". Show it only to a client
+    that asks for it, so nobody signs an upgrade that reads like something smaller. -/
+private def hidesFullAccess (rawTarget : String) : Bool :=
+  !(((rawTarget.splitOn "?").getD 1 "").splitOn "&").contains "full_access=1"
+
+private def fullAccessGrantedJson : JVal := .obj #[
+  ("status", .str "approved"),
+  ("message", .str "This side agent has full access. If bash, edit or write are missing from your tools, this turn started before the approval: end it now and Orb starts the next one with them.")]
+
+/-- A read-only `/btw` agent asks to become a full mission. It can only ask for itself. -/
+def mcpRequestFullAccess (st : CoreStore) (dataRoot callerMid reason : String)
+    (nowEpochSec : UInt64) : IO JVal := do
+  let refuse (code message : String) : JVal :=
+    .obj #[("status", .str "denied"), ("error", .str code), ("message", .str message)]
+  let some m ← getMission? st callerMid | return refuse "mission_required" "Only a /btw side agent can ask for full access."
+  if !(parseStringJsonArray m.tagsJson).contains "side-question" then
+    return refuse "not_a_side_agent" "Only a /btw side agent can ask for full access."
+  if m.authorityMode != "readonly" then return fullAccessGrantedJson
+  let why := (reason.trimAscii.toString.take 500).toString
+  if why.isEmpty then return refuse "reason_required" "Say what you need full access for; the user sees it on the approval."
+  let nowIso := formatEpochIso8601Utc nowEpochSec
+  let doc ← readDataJsonObj dataRoot "mission_access.json"
+  let reqs := (doc.fieldArr? "requests").getD #[]
+  let mine := reqs.filter fun r => isFullAccessRequest r && r.fieldStr? "requester_mission_id" == some callerMid
+  let pending (id : String) : JVal := .obj #[
+    ("status", .str "pending"), ("request_id", .str id), ("auto_resume", .bool (m.placementKind != "client")),
+    ("message", .str (if m.placementKind == "client" then
+        "Waiting for the user's fingerprint. Call request_full_access again to keep waiting."
+      else "Waiting for the user's fingerprint. Tell them in one sentence, then end your turn: Orb resumes you once they decide."))]
+  if let some r := mine.find? (·.fieldStr? "status" == some "pending") then
+    return pending ((r.fieldStr? "id").getD "")
+  -- One refusal is an answer: do not let a retry loop ask for a fingerprint again and again.
+  let recent := formatEpochIso8601Utc (nowEpochSec - min nowEpochSec 600)
+  if mine.any (fun r => r.fieldStr? "status" == some "denied" && decide (recent < (r.fieldStr? "decided_at").getD "")) then
+    return refuse "declined" "The user declined full access. Continue read-only and ask again only if they tell you to."
+  let reqId ← newUuidV4
+  let req := JVal.obj #[
+    ("id", .str reqId),
+    ("requester_mission_id", .str callerMid),
+    ("requester_subject", .str s!"mission:{callerMid}"),
+    ("requester_title", .str m.title),
+    ("target_mission_id", .str callerMid),
+    ("target_title", .str m.title),
+    ("scope", .str "full"),
+    ("reason", .str why),
+    ("status", .str "pending"),
+    ("created_at", .str nowIso)]
+  match ← writeDataJsonObj dataRoot "mission_access.json" (doc.setField "requests" (.arr (reqs.push req))) with
+  | .ok () => return pending reqId
+  | .error _ => return refuse "request_not_saved" "The request could not be saved. Try again."
+
+/-- Start the side agent's next turn with the user's decision. A local one waits inside the call instead. -/
+private def resumeAfterFullAccess (st : CoreStore) (mid reqId prompt nowIso : String) (nowEpochSec : UInt64) : IO Unit := do
+  let cid ← newUuidV4
+  discard <| execParamQuery st.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','full_access',?4,?5,?6,'full-access','','',1,?7,?7 " ++
+     "FROM missions WHERE id=?2 AND COALESCE(placement_kind,'')<>'client';")
+    #[cid, mid, s!"{nowEpochSec}", prompt, s!"full-access:{reqId}", reqId, nowIso]
+
+/-- Apply the user's answer to a pending full-access request. The mission changes first: a request
+    must never read as approved while the agent is still read-only. -/
+def decideFullAccess (st : CoreStore) (dataRoot reqId : String) (approve : Bool)
+    (nowEpochSec : UInt64) : IO (Except (Nat × String) JVal) := do
+  let nowIso := formatEpochIso8601Utc nowEpochSec
+  let doc ← readDataJsonObj dataRoot "mission_access.json"
+  let reqs := (doc.fieldArr? "requests").getD #[]
+  let some r := reqs.find? (fun x => x.fieldStr? "id" == some reqId && isFullAccessRequest x)
+    | return .error (404, "{\"error\":\"request_not_found\"}")
+  if r.fieldStr? "status" != some "pending" then return .error (409, "{\"error\":\"approval_not_pending\"}")
+  let mid := (r.fieldStr? "requester_mission_id").getD ""
+  if approve then
+    if let .error e ← setSideMissionAuthority st mid "writer" nowIso then
+      return .error (409, renderCompact (.obj #[("error", .str e)]))
+  let state := if approve then "approved" else "denied"
+  let next := r.setField "state" (.str state) |>.setField "status" (.str state) |>.setField "decided_at" (.str nowIso)
+  let saved ← writeDataJsonObj dataRoot "mission_access.json"
+    (doc.setField "requests" (.arr (reqs.map fun x => if x.fieldStr? "id" == some reqId then next else x)))
+  if let .error _ := saved then
+    if approve then discard <| setSideMissionAuthority st mid "readonly" nowIso
+    return .error (500, "{\"error\":\"approval_not_saved\"}")
+  resumeAfterFullAccess st mid reqId (if approve then
+      "The user approved full access. You can now run commands, edit files and use the network and GitHub like a normal mission. Continue the request you were working on."
+    else "The user declined full access. Finish the request as well as you can read-only, and say what you could not do.")
+    nowIso nowEpochSec
+  return .ok next
 
 /-- Single-host grants can last a day. Approval can shorten a request,
     never extend its signed duration. Keep the separate dev and fleet limits. -/
@@ -2199,6 +2309,7 @@ def dispatchSecretAndApprovalRoutes?
         secretRequestIsLive r nowEpochSec)
       let maPendingRaw := ((mAcc.fieldArr? "requests").getD #[]).filter (fun r =>
         ((r.fieldStr? "state").orElse (fun _ => r.fieldStr? "status") |>.getD "") == "pending")
+      let maPendingRaw := if hidesFullAccess _rawTarget then maPendingRaw.filter (!isFullAccessRequest ·) else maPendingRaw
       let paPendingNorm := ((pSummary.fieldArr? "requests").getD #[]).filter (fun r =>
         (r.fieldStr? "state").getD "" == "pending")
       let secItems := secPendingRaw.map buildSecretApprovalItem
@@ -2283,7 +2394,9 @@ def dispatchSecretAndApprovalRoutes?
           let curDoc ← readDataJsonObj dataRoot "mission_access.json"
           let curReqs := (curDoc.fieldArr? "requests").getD #[]
           let curGrants := (curDoc.fieldArr? "grants").getD #[]
-          if let some r := curReqs.find? (fun x => (x.fieldStr? "id").getD "" == bId) then
+          if curReqs.any (fun x => x.fieldStr? "id" == some bId && isFullAccessRequest x) then
+            if let .ok _ ← decideFullAccess st dataRoot bId true nowEpochSec then approvedCnt := approvedCnt + 1
+          else if let some r := curReqs.find? (fun x => (x.fieldStr? "id").getD "" == bId) then
             let ttlH := (r.fieldNat? "ttl_hours").getD 24
             let expEp := nowEpochSec + (ttlH * 3600).toUInt64
             let expIso := formatEpochIso8601Utc expEp
@@ -2544,7 +2657,8 @@ def dispatchSecretAndApprovalRoutes?
     let grants := (doc.fieldArr? "grants").getD #[]
     let audit := (doc.fieldArr? "audit").getD #[]
     if method == "GET" && cleanPath == "/api/mission-access" then
-      let normReqs := (reqs.map (fun r => normalizeMissionAccessRequestJVal r nowIso)).reverse
+      let shown := if hidesFullAccess _rawTarget then reqs.filter (!isFullAccessRequest ·) else reqs
+      let normReqs := (shown.map (fun r => normalizeMissionAccessRequestJVal r nowIso)).reverse
       return okJson 200 (renderCompact (.obj #[
         ("requests", .arr normReqs),
         ("grants", .arr grants),
@@ -2556,6 +2670,10 @@ def dispatchSecretAndApprovalRoutes?
       let bodyJv := (OrbBin.Json.parseBytes bodyBytes).toOption.getD (.obj #[])
       let some r := reqs.find? (fun x => (x.fieldStr? "id").getD "" == reqId)
         | return okJson 404 "{\"error\":\"request_not_found\"}"
+      if isFullAccessRequest r then
+        match ← decideFullAccess st dataRoot reqId true nowEpochSec with
+        | .ok v => return okJson 200 (renderCompact (v.setField "ok" (.bool true)))
+        | .error (code, body) => return okJson code body
       let ttlH := (bodyJv.fieldNat? "ttl_hours").getD ((r.fieldNat? "ttl_hours").getD 24)
       let expEp := nowEpochSec + (ttlH * 3600).toUInt64
       let expIso := formatEpochIso8601Utc expEp
@@ -2594,6 +2712,10 @@ def dispatchSecretAndApprovalRoutes?
         if cleanPath.endsWith "/deny" then ((cleanPath.drop 20).dropEnd 5).toString
         else ((cleanPath.drop 20).dropEnd 7).toString
       let reqId := if stripped.startsWith "requests/" then (stripped.drop 9).toString else stripped
+      if reqs.any (fun x => x.fieldStr? "id" == some reqId && isFullAccessRequest x) then
+        match ← decideFullAccess st dataRoot reqId false nowEpochSec with
+        | .ok v => return okJson 200 (renderCompact (v.setField "ok" (.bool true)))
+        | .error (code, body) => return okJson code body
       let mut deniedReq? : Option JVal := none
       let mut nextReqs : Array JVal := #[]
       for x in reqs do
@@ -2613,6 +2735,10 @@ def dispatchSecretAndApprovalRoutes?
       -- A request and its grant are one authority record: revoking either id
       -- revokes both, including the historical request-id DELETE (`SEC-07`).
       let matchedReq? := reqs.find? (fun x => (x.fieldStr? "id").getD "" == id)
+      if let some r := matchedReq? then
+        if isFullAccessRequest r && r.fieldStr? "status" == some "approved" then
+          if let .error e ← setSideMissionAuthority st ((r.fieldStr? "requester_mission_id").getD "") "readonly" nowIso then
+            return okJson 409 (renderCompact (.obj #[("error", .str e)]))
       let linkedGid :=
         match matchedReq?.bind (·.fieldStr? "grant_id") with
         | some g => g.trimAscii.toString

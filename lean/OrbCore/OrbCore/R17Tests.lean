@@ -418,6 +418,30 @@ private def runFleetProvSecChecks
   check (batchAppSt == 409 && batchAppBody.contains "unsupported_secret_tier" &&
     ((brokerAfterApprove.fieldArr? "grants").getD #[]).isEmpty)
     s!"SEC-06 batch approve refuses legacy pending secret_put and creates zero read grants (st={batchAppSt} body={batchAppBody})"
+  -- docs/specs/btw-full-access.md over the real routes: hidden from old clients, unsigned refused, signed applied, revocable.
+  let .ok () ← insertNewMission store {
+      id := "m-r17-side", title := "R17 side", status := "completed", backend := "pi", modelOverride := "", modelEffort := "",
+      workingDirectory := "/tmp", project := "", folder := "", createdAt := formatEpochIso8601Utc now,
+      updatedAt := formatEpochIso8601Utc now, totalCostCents := 0, authorityMode := "readonly", placementKind := "remote",
+      reservedDiskGib := 0, nodeBootEpoch := store.bootEpoch, tagsJson := "[\"side-question\"]", track := "", repo := "", ownerUserId := ""
+    } | throw (IO.userError "R17 side mission fixture")
+  let sideMode : IO String := do
+    let .ok rows ← execParamQuery store.missionsDb "SELECT authority_mode FROM missions WHERE id='m-r17-side';" #[]
+      | throw (IO.userError "R17 side mission read")
+    return ((rows[1]?).bind (·[0]?)).getD ""
+  let asked ← OrbCore.SecretAndApproval.mcpRequestFullAccess store store.rootDir "m-r17-side" "Clone a private repository" now
+  let fullId := (asked.fieldStr? "request_id").getD ""
+  let (_, oldQueue) ← rest "GET" "/api/approvals/queue" ""
+  let (_, newQueue) ← rest "GET" "/api/approvals/queue?full_access=1" ""
+  check (!fullId.isEmpty && !oldQueue.contains fullId && newQueue.contains fullId && newQueue.contains "\"full_access\"")
+    "full access is offered only to clients that label it"
+  let (unsignedSt, _) ← rest "POST" s!"/api/mission-access/{fullId}/approve" "{}"
+  check (unsignedSt == 403 && (← sideMode) == "readonly") "full access needs a signed approval"
+  let (fullSt, fullBody) ← restSigned "/api/approvals/approve-all" ("{\"items\":[{\"kind\":\"mission_access\",\"id\":\"" ++ fullId ++ "\"}]}")
+  check (fullSt == 200 && fullBody.contains "\"approved\":1" && (← sideMode) == "writer")
+    s!"a signed approval upgrades the side agent (st={fullSt} body={fullBody})"
+  let (revokeSt, _) ← rest "DELETE" s!"/api/mission-access/{fullId}" ""
+  check (revokeSt == 200 && (← sideMode) == "readonly") "revoking makes it read-only again"
 
 private def serveMockOrbNodeOnce (listenFd : LeanSys.Posix.Fd) (status : Nat) (ctype body : String) : IO (Task (Except IO.Error Unit)) :=
   IO.asTask (prio := .dedicated) do

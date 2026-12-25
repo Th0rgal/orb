@@ -204,7 +204,7 @@ fun OrbAppRoot(
         val privTask = async { runCatching { OrbJSON.dict(core.request("/api/privilege-access")) ?: emptyMap() } }
         val meshTask = async { runCatching { OrbJSON.dict(core.request("/api/mesh/status")) ?: emptyMap() } }
         val devicesTask = async { runCatching { OrbJSON.dict(core.request("/api/approvals/devices")) ?: emptyMap() } }
-        val queueTask = async { runCatching { OrbApprovalQueue.queueItems(OrbJSON.dict(core.request("/api/approvals/queue")) ?: emptyMap()) } }
+        val queueTask = async { runCatching { OrbApprovalQueue.queueItems(OrbJSON.dict(core.request("/api/approvals/queue?full_access=1")) ?: emptyMap()) } }
 
         val privRes = privTask.await()
         val meshRes = meshTask.await()
