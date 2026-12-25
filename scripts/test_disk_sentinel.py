@@ -32,6 +32,25 @@ class DiskSentinelTest(unittest.TestCase):
         finally:
             input_path.unlink(missing_ok=True)
 
+    def test_remote_mounts_are_sampled_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh = Path(tmp) / "ssh"
+            ssh.write_text("""#!/usr/bin/env bash
+case "${!#}" in
+  *"mountpoint -q '/mnt/spark-vault'"*) echo '100% 0' ;;
+  *"mountpoint -q '/var/lib/sandboxed-node'"*) exit 1 ;;
+  *) echo '60% 96000000000' ;;
+esac
+""")
+            ssh.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"])
+            env.pop("DISK_SENTINEL_INPUT_FILE", None)
+            out = subprocess.check_output(
+                ["bash", str(SCRIPT), "--stateless"], env=env, text=True
+            )
+            self.assertIn("DISK EMERGENCY dgx-spark-vault", out)
+            self.assertIn("DISK UNKNOWN ashur-worker", out)
+
     def test_hysteresis_escalation_cooldown_and_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state.json"
