@@ -29,6 +29,21 @@ class TestLeanNativeLl(unittest.TestCase):
             with self.subTest(parts=parts), self.assertRaises(ValueError):
                 gen_ll.scalar_probes(parts, functions, "aarch64")
 
+    def test_scalar_import_accepts_only_the_unsigned_widening_call(self) -> None:
+        functions = [{"name": "orb_foo", "params": [{"type": "uint64_t"}]}]
+        module = ('target triple = "aarch64-unknown-linux-gnu"\n'
+                  "define ccc i64 @l_probe__orb__foo(i64 %v0) {\n  %b = trunc i64 %v0 to i8\n"
+                  "  %w = call i32 @lean_native_rt_uint8_to_uint32(ARG)\n"
+                  "  %r = zext i32 %w to i64\n  ret i64 %r\n}\n")
+        for arg in ("i8 %b", "i8 zeroext %b"):
+            with self.subTest(arg=arg):
+                self.assertIn("%w = zext i8 %b to i32",
+                              gen_ll.scalar_probes([module.replace("ARG", arg)], functions, "aarch64"))
+        for bad in (module.replace("ARG", "i8 signext %b"),
+                    module.replace("ARG", "i8 zeroext %b").replace("uint8_to_uint32", "box")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                gen_ll.scalar_probes([bad], functions, "aarch64")
+
     @unittest.skipUnless(sys.platform == "linux", "the Android kernel uses freestanding ELF")
     def test_packaged_kernel_matches_lean_recovery_vectors(self) -> None:
         abi = {"aarch64": "arm64-v8a", "arm64": "arm64-v8a", "x86_64": "x86_64"}.get(platform.machine())

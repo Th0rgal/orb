@@ -39,8 +39,8 @@ STAMP_JSON = CABI_DIR / "orb_kernel_leannative.sha256"
 
 # The offline LLVM producer and its .oleans must use the same audited compiler.
 # Orb's application toolchain independently generates the C reference.
-LLVM_TOOLCHAIN = "leanprover/lean4:v4.36.0"
-LEAN_NATIVE_REV = "653b3fffd9c4e6d5a96144920b5e0a738c0b5d25"
+LLVM_TOOLCHAIN = "leanprover/lean4:v4.37.1"
+LEAN_NATIVE_REV = "d918b0120405281d218a20fafde21a0037234847"
 # LeanSys/Spec.lean at the same pin as gen_orb_kernel_unboxed.py.
 LEAN_SYS_SPEC_SHA256 = "23516fea5c5338e3d8ef260a126ce2e71a5a5c5b051adafcae19e9d1ae0f88d9"
 
@@ -1015,7 +1015,7 @@ def scalar_probes(shards: list[str], functions: list[dict], arch: str) -> str:
                 raise ValueError(f"duplicate probe {symbol}")
             # The only scalar runtime import is the unsigned widening primitive
             # in LeanNative/runtime/lean_native_rt.c. No heap, trap or foreign call.
-            body = re.sub(r"call i32 @lean_native_rt_uint8_to_uint32\(i8 (%\w+)\)",
+            body = re.sub(r"call i32 @lean_native_rt_uint8_to_uint32\(i8 (?:zeroext )?(%\w+)\)",
                           r"zext i8 \1 to i32", body)
             if "@" in body or re.search(r"\b(call|invoke)\b", body):
                 raise ValueError(f"non-scalar probe {symbol}")
@@ -1077,7 +1077,7 @@ def default_lean_bin_dir() -> Path:
             [lean_exe, "--print-prefix"], text=True
         ).strip()
         return Path(prefix) / "bin"
-    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.36.0/bin")
+    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.37.1/bin")
     return fallback
 
 
