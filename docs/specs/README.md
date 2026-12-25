@@ -1,6 +1,6 @@
 # Specification & Spec Card Index
 
-Categorized index of all behavioral specifications under `docs/specs/` (42 specs) and formal Spec Cards under `docs/spec-cards/` (9 cards), grouped by domain.
+Categorized index of all behavioral specifications under `docs/specs/` (43 specs) and formal Spec Cards under `docs/spec-cards/` (9 cards), grouped by domain.
 
 ## Quick Governance Links
 
@@ -67,6 +67,7 @@ Categorized index of all behavioral specifications under `docs/specs/` (42 specs
 
 | Spec | Focus |
 | --- | --- |
+| [btw-full-access.md](btw-full-access.md) | A read-only `/btw` agent asking to become a full mission |
 | [client-persistence.md](client-persistence.md) | Client persistence: optimistic state never reaches disk |
 | [conversation-search.md](conversation-search.md) | Global conversation search (Core SQLite FTS5 + desktop) |
 | [file-source-revisions.md](file-source-revisions.md) | File source revisions |

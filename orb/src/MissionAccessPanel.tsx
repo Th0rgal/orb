@@ -73,7 +73,7 @@ export function MissionAccessPanel(p: { onError: (message: string) => void; init
       <div class="bw-section-head">
         <h3>Mission access grants</h3>
         <span class="s-row-desc">
-          Missions can ask to read or control another mission outside their tree. Grants require Touch ID, expire, and can be revoked.
+          Missions can ask to read or control another mission outside their tree, and a side agent can ask for full access. Each needs your fingerprint and can be revoked.
         </span>
       </div>
       <Show when={pending().length > 0} fallback={<div class="bw-empty-line">No mission is waiting for access.</div>}>
@@ -81,23 +81,23 @@ export function MissionAccessPanel(p: { onError: (message: string) => void; init
           <For each={pending()}>
             {(r) => {
               const [ttl, setTtl] = createSignal(r.ttl_hours || 24);
-              const isControl = () => r.scope === "control";
+              const verb = () => r.scope === "full" ? "Full access for" : r.scope === "control" ? "Control" : "Read";
               return (
                 <div class="secret-row bw-request-row">
-                  <span class="secret-kind" title={isControl() ? "Control" : "Read"} aria-label={isControl() ? "Control" : "Read"}><EyeIcon /></span>
+                  <span class="secret-kind" title={verb()} aria-label={verb()}><EyeIcon /></span>
                   <div class="bw-request-body">
                     <div class="bw-request-line">
-                      <strong class="secret-row-key" title={`${isControl() ? "Control" : "Read"} ${target(r)}`}>{isControl() ? "Control" : "Read"} {target(r)}</strong>
+                      <strong class="secret-row-key" title={`${verb()} ${target(r)}`}>{verb()} {target(r)}</strong>
                       <span class="bw-request-meta" title={who(r)}>· {who(r)} · {since(r.created_at)}</span>
                     </div>
                     <span class="secret-row-reason" title={r.reason}>{r.reason}</span>
                   </div>
-                  <Select value={String(ttl())} aria-label="Grant lasts" onChange={(e) => setTtl(Number(e.currentTarget.value))}>
+                  <Show when={r.scope !== "full"}><Select value={String(ttl())} aria-label="Grant lasts" onChange={(e) => setTtl(Number(e.currentTarget.value))}>
                     <For each={LIFETIMES}>{([h, label]) => <option value={String(h)}>{label}</option>}</For>
-                  </Select>
+                  </Select></Show>
                   <button class="s-btn" disabled={!!busy()} onClick={() => void run(r.id, () => denyMissionAccess(r))}>Deny</button>
                   <button class="s-btn primary bw-request-ok" disabled={!!busy()} onClick={() => void run(r.id, () => approveMissionAccess(r, ttl()))}>
-                    <FingerprintIcon size={14} />{isControl() ? "Allow control" : "Allow read"}
+                    <FingerprintIcon size={14} />{r.scope === "full" ? "Allow full access" : r.scope === "control" ? "Allow control" : "Allow read"}
                   </button>
                 </div>
               );
@@ -111,8 +111,8 @@ export function MissionAccessPanel(p: { onError: (message: string) => void; init
           {(g) => (
             <div class="s-row" data-testid="mission-access-grant">
               <div class="s-row-text">
-                <div class="s-row-title">{who(g)} → {target(g)}</div>
-                <div class="s-row-desc">{g.scope === "control" ? "Control" : "Read only"} · {until(g.expires_at, now())}</div>
+                <div class="s-row-title">{g.scope === "full" ? who(g) : `${who(g)} → ${target(g)}`}</div>
+                <div class="s-row-desc">{g.scope === "full" ? "Full access · until you revoke it" : `${g.scope === "control" ? "Control" : "Read only"} · ${until(g.expires_at, now())}`}</div>
               </div>
               <div class="s-row-ctrl">
                 <button class="s-btn" disabled={!!busy()} onClick={() => void run(g.id, () => revokeMissionAccess(g.id))}>Revoke</button>

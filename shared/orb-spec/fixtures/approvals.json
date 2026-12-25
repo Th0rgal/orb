@@ -171,6 +171,11 @@
       "kind": "mission_access",
       "tier": "control_mission",
       "risk": "elevated"
+    },
+    {
+      "kind": "mission_access",
+      "tier": "full_access",
+      "risk": "elevated"
     }
   ],
   "labels": [
@@ -423,6 +428,25 @@
       "title": "Control Disk cleanup",
       "requester": "Fleet health",
       "detail": "Allows messages, answers, cancel and resume \u00b7 12 h"
+    },
+    {
+      "item": {
+        "kind": "mission_access",
+        "tier": "full_access",
+        "target": "5e6f7a8b-0000-4000-8000-000000000003",
+        "risk": "elevated",
+        "requester_title": "Disk cleanup \u00b7 btw",
+        "requester_mission_id": "5e6f7a8b-0000-4000-8000-000000000003",
+        "request": {
+          "scope": "full",
+          "target_title": "Disk cleanup \u00b7 btw",
+          "target_mission_id": "5e6f7a8b-0000-4000-8000-000000000003",
+          "ttl_hours": 0
+        }
+      },
+      "title": "Give Disk cleanup \u00b7 btw full access",
+      "requester": "Disk cleanup \u00b7 btw",
+      "detail": "Can run commands, edit files, and use the network and GitHub \u00b7 until you revoke it"
     }
   ],
   "summaries": [
@@ -520,6 +544,23 @@
         "session"
       ],
       "digest": "617ec6d41152351f09f86f601ad879216bc5b0bf94e33356e816b009e7a9579e"
+    },
+    {
+      "name": "v1 side agent full access digest",
+      "domain": "orb-approval-v1",
+      "kind": "mission_access",
+      "id": "f7a8b9c0-0000-4000-8000-000000000013",
+      "subject": {
+        "kind": "mission",
+        "mission_id": "5e6f7a8b-0000-4000-8000-000000000003"
+      },
+      "canonical_subject": "mission:5e6f7a8b-0000-4000-8000-000000000003",
+      "fields": [
+        "full",
+        "5e6f7a8b-0000-4000-8000-000000000003",
+        "0"
+      ],
+      "digest": "4e3bb290c42df3da2c600e69855eece1ee07c2c84ceb34afa344f2d0f00e7153"
     }
   ]
 }

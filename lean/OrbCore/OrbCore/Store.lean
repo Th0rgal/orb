@@ -443,7 +443,22 @@ private def contextFilterSql :=
   "typeof(COALESCE(json_extract(payload,'$.epoch'),0))='integer' AND COALESCE(json_extract(payload,'$.epoch'),0)>=0 AND " ++
   "typeof(COALESCE(json_extract(payload,'$.revision'),seq))='integer' AND COALESCE(json_extract(payload,'$.revision'),seq)>=0 END"
 
+/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
+    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
+    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
+def deadContinuationOwnerStatusesSql : String :=
+  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
+
 def missionsAdditiveAlters : Array String := #[
+  -- docs/specs/btw-full-access.md. Beside `missions`, so a decision commits with the authority it changes.
+  "CREATE TABLE IF NOT EXISTS full_access_requests(id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, title TEXT NOT NULL, " ++
+    "reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');",
+  "CREATE INDEX IF NOT EXISTS idx_full_access_mission ON full_access_requests(mission_id, status);",
+  -- A stopped, cancelled or failed mission can be resumed; its unanswered request must not come back with it.
+  "CREATE TRIGGER IF NOT EXISTS full_access_expires AFTER UPDATE OF status,superseded_by_mission_id ON missions " ++
+    "WHEN NEW.status IN (" ++ deadContinuationOwnerStatusesSql ++ ") OR COALESCE(NEW.superseded_by_mission_id,'')<>'' " ++
+    "OR (NEW.status='interrupted' AND NEW.terminal_reason IN ('hosted_stop','remote_goal_stopped')) BEGIN " ++
+    "UPDATE full_access_requests SET status='expired' WHERE mission_id=NEW.id AND status='pending'; END;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
@@ -2574,16 +2589,23 @@ def visibleContinuationSql : String :=
   "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
   "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
 
-/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
-    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
-    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
-def deadContinuationOwnerStatusesSql : String :=
-  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
-
 /-- `true` when `status` is one of `deadContinuationOwnerStatusesSql` (single source of truth). -/
 def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- A turn that was prepared with write tools must not start once they were revoked
+    (docs/specs/btw-full-access.md). `mode` is the authority the launch was built with; a revoke also
+    marks submissions already on their way. A failed read refuses. Runs in the caller's transaction. -/
+def launchRevokedUnlocked (st : CoreStore) (missionId mode jobId : String) : IO Bool := do
+  match ← execParamQueryUnlocked st.missionsDb
+      ("SELECT 1 WHERE (?2<>'readonly' AND EXISTS(SELECT 1 FROM missions m JOIN full_access_requests f ON f.mission_id=m.id " ++
+       "WHERE m.id=?1 AND m.authority_mode='readonly' AND f.status='revoked')) " ++
+       "OR EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=?3 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.authority_revoked')=1);")
+      #[missionId, mode, jobId] with
+  | .ok rows => return rows.size > 1
+  | .error _ => return true
 
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
@@ -2596,7 +2618,7 @@ def runRetrySourcesSql : String :=
 /-- Only this slot can be replaced, carried between turns or transferred.
     The prefix is a static SQL table alias (including the dot), never user input. -/
 def missionTimerSql (aliasPrefix : String) : String :=
-  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'full-access')"
 
 /-- Shared by restart and launch settlement. A run retry has its own occurrence
     identity, so another armed row cannot replace it. -/

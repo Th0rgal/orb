@@ -4073,7 +4073,8 @@ private def launchLocalCoreMissionTurn
         #[claim.id, claim.requestId, missionId, s!"{claim.generation}", s!"{nextGen}"]
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
-    carryArmedWakeupsForward query missionId nextGen.toNat ts
+    if ← launchRevokedUnlocked st.store missionId mission.authorityMode "" then return .error "launch_generation_fenced"
+    carryArmedWakeupsForward query missionId nextGen.toNat ts mission.authorityMode
     let changed ← query hostActivationSql
       #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
@@ -11854,6 +11855,23 @@ private def dispatchResumeAndSettings
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    -- Revoking full access also ends the turn that was running with it, and only that one: the fence
+    -- names its generation, and a turn that starts later is read-only already.
+    if sCode == 200 && req.method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
+      let stop? := (OrbBin.Json.parse sBody).toOption.bind (·.field? "stop")
+      if let some mid := stop?.bind (·.fieldStr? "mission_id") then
+        let gen := (stop?.bind (·.fieldNat? "run_generation")).getD 0
+        for _ in [:10] do
+          let some m ← getMission? st.store mid | break
+          if m.runGeneration.toNat != gen || !#["active", "pending", "waiting_background"].contains m.status then break
+          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false
+              (some (m.stateRevision.toNat, gen)) nowEpochSec (allowSubmitting := true) with
+          | .ok (nextGen, _) =>
+            if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid nextGen
+            break
+          -- The row moved: read it again. A submission still on its way is refused on its own.
+          | .error "transfer_source_changed" | .error "interrupt_cas_lost" => IO.sleep 100
+          | .error _ => break
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
         req.method == "GET" && cleanPath == "/api/approvals/queue" then do
         let items ← desktopApprovalItems st.store nowEpochSec

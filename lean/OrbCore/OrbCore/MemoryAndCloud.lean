@@ -1191,7 +1191,8 @@ def forkOrHandoffMission
   if let some rn := remoteNodeClean? then
     customTags := customTags.push s!"remote-node:{rn}"
 
-  let nextAuthMode := if req.sideQuestion then "readonly" else srcAuthMode
+  -- An approval belongs to one side agent: a copy of it starts read-only and asks for itself.
+  let nextAuthMode := if req.sideQuestion || srcExtraTags.contains "side-question" then "readonly" else srcAuthMode
   let nextFolder := if req.sideQuestion then "" else srcFolder
   let nextTitle :=
     match req.title? with

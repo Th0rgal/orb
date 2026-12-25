@@ -893,7 +893,7 @@ def dispatchMcpToolCall
     unless !callerMid.isEmpty && (← checkTenantMission callerMid false) do
       return mcpErr "not_found" "Mission not found"
   if !userIsAdmin && !legacyOwner && !ownsDevMission && (toolName.startsWith "secret_" ||
-      #["list_privileged_access", "request_privileged_access", "revoke_privileged_access",
+      #["request_full_access", "list_privileged_access", "request_privileged_access", "revoke_privileged_access",
         "execute_privileged_command", "get_dev_access", "deploy_dev", "read_dev_logs",
         "get_fleet_sweep", "reconcile_action", "list_cloud_accounts"].contains toolName) then
     return mcpErr "forbidden" "Administrator required"
@@ -3155,6 +3155,11 @@ def dispatchMcpToolCall
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
       else if !callerMid.isEmpty then "mission:" ++ callerMid else ""
     return mcpOk (← mcpRequestMissionAccess store.rootDir callerMid targetMid reason ttlHrs nowEpochSec callerSubject)
+
+  | "request_full_access" =>
+    if claims.isExternal || callerMid.isEmpty then
+      return mcpErr "side_agent_required" "Only a /btw side agent running on an Orb machine can ask for full access"
+    return mcpOk (← mcpRequestFullAccess store callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
