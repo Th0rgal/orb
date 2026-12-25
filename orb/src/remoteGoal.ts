@@ -73,6 +73,7 @@ export function remoteGoalStatusLabel(projection: RemoteGoalProjection, status?:
   }
   if (projection.phase === "complete") return "Goal complete";
   if (projection.phase === "stopped") return "Goal stopped";
+  if (status === "failed" && reason === "remote_node_restarted") return "Goal interrupted";
   if (projection.phase === "blocked") return "Goal blocked";
   if (projection.phase === "paused") return "Goal paused";
   return projection.iteration > 0 ? `Goal in progress · iteration ${projection.iteration}` : "Goal in progress";

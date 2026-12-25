@@ -3167,6 +3167,11 @@ def parseNodeExitError? (err : String) : Option (Int × String) := do
   let code ← (((codeTok.replace "Some(" "").replace ")" "").replace "code " "").trimAscii.toString.toInt?
   pure (code, detail.trimAscii.toString)
 
+/-- Only the worker's terminal restart receipt qualifies. A log message or
+    an unreachable worker cannot authorize another execution. -/
+def workerRestartReceipt (state : String) (receipt : JVal) : Bool :=
+  state == "lost" && receipt.fieldStr? "error" == some "node restarted while the job was in flight"
+
 /-- Trust the process receipt, never a tool status inside the log. Old nodes can
     supply only the bare exit error. An explicit code wins over an older error. -/
 def codexCrashReceipt (backend state : String) (receipt : JVal) : Bool :=
@@ -4634,7 +4639,8 @@ partial def spawnRemoteJobPoller
               let turnState := if jState == "succeeded" && piLimit then "failed" else jState
               let codexCrash := codexCrashReceipt backend turnState jv
               let termReason :=
-                if codexCrash then OrbBin.ClaudeControl.codexCrashVerdict.2
+                if workerRestartReceipt turnState jv then "remote_node_restarted"
+                else if codexCrash then OrbBin.ClaudeControl.codexCrashVerdict.2
                 else if turnState == "succeeded" then "completed"
                 else if turnState == "cancelled" then "cancelled"
                 else if turnState == "failed" && piLimit then "pi_output_limit"
@@ -4702,7 +4708,8 @@ partial def spawnRemoteJobPoller
                   break
               -- The log may start mid-JSON. Never let a stale protocol error or a
               -- fragment of a tool result override the process receipt.
-              if codexCrash then acc := { acc with lastError? := some OrbBin.ClaudeControl.codexCrashMessage }
+              if termReason == "remote_node_restarted" then acc := { acc with lastError? := jv.fieldStr? "error" }
+              else if codexCrash then acc := { acc with lastError? := some OrbBin.ClaudeControl.codexCrashMessage }
               let logTail := if codexCrash then "" else missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
