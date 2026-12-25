@@ -713,7 +713,10 @@ def _normalize_service_unit_name(unit_name):
 
 
 def _discover_unit_env_files(unit_name):
-    """Return EnvironmentFiles paths configured on a systemd unit, falling back to /etc/<unit>.env."""
+    """Return EnvironmentFiles paths configured on a systemd unit.
+
+    Falls back to /etc/<unit>.env only when systemd cannot be asked: a unit without env
+    files does not read a leftover one."""
     norm = _normalize_service_unit_name(unit_name)
     res = subprocess.run(
         ["systemctl", "show", "--property=EnvironmentFiles", "--value", unit_name],
@@ -730,7 +733,7 @@ def _discover_unit_env_files(unit_name):
                 token = token[1:].strip()
             if token:
                 paths.append(token)
-    if not paths:
+    if res.returncode != 0:
         paths.append(f"/etc/{norm}.env")
     return paths
 
@@ -759,7 +762,7 @@ def _live_child_pids(pid):
     A defunct (zombie) child has finished; it only waits to be reaped and would
     otherwise hold the drain open until the worker restarts."""
     res = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False)
-    if res.returncode > 1:  # 1 means no children; anything else must not read as idle
+    if res.returncode not in (0, 1):  # 1 means no children; anything else must not read as idle
         raise RuntimeError(f"pgrep -P {pid} failed: {res.stderr.strip()}")
     return [ln.strip() for ln in res.stdout.split() if ln.strip() and not _is_zombie(ln.strip())]
 
@@ -830,9 +833,9 @@ def _discover_self_update_binaries(unit_name="sandboxed-node", env_file=None):
     found = []
     for env_vars in (running or restarted, restarted):
         disabled = env_vars.get("SANDBOXED_NODE_AUTO_UPDATE", "").strip().lower() in ("0", "false", "no")
-        # Two names for one directory must not become two swaps of the same file.
+        # Two names for one state directory must not become two swaps of the same file.
         path = _self_update_binary_path(env_vars)
-        path = Path(os.path.realpath(path.parent)) / path.name
+        path = Path(os.path.realpath(path.parent.parent)) / "bin" / path.name
         if not disabled and path not in found:
             found.append(path)
     return found
@@ -1190,15 +1193,17 @@ def probe_worker_state(
             stg_sha = compute_file_sha256(str(comp_p) + staged_suffix)
             if stg_sha:
                 staged_shas[comp_name] = stg_sha
-        # Report the node that runs: a different self-updated copy takes over from the installed one.
+        # A self-updated copy takes over from the installed binary, so the node is on target only
+        # when all of them are. Joining different hashes keeps every comparison from matching.
         if live_work_dir_probe is None and binary_shas.get("sandboxed-node"):
-            installed_sha = binary_shas["sandboxed-node"]
+            node_shas = [binary_shas["sandboxed-node"]]
             for target_unit, _db, _bp in targets:
                 for copy in _discover_self_update_binaries(target_unit):
                     if copy.is_file() and os.access(copy, os.X_OK):
                         copy_sha = compute_file_sha256(copy)
-                        if copy_sha and copy_sha != installed_sha:
-                            binary_shas["sandboxed-node"] = copy_sha
+                        if copy_sha and copy_sha not in node_shas:
+                            node_shas.append(copy_sha)
+            binary_shas["sandboxed-node"] = "+".join(node_shas)
         build_sha = _normalize_reported_build_sha(_read_build_conf_sha(resolved_conf))
         res["build_sha"] = build_sha
         res["binary_sha256"] = binary_shas

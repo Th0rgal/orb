@@ -468,11 +468,15 @@ if os.environ['FAILURE'] == 'swap':
             self.assertEqual(found(work, {}, unit=f"A=1 'SANDBOXED_NODE_WORK_DIR={root}/w'"), [in_work])
             alias = {**work, "SANDBOXED_NODE_UPDATE_STATE_DIR": str(root / "alias")}
             self.assertEqual(found(state, alias), [in_state])
+            # The update record stays beside `bin` even when `bin` itself is a link.
+            (root / "state").mkdir()
+            (root / "state/bin").symlink_to(root / "elsewhere")
+            self.assertEqual(found(state, state), [in_state])
             self.assertEqual(found(off, off), [])
             self.assertEqual(found(off, work), [in_work])
             self.assertEqual(found({}, work), [in_work])
 
-    def test_probe_reports_the_self_updated_copy_as_the_running_node(self):
+    def test_probe_is_on_target_only_when_every_node_binary_is(self):
         class Ctl:
             def is_active(self, _unit):
                 return True
@@ -482,6 +486,9 @@ if os.environ['FAILURE'] == 'swap':
             binary.write_text("v4")
             copy = Path(temp) / "copy"
             copy.write_text("v3")
+            other = Path(temp) / "other"
+            other.write_text("v4")
+            other.chmod(0o755)
             conf = Path(temp) / "30-build.conf"
             roll._write_build_conf_sha(conf, "a" * 40)
             want = {"sandboxed-node": roll.compute_file_sha256(binary)}
@@ -489,10 +496,14 @@ if os.environ['FAILURE'] == 'swap':
             def on_target():
                 target = [("fake", None, lambda: 0)]
                 with patch.object(roll, "_build_worker_unit_targets", return_value=target), \
-                        patch.object(roll, "_discover_self_update_binaries", return_value=[copy]):
-                    return roll.probe_worker_state(
+                        patch.object(roll, "_discover_self_update_binaries", return_value=[copy, other]):
+                    result = roll.probe_worker_state(
                         binary_path=str(binary), service_ctl=Ctl(), build_conf_path=str(conf),
-                        expected_build_sha="a" * 40, expected_sha256=want)["on_target"]
+                        expected_build_sha="a" * 40, expected_sha256=want)
+                normalized = roll._normalize_probe_result(
+                    result, expected_build_sha="a" * 40, expected_sha256=want)
+                self.assertEqual(normalized[4], result["on_target"])
+                return result["on_target"]
 
             copy.chmod(0o644)
             self.assertTrue(on_target())
@@ -500,6 +511,8 @@ if os.environ['FAILURE'] == 'swap':
             self.assertFalse(on_target())
             copy.write_text("v4")
             self.assertTrue(on_target())
+            binary.write_text("v2")
+            self.assertFalse(on_target())
 
     def test_remote_prelude_defines_every_name_its_functions_use(self):
         names = {}
@@ -517,8 +530,14 @@ if os.environ['FAILURE'] == 'swap':
                    for name in used(item.__code__) if name not in names and not hasattr(builtins, name)}
         self.assertEqual(missing, set())
 
+    def test_unit_without_env_files_does_not_fall_back_to_a_leftover_one(self):
+        for code, paths in ((0, []), (1, ["/etc/fake.env"])):
+            result = subprocess.CompletedProcess([], code, stdout="\n", stderr="")
+            with patch.object(roll.subprocess, "run", return_value=result):
+                self.assertEqual(roll._discover_unit_env_files("fake"), paths)
+
     def test_child_lookup_failure_is_not_idle(self):
-        for code, ok in ((1, True), (2, False)):
+        for code, ok in ((1, True), (2, False), (-9, False)):
             result = subprocess.CompletedProcess([], code, stdout="", stderr="broken")
             with patch.object(roll.subprocess, "run", return_value=result):
                 if ok:
