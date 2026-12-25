@@ -2,7 +2,11 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import base64
+import builtins
+import dis
+import os
 import re
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -395,6 +399,252 @@ if os.environ['FAILURE'] == 'swap':
             live.wait()
         child.wait()
         self.assertTrue(roll._is_zombie("999999999"))
+
+    def test_self_updated_node_process_is_not_a_job_but_its_children_are(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp).resolve() / ".auto-update/bin/sandboxed-node"
+            copy.parent.mkdir(parents=True)
+            shutil.copy2(shutil.which("bash"), copy)
+            self.assertEqual(roll._self_update_binary_path({"SANDBOXED_NODE_WORK_DIR": str(copy.parents[2])}), copy)
+            self.assertEqual(
+                roll._self_update_binary_path({"SANDBOXED_NODE_WORK_DIR": "/w", "SANDBOXED_NODE_UPDATE_STATE_DIR": "/s"}),
+                Path("/s/bin/sandboxed-node"))
+            self.assertEqual(
+                roll._self_update_binary_path({}),
+                Path("/var/lib/sandboxed-node/work/.auto-update/bin/sandboxed-node"))
+
+            def spawn(program, script):
+                return subprocess.Popen([program, "-c", script], stdin=subprocess.PIPE)
+
+            node = spawn(str(copy), "read _")
+            same_args = spawn(shutil.which("bash"), "read _")
+            job = spawn(str(copy), "read _ _")
+            try:
+                # The kernel shows an empty command line for a moment after exec.
+                deadline = time.time() + 5
+                while time.time() < deadline and not all(
+                    Path(f"/proc/{p.pid}/cmdline").read_bytes() for p in (node, same_args, job)):
+                    time.sleep(0.02)
+                # `same_args` stands in for the service's main process.
+                self.assertTrue(roll._is_self_updated_node(same_args.pid, node.pid, copy))
+                # A helper run from the same binary with other arguments is work.
+                self.assertFalse(roll._is_self_updated_node(same_args.pid, job.pid, copy))
+                # So is another program, whatever its arguments.
+                self.assertFalse(roll._is_self_updated_node(node.pid, same_args.pid, copy))
+            finally:
+                for p in (node, same_args, job):
+                    p.kill()
+                    p.communicate()
+
+            children = {"1": ["2", "3"], "2": ["4", "5"]}
+            with patch.object(roll, "_live_child_pids", side_effect=lambda p: children.get(p, [])), \
+                    patch.object(roll, "_is_self_updated_node", side_effect=lambda _p, c, _b: c == "2"):
+                self.assertEqual(roll._live_work_pids("1", copy), ["4", "5", "3"])
+                children["2"] = []
+                children["1"] = ["2"]
+                self.assertEqual(roll._live_work_pids("1", copy), [])
+
+    def test_self_update_directories_follow_the_running_and_the_restarted_environment(self):
+        def found(running, files, unit=""):
+            def systemctl(argv, **_kw):
+                out = "42" if "--property=MainPID" in argv else unit
+                return subprocess.CompletedProcess(argv, 0, stdout=out + "\n", stderr="")
+            with patch.object(roll.subprocess, "run", side_effect=systemctl), \
+                    patch.object(roll, "_read_proc_environ", return_value=running), \
+                    patch.object(roll, "_load_unit_env_files", return_value=files):
+                return [str(p) for p in roll._discover_self_update_binaries("fake")]
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(os.path.realpath(temp))
+            (root / "alias").symlink_to(root / "state")
+            work = {"SANDBOXED_NODE_WORK_DIR": str(root / "w")}
+            state = {**work, "SANDBOXED_NODE_UPDATE_STATE_DIR": str(root / "state")}
+            off = {**work, "SANDBOXED_NODE_AUTO_UPDATE": "0"}
+            in_work = str(root / "w/.auto-update/bin/sandboxed-node")
+            in_state = str(root / "state/bin/sandboxed-node")
+            self.assertEqual(found(work, work), [in_work])
+            self.assertEqual(found(work, state), [in_work, in_state])
+            self.assertEqual(found(state, work), [in_state, in_work])
+            self.assertEqual(found(work, {}, unit=f"A=1 'SANDBOXED_NODE_WORK_DIR={root}/w'"), [in_work])
+            alias = {**work, "SANDBOXED_NODE_UPDATE_STATE_DIR": str(root / "alias")}
+            self.assertEqual(found(state, alias), [in_state])
+            # The update record stays beside `bin` even when `bin` itself is a link.
+            (root / "state").mkdir()
+            (root / "state/bin").symlink_to(root / "elsewhere")
+            self.assertEqual(found(state, state), [in_state])
+            self.assertEqual(found(off, off), [])
+            self.assertEqual(found(off, work), [in_work])
+            self.assertEqual(found({}, work), [in_work])
+
+    def test_probe_is_on_target_only_when_every_node_binary_is(self):
+        class Ctl:
+            def is_active(self, _unit):
+                return True
+
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "sandboxed-node"
+            binary.write_text("v4")
+            copy = Path(temp) / "copy"
+            copy.write_text("v3")
+            other = Path(temp) / "other"
+            other.write_text("v4")
+            other.chmod(0o755)
+            conf = Path(temp) / "30-build.conf"
+            roll._write_build_conf_sha(conf, "a" * 40)
+            want = {"sandboxed-node": roll.compute_file_sha256(binary)}
+
+            def on_target():
+                target = [("fake", None, lambda: 0)]
+                with patch.object(roll, "_build_worker_unit_targets", return_value=target), \
+                        patch.object(roll, "_discover_self_update_binaries", return_value=[copy, other]):
+                    result = roll.probe_worker_state(
+                        binary_path=str(binary), service_ctl=Ctl(), build_conf_path=str(conf),
+                        expected_build_sha="a" * 40, expected_sha256=want)
+                normalized = roll._normalize_probe_result(
+                    result, expected_build_sha="a" * 40, expected_sha256=want)
+                self.assertEqual(normalized[4], result["on_target"])
+                return result["on_target"]
+
+            copy.chmod(0o644)
+            self.assertTrue(on_target())
+            copy.chmod(0o755)
+            self.assertFalse(on_target())
+            copy.write_text("v4")
+            self.assertTrue(on_target())
+            binary.write_text("v2")
+            self.assertFalse(on_target())
+
+    def test_remote_prelude_defines_every_name_its_functions_use(self):
+        names = {}
+        exec(roll._remote_worker_prelude(), names)
+
+        def used(code):
+            for op in dis.get_instructions(code):
+                if op.opname == "LOAD_GLOBAL":
+                    yield op.argval
+            for const in code.co_consts:
+                if hasattr(const, "co_code"):
+                    yield from used(const)
+
+        missing = {name for item in list(names.values()) if hasattr(item, "__code__")
+                   for name in used(item.__code__) if name not in names and not hasattr(builtins, name)}
+        self.assertEqual(missing, set())
+
+    def test_unit_without_env_files_does_not_fall_back_to_a_leftover_one(self):
+        for code, paths in ((0, []), (1, ["/etc/fake.env"])):
+            result = subprocess.CompletedProcess([], code, stdout="\n", stderr="")
+            with patch.object(roll.subprocess, "run", return_value=result):
+                self.assertEqual(roll._discover_unit_env_files("fake"), paths)
+
+    def test_child_lookup_failure_is_not_idle(self):
+        for code, ok in ((1, True), (2, False), (-9, False)):
+            result = subprocess.CompletedProcess([], code, stdout="", stderr="broken")
+            with patch.object(roll.subprocess, "run", return_value=result):
+                if ok:
+                    self.assertEqual(roll._live_child_pids(1), [])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        roll._live_child_pids(1)
+
+    def test_upgrade_replaces_the_self_updated_copy_and_restores_it_on_failure(self):
+        class Ctl:
+            def is_active(self, _unit):
+                return True
+
+            def __init__(self, on_stop):
+                self.stop = on_stop
+                self.started = []
+
+            def start(self, _unit):
+                pass
+
+            def start_best_effort(self, unit):
+                self.started.append(unit)
+
+            restart_best_effort = start_best_effort
+
+        class Killed(BaseException):
+            pass
+
+        for case in ("ok", "same", "absent", "pending", "late_pending", "unhealthy",
+                     "swap_error", "killed", "not_executable"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                con = sqlite3.connect(root / "jobs.db")
+                con.execute("CREATE TABLE jobs(id TEXT, state TEXT)")
+                con.commit()
+                con.close()
+                binary = root / "sandboxed-node"
+                binary.write_text("v2-installed")
+                Path(str(binary) + ".new").write_text("v4")
+                copy = root / ".auto-update/bin/sandboxed-node"
+                own_prev = Path(str(copy) + ".prev")
+                copy.parent.mkdir(parents=True)
+                if case != "absent":
+                    copy.write_text("v4" if case == "same" else "v3")
+                    copy.chmod(0o644 if case == "not_executable" else 0o755)
+                own_prev.write_text("v1")
+                # The node's user owns this directory; a planted link must not be written through.
+                victim = root / "victim"
+                victim.write_text("untouched")
+                Path(str(copy) + ".installing").symlink_to(victim)
+
+                def record_update(pending):
+                    (root / ".auto-update/auto_update_state.json").write_text(
+                        json.dumps({"pending": {"target_sha256": "x"} if pending else None}))
+
+                record_update(case == "pending")
+                ctl = Ctl(lambda _unit: record_update(case == "late_pending"))
+                real_replace = roll.os.replace
+
+                def replace(src, dst):
+                    if Path(dst) == copy and str(src).endswith(".installing"):
+                        if case == "swap_error":
+                            raise OSError("injected")
+                        real_replace(src, dst)
+                        if case == "killed":
+                            raise Killed()
+                        return
+                    real_replace(src, dst)
+
+                def upgrade():
+                    with patch.object(roll.os, "replace", side_effect=replace):
+                        return roll.perform_fenced_upgrade(
+                            db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
+                            service_ctl=ctl, runtime_busy_probe=lambda: 0,
+                            live_work_dir_probe=lambda: str(root),
+                            health_check_probe=lambda: case not in ("unhealthy", "not_executable"),
+                            self_update_binaries_probe=lambda _unit: [copy])
+
+                before = ("v2-installed", "v3")
+                if case in ("unhealthy", "swap_error", "not_executable", "late_pending"):
+                    with self.assertRaises(RuntimeError):
+                        upgrade()
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
+                    self.assertEqual(os.access(copy, os.X_OK), case != "not_executable")
+                    self.assertEqual(ctl.started, ["sandboxed-node"])
+                    if case == "late_pending":
+                        self.assertTrue(roll._self_update_pending(copy))
+                        self.assertFalse(Path(str(copy) + ".rollout-prev").exists())
+                elif case == "killed":
+                    with self.assertRaises(Killed):
+                        upgrade()
+                    self.assertEqual((binary.read_text(), copy.read_text()), ("v4", "v4"))
+                    # What systemd runs before the next start.
+                    self.assertTrue(roll.run_start_guard(binary))
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
+                elif case == "pending":
+                    self.assertEqual(upgrade(), "BUSY:self_update_pending")
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
+                else:
+                    self.assertEqual(upgrade(), "UPGRADED")
+                    self.assertEqual(binary.read_text(), "v4")
+                    self.assertEqual(copy.exists(), case != "absent")
+                    if copy.exists():
+                        self.assertEqual(copy.read_text(), "v4")
+                # With no copy to back up, the node's next failed self-update would restore this file.
+                self.assertEqual(own_prev.read_text(), "v4" if case == "absent" else "v1")
+                self.assertEqual(victim.read_text(), "untouched")
 
     def test_wave_cordon_cap_probe_error_fail_closed_and_completion(self):
         cordoned = {"ashur": True, "nippur": True, "babylon": True, "old-agent": True}
