@@ -441,7 +441,24 @@ if os.environ['FAILURE'] == 'swap':
                 children["1"] = ["2"]
                 self.assertEqual(roll._live_work_pids("1", copy), [])
 
-    def test_upgrade_sets_aside_the_self_updated_copy_and_restores_it_on_rollback(self):
+    def test_self_update_directories_follow_the_running_and_the_restarted_environment(self):
+        def found(running, files):
+            systemctl = subprocess.CompletedProcess([], 0, stdout="42\n", stderr="")
+            with patch.object(roll.subprocess, "run", return_value=systemctl), \
+                    patch.object(roll, "_read_proc_environ", return_value=running), \
+                    patch.object(roll, "_load_unit_env_files", return_value=files):
+                return [str(p) for p in roll._discover_self_update_binaries("fake")]
+
+        old = {"SANDBOXED_NODE_WORK_DIR": "/w"}
+        copy = "/w/.auto-update/bin/sandboxed-node"
+        self.assertEqual(found(old, old), [copy])
+        self.assertEqual(found(old, {"SANDBOXED_NODE_UPDATE_STATE_DIR": "/s"}), [copy, "/s/bin/sandboxed-node"])
+        off = {"SANDBOXED_NODE_AUTO_UPDATE": "0"}
+        self.assertEqual(found({**old, **off}, off), [])
+        self.assertEqual(found(old, off), [copy])
+        self.assertEqual(found({}, {}), [])
+
+    def test_upgrade_replaces_the_self_updated_copy_and_restores_it_on_failure(self):
         class Ctl:
             def is_active(self, _unit):
                 return True
@@ -451,7 +468,10 @@ if os.environ['FAILURE'] == 'swap':
 
             start = start_best_effort = restart_best_effort = stop
 
-        for case in ("ok", "same", "pending", "unhealthy"):
+        class Killed(BaseException):
+            pass
+
+        for case in ("ok", "same", "absent", "pending", "unhealthy", "swap_error", "killed"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 con = sqlite3.connect(root / "jobs.db")
@@ -459,41 +479,65 @@ if os.environ['FAILURE'] == 'swap':
                 con.commit()
                 con.close()
                 binary = root / "sandboxed-node"
-                binary.write_text("v1")
-                Path(str(binary) + ".new").write_text("v3")
+                binary.write_text("v2-installed")
+                Path(str(binary) + ".new").write_text("v4")
                 copy = root / ".auto-update/bin/sandboxed-node"
-                saved = Path(str(copy) + ".superseded")
+                own_prev = Path(str(copy) + ".prev")
                 copy.parent.mkdir(parents=True)
-                copy.write_text("v3" if case == "same" else "v2")
+                if case != "absent":
+                    copy.write_text("v4" if case == "same" else "v3")
+                own_prev.write_text("v1")
+                # The node's user owns this directory; a planted link must not be written through.
+                victim = root / "victim"
+                victim.write_text("untouched")
+                Path(str(copy) + ".installing").symlink_to(victim)
                 (root / ".auto-update/auto_update_state.json").write_text(
                     json.dumps({"pending": {"target_sha256": "x"} if case == "pending" else None}))
-                seen = []
+                real_replace = roll.os.replace
 
-                def health():
-                    seen.append(copy.exists())
-                    return case != "unhealthy"
+                def replace(src, dst):
+                    if Path(dst) == copy and str(src).endswith(".installing"):
+                        if case == "swap_error":
+                            raise OSError("injected")
+                        real_replace(src, dst)
+                        if case == "killed":
+                            raise Killed()
+                        return
+                    real_replace(src, dst)
 
                 def upgrade():
-                    return roll.perform_fenced_upgrade(
-                        db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
-                        service_ctl=Ctl(), runtime_busy_probe=lambda: 0,
-                        live_work_dir_probe=lambda: str(root), health_check_probe=health,
-                        self_update_binary_probe=lambda _unit: copy)
+                    with patch.object(roll.os, "replace", side_effect=replace):
+                        return roll.perform_fenced_upgrade(
+                            db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
+                            service_ctl=Ctl(), runtime_busy_probe=lambda: 0,
+                            live_work_dir_probe=lambda: str(root),
+                            health_check_probe=lambda: case != "unhealthy",
+                            self_update_binaries_probe=lambda _unit: [copy])
 
-                if case == "unhealthy":
+                before = ("v2-installed", "v3")
+                if case in ("unhealthy", "swap_error"):
                     with self.assertRaises(RuntimeError):
                         upgrade()
-                    self.assertEqual((binary.read_text(), copy.read_text()), ("v1", "v2"))
-                    self.assertEqual(seen, [False])
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
+                elif case == "killed":
+                    with self.assertRaises(Killed):
+                        upgrade()
+                    self.assertEqual((binary.read_text(), copy.read_text()), ("v4", "v4"))
+                    # What systemd runs before the next start.
+                    self.assertTrue(roll.run_start_guard(binary))
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
                 elif case == "pending":
                     self.assertEqual(upgrade(), "BUSY:self_update_pending")
-                    self.assertEqual((binary.read_text(), copy.read_text()), ("v1", "v2"))
+                    self.assertEqual((binary.read_text(), copy.read_text()), before)
                 else:
                     self.assertEqual(upgrade(), "UPGRADED")
-                    self.assertEqual(binary.read_text(), "v3")
-                    self.assertEqual(seen, [case == "same"])
-                    if case == "ok":
-                        self.assertEqual(saved.read_text(), "v2")
+                    self.assertEqual(binary.read_text(), "v4")
+                    self.assertEqual(copy.exists(), case != "absent")
+                    if copy.exists():
+                        self.assertEqual(copy.read_text(), "v4")
+                # With no copy to back up, the node's next failed self-update would restore this file.
+                self.assertEqual(own_prev.read_text(), "v4" if case == "absent" else "v1")
+                self.assertEqual(victim.read_text(), "untouched")
 
     def test_wave_cordon_cap_probe_error_fail_closed_and_completion(self):
         cordoned = {"ashur": True, "nippur": True, "babylon": True, "old-agent": True}

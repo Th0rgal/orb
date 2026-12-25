@@ -801,9 +801,12 @@ def _live_work_pids(main_pid, self_update_binary):
     return work
 
 
-def _discover_self_update_binary(unit_name="sandboxed-node", env_file=None):
-    """Path of the unit's self-updated binary, from its running process and env files."""
-    env_vars = _load_unit_env_files(unit_name, env_file=env_file)
+def _discover_self_update_binaries(unit_name="sandboxed-node", env_file=None):
+    """Self-updated binaries the unit runs now or would run after a restart.
+
+    The running process keeps the environment it started with, while a restart reads the
+    env files again, so an edited file can select another state directory. A node with
+    self-update disabled ignores its copy and its saved update state."""
     pid_res = subprocess.run(
         ["systemctl", "show", "--property=MainPID", "--value", unit_name],
         capture_output=True,
@@ -811,9 +814,17 @@ def _discover_self_update_binary(unit_name="sandboxed-node", env_file=None):
         check=False,
     )
     main_pid = pid_res.stdout.strip()
+    running = {}
     if pid_res.returncode == 0 and main_pid.isdigit() and int(main_pid) > 0:
-        env_vars.update(_read_proc_environ(main_pid))
-    return _self_update_binary_path(env_vars)
+        running = _read_proc_environ(main_pid)
+    restarted = {**running, **_load_unit_env_files(unit_name, env_file=env_file)}
+    found = []
+    for env_vars in (running, restarted):
+        disabled = env_vars.get("SANDBOXED_NODE_AUTO_UPDATE", "").strip().lower() in ("0", "false", "no")
+        path = _self_update_binary_path(env_vars)
+        if env_vars and not disabled and path not in found:
+            found.append(path)
+    return found
 
 
 def _self_update_pending(self_update_binary):
@@ -825,20 +836,37 @@ def _self_update_pending(self_update_binary):
         return False
 
 
-def _set_aside_self_update(self_update_binary, installed_binary):
-    """Move an older self-updated copy away so the newly installed binary runs.
+def _self_update_component(self_update_binary, node_component):
+    """Swap component that installs the staged node over an older self-updated copy.
 
     At startup the installed binary hands over to that copy whenever it exists, without
-    comparing versions, so a stale copy would keep running after the upgrade. Returns the
-    saved path, or None when there is nothing to move."""
+    comparing versions, so an old copy would keep running after the upgrade. Replacing it,
+    rather than removing it, also lets the node's next self-update back up this version.
+    Call it with the unit stopped: the directory belongs to the node's user, so leftover
+    names are removed first and no write follows a link."""
     current = Path(self_update_binary)
+    if not current.exists():
+        # Without a copy to back up, a failed self-update would restore this older one.
+        current = Path(str(current) + ".prev")
     if current.is_symlink() or not current.is_file():
         return None
-    if compute_file_sha256(current) == compute_file_sha256(installed_binary):
+    current_sha = compute_file_sha256(current)
+    if current_sha == node_component["staged_sha256"]:
         return None
-    saved = Path(str(current) + ".superseded")
-    os.replace(current, saved)
-    return saved
+    component = {
+        **node_component,
+        "name": f"self-updated sandboxed-node {current}",
+        "bin": current,
+        # Not `.prev`: the node keeps its own rollback copy under that name.
+        "backup": Path(str(current) + ".rollout-prev"),
+        "installing": Path(str(current) + ".installing"),
+        "restoring": Path(str(current) + ".restoring"),
+        "had_existing": True,
+        "prev_sha256": current_sha,
+    }
+    for key in ("backup", "installing", "restoring"):
+        component[key].unlink(missing_ok=True)
+    return component
 
 
 def default_runtime_busy_probe(unit_name="sandboxed-node", env_file=None):
@@ -863,9 +891,7 @@ def default_runtime_busy_probe(unit_name="sandboxed-node", env_file=None):
     proc_env = {}
     if pid_res.returncode == 0 and main_pid.isdigit() and int(main_pid) > 0:
         proc_env = _read_proc_environ(main_pid)
-        node_env = _load_unit_env_files(unit_name, env_file=env_file)
-        node_env.update(proc_env)
-        busy += len(_live_work_pids(main_pid, _self_update_binary_path(node_env)))
+        busy += len(_live_work_pids(main_pid, _self_update_binary_path(proc_env)))
 
     privd_pid_res = subprocess.run(
         ["systemctl", "show", "--property=MainPID", "--value", "orb-privd"],
@@ -1215,7 +1241,7 @@ def perform_fenced_upgrade(
     expected_sha256=None,
     health_check_probe=None,
     legacy_harness_retirer=None,
-    self_update_binary_probe=None,
+    self_update_binaries_probe=None,
 ):
     """Drain-verified, write-fenced atomic worker upgrade with automatic rollback.
 
@@ -1226,8 +1252,8 @@ def perform_fenced_upgrade(
     ``sandboxed-mcp``, and ``orb-privd`` (plus ``30-build.conf`` when
     ``expected_build_sha`` is provided) atomically with ``.prev`` backups,
     verifies service activation and expected build health, and rolls back all
-    components automatically on any failure. A different self-updated copy in a
-    unit's state directory is set aside before the start and put back on rollback.
+    components automatically on any failure. An older self-updated copy in a unit's
+    state directory is one more component of that swap.
     """
     ctl = service_ctl or SystemdServiceCtl()
     # On a real node (no injected service control) the legacy root harness updater is retired
@@ -1379,14 +1405,14 @@ def perform_fenced_upgrade(
         return restore_errors
 
     # Found while the units still run, because the state directory can come from their environment.
-    find_self_update = self_update_binary_probe
-    if find_self_update is None and live_work_dir_probe is None:
-        find_self_update = _discover_self_update_binary
+    find_self_updates = self_update_binaries_probe
+    if find_self_updates is None and live_work_dir_probe is None:
+        find_self_updates = _discover_self_update_binaries
     self_update_bins = []
     for target_unit, _db, _bp in targets:
-        found = find_self_update(target_unit) if find_self_update else None
-        if found is not None and Path(found) not in self_update_bins:
-            self_update_bins.append(Path(found))
+        for found in find_self_updates(target_unit) if find_self_updates else []:
+            if Path(found) not in self_update_bins:
+                self_update_bins.append(Path(found))
 
     # 1. Unlocked pre-check on verified existing ledgers so busy nodes never contend on jobs.db
     db_c1 = 0
@@ -1466,6 +1492,10 @@ def perform_fenced_upgrade(
         # perform the renames so any crash mid-swap is deterministically recovered before start.
         replaced_comps = []
         try:
+            for self_update_bin in self_update_bins:
+                component = _self_update_component(self_update_bin, active_components[0])
+                if component is not None:
+                    active_components.append(component)
             for comp in active_components:
                 comp["bin"].parent.mkdir(parents=True, exist_ok=True)
                 if comp["bin"].is_file():
@@ -1558,12 +1588,7 @@ def perform_fenced_upgrade(
             _restore_db_ownership(entry[0], entry[1])
 
     # 3. Activate new binary and verify health across all units; roll back and quarantine on failure
-    set_aside = []
     try:
-        for self_update_bin in self_update_bins:
-            saved = _set_aside_self_update(self_update_bin, node_path)
-            if saved is not None:
-                set_aside.append((saved, self_update_bin))
         if privd_was_active:
             ctl.start(privd_unit_name)
             if not ctl.is_active(privd_unit_name):
@@ -1622,11 +1647,6 @@ def perform_fenced_upgrade(
                 raise RuntimeError("post-start health check returned no build_sha/binary_sha256 metadata")
     except Exception as act_err:
         restore_errors = _restore_components(active_components, quarantine=True)
-        for saved, original in set_aside:
-            try:
-                os.replace(saved, original)
-            except OSError as err:
-                restore_errors.append(f"self-updated binary {original}: {err}")
         if not restore_errors:
             swap_journal_path.unlink(missing_ok=True)
         if privd_was_active:
@@ -1715,9 +1735,9 @@ def _remote_worker_prelude():
         inspect.getsource(_self_update_binary_path),
         inspect.getsource(_is_self_updated_node),
         inspect.getsource(_live_work_pids),
-        inspect.getsource(_discover_self_update_binary),
+        inspect.getsource(_discover_self_update_binaries),
         inspect.getsource(_self_update_pending),
-        inspect.getsource(_set_aside_self_update),
+        inspect.getsource(_self_update_component),
         inspect.getsource(_parse_simple_env_file),
         inspect.getsource(_read_proc_environ),
         inspect.getsource(_restore_db_ownership),

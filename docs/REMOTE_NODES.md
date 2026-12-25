@@ -137,16 +137,16 @@ For each node, the rollout controller:
     to `/etc/systemd/system/sandboxed-node.service.d/30-build.conf`, and restarts
     `orb-privd` and `sandboxed-node`. A node that updated itself runs the copy in
     `<state dir>/bin/sandboxed-node` as a child of the installed binary: that child
-    is not a job (its own children are), and an outdated copy is renamed to
-    `.superseded` before the start, because the installed binary would otherwise hand
-    over to it. An unconfirmed self-update reports `BUSY:self_update_pending`.
+    is not a job (its own children are), and the same swap also replaces an older copy
+    (backup: `.rollout-prev`), because the installed binary hands over to it. An
+    unconfirmed self-update reports `BUSY:self_update_pending`.
 4. Verifies `/heartbeat` (and `/api/health`) reports `online: true`, the expected
     `build_sha`, and the expected `binary_sha256` map for `sandboxed-node`,
     `sandboxed-mcp`, and `orb-privd`, then uncordons the node and clears its
     cordon-ledger entry.
 5. On any activation or health-check failure, automatically restores all `.prev`
-    binaries, any set-aside self-updated copy and `30-build.conf`, quarantines the failed `.new` artifacts as
-    `.new.failed`, restarts the previous binaries, leaves the node cordoned, and
+    binaries, any replaced self-updated copy and `30-build.conf`, quarantines the
+    failed `.new` artifacts as `.new.failed`, restarts the previous binaries, leaves the node cordoned, and
     halts the rollout before touching the next node. To recover a node left
     cordoned or mid-swap after a rollout failure or `SIGTERM`, run
     `python3 scripts/rolling_upgrade_nodes.py --recover-node <node-id>` (or
