@@ -1175,13 +1175,14 @@ private structure SideMission where
   status : String
   title : String
   generation : Nat
+  reason : String
 
 /-- The caller holds the missions DB transaction. Only a real `/btw` child qualifies. -/
 private def sideMissionUnlocked (st : CoreStore) (mid : String) : IO (Except String SideMission) := do
   let .ok rows ← execParamQueryUnlocked st.missionsDb
       ("SELECT COALESCE(tags,'[]'),COALESCE(placement_kind,''),COALESCE(superseded_by_mission_id,'')," ++
        "COALESCE(orphaned_at,''),COALESCE(reserved_disk_gib,0),COALESCE(authority_mode,''),COALESCE(status,'')," ++
-       "COALESCE(title,''),COALESCE(run_generation,1) FROM missions WHERE id=?1;") #[mid]
+       "COALESCE(title,''),COALESCE(run_generation,1),COALESCE(terminal_reason,'') FROM missions WHERE id=?1;") #[mid]
     | return .error "mission_read_failed"
   let some row := rows[1]? | return .error "mission_not_found"
   let col (i : Nat) := (row[i]?).getD ""
@@ -1190,10 +1191,12 @@ private def sideMissionUnlocked (st : CoreStore) (mid : String) : IO (Except Str
     return .error "not_a_side_agent"
   return .ok { tags, placement := col 1, supersededBy := col 2, orphanedAt := col 3,
                diskGib := (((col 4).toNat?).getD 0).toUInt64, mode := col 5, status := col 6, title := col 7,
-               generation := ((col 8).toNat?).getD 1 }
+               generation := ((col 8).toNat?).getD 1, reason := col 9 }
 
+/-- Ended, or stopped by the user. An interruption the user did not ask for keeps its request. -/
 private def sideMissionEnded (m : SideMission) : Bool :=
-  isDeadContinuationOwnerStatus m.status || !m.supersededBy.isEmpty
+  isDeadContinuationOwnerStatus m.status || !m.supersededBy.isEmpty ||
+    (m.status == "interrupted" && ["hosted_stop", "remote_goal_stopped"].contains m.reason)
 
 /-- The mission row is the only authority: the tool gate reads it on every call and each new turn
     launches with it. The caller holds the missions DB transaction. -/

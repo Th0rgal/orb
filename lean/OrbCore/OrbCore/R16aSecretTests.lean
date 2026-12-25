@@ -273,6 +273,16 @@ private def exerciseFullAccess (store : CoreStore) : IO Unit := do
     "resuming the agent does not bring its old request back"
   let renewed := ((← ask "fa-ended" "Another reason").fieldStr? "request_id").getD ""
   check (!renewed.isEmpty && renewed != endedId) "it asks again with its current reason"
+  -- The user's Stop answers the request; an interruption they did not ask for does not.
+  for (id, reason, ends) in [("fa-stopped", "hosted_stop", true), ("fa-restarted", "remote_node_restarted", false)] do
+    add id "readonly" "remote" sideTags
+    sql store.missionsDb "UPDATE missions SET status='active' WHERE id=?1;" #[id]
+    let asked := ((← ask id "Push").fieldStr? "request_id").getD ""
+    let .ok _ ← OrbCore.QueueCont.hostedStop store id nowIso reason | throw (IO.userError "full access: stop failed")
+    check ((← reqOf id "status") == (if ends then "expired" else "pending")) s!"after {reason} the request is settled only by a Stop"
+    check ((← ask id "Push").fieldStr? "error" == (if ends then some "mission_ended" else none)) "and a stopped agent cannot ask"
+    check ((← decideFullAccess store asked true (now + 5)).isOk == !ends && (← mode id).1 == (if ends then "readonly" else "writer"))
+      "approving later never restarts a stopped agent"
   check (match ← revokeFullAccess? store denyId (now + 9) with | some (.error (409, _)) => true | _ => false)
     "only an approval can be revoked"
   sql store.missionsDb "UPDATE missions SET status='active' WHERE id='fa-side';"

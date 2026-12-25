@@ -6659,7 +6659,7 @@ def tickContinuationScheduler
                     if sRows.size > 1 then
                       let curSt := (cell sRows[1]! 0).trimAscii.toString
                       let curTr := (cell sRows[1]! 1).trimAscii.toString
-                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curSt == "acknowledged" || curSt == "cancelled"
+                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curTr == "full_access_revoked" || curSt == "acknowledged" || curSt == "cancelled"
                   if !stoppedOrArchived && !claim.companions.isEmpty then
                     let companionOk ← withImmediateTx store.missionsDb do
                       verifyWakeupCompanionsOwnedUnlocked store.missionsDb mid claim.generation claim.companions
