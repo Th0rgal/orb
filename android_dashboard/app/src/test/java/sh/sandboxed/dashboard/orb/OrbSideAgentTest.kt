@@ -1,6 +1,7 @@
 package sh.sandboxed.dashboard.orb
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +48,8 @@ class OrbSideAgentTest {
         assertEquals("builtin/smart", OrbSideAgent.defaultModel("pi", emptyMap()))
         assertEquals("builtin/smart", OrbSideAgent.defaultModel("opencode", withPlan))
         assertTrue(OrbSideAgent.prompt("ctx", "Which models?").contains("call get_capabilities first"))
+        assertTrue(OrbSideAgent.prompt("ctx", "Push it").contains("call request_full_access instead of saying you cannot"))
+        assertFalse(OrbSideAgent.prompt("ctx", "Push it", local = true).contains("request_full_access"))
     }
 
     @Test

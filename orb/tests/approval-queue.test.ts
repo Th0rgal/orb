@@ -3,6 +3,7 @@ vi.mock('../src/api',()=>({api:vi.fn(),connectionVersion:()=>0,ApiError:class ex
 vi.mock('../src/deviceApproval',()=>({signedApi:vi.fn(),ApprovalCancelled:class extends Error{}}));
 import {signedApi} from '../src/deviceApproval';
 import {api,ApiError} from '../src/api';
+import {approveMissionAccess} from '../src/missionAccessApi';
 import fixture from '../../shared/orb-spec/fixtures/approvals.json';
 import {MAX_BATCH,answerDecision,approvalDigest,approveItems,canonicalSubjectId,getApprovalQueue,legacyItem,riskOf,normalBatch,allBatch,denyItem,itemDetail,itemRequester,itemTitle,queueSummary,signingReason,type ApprovalItem,type RequesterSubject} from '../src/approvalQueue';
 const item=(c:any,n=0):ApprovalItem=>({id:`i${n}`,reason:'',created_at:'',digest:`d${n}`,...c.item});
@@ -131,6 +132,11 @@ describe('approval queue',()=>{
   expect(itemDetail(full)).toContain('until you revoke it');
   vi.mocked(api).mockResolvedValueOnce({items:[full]});
   await getApprovalQueue();
+  // Approving from settings signs the digest Core computes for what was shown.
+  const v=fixture.digests.find(d=>d.fields[0]==='full')!;
+  vi.mocked(signedApi).mockResolvedValue({});
+  await approveMissionAccess({id:v.id,scope:'full',ttl_hours:0,requester_mission_id:v.subject.mission_id,target_mission_id:v.fields[1],reason:'r',state:'pending',created_at:''} as any);
+  expect(vi.mocked(signedApi).mock.calls.at(-1)!.slice(1,3)).toEqual([`/api/mission-access/${v.id}/approve`,{digest:v.digest}]);
   // Core lists it only for clients that ask, since older ones would mislabel it.
   expect(api).toHaveBeenCalledWith('/api/approvals/queue?full_access=1');
  });

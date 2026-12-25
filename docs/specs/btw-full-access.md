@@ -18,16 +18,19 @@ more, the agent asks for it and the user answers with one fingerprint.
    was shown. It is `elevated` risk. A mission that ended cannot be upgraded.
 4. **One transaction.** The answer, the mission's `authority_mode` and its next
    turn change together or not at all. Two answers at once count once, and the
-   record always matches what the agent can do. Its other tags stay, so it is the
-   same `/btw` thread. No other mission changes, a copy of the agent starts
+   record always matches what the agent can do. The mission's other tags stay, so
+   it is the same `/btw` thread. A request whose mission ended or was deleted
+   reads "expired". No other mission changes, a copy of the agent starts
    read-only, and secrets and root keep their own approvals.
 5. **When it applies.** Orb tools open immediately. The shell and file tools
    belong to the harness process, so they start with the next turn. Core starts
    that turn itself once the current one ends, and also after a refusal. A
-   follow-up the user sends after answering replaces that automatic turn.
+   follow-up the user sends after answering replaces that automatic turn; one that
+   was already starting without the tools does not.
 6. **How long.** Until the user revokes it (Settings → Approvals), which makes the
-   mission read-only, closes Orb tools at once and stops a turn that is still
-   running. It cannot undo what the agent already did: files, pushes, missions and
+   mission read-only, closes Orb tools at once, stops the turn that is running
+   and refuses one that was already starting with the old tools. It never stops a
+   turn that starts afterwards. It cannot undo what the agent already did: files, pushes, missions and
    machines it started, or anything it left on that computer. Clients do not rotate an upgraded session, since a fresh one starts read-only.
 7. **Honest labels.** The request is listed only for clients that send
    `full_access=1`. Clients released before this would show "Read only".
@@ -35,7 +38,7 @@ more, the agent asks for it and the user answers with one fingerprint.
 ## Where it lives
 
 - Core: `mcpRequestFullAccess`, `decideFullAccess`, `revokeFullAccess?`
-  (`full_access.json`) in `lean/OrbCore/OrbCore/SecretAndApproval.lean`; tool in `McpGateway.lean`,
+  (table `full_access_requests` in the missions DB) in `lean/OrbCore/OrbCore/SecretAndApproval.lean`; tool in `McpGateway.lean`,
   `McpCatalog.lean` and `READONLY_SANDBOXED_TOOLS` (`pi/orb-extension/index.ts`).
 - Clients: `orb/src/approvalQueue.ts`, `orb/src/MissionAccessPanel.tsx`,
   `OrbApprovalQueue.kt`, `OrbApprovals.kt`. Labels: `shared/orb-spec/fixtures/approvals.json`.

@@ -1162,9 +1162,8 @@ def notifyPrivilegeApprovalDecision
 
 /-! ## Full access for a `/btw` side agent (`request_full_access`, docs/specs/btw-full-access.md)
 
-Requests live in their own `full_access.json`, read and written only inside a write transaction on the
-missions DB. That one lock makes the decision, the mission's authority and its next turn change together,
-or not at all: a request can never read "denied" or "pending" while its agent can write. -/
+Requests are rows beside `missions`. Every change runs in one write transaction, so the user's answer,
+the agent's authority and its next turn commit together or not at all. -/
 
 private structure SideMission where
   tags : Array String
@@ -1175,13 +1174,14 @@ private structure SideMission where
   mode : String
   status : String
   title : String
+  generation : Nat
 
-/-- The caller holds the missions DB lock. Only a real `/btw` child qualifies. -/
+/-- The caller holds the missions DB transaction. Only a real `/btw` child qualifies. -/
 private def sideMissionUnlocked (st : CoreStore) (mid : String) : IO (Except String SideMission) := do
   let .ok rows ← execParamQueryUnlocked st.missionsDb
       ("SELECT COALESCE(tags,'[]'),COALESCE(placement_kind,''),COALESCE(superseded_by_mission_id,'')," ++
        "COALESCE(orphaned_at,''),COALESCE(reserved_disk_gib,0),COALESCE(authority_mode,''),COALESCE(status,'')," ++
-       "COALESCE(title,'') FROM missions WHERE id=?1;") #[mid]
+       "COALESCE(title,''),COALESCE(run_generation,1) FROM missions WHERE id=?1;") #[mid]
     | return .error "mission_read_failed"
   let some row := rows[1]? | return .error "mission_not_found"
   let col (i : Nat) := (row[i]?).getD ""
@@ -1189,7 +1189,8 @@ private def sideMissionUnlocked (st : CoreStore) (mid : String) : IO (Except Str
   if !tags.contains "side-question" || (extractBtwParentIdFromTagsJson? (col 0)).isNone then
     return .error "not_a_side_agent"
   return .ok { tags, placement := col 1, supersededBy := col 2, orphanedAt := col 3,
-               diskGib := (((col 4).toNat?).getD 0).toUInt64, mode := col 5, status := col 6, title := col 7 }
+               diskGib := (((col 4).toNat?).getD 0).toUInt64, mode := col 5, status := col 6, title := col 7,
+               generation := ((col 8).toNat?).getD 1 }
 
 private def sideMissionEnded (m : SideMission) : Bool :=
   isDeadContinuationOwnerStatus m.status || !m.supersededBy.isEmpty
@@ -1205,33 +1206,43 @@ private def setSideAuthorityUnlocked (st : CoreStore) (mid : String) (m : SideMi
   | .ok _ => return .ok ()
   | .error e => return .error e
 
-private def fullAccessRequests (dataRoot : String) : IO (Array JVal) := do
-  return ((← readDataJsonObj dataRoot "full_access.json").fieldArr? "requests").getD #[]
-
-/-- Keep everything still in force, and the last 200 settled requests as history. -/
-private def saveFullAccessRequests (dataRoot : String) (reqs : Array JVal) : IO (Except String Unit) := do
-  let settled (r : JVal) := !#["pending", "approved"].contains ((r.fieldStr? "status").getD "")
-  let mut excess := (reqs.filter settled).size - 200
-  let mut kept : Array JVal := #[]
-  for r in reqs do
-    if excess > 0 && settled r then excess := excess - 1 else kept := kept.push r
-  writeDataJsonObj dataRoot "full_access.json" (.obj #[("requests", .arr kept)])
-
 /-- Clients released before full access label every such request "Read only". Show it only to a client
     that asks for it, so nobody signs an upgrade that reads like something smaller. -/
 private def hidesFullAccess (rawTarget : String) : Bool :=
   !(((rawTarget.splitOn "?").getD 1 "").splitOn "&").contains "full_access=1"
 
-/-- Requests the user can still answer: the agent is still read-only and its mission can still run. -/
-private def pendingFullAccess (st : CoreStore) (dataRoot : String) : IO (Array JVal) := do
-  let waiting := (← fullAccessRequests dataRoot).filter (·.fieldStr? "status" == some "pending")
-  let mut live : Array JVal := #[]
-  for r in waiting do
-    if let some m ← getMission? st ((r.fieldStr? "requester_mission_id").getD "") then
-      if m.authorityMode == "readonly" && !isDeadContinuationOwnerStatus m.status &&
-          !(parseStringJsonArray m.tagsJson).any (·.startsWith "superseded_by:") then
-        live := live.push r
-  return live
+/-- Everything still in force plus the last 200, oldest first, in the shape of a mission-access request.
+    A request nobody can answer any more reads "expired": its mission ended, moved on or was deleted. -/
+private def fullAccessRequests (st : CoreStore) (id : String := "") : IO (Array JVal) := do
+  let .ok rows ← execParamQuery st.missionsDb
+      ("SELECT f.id,f.mission_id,f.title,f.reason,CASE " ++
+       "WHEN f.status='pending' AND (m.id IS NULL OR COALESCE(m.authority_mode,'')<>'readonly' " ++
+       "OR COALESCE(m.superseded_by_mission_id,'')<>'' OR COALESCE(m.status,'') IN (" ++ deadContinuationOwnerStatusesSql ++ ")) THEN 'expired' " ++
+       "WHEN f.status='approved' AND m.id IS NULL THEN 'expired' ELSE f.status END,f.created_at,f.decided_at,f.revoked_at " ++
+       "FROM full_access_requests f LEFT JOIN missions m ON m.id=f.mission_id " ++
+       "WHERE (?1='' AND (f.status IN ('pending','approved') OR f.id IN (SELECT id FROM full_access_requests ORDER BY created_at DESC LIMIT 200))) " ++
+       "OR f.id=?1 ORDER BY f.created_at ASC, f.id ASC;") #[id]
+    | return #[]
+  return (rows.extract 1 rows.size).map fun row =>
+    let col (i : Nat) := (row[i]?).getD ""
+    JVal.obj #[
+      ("id", .str (col 0)),
+      ("requester_mission_id", .str (col 1)),
+      ("requester_subject", .str s!"mission:{col 1}"),
+      ("requester_title", .str (col 2)),
+      ("target_mission_id", .str (col 1)),
+      ("target_title", .str (col 2)),
+      ("scope", .str "full"),
+      ("ttl_hours", JVal.nat 0),
+      ("reason", .str (col 3)),
+      ("state", .str (col 4)),
+      ("status", .str (col 4)),
+      ("created_at", .str (col 5)),
+      ("decided_at", if (col 6).isEmpty then .null else .str (col 6)),
+      ("revoked_at", if (col 7).isEmpty then .null else .str (col 7))]
+
+private def pendingFullAccess (st : CoreStore) : IO (Array JVal) := do
+  return (← fullAccessRequests st).filter (·.fieldStr? "status" == some "pending")
 
 /-- What the user reads must be one plain line: no line breaks, control or text-direction characters. -/
 private def plainLine (s : String) : String :=
@@ -1240,8 +1251,7 @@ private def plainLine (s : String) : String :=
   ((s.map fun c => if odd c then ' ' else c).trimAscii.toString.take 500).toString
 
 /-- A read-only `/btw` agent asks to become a full mission. It can only ask for itself. -/
-def mcpRequestFullAccess (st : CoreStore) (dataRoot callerMid reason : String)
-    (nowEpochSec : UInt64) : IO JVal := do
+def mcpRequestFullAccess (st : CoreStore) (callerMid reason : String) (nowEpochSec : UInt64) : IO JVal := do
   let refuse (code message : String) : JVal :=
     .obj #[("status", .str "denied"), ("error", .str code), ("message", .str message)]
   let pending (id : String) : JVal := .obj #[
@@ -1260,106 +1270,113 @@ def mcpRequestFullAccess (st : CoreStore) (dataRoot callerMid reason : String)
         ("message", .str "This side agent has full access. If bash, edit or write are missing from your tools, this turn started before the approval: end it now and Orb starts the next one with them.")])
     let why := plainLine reason
     if why.isEmpty then return .ok (refuse "reason_required" "Say what you need full access for; the user sees it on the approval.")
-    let reqs ← fullAccessRequests dataRoot
-    let mine := reqs.filter (·.fieldStr? "requester_mission_id" == some callerMid)
-    if let some r := mine.find? (·.fieldStr? "status" == some "pending") then
-      return .ok (pending ((r.fieldStr? "id").getD ""))
     -- One refusal is an answer: a retry loop must not ask for a fingerprint again and again.
     let recent := formatEpochIso8601Utc (nowEpochSec - min nowEpochSec 600)
-    if mine.any (fun r => r.fieldStr? "status" == some "denied" && decide (recent < (r.fieldStr? "decided_at").getD "")) then
+    let .ok mine ← execParamQueryUnlocked st.missionsDb
+        ("SELECT id,status FROM full_access_requests WHERE mission_id=?1 AND (status='pending' OR (status='denied' AND decided_at>?2)) " ++
+         "ORDER BY status='pending' DESC LIMIT 1;") #[callerMid, recent]
+      | return .error "request_read_failed"
+    if let some row := mine[1]? then
+      if (row[1]?).getD "" == "pending" then return .ok (pending ((row[0]?).getD ""))
       return .ok (refuse "declined" "The user declined full access. Continue read-only and ask again only if they tell you to.")
-    let title := plainLine m.title
-    let req := JVal.obj #[
-      ("id", .str reqId),
-      ("requester_mission_id", .str callerMid),
-      ("requester_subject", .str s!"mission:{callerMid}"),
-      ("requester_title", .str title),
-      ("target_mission_id", .str callerMid),
-      ("target_title", .str title),
-      ("scope", .str "full"),
-      ("ttl_hours", JVal.nat 0),
-      ("reason", .str why),
-      ("state", .str "pending"),
-      ("status", .str "pending"),
-      ("created_at", .str nowIso)]
-    match ← saveFullAccessRequests dataRoot (reqs.push req) with
-    | .ok () => return .ok (pending reqId)
-    | .error _ => return .error "request_not_saved"
+    match ← execParamQueryUnlocked st.missionsDb
+        "INSERT INTO full_access_requests(id,mission_id,title,reason,status,created_at) VALUES(?1,?2,?3,?4,'pending',?5);"
+        #[reqId, callerMid, plainLine m.title, why, nowIso] with
+    | .ok _ => return .ok (pending reqId)
+    | .error e => return .error e
   match answer with
   | .ok v => return v
   | .error "not_a_side_agent" | .error "mission_not_found" =>
     return refuse "not_a_side_agent" "Only a /btw side agent can ask for full access."
-  | .error e => return refuse e "The request could not be saved. Try again."
+  | .error _ => return refuse "request_not_saved" "The request could not be saved. Try again."
 
 private def fullAccessError (e : String) : Nat × String :=
   let code := if e == "request_not_found" then 404
     else if #["approval_not_pending", "mission_ended", "not_a_side_agent", "mission_not_found", "not_granted"].contains e then 409
     else 500
-  (code, renderCompact (.obj #[("error", .str e)]))
+  (code, renderCompact (.obj #[("error", .str (if code == 500 then "full_access_write_failed" else e))]))
 
-private def replaceRequest (reqs : Array JVal) (id : String) (next : JVal) : Array JVal :=
-  reqs.map fun x => if x.fieldStr? "id" == some id then next else x
+/-- Status and mission of one request. The caller holds the missions DB transaction. -/
+private def fullAccessRowUnlocked (st : CoreStore) (reqId : String) : IO (Except String (String × String)) := do
+  let .ok rows ← execParamQueryUnlocked st.missionsDb
+      "SELECT status,mission_id FROM full_access_requests WHERE id=?1;" #[reqId] | return .error "request_read_failed"
+  let some row := rows[1]? | return .error "request_not_found"
+  return .ok ((row[0]?).getD "", (row[1]?).getD "")
 
 /-- Apply the user's answer: the agent's authority, its next turn and the record change in one transaction. -/
-def decideFullAccess (st : CoreStore) (dataRoot reqId : String) (approve : Bool)
+def decideFullAccess (st : CoreStore) (reqId : String) (approve : Bool)
     (nowEpochSec : UInt64) : IO (Except (Nat × String) JVal) := do
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let cid ← newUuidV4
   let done ← withImmediateTx st.missionsDb do
-    let reqs ← fullAccessRequests dataRoot
-    let some r := reqs.find? (·.fieldStr? "id" == some reqId) | return .error "request_not_found"
-    if r.fieldStr? "status" != some "pending" then return .error "approval_not_pending"
-    let mid := (r.fieldStr? "requester_mission_id").getD ""
-    let m ← match ← sideMissionUnlocked st mid with
-      | .ok m => pure m
+    let (status, mid) ← match ← fullAccessRowUnlocked st reqId with
+      | .ok r => pure r
       | .error e => return .error e
-    if approve && sideMissionEnded m then return .error "mission_ended"
-    if let .error e ← setSideAuthorityUnlocked st mid m (if approve then "writer" else "readonly") nowIso then
-      return .error e
-    if !sideMissionEnded m then
-      let prompt := if approve then
-          "The user approved full access. You can now run commands, edit files and use the network and GitHub like a normal mission. Continue the request you were working on."
-        else "The user declined full access. Finish the request as well as you can read-only, and say what you could not do."
-      if let .error e ← execParamQueryUnlocked st.missionsDb
-          ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
-           "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','full_access',?4,?5,?6,'full-access','','',1,?7,?7 FROM missions WHERE id=?2;")
-          #[cid, mid, s!"{nowEpochSec}", prompt, s!"full-access:{reqId}", reqId, nowIso] then
+    if status != "pending" then return .error "approval_not_pending"
+    match ← sideMissionUnlocked st mid with
+    -- A refusal always settles the request, even when its mission is gone.
+    | .error e => if approve then return .error e
+    | .ok m =>
+      if approve && sideMissionEnded m then return .error "mission_ended"
+      if let .error e ← setSideAuthorityUnlocked st mid m (if approve then "writer" else "readonly") nowIso then
         return .error e
-    let state := if approve then "approved" else "denied"
-    let next := r.setField "state" (.str state) |>.setField "status" (.str state) |>.setField "decided_at" (.str nowIso)
-    match ← saveFullAccessRequests dataRoot (replaceRequest reqs reqId next) with
-    | .ok () => return .ok next
-    | .error _ => return .error "approval_not_saved"
-  return done.mapError fullAccessError
+      if !sideMissionEnded m then
+        let prompt := if approve then
+            "The user approved full access. You can now run commands, edit files and use the network and GitHub like a normal mission. Continue the request you were working on."
+          else "The user declined full access. Finish the request as well as you can read-only, and say what you could not do."
+        if let .error e ← execParamQueryUnlocked st.missionsDb
+            ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+             "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','full_access',?4,?5,?6,'full-access','','',1,?7,?7 FROM missions WHERE id=?2;")
+            #[cid, mid, s!"{nowEpochSec}", prompt, s!"full-access:{reqId}", reqId, nowIso] then
+          return .error e
+    match ← execParamQueryUnlocked st.missionsDb
+        "UPDATE full_access_requests SET status=?2,decided_at=?3 WHERE id=?1;"
+        #[reqId, if approve then "approved" else "denied", nowIso] with
+    | .ok _ => return .ok ()
+    | .error e => return .error e
+  match done with
+  | .error e => return .error (fullAccessError e)
+  | .ok () => return .ok (((← fullAccessRequests st reqId)[0]?).getD (.obj #[("id", .str reqId)]))
 
-/-- Make an upgraded agent read-only again. `stop_mission_id` names a turn that is still running with
-    the old tools: the caller stops it. `none` when the id is not a full-access request. -/
-def revokeFullAccess? (st : CoreStore) (dataRoot reqId : String) (nowEpochSec : UInt64) :
+/-- Make an upgraded agent read-only again. In the same transaction its wake-up is dropped, its running
+    job is told to stop, and a launch still on its way is marked so that it cannot start. `stop` names the
+    turn that was running, for the caller to end. `none` when the id is not a full-access request. -/
+def revokeFullAccess? (st : CoreStore) (reqId : String) (nowEpochSec : UInt64) :
     IO (Option (Except (Nat × String) JVal)) := do
-  if !(← fullAccessRequests dataRoot).any (·.fieldStr? "id" == some reqId) then return none
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let done ← withImmediateTx st.missionsDb do
-    let reqs ← fullAccessRequests dataRoot
-    let some r := reqs.find? (·.fieldStr? "id" == some reqId) | return .error "request_not_found"
-    if r.fieldStr? "status" == some "revoked" then return .ok (JVal.obj #[("ok", .bool true)])
-    if r.fieldStr? "status" != some "approved" then return .error "not_granted"
-    let mid := (r.fieldStr? "requester_mission_id").getD ""
-    let mut running := false
+    let (status, mid) ← match ← fullAccessRowUnlocked st reqId with
+      | .ok r => pure r
+      | .error e => return .error e
+    if status == "revoked" then return .ok .null
+    if status != "approved" then return .error "not_granted"
+    let write (query : String) (params : Array String) : IO (Except String Unit) := do
+      return (← execParamQueryUnlocked st.missionsDb query params).map fun _ => ()
+    let mut stop : JVal := .null
     match ← sideMissionUnlocked st mid with
-    | .ok m =>
-      if let .error e ← setSideAuthorityUnlocked st mid m "readonly" nowIso then return .error e
-      running := #["active", "pending", "waiting_background"].contains m.status
     | .error "mission_not_found" => pure ()
     | .error e => return .error e
-    -- A wake-up from this approval must not start a turn that says "approved".
-    if let .error e ← execParamQueryUnlocked st.missionsDb
-        "UPDATE mission_continuations SET phase=4,error='revoked',updated_at=?3 WHERE mission_id=?1 AND request_id=?2 AND phase=1;"
-        #[mid, s!"full-access:{reqId}", nowIso] then return .error e
-    let next := r.setField "state" (.str "revoked") |>.setField "status" (.str "revoked") |>.setField "revoked_at" (.str nowIso)
-    match ← saveFullAccessRequests dataRoot (replaceRequest reqs reqId next) with
-    | .ok () => return .ok (.obj #[("ok", .bool true), ("stop_mission_id", if running then .str mid else .null)])
-    | .error _ => return .error "revocation_not_saved"
-  return some (done.mapError fullAccessError)
+    | .ok m =>
+      if let .error e ← setSideAuthorityUnlocked st mid m "readonly" nowIso then return .error e
+      if let .error e ← write
+          "UPDATE mission_continuations SET phase=4,error='revoked',updated_at=?2 WHERE mission_id=?1 AND source='full-access' AND phase IN (1,2);"
+          #[mid, nowIso] then return .error e
+      if let .error e ← write
+          ("UPDATE remote_node_jobs SET payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.authority_revoked',1)," ++
+           "updated_at=?2 WHERE mission_id=?1 AND state IN ('submitting','uncertain');") #[mid, nowIso] then return .error e
+      if let .error e ← write
+          ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 WHERE mission_id=?1 AND state NOT IN " ++
+           "('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+          #[mid, nowIso] then return .error e
+      if #["active", "pending", "waiting_background"].contains m.status then
+        stop := .obj #[("mission_id", .str mid), ("run_generation", JVal.nat m.generation)]
+    match ← write "UPDATE full_access_requests SET status='revoked',revoked_at=?2 WHERE id=?1;" #[reqId, nowIso] with
+    | .ok () => return .ok stop
+    | .error e => return .error e
+  match done with
+  | .error "request_not_found" => return none
+  | .error e => return some (.error (fullAccessError e))
+  | .ok stop => return some (.ok (.obj #[("ok", .bool true), ("stop", stop)]))
 
 /-- The activity log, derived from the requests so it cannot disagree with them. -/
 private def fullAccessAudit (reqs : Array JVal) : Array JVal := Id.run do
@@ -2415,7 +2432,7 @@ def dispatchSecretAndApprovalRoutes?
         secretRequestIsLive r nowEpochSec)
       let maPendingRaw := ((mAcc.fieldArr? "requests").getD #[]).filter (fun r =>
         ((r.fieldStr? "state").orElse (fun _ => r.fieldStr? "status") |>.getD "") == "pending")
-      let fullPending ← if hidesFullAccess _rawTarget then pure #[] else pendingFullAccess st dataRoot
+      let fullPending ← if hidesFullAccess _rawTarget then pure #[] else pendingFullAccess st
       let paPendingNorm := ((pSummary.fieldArr? "requests").getD #[]).filter (fun r =>
         (r.fieldStr? "state").getD "" == "pending")
       let secItems := secPendingRaw.map buildSecretApprovalItem
@@ -2446,7 +2463,7 @@ def dispatchSecretAndApprovalRoutes?
         ((r.fieldStr? "state").orElse (fun _ => r.fieldStr? "status") |>.getD "") == "pending") |>.map (fun r => buildMissionAccessApprovalItem r nowIso)
       let paPending := ((pSummary.fieldArr? "requests").getD #[]).filter (fun r =>
         (r.fieldStr? "state").getD "" == "pending") |>.map buildPrivilegeApprovalItem
-      let fullPending := (← pendingFullAccess st dataRoot).map (buildMissionAccessApprovalItem · nowIso)
+      let fullPending := (← pendingFullAccess st).map (buildMissionAccessApprovalItem · nowIso)
       let allLive := paPending ++ secPending ++ maPending ++ fullPending
       for bi in batchItems do
         let bKind := (bi.fieldStr? "kind").getD ""
@@ -2503,7 +2520,7 @@ def dispatchSecretAndApprovalRoutes?
           let curReqs := (curDoc.fieldArr? "requests").getD #[]
           let curGrants := (curDoc.fieldArr? "grants").getD #[]
           if (liveItemTier bId) == "full_access" then
-            if let .ok _ ← decideFullAccess st dataRoot bId true nowEpochSec then approvedCnt := approvedCnt + 1
+            if let .ok _ ← decideFullAccess st bId true nowEpochSec then approvedCnt := approvedCnt + 1
           else if let some r := curReqs.find? (fun x => (x.fieldStr? "id").getD "" == bId) then
             let ttlH := (r.fieldNat? "ttl_hours").getD 24
             let expEp := nowEpochSec + (ttlH * 3600).toUInt64
@@ -2765,9 +2782,9 @@ def dispatchSecretAndApprovalRoutes?
     let grants := (doc.fieldArr? "grants").getD #[]
     let audit := (doc.fieldArr? "audit").getD #[]
     if method == "GET" && cleanPath == "/api/mission-access" then
-      let full ← if hidesFullAccess _rawTarget then pure #[] else fullAccessRequests dataRoot
+      let full ← if hidesFullAccess _rawTarget then pure #[] else fullAccessRequests st
       let audit := if full.isEmpty then audit else
-        (audit ++ fullAccessAudit full).qsort (fun x y => decide ((x.fieldStr? "at").getD "" < (y.fieldStr? "at").getD ""))
+        (audit ++ fullAccessAudit full).qsort (fun x y => decide ((y.fieldStr? "at").getD "" < (x.fieldStr? "at").getD ""))
       let normReqs := ((reqs ++ full).map (fun r => normalizeMissionAccessRequestJVal r nowIso)).reverse
       return okJson 200 (renderCompact (.obj #[
         ("requests", .arr normReqs),
@@ -2778,8 +2795,11 @@ def dispatchSecretAndApprovalRoutes?
       let rawMid := ((cleanPath.drop 20).dropEnd 8).toString
       let reqId := if rawMid.startsWith "requests/" then (rawMid.drop 9).toString else rawMid
       let bodyJv := (OrbBin.Json.parseBytes bodyBytes).toOption.getD (.obj #[])
-      if (← fullAccessRequests dataRoot).any (·.fieldStr? "id" == some reqId) then
-        match ← decideFullAccess st dataRoot reqId true nowEpochSec with
+      if let some shown := (← fullAccessRequests st reqId)[0]? then
+        -- The signed body must carry the digest of what was shown, as on the batch route.
+        if bodyJv.fieldStr? "digest" != (buildMissionAccessApprovalItem shown nowIso).fieldStr? "digest" then
+          return okJson 409 "{\"error\":\"approval_digest_mismatch\"}"
+        match ← decideFullAccess st reqId true nowEpochSec with
         | .ok v => return okJson 200 (renderCompact (v.setField "ok" (.bool true)))
         | .error (code, body) => return okJson code body
       let some r := reqs.find? (fun x => (x.fieldStr? "id").getD "" == reqId)
@@ -2822,8 +2842,8 @@ def dispatchSecretAndApprovalRoutes?
         if cleanPath.endsWith "/deny" then ((cleanPath.drop 20).dropEnd 5).toString
         else ((cleanPath.drop 20).dropEnd 7).toString
       let reqId := if stripped.startsWith "requests/" then (stripped.drop 9).toString else stripped
-      if (← fullAccessRequests dataRoot).any (·.fieldStr? "id" == some reqId) then
-        match ← decideFullAccess st dataRoot reqId false nowEpochSec with
+      if !(← fullAccessRequests st reqId).isEmpty then
+        match ← decideFullAccess st reqId false nowEpochSec with
         | .ok v => return okJson 200 (renderCompact (v.setField "ok" (.bool true)))
         | .error (code, body) => return okJson code body
       let mut deniedReq? : Option JVal := none
@@ -2842,7 +2862,7 @@ def dispatchSecretAndApprovalRoutes?
     if method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
       let rawId := (cleanPath.drop 20).toString
       let id := if rawId.startsWith "grants/" then (rawId.drop 7).toString else rawId
-      match ← revokeFullAccess? st dataRoot id nowEpochSec with
+      match ← revokeFullAccess? st id nowEpochSec with
       | some (.ok v) => return okJson 200 (renderCompact v)
       | some (.error (code, body)) => return okJson code body
       | none => pure ()

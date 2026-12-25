@@ -3159,7 +3159,7 @@ def dispatchMcpToolCall
   | "request_full_access" =>
     if claims.isExternal || callerMid.isEmpty then
       return mcpErr "side_agent_required" "Only a /btw side agent running on an Orb machine can ask for full access"
-    return mcpOk (← mcpRequestFullAccess store store.rootDir callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
+    return mcpOk (← mcpRequestFullAccess store callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId

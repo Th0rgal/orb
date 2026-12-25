@@ -5157,6 +5157,7 @@ partial def submitRemoteMissionTurn
         #[jobId, spec.missionId, effTarget, preMeta, submitNowIso]
     | none => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some claim := spec.wakeupClaim? then
         let .ok mRows ← query
           "SELECT COALESCE(status,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;"
@@ -5244,6 +5245,7 @@ partial def submitRemoteMissionTurn
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
     let txRes ← withImmediateTx store.missionsDb do
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some (cid, expected) := spec.goalDispatch? then
         match ← remoteGoalDispatchOwned store spec.missionId jobId expected cid.isEmpty with
         | .error e => return .error e
@@ -5268,7 +5270,7 @@ partial def submitRemoteMissionTurn
         s!"remote-job:{jobId}" s!"remote-node:{effTarget}" then return .error e
       if let .error e ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jobId, nowIso] then return .error e
-      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso
+      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso spec.authorityMode
       let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso nowSec none
       if let .error e := result then return .error e
       if let some claim := spec.wakeupClaim? then
@@ -5277,7 +5279,7 @@ partial def submitRemoteMissionTurn
     let committedGen ← match txRes with
     | .ok g => pure g
     | .error dbErr =>
-      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" then
+      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" || dbErr == "remote_authority_revoked" then
         cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim? sup.providerHub?
         return .error dbErr
       -- The node accepted the work but Core could not activate its owner row.
@@ -5463,6 +5465,7 @@ def reconcileUncertainRemoteSubmissions
           "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
           | return .error "remote_dispatch_pending_read_failed"
         if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
+        if ← launchRevokedUnlocked store mid "readonly" jid then return .error "remote_authority_revoked"
         let .ok gRows ← execParamQueryUnlocked store.missionsDb
           "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
           #[mid] | return .error "remote_dispatch_generation_read_failed"
@@ -5498,7 +5501,7 @@ def reconcileUncertainRemoteSubmissions
         return .ok nextGen.toUInt64
       match txRes with
       | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
-      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" =>
+      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" | .error "remote_authority_revoked" =>
         cancelFencedSubmission store mc? relayHub? mid jid node proxyTokSha nowIso nowSec wakeup?
       | .error _ =>
         -- The accepted job is still owned by Core; keep it probeable rather

@@ -128,13 +128,16 @@ export function actorLabel(r: {
 }
 
 export const approveMissionAccess = (r: MissionAccessRequest, ttlHours?: number) =>
-  answered(r.id, signedApi<MissionAccessRequest>(
+  answered(r.id, (async () => signedApi<MissionAccessRequest>(
     "POST",
     `/api/mission-access/${encodeURIComponent(r.id)}/approve`,
-    { ttl_hours: ttlHours ?? r.ttl_hours },
+    // Full access has no lifetime. Its signature covers what was shown instead.
+    r.scope === "full"
+      ? { digest: await approvalDigest("mission_access", r.id, { kind: "mission", mission_id: r.requester_mission_id ?? "" }, ["full", r.target_mission_id, "0"]) }
+      : { ttl_hours: ttlHours ?? r.ttl_hours },
     r.scope === "full" ? `give ${actorLabel(r)} full access`
       : `let ${actorLabel(r)} ${r.scope === "control" ? "control" : "read"} ${missionLabel(r.target_title, r.target_mission_id)}`,
-  ));
+  ))());
 
 export const denyMissionAccess = (r: MissionAccessRequest) =>
   answered(r.id, signedApi<MissionAccessRequest>(

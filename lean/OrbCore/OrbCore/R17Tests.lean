@@ -443,7 +443,7 @@ private def runFleetProvSecChecks
     ("INSERT INTO missions(id,title,status,backend,working_directory,authority_mode,tags,owner_user_id,created_at,updated_at) " ++
      "SELECT 'm-r17-member-side',title,status,backend,working_directory,authority_mode,tags,'r17-member',created_at,updated_at FROM missions WHERE id='m-r17-side';") #[]
   let memberAsk ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root
-    { sideCaller with missionId := "m-r17-member-side" } "request_full_access" (.obj #[("reason", .str "Please")]) now
+    { sideCaller with sessionId := "r17-member-session", missionId := "m-r17-member-side" } "request_full_access" (.obj #[("reason", .str "Please")]) now
   let (_, afterMember) ← rest "GET" "/api/approvals/queue?full_access=1" ""
   check (memberAsk.contains "Administrator required" && !afterMember.contains "m-r17-member-side")
     s!"a member's agent cannot ask for full access: {memberAsk}"
@@ -458,6 +458,8 @@ private def runFleetProvSecChecks
   check (blindSt == 409 && (← sideMode) == "readonly") "full access must be approved as it was shown"
   let shown := (((OrbBin.Json.parse newQueue).toOption.bind (·.fieldArr? "items")).getD #[]).find? (·.fieldStr? "id" == some fullId)
   let digest := (shown.bind (·.fieldStr? "digest")).getD ""
+  let (singleSt, _) ← restSigned s!"/api/mission-access/{fullId}/approve" "{\"ttl_hours\":24}"
+  check (singleSt == 409 && (← sideMode) == "readonly") "the single route needs the shown digest too"
   let subject := JVal.obj #[("kind", .str "mission"), ("mission_id", .str "m-r17-side")]
   check (digest == OrbCore.SecretAndApproval.computeApprovalDigest "mission_access" fullId subject #["full", "m-r17-side", "0"])
     "the signed digest covers the scope and the target"

@@ -444,6 +444,10 @@ private def contextFilterSql :=
   "typeof(COALESCE(json_extract(payload,'$.revision'),seq))='integer' AND COALESCE(json_extract(payload,'$.revision'),seq)>=0 END"
 
 def missionsAdditiveAlters : Array String := #[
+  -- docs/specs/btw-full-access.md. Beside `missions`, so a decision commits with the authority it changes.
+  "CREATE TABLE IF NOT EXISTS full_access_requests(id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, title TEXT NOT NULL, " ++
+    "reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');",
+  "CREATE INDEX IF NOT EXISTS idx_full_access_mission ON full_access_requests(mission_id, status);",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
@@ -2584,6 +2588,19 @@ def deadContinuationOwnerStatusesSql : String :=
 def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- A turn that was prepared with write tools must not start once they were revoked
+    (docs/specs/btw-full-access.md). `mode` is the authority the launch was built with; a revoke also
+    marks submissions already on their way. A failed read refuses. Runs in the caller's transaction. -/
+def launchRevokedUnlocked (st : CoreStore) (missionId mode jobId : String) : IO Bool := do
+  match ← execParamQueryUnlocked st.missionsDb
+      ("SELECT 1 WHERE (?2<>'readonly' AND EXISTS(SELECT 1 FROM missions m JOIN full_access_requests f ON f.mission_id=m.id " ++
+       "WHERE m.id=?1 AND m.authority_mode='readonly' AND f.status='revoked')) " ++
+       "OR EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=?3 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.authority_revoked')=1);")
+      #[missionId, mode, jobId] with
+  | .ok rows => return rows.size > 1
+  | .error _ => return true
 
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
