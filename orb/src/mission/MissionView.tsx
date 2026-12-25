@@ -1856,7 +1856,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const m = mission();
     return !!remoteGoal() && ((m?.status === "interrupted" && goalReason() === "remote_goal_stopped") ||
       (m?.status === "awaiting_user" && goalReason() === "remote_goal_blocked") ||
-      (m?.status === "failed" && goalReason() === "remote_job_failed"));
+      (m?.status === "failed" && (goalReason() === "remote_job_failed" || goalReason() === "remote_node_restarted")));
   });
   const [resumingGoal, setResumingGoal] = createSignal(false);
   async function resumeGoal() {
@@ -1920,6 +1920,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       && !(p.id && peekReadyTranscript(p.id)?.hasOlder),
   });
   const openOriginalSource = createMemo(() => {
+    if (goalReason() === "remote_node_restarted") return undefined;
     const sourceId = forkSource(mission() ?? {});
     if (!sourceId) return undefined;
     return () => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${sourceId}` }));
@@ -2643,7 +2644,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <NextReminder mission={p.id} active={isSlotActive()} busy={busy()} archived={isArchived(mission()?.status)} />
             <Show when={remoteGoal()}>{goal => <div class="remote-goal-status"><span role="status">{remoteGoalStatusLabel(goal(), mission()?.status, goalReason())}</span>
               <Show when={goalRecovery() && !participant() && mission()?.run_generation}>
-                <button type="button" class="error-notice-link primary" disabled={resumingGoal()} onClick={() => void resumeGoal()}>Resume Goal</button>
+                <button type="button" class="error-notice-link primary" disabled={resumingGoal()} onClick={() => void resumeGoal()}>{resumingGoal() ? "Resuming…" : "Resume Goal"}</button>
               </Show>
             </div>}</Show>
           </div>

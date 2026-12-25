@@ -16,7 +16,7 @@ import { FileReferenceContext } from "./fileReferenceContext";
 import { copyText } from "./clipboard";
 import { currentUser } from "./api";
 import { remoteLog } from "./remoteLog";
-import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
+import { ErrorNotice, isNonResumableError, isWorkerRestart } from "./ErrorNotice";
 // Shown only on a turn Google refused pending verification: loaded with its first such error.
 const VerifyAccountActions = lazy(() => import("./VerifyAccountActions").then(m => ({ default: m.VerifyAccountActions })));
 import { forkContext } from "./forkContext";
@@ -854,7 +854,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
               return <ErrorNotice backend={p.backend} error={item.text} title={item.title ?? (item.cancelled ? "Mission cancelled" : "Mission failed")}>
                 <Show when={!item.cancelled && item.key === lastErrorKey()}>{p.recoveryActions?.(item.text, item.key)}</Show>
                 <Show when={item.accountAction} fallback={resume()}>{action => <Suspense fallback={resume()}><VerifyAccountActions action={action()} onRetry={!item.cancelled && item.key === lastErrorKey() ? p.onResume : undefined} fallback={resume()} /></Suspense>}</Show>
-                <Show when={p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
+                <Show when={!isWorkerRestart(item.text) && p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
               </ErrorNotice>;
             }
           }

@@ -1115,3 +1115,16 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
   cacheReset();
  }
 });
+
+it('offers one goal recovery action after a forked worker restarts',async()=>{
+ const id='restart-fork';
+ const {getMission}=await import('../src/api');
+ const initial:Mission={id,title:null,status:'failed',history:[],created_at:'',updated_at:'',remote_node_id:'ashur',
+  tags:['forked-from:parent'],goal_mode:true,run_generation:156,state_revision:1,terminal_reason:'remote_node_restarted'};
+ vi.mocked(getMission).mockResolvedValue(initial);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ render(()=><NativeMissionView id={id} initial={initial}/>);
+ await waitFor(()=>expect(screen.getByText('Goal interrupted')).toBeDefined());
+ expect(screen.getAllByText('Resume Goal')).toHaveLength(1);
+ expect(screen.queryByText('Open original conversation')).toBeNull();
+});

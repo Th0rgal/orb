@@ -266,6 +266,15 @@ generation of a `goal_mode=1` mission identify either a failed native Goal claim
 (`goal_claim` / `goal_generation`) or a failed wake-up-dispatched turn (`wakeup_claim` /
 `wakeup_generation`), with the claim generation within `1..generation`. An ordinary failed
 follow-up cannot rearm it.
+
+A runner restart during a wake-up leaves the worker job in `lost`. Core
+records `remote_node_restarted` only from the worker restart receipt.
+The mission and terminal run must agree on this reason. The same placement,
+claim, generation, session and duplicate checks apply. The owner can then
+resume once. An unreachable worker or an unrelated lost job remains fenced.
+Show the interruption with the existing Resume Goal action and keep the
+technical error available for copying. Do not send the user to the parent
+conversation or automatically replay possibly completed tools.
 It replaces ordinary recovery buttons in both the transcript and the failure notice. The action posts
 the displayed `run_generation` to `/api/control/missions/:id/resume-goal`. Core checks the saved session and atomically arms one continuation of
 the saved objective. Pending `phase=1` non-Goal continuations (a `schedule_wakeup` or a

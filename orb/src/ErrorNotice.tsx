@@ -63,10 +63,15 @@ export const isGooglePlanSignInFailure = (message: string) =>
 export const isDaybreakHardwareKeyError = (message: string) =>
   /approved for daybreak(?:\s+(?:blue|red))?[\s\S]*?hardware key|not authenticated with (?:one of )?your authorized hardware keys?|re-authenticate with your hardware key/i.test(message);
 
+export const WORKER_RESTART = "node restarted while the job was in flight";
+export const isWorkerRestart = (message: string) =>
+  message.trim() === WORKER_RESTART;
+
 export function describeError(raw: string, fallback = "Something went wrong", backend?: string | null): ErrorInfo {
   const launch = classifyProcessLaunchFailure(raw, backend);
   if (launch) return launch;
   const err = (title: string, message: string, tone?: "warning"): ErrorInfo => ({ title, message, ...(tone ? { tone } : {}) });
+  if (isWorkerRestart(raw)) return err("Worker restarted", "The run stopped before it finished. Review the last actions before resuming here.", "warning");
   if (isGooglePlanSignInFailure(raw) && /sign.in expired|run \/connect/i.test(raw)) {
     return err("Google AI Ultra needs attention", "The Google AI Ultra sign-in expired. Reconnect the affected account or choose another model, then resume.");
   }

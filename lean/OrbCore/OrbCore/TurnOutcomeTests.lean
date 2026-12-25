@@ -956,6 +956,25 @@ private def verifyRemoteGoalResume (store : CoreStore) (mid : String) : IO Unit 
     "a failed wake-up turn inside a Goal resumes once despite a pending notify-parent continuation"
   discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
 
+  -- A lost job alone is ambiguous. Only a confirmed worker restart with
+  -- the current terminal wake-up receipt may arm a replacement.
+  let receipt := OrbBin.Json.JVal.obj #[("error", .str "node restarted while the job was in flight")]
+  check (OrbCore.RemoteDispatch.workerRestartReceipt "lost" receipt &&
+    !OrbCore.RemoteDispatch.workerRestartReceipt "failed" receipt &&
+    !OrbCore.RemoteDispatch.workerRestartReceipt "lost" (.obj #[]))
+    "restart classification requires a lost worker receipt"
+  discard <| execParamQuery db "UPDATE remote_node_jobs SET state='lost' WHERE job_id=?1;" #[jid]
+  discard <| execParamQuery db "UPDATE missions SET status='failed',terminal_reason='remote_node_restarted' WHERE id=?1;" #[mid]
+  let ambiguous ← resumeRemoteGoal store mid 8 20
+  discard <| execParamQuery db "UPDATE mission_runs SET terminal_reason='remote_node_restarted' WHERE remote_job_id=?1;" #[jid]
+  let staleRestart ← resumeRemoteGoal store mid 7 20
+  let restart ← resumeRemoteGoal store mid 8 20
+  let duplicate ← resumeRemoteGoal store mid 8 20
+  check (ambiguous.toOption == some false && staleRestart.toOption == some false &&
+    restart.toOption == some true && duplicate.toOption == some false)
+    "only a confirmed restart of the current wake-up allows one explicit resume"
+  discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+
 private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys.Posix.Fd)
     (root mid : String) (replaced stopped : Bool) : IO Unit := do
   let db := store.missionsDb

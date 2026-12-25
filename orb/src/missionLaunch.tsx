@@ -6,7 +6,7 @@ import type { DraftImage } from "./imageAttachments";
 import { isQuotaWait } from "./continuations";
 import { remoteContinuation } from "./remoteContinuation";
 import { missionClientLabel } from "./thisDevice";
-import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
+import { ErrorNotice, isNonResumableError, isWorkerRestart, WORKER_RESTART } from "./ErrorNotice";
 import { Show, Suspense, lazy, type JSX } from "solid-js";
 import { ApiError, errorBody, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
 import { isAntigravityVerificationText, LOCAL_ANTIGRAVITY_VERIFY_URL } from "./accountAction";
@@ -311,6 +311,7 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
     const classified: Record<string, {label: string; detail: string}> = {
       provider_budget_exhausted: {label: "Budget exhausted", detail: "Review the spending limit before resuming."},
       codex_exit_101: {label: "Interrupted", detail: "Codex stopped unexpectedly. Review the last actions before resuming."},
+      remote_node_restarted: {label: "Interrupted", detail: WORKER_RESTART},
       remote_grok_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_provider_policy: {label: "Blocked by provider", detail: "The provider blocked this response. Review the request before resuming."},
@@ -443,7 +444,7 @@ export function MissionFailure(p: { recoveryActions?: (text: string) => JSX.Elem
       <button type="button" class="error-notice-link primary" title="Open Google's verification in your browser" onClick={() => void openExternalUrl(LOCAL_ANTIGRAVITY_VERIFY_URL)}>Verify with Google</button>
     </Show>
     <Show when={resumable()}><button type="button" class={localVerify() ? "error-notice-link" : "error-notice-link primary"} title="Continue from where the work stopped" onClick={() => p.onResume?.()}>{localVerify() ? "Retry" : "Resume"}</button></Show>
-    <Show when={p.onOpenSource}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
+    <Show when={!isWorkerRestart(message()) && p.onOpenSource}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
   </ErrorNotice></Show>;
 }
 
