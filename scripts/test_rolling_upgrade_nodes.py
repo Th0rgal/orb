@@ -3,6 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import base64
 import re
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -395,6 +396,104 @@ if os.environ['FAILURE'] == 'swap':
             live.wait()
         child.wait()
         self.assertTrue(roll._is_zombie("999999999"))
+
+    def test_self_updated_node_process_is_not_a_job_but_its_children_are(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy = Path(temp).resolve() / ".auto-update/bin/sandboxed-node"
+            copy.parent.mkdir(parents=True)
+            shutil.copy2(shutil.which("bash"), copy)
+            self.assertEqual(roll._self_update_binary_path({"SANDBOXED_NODE_WORK_DIR": str(copy.parents[2])}), copy)
+            self.assertEqual(
+                roll._self_update_binary_path({"SANDBOXED_NODE_WORK_DIR": "/w", "SANDBOXED_NODE_UPDATE_STATE_DIR": "/s"}),
+                Path("/s/bin/sandboxed-node"))
+            self.assertEqual(
+                roll._self_update_binary_path({}),
+                Path("/var/lib/sandboxed-node/work/.auto-update/bin/sandboxed-node"))
+
+            def spawn(program, script):
+                return subprocess.Popen([program, "-c", script], stdin=subprocess.PIPE)
+
+            node = spawn(str(copy), "read _")
+            same_args = spawn(shutil.which("bash"), "read _")
+            job = spawn(str(copy), "read _ _")
+            try:
+                # The kernel shows an empty command line for a moment after exec.
+                deadline = time.time() + 5
+                while time.time() < deadline and not all(
+                    Path(f"/proc/{p.pid}/cmdline").read_bytes() for p in (node, same_args, job)):
+                    time.sleep(0.02)
+                # `same_args` stands in for the service's main process.
+                self.assertTrue(roll._is_self_updated_node(same_args.pid, node.pid, copy))
+                # A helper run from the same binary with other arguments is work.
+                self.assertFalse(roll._is_self_updated_node(same_args.pid, job.pid, copy))
+                # So is another program, whatever its arguments.
+                self.assertFalse(roll._is_self_updated_node(node.pid, same_args.pid, copy))
+            finally:
+                for p in (node, same_args, job):
+                    p.kill()
+                    p.communicate()
+
+            children = {"1": ["2", "3"], "2": ["4", "5"]}
+            with patch.object(roll, "_live_child_pids", side_effect=lambda p: children.get(p, [])), \
+                    patch.object(roll, "_is_self_updated_node", side_effect=lambda _p, c, _b: c == "2"):
+                self.assertEqual(roll._live_work_pids("1", copy), ["4", "5", "3"])
+                children["2"] = []
+                children["1"] = ["2"]
+                self.assertEqual(roll._live_work_pids("1", copy), [])
+
+    def test_upgrade_sets_aside_the_self_updated_copy_and_restores_it_on_rollback(self):
+        class Ctl:
+            def is_active(self, _unit):
+                return True
+
+            def stop(self, _unit):
+                pass
+
+            start = start_best_effort = restart_best_effort = stop
+
+        for case in ("ok", "same", "pending", "unhealthy"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                con = sqlite3.connect(root / "jobs.db")
+                con.execute("CREATE TABLE jobs(id TEXT, state TEXT)")
+                con.commit()
+                con.close()
+                binary = root / "sandboxed-node"
+                binary.write_text("v1")
+                Path(str(binary) + ".new").write_text("v3")
+                copy = root / ".auto-update/bin/sandboxed-node"
+                saved = Path(str(copy) + ".superseded")
+                copy.parent.mkdir(parents=True)
+                copy.write_text("v3" if case == "same" else "v2")
+                (root / ".auto-update/auto_update_state.json").write_text(
+                    json.dumps({"pending": {"target_sha256": "x"} if case == "pending" else None}))
+                seen = []
+
+                def health():
+                    seen.append(copy.exists())
+                    return case != "unhealthy"
+
+                def upgrade():
+                    return roll.perform_fenced_upgrade(
+                        db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
+                        service_ctl=Ctl(), runtime_busy_probe=lambda: 0,
+                        live_work_dir_probe=lambda: str(root), health_check_probe=health,
+                        self_update_binary_probe=lambda _unit: copy)
+
+                if case == "unhealthy":
+                    with self.assertRaises(RuntimeError):
+                        upgrade()
+                    self.assertEqual((binary.read_text(), copy.read_text()), ("v1", "v2"))
+                    self.assertEqual(seen, [False])
+                elif case == "pending":
+                    self.assertEqual(upgrade(), "BUSY:self_update_pending")
+                    self.assertEqual((binary.read_text(), copy.read_text()), ("v1", "v2"))
+                else:
+                    self.assertEqual(upgrade(), "UPGRADED")
+                    self.assertEqual(binary.read_text(), "v3")
+                    self.assertEqual(seen, [case == "same"])
+                    if case == "ok":
+                        self.assertEqual(saved.read_text(), "v2")
 
     def test_wave_cordon_cap_probe_error_fail_closed_and_completion(self):
         cordoned = {"ashur": True, "nippur": True, "babylon": True, "old-agent": True}

@@ -753,6 +753,94 @@ def _is_zombie(pid):
     return stat[stat.rfind(")") + 2:].startswith("Z")
 
 
+def _live_child_pids(pid):
+    """Children of ``pid`` that still run.
+
+    A defunct (zombie) child has finished; it only waits to be reaped and would
+    otherwise hold the drain open until the worker restarts."""
+    res = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        return []
+    return [ln.strip() for ln in res.stdout.split() if ln.strip() and not _is_zombie(ln.strip())]
+
+
+def _self_update_binary_path(env_vars):
+    """The binary a node's own AutoUpdate installs (`defaultStateDir`, `stagedBinaryPath`)."""
+    state_dir = env_vars.get("SANDBOXED_NODE_UPDATE_STATE_DIR")
+    if not state_dir:
+        work_dir = env_vars.get("SANDBOXED_NODE_WORK_DIR") or "/var/lib/sandboxed-node/work"
+        state_dir = os.path.join(work_dir, ".auto-update")
+    return Path(state_dir) / "bin" / "sandboxed-node"
+
+
+def _is_self_updated_node(parent_pid, child_pid, self_update_binary):
+    """True when ``child_pid`` is the node itself, not a job.
+
+    After a self-update the installed binary stays as the service's main process and runs the
+    updated copy as its child with the same arguments (`StartupAction.trampoline`). Helpers and
+    jobs started from that same copy carry other arguments, so they still count as work."""
+    try:
+        exe = os.readlink(f"/proc/{child_pid}/exe")
+        parent_args = Path(f"/proc/{parent_pid}/cmdline").read_bytes().split(b"\0")[1:]
+        child_args = Path(f"/proc/{child_pid}/cmdline").read_bytes().split(b"\0")[1:]
+    except OSError:
+        return False
+    if exe.endswith(" (deleted)"):
+        exe = exe[: -len(" (deleted)")]
+    return exe == os.path.realpath(self_update_binary) and child_args == parent_args
+
+
+def _live_work_pids(main_pid, self_update_binary):
+    """Live child processes doing work for the node whose service main process is ``main_pid``."""
+    work = []
+    for child in _live_child_pids(main_pid):
+        if _is_self_updated_node(main_pid, child, self_update_binary):
+            work.extend(_live_child_pids(child))
+        else:
+            work.append(child)
+    return work
+
+
+def _discover_self_update_binary(unit_name="sandboxed-node", env_file=None):
+    """Path of the unit's self-updated binary, from its running process and env files."""
+    env_vars = _load_unit_env_files(unit_name, env_file=env_file)
+    pid_res = subprocess.run(
+        ["systemctl", "show", "--property=MainPID", "--value", unit_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    main_pid = pid_res.stdout.strip()
+    if pid_res.returncode == 0 and main_pid.isdigit() and int(main_pid) > 0:
+        env_vars.update(_read_proc_environ(main_pid))
+    return _self_update_binary_path(env_vars)
+
+
+def _self_update_pending(self_update_binary):
+    """True while the node has a self-update it has not confirmed yet."""
+    state = Path(self_update_binary).parent.parent / "auto_update_state.json"
+    try:
+        return bool(json.loads(state.read_text()).get("pending"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _set_aside_self_update(self_update_binary, installed_binary):
+    """Move an older self-updated copy away so the newly installed binary runs.
+
+    At startup the installed binary hands over to that copy whenever it exists, without
+    comparing versions, so a stale copy would keep running after the upgrade. Returns the
+    saved path, or None when there is nothing to move."""
+    current = Path(self_update_binary)
+    if current.is_symlink() or not current.is_file():
+        return None
+    if compute_file_sha256(current) == compute_file_sha256(installed_binary):
+        return None
+    saved = Path(str(current) + ".superseded")
+    os.replace(current, saved)
+    return saved
+
+
 def default_runtime_busy_probe(unit_name="sandboxed-node", env_file=None):
     """Count live transient scopes, child processes, or in-memory leases/jobs."""
     busy = 0
@@ -775,11 +863,9 @@ def default_runtime_busy_probe(unit_name="sandboxed-node", env_file=None):
     proc_env = {}
     if pid_res.returncode == 0 and main_pid.isdigit() and int(main_pid) > 0:
         proc_env = _read_proc_environ(main_pid)
-        child_res = subprocess.run(["pgrep", "-P", main_pid], capture_output=True, text=True, check=False)
-        if child_res.returncode == 0 and child_res.stdout.strip():
-            # A defunct (zombie) child has finished; it only waits to be reaped and would
-            # otherwise hold the drain open until the worker restarts.
-            busy += len([ln for ln in child_res.stdout.split() if ln.strip() and not _is_zombie(ln.strip())])
+        node_env = _load_unit_env_files(unit_name, env_file=env_file)
+        node_env.update(proc_env)
+        busy += len(_live_work_pids(main_pid, _self_update_binary_path(node_env)))
 
     privd_pid_res = subprocess.run(
         ["systemctl", "show", "--property=MainPID", "--value", "orb-privd"],
@@ -789,9 +875,7 @@ def default_runtime_busy_probe(unit_name="sandboxed-node", env_file=None):
     )
     privd_pid = privd_pid_res.stdout.strip()
     if privd_pid_res.returncode == 0 and privd_pid.isdigit() and int(privd_pid) > 0:
-        privd_children = subprocess.run(["pgrep", "-P", privd_pid], capture_output=True, text=True, check=False)
-        if privd_children.returncode == 0 and privd_children.stdout.strip():
-            busy += len([ln for ln in privd_children.stdout.split() if ln.strip() and not _is_zombie(ln.strip())])
+        busy += len(_live_child_pids(privd_pid))
 
     active_res = subprocess.run(["systemctl", "is-active", "--quiet", unit_name], check=False)
     env_vars = _load_unit_env_files(unit_name, env_file=env_file)
@@ -1131,6 +1215,7 @@ def perform_fenced_upgrade(
     expected_sha256=None,
     health_check_probe=None,
     legacy_harness_retirer=None,
+    self_update_binary_probe=None,
 ):
     """Drain-verified, write-fenced atomic worker upgrade with automatic rollback.
 
@@ -1141,7 +1226,8 @@ def perform_fenced_upgrade(
     ``sandboxed-mcp``, and ``orb-privd`` (plus ``30-build.conf`` when
     ``expected_build_sha`` is provided) atomically with ``.prev`` backups,
     verifies service activation and expected build health, and rolls back all
-    components automatically on any failure.
+    components automatically on any failure. A different self-updated copy in a
+    unit's state directory is set aside before the start and put back on rollback.
     """
     ctl = service_ctl or SystemdServiceCtl()
     # On a real node (no injected service control) the legacy root harness updater is retired
@@ -1292,6 +1378,16 @@ def perform_fenced_upgrade(
                 restore_errors.append(f"build_conf {resolved_build_conf}: {conf_err}")
         return restore_errors
 
+    # Found while the units still run, because the state directory can come from their environment.
+    find_self_update = self_update_binary_probe
+    if find_self_update is None and live_work_dir_probe is None:
+        find_self_update = _discover_self_update_binary
+    self_update_bins = []
+    for target_unit, _db, _bp in targets:
+        found = find_self_update(target_unit) if find_self_update else None
+        if found is not None and Path(found) not in self_update_bins:
+            self_update_bins.append(Path(found))
+
     # 1. Unlocked pre-check on verified existing ledgers so busy nodes never contend on jobs.db
     db_c1 = 0
     rt_c1 = 0
@@ -1338,6 +1434,8 @@ def perform_fenced_upgrade(
         c2 = max(db_c2, rt_c2)
         if c2 != 0:
             return f"BUSY:{c2}"
+        if any(_self_update_pending(b) for b in self_update_bins):
+            return "BUSY:self_update_pending"
 
         # Stop outgoing worker(s) while admission fences are held so listeners close
         # before any blocked submit_job/execute caller can commit to jobs.db.
@@ -1460,7 +1558,12 @@ def perform_fenced_upgrade(
             _restore_db_ownership(entry[0], entry[1])
 
     # 3. Activate new binary and verify health across all units; roll back and quarantine on failure
+    set_aside = []
     try:
+        for self_update_bin in self_update_bins:
+            saved = _set_aside_self_update(self_update_bin, node_path)
+            if saved is not None:
+                set_aside.append((saved, self_update_bin))
         if privd_was_active:
             ctl.start(privd_unit_name)
             if not ctl.is_active(privd_unit_name):
@@ -1519,6 +1622,11 @@ def perform_fenced_upgrade(
                 raise RuntimeError("post-start health check returned no build_sha/binary_sha256 metadata")
     except Exception as act_err:
         restore_errors = _restore_components(active_components, quarantine=True)
+        for saved, original in set_aside:
+            try:
+                os.replace(saved, original)
+            except OSError as err:
+                restore_errors.append(f"self-updated binary {original}: {err}")
         if not restore_errors:
             swap_journal_path.unlink(missing_ok=True)
         if privd_was_active:
@@ -1603,6 +1711,13 @@ def _remote_worker_prelude():
         inspect.getsource(_install_start_guard),
         inspect.getsource(run_start_guard),
         inspect.getsource(SystemdServiceCtl),
+        inspect.getsource(_live_child_pids),
+        inspect.getsource(_self_update_binary_path),
+        inspect.getsource(_is_self_updated_node),
+        inspect.getsource(_live_work_pids),
+        inspect.getsource(_discover_self_update_binary),
+        inspect.getsource(_self_update_pending),
+        inspect.getsource(_set_aside_self_update),
         inspect.getsource(_parse_simple_env_file),
         inspect.getsource(_read_proc_environ),
         inspect.getsource(_restore_db_ownership),
