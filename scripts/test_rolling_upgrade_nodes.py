@@ -551,15 +551,23 @@ if os.environ['FAILURE'] == 'swap':
             def is_active(self, _unit):
                 return True
 
-            def stop(self, _unit):
+            def __init__(self, on_stop):
+                self.stop = on_stop
+                self.started = []
+
+            def start(self, _unit):
                 pass
 
-            start = start_best_effort = restart_best_effort = stop
+            def start_best_effort(self, unit):
+                self.started.append(unit)
+
+            restart_best_effort = start_best_effort
 
         class Killed(BaseException):
             pass
 
-        for case in ("ok", "same", "absent", "pending", "unhealthy", "swap_error", "killed", "not_executable"):
+        for case in ("ok", "same", "absent", "pending", "late_pending", "unhealthy",
+                     "swap_error", "killed", "not_executable"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 con = sqlite3.connect(root / "jobs.db")
@@ -580,8 +588,13 @@ if os.environ['FAILURE'] == 'swap':
                 victim = root / "victim"
                 victim.write_text("untouched")
                 Path(str(copy) + ".installing").symlink_to(victim)
-                (root / ".auto-update/auto_update_state.json").write_text(
-                    json.dumps({"pending": {"target_sha256": "x"} if case == "pending" else None}))
+
+                def record_update(pending):
+                    (root / ".auto-update/auto_update_state.json").write_text(
+                        json.dumps({"pending": {"target_sha256": "x"} if pending else None}))
+
+                record_update(case == "pending")
+                ctl = Ctl(lambda _unit: record_update(case == "late_pending"))
                 real_replace = roll.os.replace
 
                 def replace(src, dst):
@@ -598,17 +611,21 @@ if os.environ['FAILURE'] == 'swap':
                     with patch.object(roll.os, "replace", side_effect=replace):
                         return roll.perform_fenced_upgrade(
                             db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
-                            service_ctl=Ctl(), runtime_busy_probe=lambda: 0,
+                            service_ctl=ctl, runtime_busy_probe=lambda: 0,
                             live_work_dir_probe=lambda: str(root),
                             health_check_probe=lambda: case not in ("unhealthy", "not_executable"),
                             self_update_binaries_probe=lambda _unit: [copy])
 
                 before = ("v2-installed", "v3")
-                if case in ("unhealthy", "swap_error", "not_executable"):
+                if case in ("unhealthy", "swap_error", "not_executable", "late_pending"):
                     with self.assertRaises(RuntimeError):
                         upgrade()
                     self.assertEqual((binary.read_text(), copy.read_text()), before)
                     self.assertEqual(os.access(copy, os.X_OK), case != "not_executable")
+                    self.assertEqual(ctl.started, ["sandboxed-node"])
+                    if case == "late_pending":
+                        self.assertTrue(roll._self_update_pending(copy))
+                        self.assertFalse(Path(str(copy) + ".rollout-prev").exists())
                 elif case == "killed":
                     with self.assertRaises(Killed):
                         upgrade()

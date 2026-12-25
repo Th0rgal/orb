@@ -1519,6 +1519,9 @@ def perform_fenced_upgrade(
         # perform the renames so any crash mid-swap is deterministically recovered before start.
         replaced_comps = []
         try:
+            # A download that began before the cordon can still land until the unit has stopped.
+            if any(_self_update_pending(path) for path in self_update_bins):
+                raise RuntimeError("the node updated itself while stopping; retry once it has confirmed that")
             for self_update_bin in self_update_bins:
                 component = _self_update_component(self_update_bin, active_components[0])
                 if component is not None:
