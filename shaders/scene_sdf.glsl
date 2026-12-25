@@ -106,6 +106,9 @@ float sdRoundedBox16(vec2 p, vec2 b, vec4 r) {
     float maxM = max(m16.x, m16.y);
     float outLen16;
     bool isCircleCap = (rad <= 1.0) || (rawRad > maxR) || (b16.x == b16.y && rawRad >= maxR);
+    // Circle caps inset the radius by 0.5 px (8 in 1/16 px) so the 1 px AA ramp sits inside dstRect.
+    // Straight rectangles (rad == 0) stay razor-sharp: rad16 is untouched.
+    float radEff16 = (isCircleCap && rad >= 2.0) ? rad16 - 8.0 : rad16;
     if (maxM >= rad16 + 16.0) {
         outLen16 = maxM;
     } else if (isCircleCap && maxM < 46341.0) {
@@ -142,7 +145,7 @@ float sdRoundedBox16(vec2 p, vec2 b, vec4 r) {
         }
         outLen16 = float(k);
     }
-    return min(max(q16.x, q16.y), 0.0) + outLen16 - rad16;
+    return min(max(q16.x, q16.y), 0.0) + outLen16 - radEff16;
 }
 
 float covOut16(float d16) {
@@ -223,16 +226,46 @@ void main() {
     } else if (kind == 5u) {
         float cov = covOut16(sdRoundedBox16(p, halfSize, vec4(inst.radii))) * clipCov;
         if (inst.uvRect.z > 0 && inst.uvRect.w > 0) {
-            // Same integer nearest-texel rule as the CPU rasterizer (Vulkan.lean drawImage):
-            // t = src + min(n - 1, ((2 d + 1) n) / (2 dstSize)) with d the pixel offset in dst,
+            // Clamped-to-src bilinear, same fixed-point rule as the CPU rasterizer (Vulkan.lean
+            // drawImage): u256 = ((2 d + 1) n * 128) / dstSize - 128, clamped to [0, (n - 1) * 256],
+            // i0 = u256 >> 8, i1 = min(n - 1, i0 + 1), f = u256 & 255. d is the pixel offset in dst,
             // taken from gl_FragCoord (exact framebuffer pixels, unlike the float-interpolated quad).
-            // Pixels outside the integer dst are the CPU's too: none. With 0 <= d < dstSize and
-            // 2 dstSize n < 2^31 (RasterImage.scaleFits, enforced by lowering) nothing overflows.
+            // Both taps stay inside [src, src + n - 1], so atlas neighbors never bleed in.
+            // Pixels outside the integer dst are the CPU's too: none. GLSL `int` is 32-bit.
+            // RasterImage.dstFits keeps dstSize <= 2^22 and scaleFits keeps
+            // numer = (2 d + 1) n < 2^31, so the exact quotient splits in signed 32-bit with no
+            // int64 and no shaderInt64 capability (vkCreateDevice does not enable it):
+            //   ((2 d + 1) n * 128) / dstSize = q * 128 + (rem * 128) / dstSize
+            //   q = numer / dstSize, and 0 <= q * dstSize <= numer < 2^31, so that product
+            //   never overflows signed 32-bit int;
+            //   rem = numer - q * dstSize, and 0 <= rem < dstSize <= 2^22, so rem * 128 < 2^29.
             ivec2 d = ivec2(gl_FragCoord.xy) - inst.dstRect.xy;
             if (any(lessThan(d, ivec2(0))) || any(greaterThanEqual(d, inst.dstRect.zw))) discard;
             ivec2 n = inst.uvRect.zw;
-            ivec2 t = inst.uvRect.xy + min(n - 1, ((2 * d + 1) * n) / (2 * max(inst.dstRect.zw, ivec2(1))));
-            vec4 tex = texelFetch(uImage, t, 0);
+            ivec2 dstSize = max(inst.dstRect.zw, ivec2(1));
+            ivec2 numer = (2 * d + 1) * n;
+            ivec2 q = numer / dstSize;
+            ivec2 rem = numer - q * dstSize;
+            ivec2 raw = q * 128 + (rem * 128) / dstSize;
+            ivec2 u256 = min((n - 1) * 256, max(ivec2(0), raw - 128));
+            ivec2 i0 = u256 >> 8;
+            ivec2 i1 = min(n - 1, i0 + 1);
+            ivec2 f = u256 & 255;
+            ivec2 base = inst.uvRect.xy;
+            vec4 c00 = texelFetch(uImage, base + i0, 0);
+            vec4 c10 = texelFetch(uImage, base + ivec2(i1.x, i0.y), 0);
+            vec4 c01 = texelFetch(uImage, base + ivec2(i0.x, i1.y), 0);
+            vec4 c11 = texelFetch(uImage, base + i1, 0);
+            // Same truncating integer blend as Vulkan.lean drawImage. A float weight sum rounds
+            // to the next unorm and disagrees with the CPU by 1 on exact DMA-BUF imports.
+            ivec4 b00 = ivec4(round(c00 * 255.0));
+            ivec4 b10 = ivec4(round(c10 * 255.0));
+            ivec4 b01 = ivec4(round(c01 * 255.0));
+            ivec4 b11 = ivec4(round(c11 * 255.0));
+            ivec4 w = ivec4((256 - f.x) * (256 - f.y), f.x * (256 - f.y),
+                            (256 - f.x) * f.y, f.x * f.y);
+            ivec4 acc = (b00 * w.x + b10 * w.y + b01 * w.z + b11 * w.w) / 65536;
+            vec4 tex = vec4(acc) / 255.0;
             float modA = cov * layerAlpha;
             outColor = vec4(tex.rgb * modA, tex.a * modA);
         } else {
