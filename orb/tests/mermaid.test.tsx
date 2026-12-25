@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import DOMPurify from "dompurify";
 import { MdView, parseMarkdown } from "../src/Markdown";
 import { mermaidRasterDensity } from "../src/MermaidBlock";
-import { safeCss, stripDirectives, cachedMermaid, clearMermaidCache, hashSource, mermaidCacheSize, renderMermaid, sanitizeSvg, setMermaidLoader, quoteEdgeLabels } from "../src/mermaidRenderer";
+import { safeCss, stripDirectives, cachedMermaid, clearMermaidCache, hashSource, mermaidCacheSize, renderMermaid, sanitizeSvg, setMermaidLoader, quoteEdgeLabels, textMeasurer } from "../src/mermaidRenderer";
 
 // Exercise the compatibility path without a browser layout engine.
 vi.mock("pele/lazy", () => ({ renderAsync: vi.fn().mockRejectedValue(new Error("unsupported")) }));
@@ -37,6 +37,26 @@ it("repairs a syntax error before falling back if the browser rejects the Pele i
     expect(result.ok && result.width).toBe(120);
     expect(renderFn).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("measures each label once per font without asking whether fonts are loaded", () => {
+  const measured: string[] = [];
+  const context = { font: "", measureText(text: string) { measured.push(`${this.font}|${text}`); return { width: text.length }; } };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as any);
+  const check = vi.fn(() => false);
+  const fonts = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: { size: 0, check } });
+  try {
+    const measurer = textMeasurer("Sans")!;
+    for (let i = 0; i < 3; i++) for (const style of [0, 1, 2, 4, 8, 16]) expect(measurer.width("label", 12, style)).toBe(5);
+    expect(measured).toEqual(["12px Sans|label", "bold 12px Sans|label", "italic 12px Sans|label", "12px monospace|label", "10px Sans|label"]);
+    expect(check).not.toHaveBeenCalled();
+    getContext.mockReturnValue(null);
+    expect(textMeasurer("Sans")).toBeUndefined();
+  } finally {
+    getContext.mockRestore();
+    if (fonts) Object.defineProperty(document, "fonts", fonts); else delete (document as any).fonts;
+  }
 });
 
 it("does not retry a Pele resource limit through Mermaid", async () => {

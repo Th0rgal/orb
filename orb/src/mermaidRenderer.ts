@@ -3,6 +3,7 @@
 export type MermaidTheme = Record<string, string>;
 export type MermaidResult = { ok: true; svg: string; width: number; height: number; fixedLayout?: true } | { ok: false; error: string };
 
+type TextMeasurer = import("pele/lazy").TextMeasurer;
 type MermaidApi = typeof import("mermaid").default;
 type Purify = typeof import("dompurify").default;
 
@@ -212,14 +213,43 @@ export function quoteEdgeLabels(source: string): string {
   return source.replace(/\|([^|"\n]*[()[\]{}][^|"\n]*)\|/g, '|"$1"|');
 }
 
+// Pele's text style bits (its `Style` const enum).
+const BOLD = 1, ITALIC = 2, MONO = 4, SMALL = 8 | 16;
+
+/**
+ * Text widths for one render. Pele's own measurer calls `document.fonts.check()` for every
+ * width it has not cached, and with Orb's font list those calls took 14 of the 16 seconds
+ * needed to draw a message with 16 diagrams. Orb loads no web fonts, and the diagram is an
+ * <img> that could not use them, so a width cannot change during a render.
+ */
+export function textMeasurer(fontFamily: string): TextMeasurer | undefined {
+  const context = document.createElement("canvas").getContext("2d");
+  if (!context) return undefined;
+  const widths = new Map<string, Map<string, number>>();
+  return {
+    width(text, size, style) {
+      const font = `${style & ITALIC ? "italic " : ""}${style & BOLD ? "bold " : ""}${style & SMALL ? size / 1.2 : size}px ${style & MONO ? "monospace" : fontFamily}`;
+      let known = widths.get(font);
+      if (!known) widths.set(font, known = new Map());
+      let width = known.get(text);
+      if (width === undefined) {
+        context.font = font;
+        known.set(text, width = context.measureText(text).width);
+      }
+      return width;
+    },
+  };
+}
+
 async function run(raw: string, theme: MermaidTheme, maxWidth?: number): Promise<MermaidResult> {
   let source = stripDirectives(raw);
   // Mermaid owns HTML labels and front matter. Pele emits plain SVG text.
   if (!/^\s*---/.test(source) && !/<(?!br\s*\/?>)[a-z][^>]*>/i.test(source)) {
     try {
       const [{ renderAsync }, { default: purifier }] = await Promise.all([import("pele/lazy"), import("dompurify")]);
+      const measurer = textMeasurer(theme.fontFamily);
       const render = (text: string) => renderAsync(text, {
-        maxWidth, fontFamily: theme.fontFamily, fontSize: 14,
+        maxWidth, measurer, fontFamily: theme.fontFamily, fontSize: 14,
         links: false, images: false, limit: MAX_SOURCE, maxEdges: 800,
       });
       const result = await render(source).catch(error => {
