@@ -172,6 +172,12 @@ for (const theme of ["dark", "light"] as const) test(`/btw shows question and re
   }, sideMissionId);
   await openConversation(page, theme, longConversation);
   const thread = page.locator(".btw-sidebar .btw-thread");
+  // The message draws its own bubble: its wrapper must not draw a second box around it.
+  for (const selector of [".btw-question", ".btw-answer"]) {
+    await expect(thread.locator(selector).last()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(thread.locator(selector).last()).toHaveCSS("border-top-width", "0px");
+    await expect(thread.locator(selector).last()).toHaveCSS("padding", "0px");
+  }
   for (const selector of [".btw-question", ".btw-answer"]) {
     const row = thread.locator(selector).last();
     const label = row.locator(".response-time");
