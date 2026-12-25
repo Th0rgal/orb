@@ -2,6 +2,9 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import base64
+import builtins
+import dis
+import os
 import re
 import shutil
 from pathlib import Path
@@ -442,21 +445,87 @@ if os.environ['FAILURE'] == 'swap':
                 self.assertEqual(roll._live_work_pids("1", copy), [])
 
     def test_self_update_directories_follow_the_running_and_the_restarted_environment(self):
-        def found(running, files):
-            systemctl = subprocess.CompletedProcess([], 0, stdout="42\n", stderr="")
-            with patch.object(roll.subprocess, "run", return_value=systemctl), \
+        def found(running, files, unit=""):
+            def systemctl(argv, **_kw):
+                out = "42" if "--property=MainPID" in argv else unit
+                return subprocess.CompletedProcess(argv, 0, stdout=out + "\n", stderr="")
+            with patch.object(roll.subprocess, "run", side_effect=systemctl), \
                     patch.object(roll, "_read_proc_environ", return_value=running), \
                     patch.object(roll, "_load_unit_env_files", return_value=files):
                 return [str(p) for p in roll._discover_self_update_binaries("fake")]
 
-        old = {"SANDBOXED_NODE_WORK_DIR": "/w"}
-        copy = "/w/.auto-update/bin/sandboxed-node"
-        self.assertEqual(found(old, old), [copy])
-        self.assertEqual(found(old, {"SANDBOXED_NODE_UPDATE_STATE_DIR": "/s"}), [copy, "/s/bin/sandboxed-node"])
-        off = {"SANDBOXED_NODE_AUTO_UPDATE": "0"}
-        self.assertEqual(found({**old, **off}, off), [])
-        self.assertEqual(found(old, off), [copy])
-        self.assertEqual(found({}, {}), [])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(os.path.realpath(temp))
+            (root / "alias").symlink_to(root / "state")
+            work = {"SANDBOXED_NODE_WORK_DIR": str(root / "w")}
+            state = {**work, "SANDBOXED_NODE_UPDATE_STATE_DIR": str(root / "state")}
+            off = {**work, "SANDBOXED_NODE_AUTO_UPDATE": "0"}
+            in_work = str(root / "w/.auto-update/bin/sandboxed-node")
+            in_state = str(root / "state/bin/sandboxed-node")
+            self.assertEqual(found(work, work), [in_work])
+            self.assertEqual(found(work, state), [in_work, in_state])
+            self.assertEqual(found(state, work), [in_state, in_work])
+            self.assertEqual(found(work, {}, unit=f"A=1 'SANDBOXED_NODE_WORK_DIR={root}/w'"), [in_work])
+            alias = {**work, "SANDBOXED_NODE_UPDATE_STATE_DIR": str(root / "alias")}
+            self.assertEqual(found(state, alias), [in_state])
+            self.assertEqual(found(off, off), [])
+            self.assertEqual(found(off, work), [in_work])
+            self.assertEqual(found({}, work), [in_work])
+
+    def test_probe_reports_the_self_updated_copy_as_the_running_node(self):
+        class Ctl:
+            def is_active(self, _unit):
+                return True
+
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "sandboxed-node"
+            binary.write_text("v4")
+            copy = Path(temp) / "copy"
+            copy.write_text("v3")
+            conf = Path(temp) / "30-build.conf"
+            roll._write_build_conf_sha(conf, "a" * 40)
+            want = {"sandboxed-node": roll.compute_file_sha256(binary)}
+
+            def on_target():
+                target = [("fake", None, lambda: 0)]
+                with patch.object(roll, "_build_worker_unit_targets", return_value=target), \
+                        patch.object(roll, "_discover_self_update_binaries", return_value=[copy]):
+                    return roll.probe_worker_state(
+                        binary_path=str(binary), service_ctl=Ctl(), build_conf_path=str(conf),
+                        expected_build_sha="a" * 40, expected_sha256=want)["on_target"]
+
+            copy.chmod(0o644)
+            self.assertTrue(on_target())
+            copy.chmod(0o755)
+            self.assertFalse(on_target())
+            copy.write_text("v4")
+            self.assertTrue(on_target())
+
+    def test_remote_prelude_defines_every_name_its_functions_use(self):
+        names = {}
+        exec(roll._remote_worker_prelude(), names)
+
+        def used(code):
+            for op in dis.get_instructions(code):
+                if op.opname == "LOAD_GLOBAL":
+                    yield op.argval
+            for const in code.co_consts:
+                if hasattr(const, "co_code"):
+                    yield from used(const)
+
+        missing = {name for item in list(names.values()) if hasattr(item, "__code__")
+                   for name in used(item.__code__) if name not in names and not hasattr(builtins, name)}
+        self.assertEqual(missing, set())
+
+    def test_child_lookup_failure_is_not_idle(self):
+        for code, ok in ((1, True), (2, False)):
+            result = subprocess.CompletedProcess([], code, stdout="", stderr="broken")
+            with patch.object(roll.subprocess, "run", return_value=result):
+                if ok:
+                    self.assertEqual(roll._live_child_pids(1), [])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        roll._live_child_pids(1)
 
     def test_upgrade_replaces_the_self_updated_copy_and_restores_it_on_failure(self):
         class Ctl:
@@ -471,7 +540,7 @@ if os.environ['FAILURE'] == 'swap':
         class Killed(BaseException):
             pass
 
-        for case in ("ok", "same", "absent", "pending", "unhealthy", "swap_error", "killed"):
+        for case in ("ok", "same", "absent", "pending", "unhealthy", "swap_error", "killed", "not_executable"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 con = sqlite3.connect(root / "jobs.db")
@@ -486,6 +555,7 @@ if os.environ['FAILURE'] == 'swap':
                 copy.parent.mkdir(parents=True)
                 if case != "absent":
                     copy.write_text("v4" if case == "same" else "v3")
+                    copy.chmod(0o644 if case == "not_executable" else 0o755)
                 own_prev.write_text("v1")
                 # The node's user owns this directory; a planted link must not be written through.
                 victim = root / "victim"
@@ -511,14 +581,15 @@ if os.environ['FAILURE'] == 'swap':
                             db_path=str(root / "jobs.db"), binary_path=str(binary), verify_delay_secs=0.0,
                             service_ctl=Ctl(), runtime_busy_probe=lambda: 0,
                             live_work_dir_probe=lambda: str(root),
-                            health_check_probe=lambda: case != "unhealthy",
+                            health_check_probe=lambda: case not in ("unhealthy", "not_executable"),
                             self_update_binaries_probe=lambda _unit: [copy])
 
                 before = ("v2-installed", "v3")
-                if case in ("unhealthy", "swap_error"):
+                if case in ("unhealthy", "swap_error", "not_executable"):
                     with self.assertRaises(RuntimeError):
                         upgrade()
                     self.assertEqual((binary.read_text(), copy.read_text()), before)
+                    self.assertEqual(os.access(copy, os.X_OK), case != "not_executable")
                 elif case == "killed":
                     with self.assertRaises(Killed):
                         upgrade()

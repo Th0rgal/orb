@@ -759,8 +759,8 @@ def _live_child_pids(pid):
     A defunct (zombie) child has finished; it only waits to be reaped and would
     otherwise hold the drain open until the worker restarts."""
     res = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        return []
+    if res.returncode > 1:  # 1 means no children; anything else must not read as idle
+        raise RuntimeError(f"pgrep -P {pid} failed: {res.stderr.strip()}")
     return [ln.strip() for ln in res.stdout.split() if ln.strip() and not _is_zombie(ln.strip())]
 
 
@@ -805,8 +805,8 @@ def _discover_self_update_binaries(unit_name="sandboxed-node", env_file=None):
     """Self-updated binaries the unit runs now or would run after a restart.
 
     The running process keeps the environment it started with, while a restart reads the
-    env files again, so an edited file can select another state directory. A node with
-    self-update disabled ignores its copy and its saved update state."""
+    unit and its env files again, so an edit can select another state directory. A node
+    with self-update disabled ignores its copy and its saved update state."""
     pid_res = subprocess.run(
         ["systemctl", "show", "--property=MainPID", "--value", unit_name],
         capture_output=True,
@@ -817,12 +817,23 @@ def _discover_self_update_binaries(unit_name="sandboxed-node", env_file=None):
     running = {}
     if pid_res.returncode == 0 and main_pid.isdigit() and int(main_pid) > 0:
         running = _read_proc_environ(main_pid)
-    restarted = {**running, **_load_unit_env_files(unit_name, env_file=env_file)}
+    unit_env = subprocess.run(
+        ["systemctl", "show", "--property=Environment", "--value", unit_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if unit_env.returncode != 0:
+        raise RuntimeError(f"cannot read the environment of {unit_name}")
+    restarted = dict(item.partition("=")[::2] for item in shlex.split(unit_env.stdout))
+    restarted.update(_load_unit_env_files(unit_name, env_file=env_file))
     found = []
-    for env_vars in (running, restarted):
+    for env_vars in (running or restarted, restarted):
         disabled = env_vars.get("SANDBOXED_NODE_AUTO_UPDATE", "").strip().lower() in ("0", "false", "no")
+        # Two names for one directory must not become two swaps of the same file.
         path = _self_update_binary_path(env_vars)
-        if env_vars and not disabled and path not in found:
+        path = Path(os.path.realpath(path.parent)) / path.name
+        if not disabled and path not in found:
             found.append(path)
     return found
 
@@ -848,6 +859,8 @@ def _self_update_component(self_update_binary, node_component):
     if not current.exists():
         # Without a copy to back up, a failed self-update would restore this older one.
         current = Path(str(current) + ".prev")
+    elif not os.access(current, os.X_OK):
+        return None  # The node ignores it, but a rollback would restore it as executable.
     if current.is_symlink() or not current.is_file():
         return None
     current_sha = compute_file_sha256(current)
@@ -1177,6 +1190,15 @@ def probe_worker_state(
             stg_sha = compute_file_sha256(str(comp_p) + staged_suffix)
             if stg_sha:
                 staged_shas[comp_name] = stg_sha
+        # Report the node that runs: a different self-updated copy takes over from the installed one.
+        if live_work_dir_probe is None and binary_shas.get("sandboxed-node"):
+            installed_sha = binary_shas["sandboxed-node"]
+            for target_unit, _db, _bp in targets:
+                for copy in _discover_self_update_binaries(target_unit):
+                    if copy.is_file() and os.access(copy, os.X_OK):
+                        copy_sha = compute_file_sha256(copy)
+                        if copy_sha and copy_sha != installed_sha:
+                            binary_shas["sandboxed-node"] = copy_sha
         build_sha = _normalize_reported_build_sha(_read_build_conf_sha(resolved_conf))
         res["build_sha"] = build_sha
         res["binary_sha256"] = binary_shas
@@ -1528,6 +1550,7 @@ def perform_fenced_upgrade(
             for comp in active_components:
                 os.replace(comp["installing"], comp["bin"])
                 replaced_comps.append(comp)
+                _fsync_file_and_dir(comp["bin"])
             if resolved_build_conf and expected_build_sha:
                 _write_build_conf_sha(resolved_build_conf, expected_build_sha)
                 if hasattr(ctl, "daemon_reload"):
@@ -1711,7 +1734,7 @@ def recover_worker_state(
 
 def _remote_worker_prelude():
     parts = [
-        "import hashlib, inspect, json, os, pathlib, shutil, sqlite3, subprocess, sys, time, urllib.error, urllib.request",
+        "import hashlib, inspect, json, os, pathlib, shlex, shutil, sqlite3, subprocess, sys, time, urllib.error, urllib.request",
         "from pathlib import Path",
         inspect.getsource(_normalize_arch),
         inspect.getsource(_detect_elf_arch),
