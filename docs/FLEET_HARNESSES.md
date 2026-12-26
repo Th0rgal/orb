@@ -33,7 +33,8 @@ keep the existing launcher and report a staging error. An independent
 single-tenant guest with no public install can promote private bytes alone.
 Once a public install exists, its pairing checks apply on both kinds of node.
 Never enroll a physical host as a guest. The two static modes below are
-only for x86_64 workers. They exit before reading guest enrollment state.
+for physical x86_64 and aarch64 workers. The script selects the pinned
+archive from `uname -m`. They exit before reading guest enrollment state.
 A failed first probe leaves an unmanaged PATH installation untouched. An
 existing managed directory with missing approval stays closed. When a probed
 archive lacks its public pair, the node remembers that archive and pair in
@@ -41,7 +42,7 @@ memory and checks staging before downloading again. A new pin or restart
 can require another probe. Independent harness updates continue on failure.
 Partial progress invalidates version caches and leaves the bundle unsynced.
 
-### Public staging on static x86_64 workers
+### Public staging on static workers
 
 Use a reviewed, root-owned copy of `scripts/orb-node-provision.sh` from
 the target release. The static modes require root for publication only.
@@ -51,7 +52,7 @@ stop services or change `/usr/local/bin/codex` or `/opt/sandboxed-tools`.
 The retired root updater and the admin-only legacy harness updater do
 not prepare this public pair.
 
-1. Cordon and drain one worker. Verify the probe-capable node is installed
+1. Cordon one worker (`rolling_upgrade_nodes.py --hold-node`) and drain it. Verify the probe-capable node is installed
    using the [fenced rollout procedure](REMOTE_NODES.md#per-node-rollout-lifecycle-and-recovery).
    Keep the worker drained through activation. Staging the first pair
    disables unmanaged PATH fallback, and a legacy private launcher may
