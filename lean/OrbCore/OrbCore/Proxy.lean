@@ -3292,6 +3292,8 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
 structure AttemptRecorder where
   requestId : String
   write : ProxyAttemptRecord → IO Unit
+  beginAttempt : IO Unit := pure ()
+  firstOutput : IO Unit := pure ()
 
 private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (counter : IO.Ref Nat)
     (resolve : ResolveAccountTransport) (target : ProviderTarget) (stream tls : Bool)
@@ -3308,6 +3310,7 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
   let index ← counter.modifyGet fun n => (n + 1, n + 1)
   let startedAt := formatEpochIso8601Utc (← coreEpochSec)
   let start ← IO.monoMsNow
+  recorder.beginAttempt
   let head ← IO.mkRef (none : Option Nat)
   let output ← IO.mkRef (none : Option Nat)
   let keepalives ← IO.mkRef 0
@@ -3334,7 +3337,9 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
   let opened ← try
     openAccountRequest resolve target stream tls method host port path headers body limits deadline timedOut
       (onHead := do head.set (some ((← IO.monoMsNow) - start)))
-      (onFirstOutput := do output.set (some ((← IO.monoMsNow) - start)))
+      (onFirstOutput := do
+        output.set (some ((← IO.monoMsNow) - start))
+        recorder.firstOutput)
       (onKeepalive := keepalives.modify (· + 1)) (firstOutputTimedOut? := firstOutputTimedOut?)
   catch err =>
     finish "transport_error" none ""

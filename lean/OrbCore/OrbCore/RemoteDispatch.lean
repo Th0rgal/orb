@@ -4375,6 +4375,7 @@ partial def spawnRemoteJobPoller
     let mut lastOutput ← nowEpoch
     let pollStart := lastOutput
     let mut lastHint : UInt64 := 0
+    let mut nextInferenceHint : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -4622,13 +4623,22 @@ partial def spawnRemoteJobPoller
                     emitMissionPresentationNotice store missionId "mission_activity" (activity? := some label)
                     lastHint := nowSec
                 previousWork := sample
+            -- Presentation only. Never count HTTP headers, retries or worker heartbeats as output.
+            if confirmedRunning && ownsNow && initialOffset == 0 && !acc.sawActivity &&
+                !cancelSent && nowSec ≥ nextInferenceHint then
+              nextInferenceHint := nowSec + 10
+              let hint ← readInferenceLabel store missionId capturedGen.toNat
+              if !hint.isEmpty then
+                emitMissionPresentationNotice store missionId "mission_activity" (activity? := some hint)
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
               -- the node confirms cancellation or reports its actual terminal state.
               if let .ok _ ← claimOwnedRemoteStop store missionId jobId capturedGen.toNat nowIso true then
+                let hint ← readInferenceLabel store missionId capturedGen.toNat
+                let cause := if hint.startsWith "Provider returned HTTP" then hint ++ ". " else ""
                 recordTurnDiagnostic store broadcastHub? missionId retryTurn
-                  (renderCompact (.obj #[("message", .str s!"{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
+                  (renderCompact (.obj #[("message", .str s!"{cause}{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
