@@ -49,6 +49,11 @@ class CodexProvision(unittest.TestCase):
         pins = dict(line.split("=", 1) for line in SCRIPT.splitlines() if line.startswith("CODEX_"))
         self.assertIn(pins["CODEX_URL"].replace("$CODEX_VERSION", pins["CODEX_VERSION"]), manifest)
         self.assertIn(pins["CODEX_SHA256"], manifest)
+        arm = SCRIPT[SCRIPT.index("if [[ $host_arch == aarch64 ]]"):SCRIPT.index("verify_sha256()")]
+        arm = dict(line.strip().split("=", 1) for line in arm.splitlines() if line.startswith("  CODEX_"))
+        self.assertEqual(arm.keys(), pins.keys() - {"CODEX_VERSION"})
+        self.assertIn(arm["CODEX_URL"].replace("$CODEX_VERSION", pins["CODEX_VERSION"]), manifest)
+        self.assertIn(arm["CODEX_SHA256"], manifest)
         recipe = ROOT / "deploy/managed-images/orb-node-base.recipe.sh"
         self.assertIn('orb-node-provision.sh" --activate-codex', recipe.read_text())
         for script in (recipe, ROOT / "scripts/orb-node-provision.sh"):
@@ -66,6 +71,10 @@ class CodexProvision(unittest.TestCase):
         self.launcher.write_text('old launcher')
         self.launcher.chmod(0o644)
         self.archive = self.opt / 'pinned.tgz'
+        self.pack('x86_64')
+
+    def pack(self, arch):
+        self.arch = arch
         binary = b'#!/bin/sh\necho candidate\n'
         host = b'#!/bin/sh\nexit 0\n'
         self.exe_hash = hashlib.sha256(binary).hexdigest()
@@ -73,7 +82,7 @@ class CodexProvision(unittest.TestCase):
         self.digest = self.exe_hash + '-' + self.host_hash
         self.generation = self.opt / 'orb/codex' / self.digest
         with tarfile.open(self.archive, 'w:gz') as tar:
-            info = tarfile.TarInfo('package/vendor/x86_64-unknown-linux-musl/bin/codex')
+            info = tarfile.TarInfo(f'package/vendor/{arch}-unknown-linux-musl/bin/codex')
             info.mode = 0o755
             info.size = len(binary)
             tar.addfile(info, io.BytesIO(binary))
@@ -125,14 +134,14 @@ CODEX_HOST_SHA256={self.host_hash}
 verify_sha256() {{""")
         fake = r"""
 id() { if [[ $* == -u ]]; then echo 0; elif [[ $* == '-u sandboxed-node' ]]; then echo "$NODE_UID"; else return 1; fi; }
-uname() { echo x86_64; }
+uname() { echo "$ARCH"; }
 flock() {
   command flock "$@"
   if [[ -f $FIXTURE/swap ]]; then
     ln -s "$FIXTURE/other" "$FIXTURE/orb/bin/codex.prev"
   fi
 }
-curl() { cp "$FIXTURE/pinned.tgz" "${!#}"; }
+curl() { printf '%s\n' "$@" >"$FIXTURE/curl-args"; cp "$FIXTURE/pinned.tgz" "${!#}"; }
 setpriv() {
   [[ "$1 $2 $3" == '--reuid=sandboxed-node --regid=sandboxed-node --init-groups' ]] || return 11
   shift 3
@@ -149,7 +158,8 @@ runuser() {
 }
 """
         result = subprocess.run(['bash', '-c', fake + prefix + '\nexit 91', 'fixture', *args],
-                                env={'PATH': os.environ['PATH'], 'FIXTURE': str(self.opt), 'NODE_UID': str(node_uid)},
+                                env={'PATH': os.environ['PATH'], 'FIXTURE': str(self.opt),
+                                     'NODE_UID': str(node_uid), 'ARCH': self.arch},
                                 capture_output=True, timeout=10)
         if guest:
             self.assertEqual(result.returncode, 91, 'guest URL + machine ID rejected')
@@ -172,6 +182,27 @@ runuser() {
         self.static('--activate-static-codex')  # idempotent, retain previous
         self.assertEqual((self.bin / 'codex.prev').read_text(), 'old launcher')
         self.assertEqual(subprocess.check_output([self.launcher]), b'candidate\n')
+
+    def test_static_modes_select_host_architecture(self):
+        for arch, package in (('x86_64', 'linux-x64'), ('aarch64', 'linux-arm64')):
+            with self.subTest(arch=arch):
+                shutil.rmtree(self.opt / 'orb/codex', ignore_errors=True)
+                self.launcher.write_text('old launcher')
+                self.pack(arch)
+                self.static('--stage-static-codex')
+                self.assertIn(package + '.tgz', (self.opt / 'curl-args').read_text())
+                self.assertEqual(self.launcher.read_text(), 'old launcher')
+                self.static('--activate-static-codex')
+                self.assertEqual(subprocess.check_output([self.launcher]), b'candidate\n')
+
+    def test_static_rejects_other_architecture_archive(self):
+        self.pack('x86_64')
+        self.arch = 'aarch64'
+        self.static('--stage-static-codex', success=False)
+        self.assertFalse(self.generation.exists())
+        self.arch = 'riscv64'
+        self.static('--stage-static-codex', success=False)
+        self.assertFalse(self.generation.exists())
 
     def test_static_first_install_without_setpriv(self):
         self.launcher.unlink()
