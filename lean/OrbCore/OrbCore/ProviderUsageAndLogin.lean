@@ -5913,8 +5913,11 @@ def dispatchProviderAndAiRoute
           grpErrByKey := grpErrByKey.set! idx (gKey, addErrCount prevMap k c)
         | none =>
           grpErrByKey := grpErrByKey.push (gKey, #[(k, c)])
+    -- A missing first token is invisible to TTFT percentiles. Count only long,
+    -- output-free server failures in the last fifteen minutes of this scoped window.
+    let cutoff := formatEpochIso8601Utc (nowSec - min nowSec 900)
     let .ok grs ← execParamQuery store.missionsDb
-        s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,'') ORDER BY COUNT(*) DESC;"
+        s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0), SUM(CASE WHEN timestamp >= '{cutoff}' AND status<>'ok' AND http_status BETWEEN 500 AND 599 AND total_ms>=60000 AND ttft_ms IS NULL THEN 1 ELSE 0 END) FROM proxy_outcomes {wSql} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,'') ORDER BY COUNT(*) DESC;"
         wArgs | return some (jsonErr 500 "Proxy health query failed")
     for i in [1:grs.size] do
       let r := grs[i]!
@@ -5944,7 +5947,7 @@ def dispatchProviderAndAiRoute
         ("latency_p95_ms", gLat95),
         ("retried", JVal.nat gRet),
         ("errors", .obj (gErrMap.map (fun (k, c) => (k, JVal.nat c)))),
-        ("flags", .arr #[])
+        ("flags", .arr (if ((r[6]?.bind String.toNat?).getD 0) ≥ 2 then #[.str "stalls"] else #[]))
       ])
     let mut chnErrByKey : Array (String × Array (String × Nat)) := #[]
     let .ok cers ← execParamQuery store.missionsDb

@@ -3134,6 +3134,21 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
 
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
+  let pending : InferenceSample := { mission := "a", generation := 1, request := "first", started := 0 }
+  let later := { pending with request := "second", started := 302000 }
+  let failed := { pending with finished := true, http := 500 }
+  check (inferenceLabel #[pending] "a" 1 9999 == "" &&
+    inferenceLabel #[pending] "a" 1 10000 == "Waiting for provider · 10s without output" &&
+    inferenceLabel #[pending] "a" 1 60000 == "Provider slow · 60s without output")
+    "first-output wait thresholds"
+  check ((inferenceLabel #[pending, later] "a" 1 303000).endsWith "2 requests pending" &&
+    (inferenceLabel #[failed, later] "a" 1 408000).startsWith "Provider returned HTTP 500" &&
+    inferenceLabel #[failed, { later with output := true }] "a" 1 409000 == "Streaming")
+    "overlapping requests and delayed provider failure"
+  check (inferenceLabel #[failed] "b" 1 409000 == "" &&
+    inferenceLabel #[failed] "a" 2 409000 == "" &&
+    inferenceLabel #[failed] "a" 1 3600000 == "")
+    "no cross-mission, cross-generation or expired hints"
   -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
   let queued := firstOutputDeadline none false 1680 900
   let started := firstOutputDeadline queued true 1681 900

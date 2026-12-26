@@ -2867,9 +2867,21 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let proxyReqStartMs ← IO.monoMsNow
   let attemptRequestId ← newUuidV4
   let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let diagMid := attrMid?.getD ""
+  let diagGen ← if diagMid.isEmpty then pure 0 else do
+    match ← execParamQuery st.store.missionsDb
+        "SELECT run_generation FROM missions WHERE id=?1 AND status='active';" #[diagMid] with
+    | .ok rows => pure (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0)
+    | .error _ => pure 0
+  let note := fun (idx : Nat) (beginning output finished : Bool) (http : Nat) =>
+    noteInference st.store diagMid diagGen s!"{attemptRequestId}:{idx}" beginning output finished http
   let attemptRecorder : AttemptRecorder := {
     requestId := attemptRequestId
-    write := recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "")
+    beginAttempt := fun idx => note idx true false false 0
+    firstOutput := fun idx => note idx false true false 0
+    write := fun attempt => do
+      note attempt.attemptIndex false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
+      recordProxyAttempt st.store attemptChainId diagMid (proxyOwnerUserId?.getD "") attempt
   }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
@@ -8627,7 +8639,7 @@ private def dispatchMissionActions
         "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state<>'terminal')," ++
         "(SELECT COUNT(*) FROM mission_events ev WHERE ev.mission_id=m.id)," ++
         "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.phase=1)," ++
-        "COALESCE(e.verified,1) " ++
+        "COALESCE(e.verified,1),m.run_generation " ++
         "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id WHERE m.id=?1;"
       match ← execParamQuery st.store.missionsDb sql #[mid] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -8650,6 +8662,9 @@ private def dispatchMissionActions
         let evCnt := (r[12]?.bind String.toNat?).getD 0
         let armedWakeups := (r[13]?.bind String.toNat?).getD 0
         let evVerified := ((r[14]?.bind String.toNat?).getD 1) != 0
+        let inference ← if status == "active" then
+          readInferenceLabel st.store mid ((r[15]?.bind String.toNat?).getD 0)
+        else pure ""
         let effReason := if !evReason.isEmpty then evReason else mReason
         let hasEv := !evRecorded.isEmpty || !evReason.isEmpty
         let verdict := deriveMissionHealthVerdict
@@ -8662,7 +8677,7 @@ private def dispatchMissionActions
         let (bgArms, stallArms) ← match ← readSupervision st.store mid with | .ok p => pure p | .error _ => pure (0, 0)
         return .ok (mkJson 200 (
           s!"\{\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape status},\"health_verdict\":{jsonEscape verdict}," ++
-          s!"\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
+          s!"\"inference_activity\":{jsonEscape inference},\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
         ))
 
   -- Bootstrap Bundle (`GET /api/control/bootstrap`): `{missions, projects, inbox_state}` in 1 authorized response.
