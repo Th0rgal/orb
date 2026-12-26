@@ -88,6 +88,13 @@ python3 scripts/rolling_upgrade_nodes.py \
 
 # 5. Recover and uncordon a node left cordoned or mid-swap after a failed rollout or SIGTERM:
 python3 scripts/rolling_upgrade_nodes.py --recover-node <node-id>
+
+# 6. Close one node to new jobs for manual work, then reopen it. Running jobs finish.
+#    A release also lifts a cordon with no recorded owner (one set in the Machines
+#    page, for example), so find out why it was set first. Neither command changes a
+#    cordon recorded to a different owner:
+python3 scripts/rolling_upgrade_nodes.py --hold-node <node-id> --cordon-owner <who>
+python3 scripts/rolling_upgrade_nodes.py --release-node <node-id> --cordon-owner <who>
 ```
 
 ### Inventory, SSH, and sudo prerequisites

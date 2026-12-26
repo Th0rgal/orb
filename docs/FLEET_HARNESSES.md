@@ -52,7 +52,7 @@ stop services or change `/usr/local/bin/codex` or `/opt/sandboxed-tools`.
 The retired root updater and the admin-only legacy harness updater do
 not prepare this public pair.
 
-1. Cordon and drain one worker. Verify the probe-capable node is installed
+1. Cordon one worker (`rolling_upgrade_nodes.py --hold-node`) and drain it. Verify the probe-capable node is installed
    using the [fenced rollout procedure](REMOTE_NODES.md#per-node-rollout-lifecycle-and-recovery).
    Keep the worker drained through activation. Staging the first pair
    disables unmanaged PATH fallback, and a legacy private launcher may

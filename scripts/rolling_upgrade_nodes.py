@@ -2514,6 +2514,38 @@ def rolling_upgrade_step(
     return events, all_complete
 
 
+def set_operator_hold(core_api, node_id, hold, owner, cordon_ledger_path=DEFAULT_CORDON_LEDGER_PATH):
+    """Cordon or uncordon one node at an operator's explicit request.
+
+    Unlike recovery, a release may lift a cordon nobody recorded. Neither
+    direction takes over a cordon recorded to a different owner."""
+    node = next((n for n in core_api.list_nodes() if n.get("id") == node_id), None)
+    if node is None:
+        raise RuntimeError(f"unknown node: {node_id}")
+    was_cordoned = bool(node.get("cordoned", False))
+    recorded = (load_cordon_ledger(cordon_ledger_path).get(node_id) or {}).get("cordoned_by")
+    # A stale entry on an open node only blocks a release, which would erase it.
+    if recorded not in (None, owner) and (was_cordoned or not hold):
+        raise RuntimeError(f"{node_id} is recorded as cordoned by {recorded}")
+    if hold and was_cordoned and recorded is None:
+        raise RuntimeError(f"{node_id} is already cordoned with no recorded owner")
+    if was_cordoned != hold:
+        core_api.set_cordon(node_id, hold)
+    if hold:
+        record_cordon_owner(node_id, cordoned_by=owner, reason="operator_hold", ledger_path=cordon_ledger_path)
+    else:
+        clear_cordon_owner(node_id, cordon_ledger_path)
+    return {
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "action": "operator_hold" if hold else "operator_release",
+        "node": node_id,
+        "owner": owner,
+        "previous_owner": recorded,
+        "was_cordoned": was_cordoned,
+        "cordoned": hold,
+    }
+
+
 def recover_cordoned_node(
     core_api,
     node_ops,
@@ -2847,6 +2879,9 @@ def main(argv=None):
         default=[],
         help="Recover a node left cordoned or mid-swap after failure/SIGTERM (replays swap journal, clears quarantined/staged artifacts, and uncordons)",
     )
+    hold = parser.add_mutually_exclusive_group()
+    hold.add_argument("--hold-node", metavar="NODE", help="Cordon one node for manual work (requires --cordon-owner); running jobs finish")
+    hold.add_argument("--release-node", metavar="NODE", help="Uncordon one node held by --cordon-owner or with no recorded owner")
     parser.add_argument("--cordon-owner", default=DEFAULT_CORDON_OWNER, help="Owner label recorded when cordoning nodes")
     parser.add_argument("--cordon-ledger", default=DEFAULT_CORDON_LEDGER_PATH, help="Path to local cordon ownership ledger")
     parser.add_argument("--stop-timer-on-complete", help="Systemd timer unit to stop when all nodes finish")
@@ -2860,6 +2895,12 @@ def main(argv=None):
 
     if args.max_concurrent_cordons < 1:
         parser.error("--max-concurrent-cordons must be >= 1")
+    held_node = args.hold_node or args.release_node
+    if held_node:
+        if args.cordon_owner == DEFAULT_CORDON_OWNER:
+            parser.error("--hold-node and --release-node require an explicit --cordon-owner")
+        if args.apply or args.status or args.recover_nodes:
+            parser.error("--hold-node and --release-node cannot be combined with another action")
 
     expected_sha256 = {}
     for item in args.expect_sha256:
@@ -2904,7 +2945,7 @@ def main(argv=None):
                 parser.error("apply requires expected SHA-256 digests for: " + ", ".join(missing))
 
     lock_handle = None
-    if (args.apply or args.recover_nodes) and args.lock_file:
+    if (args.apply or args.recover_nodes or held_node) and args.lock_file:
         Path(args.lock_file).parent.mkdir(parents=True, exist_ok=True)
         inherited_fd = os.environ.get("ORB_DEPLOY_LOCK_FD")
         if inherited_fd is not None:
@@ -2940,6 +2981,17 @@ def main(argv=None):
                 base_url, bearer = discover_local_core_auth()
 
         core_api = HttpCoreApi(base_url, bearer, timeout_secs=args.api_timeout_secs)
+        if held_node:
+            event = set_operator_hold(
+                core_api, held_node, bool(args.hold_node), args.cordon_owner, args.cordon_ledger
+            )
+            output = json.dumps(event, sort_keys=True) + "\n"
+            sys.stdout.write(output)
+            if args.audit_log:
+                Path(args.audit_log).parent.mkdir(parents=True, exist_ok=True)
+                with open(args.audit_log, "a", encoding="utf-8") as handle:
+                    handle.write(output)
+            return 0
         ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         if not remote_nodes and not args.local_jobs_db and not args.recover_nodes:
             all_nodes = core_api.list_nodes()

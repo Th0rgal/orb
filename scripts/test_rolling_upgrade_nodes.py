@@ -364,6 +364,62 @@ if os.environ['FAILURE'] == 'swap':
                     self.assertEqual(result["uncordoned"], expected)
                     self.assertEqual(api.set_cordon.call_count, int(expected))
 
+    def test_operator_hold_and_release_respect_recorded_owner(self):
+        from unittest.mock import Mock
+        # (hold, cordoned, recorded owner, expected Core calls or None when refused)
+        cases = (
+            (True, False, None, [True]),
+            (True, True, "me", []),
+            (True, True, None, None),
+            (True, True, "other", None),
+            (False, True, None, [False]),
+            (False, True, "me", [False]),
+            (False, True, "other", None),
+            (False, True, roll.DEFAULT_CORDON_OWNER, None),
+            (False, False, None, []),
+            (False, False, "other", None),
+            (True, False, "other", [True]),
+        )
+        for hold, cordoned, recorded, expected in cases:
+            with self.subTest(hold=hold, cordoned=cordoned, recorded=recorded), tempfile.TemporaryDirectory() as temp:
+                ledger = str(Path(temp) / "ledger.json")
+                if recorded:
+                    roll.record_cordon_owner("fake", cordoned_by=recorded, ledger_path=ledger)
+                before = roll.load_cordon_ledger(ledger)
+                api = Mock()
+                api.list_nodes.return_value = [{"id": "fake", "cordoned": cordoned}]
+                if expected is None:
+                    with self.assertRaises(RuntimeError):
+                        roll.set_operator_hold(api, "fake", hold, "me", ledger)
+                    api.set_cordon.assert_not_called()
+                    self.assertEqual(roll.load_cordon_ledger(ledger), before)
+                    continue
+                roll.set_operator_hold(api, "fake", hold, "me", ledger)
+                self.assertEqual([c.args for c in api.set_cordon.call_args_list], [("fake", v) for v in expected])
+                owner = (roll.load_cordon_ledger(ledger).get("fake") or {}).get("cordoned_by")
+                self.assertEqual(owner, "me" if hold else None)
+
+    def test_operator_hold_cli(self):
+        import contextlib
+        import io
+        from unittest.mock import Mock
+        api = Mock()
+        api.list_nodes.return_value = [{"id": "fake", "cordoned": False}]
+        with tempfile.TemporaryDirectory() as temp:
+            common = ["--lock-file", str(Path(temp) / "lock"), "--cordon-ledger", str(Path(temp) / "ledger"),
+                      "--api-url", "http://unused"]
+            with patch.dict("os.environ", {"SANDBOXED_API_TOKEN": "t"}), \
+                    patch.object(roll, "HttpCoreApi", return_value=api), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                for bad in (["--hold-node", "fake"],
+                            ["--hold-node", "fake", "--cordon-owner", "me", "--status"],
+                            ["--hold-node", "fake", "--release-node", "fake", "--cordon-owner", "me"]):
+                    with self.assertRaises(SystemExit):
+                        roll.main(common + bad)
+                api.set_cordon.assert_not_called()
+                self.assertEqual(roll.main(common + ["--hold-node", "fake", "--cordon-owner", "me"]), 0)
+        api.set_cordon.assert_called_once_with("fake", True)
+
     def test_stage_remote_executes_generated_shell_command(self):
         run = subprocess.run
         def shell_ssh(cmd, **kwargs):
