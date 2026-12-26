@@ -1825,6 +1825,7 @@ def inferenceLabel (xs : Array InferenceSample) (mid : String) (gen now : Nat) :
   let rows := xs.filter fun x => x.mission == mid && x.generation == gen && now - x.started < 3600000
   let some latest := rows.back? | return ""
   if latest.output then return if latest.finished then "" else "Streaming"
+  if latest.finished && latest.http ≥ 200 && latest.http < 300 then return ""
   let waiting := rows.filter fun x => !x.finished && !x.output
   let failed := rows.filter fun x => x.finished && !x.output && x.http ≥ 400
   let error := match failed.back? with

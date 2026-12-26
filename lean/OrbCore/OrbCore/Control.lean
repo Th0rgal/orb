@@ -2873,13 +2873,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         "SELECT run_generation FROM missions WHERE id=?1 AND status='active';" #[diagMid] with
     | .ok rows => pure (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0)
     | .error _ => pure 0
-  let note := noteInference st.store diagMid diagGen attemptRequestId
+  let note := fun (idx : Nat) => noteInference st.store diagMid diagGen s!"{attemptRequestId}:{idx}"
   let attemptRecorder : AttemptRecorder := {
     requestId := attemptRequestId
-    beginAttempt := note true false false 0
-    firstOutput := note false true false 0
+    beginAttempt := fun idx => note idx true false false 0
+    firstOutput := fun idx => note idx false true false 0
     write := fun attempt => do
-      note false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
+      note attempt.attemptIndex false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
       recordProxyAttempt st.store attemptChainId diagMid (proxyOwnerUserId?.getD "") attempt
   }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody

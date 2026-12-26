@@ -306,3 +306,8 @@ The health API exposes inference_activity separately from lifecycle health.
 The activity label cannot extend a deadline, authorize replay, or change account
 routing. A worker heartbeat alone cannot establish provider progress. See
 Store.inferenceLabel and the timed replay in TurnOutcomeTests.
+
+Settings uses the existing per-provider, model and account reliability breakdown.
+Two or more HTTP 5xx failures with no first token and at least sixty seconds of
+latency within fifteen minutes set the stalls flag. Expiry is evaluated at read
+time. These warnings do not impose an account cooldown or block concurrent work.
