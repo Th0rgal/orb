@@ -1,3 +1,6 @@
+import * as local from "../src/localAgents";
+import * as device from "../src/thisDevice";
+
 import { render, screen, fireEvent, waitFor, cleanup } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
@@ -476,4 +479,25 @@ it("restores cloud target on failed preparation so retrying Move provisions a fr
     op: "prepare",
     destination: { kind: "node", id: "managed-vm2" },
   }));
+});
+
+it.each([true, false])("requires native settlement before local transfer (confirmed=%s)", async confirmed => {
+  const active = { ...mission, status: "active" } as Mission;
+  vi.spyOn(device, "runsOnThisDevice").mockReturnValue(true);
+  vi.spyOn(local, "localBinding").mockReturnValue({ cwd: "/tmp/source" } as local.LocalBinding);
+  vi.spyOn(local, "stopLocal").mockResolvedValue();
+  vi.spyOn(local, "pollLocal").mockResolvedValue({ done: true, text: "" } as local.PollLocal);
+  let reconciled = false;
+  const recover = vi.spyOn(local, "recoverLocalLaunch").mockImplementation(async () => { reconciled = true; });
+  vi.spyOn(api, "getMission").mockImplementation(async () => reconciled && confirmed ? mission : active);
+  vi.spyOn(transfers, "inspectTransfer").mockResolvedValue({ version: 1, actions: [], destinations: [
+    { machine: { kind: "core" }, label: "Core", available: true, harnesses: ["codex"] },
+  ] });
+  const prepare = vi.spyOn(transfers, "transferRequest").mockRejectedValue(new Error("prepare reached"));
+  render(() => <ChangeMachine mission={active} choices={choices} onClose={() => {}} onMoved={() => {}} />);
+  fireEvent.click(await screen.findByRole("menuitem", { name: /Core/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop and move" }));
+  await screen.findByText(confirmed ? /prepare reached/ : /has not confirmed termination/);
+  expect(recover).toHaveBeenCalledWith(active.id);
+  expect(prepare).toHaveBeenCalledTimes(confirmed ? 1 : 0);
 });
