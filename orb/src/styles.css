@@ -3504,6 +3504,8 @@ select.orb-select-native:disabled { cursor: default; }
 .mission-progress:has(> *) { min-height:32px; }
 .next-reminder { display:flex; gap:8px; color:var(--fg-3); font-size:12px; padding:4px 10px; }
 .remote-goal-status { display: flex; align-items: center; gap: 8px; margin: 4px 10px; min-height: 24px; color: var(--fg-3); font-size: 12.5px; }
+/* With an action it is a bar that lines up with the composer below it. */
+.remote-goal-status:has(button) { flex: 1 0 100%; justify-content: space-between; margin: 0 0 8px; padding: 6px 6px 6px 14px; border: 1px solid var(--stroke); border-radius: var(--radius-xl); background: var(--bg-elev); color: var(--fg-2); font-size: 13px; }
 
 /* Shared SSH connections use the same compact spacing as machine rows. */
 .ssh-address-book { margin: 22px 0; }
