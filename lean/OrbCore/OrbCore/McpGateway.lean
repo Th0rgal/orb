@@ -1397,7 +1397,11 @@ def dispatchMcpToolCall
     | .ok (some raw) =>
       let detail := (OrbBin.Json.parse raw).toOption.getD (.obj #[])
       if toolName == "get_mission_health" then
+        let inference ← if detail.fieldStr? "status" == some "active" then
+          readInferenceLabel store mid ((detail.fieldNat? "run_generation").getD 0)
+        else pure ""
         return mcpOk (.obj #[
+          ("inference_activity", .str inference),
           ("mission_id", .str mid),
           ("status", detail.fieldOrNull "status"),
           ("health_verdict", detail.fieldOrNull "health_verdict"),

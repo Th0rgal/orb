@@ -163,6 +163,17 @@ structure MissionEventDispatchState where
   queue    : Array PendingMissionEventNotice := #[]
   draining : Bool := false
 
+/-- Process-local diagnostics only. No prompts, keys, raw errors or routing decisions. -/
+structure InferenceSample where
+  mission : String
+  generation : Nat
+  request : String
+  started : Nat
+  output : Bool := false
+  finished : Bool := false
+  http : Nat := 0
+  deriving Inhabited
+
 /-- Core SQLite database bundle across `missions.db`, `projects.db`, `ask.db`, and `idempotency_keys.db`. -/
 structure CoreStore where
   rootDir             : String
@@ -172,6 +183,7 @@ structure CoreStore where
   askDb               : SqliteDb
   idempotencyDb       : SqliteDb
   closedRef           : IO.Ref Bool
+  inference? : Option (Std.Mutex (Array InferenceSample)) := none
   eventListenersRef?  : Option (IO.Ref (Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))) := none
   eventDispatchState? : Option (Std.Mutex MissionEventDispatchState) := none
 
@@ -1635,7 +1647,8 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
       let closedRef ← IO.mkRef false
       let evListenersRef ← IO.mkRef (#[] : Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))
       let evDispatchState ← Std.Mutex.new ({} : MissionEventDispatchState)
-      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
+      let inference ← Std.Mutex.new (#[] : Array InferenceSample)
+      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, inference? := some inference, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
 
 /-- Idempotently close all SQLite handles in `CoreStore` (prevents double-close). -/
 def closeCoreStore (st : CoreStore) : IO Unit := do
@@ -1789,6 +1802,47 @@ structure ProxyAttemptRecord where
   totalMs : Nat
   stream : Bool
   keepaliveFrames : Nat := 0
+
+/-- New attempts evict the oldest sample. Late callbacks never resurrect evicted requests. -/
+def noteInference (store : CoreStore) (mid : String) (gen : Nat) (rid : String)
+    (start output finished : Bool) (http : Nat := 0) : IO Unit := do
+  let some cache := store.inference? | return
+  if mid.isEmpty || gen == 0 then return
+  let now ← IO.monoMsNow
+  cache.atomically do
+    let xs ← get
+    if start then
+      let recent := xs.filter fun x => x.request != rid && now - x.started < 3600000
+      let kept := if recent.size < 512 then recent else recent.extract 1 recent.size
+      set (kept.push { mission := mid, generation := gen, request := rid, started := now })
+    else
+      set (xs.map fun x =>
+        if x.request == rid && x.mission == mid && x.generation == gen && !x.finished then
+          { x with output := x.output || output, finished, http }
+        else x)
+
+def inferenceLabel (xs : Array InferenceSample) (mid : String) (gen now : Nat) : String := Id.run do
+  let rows := xs.filter fun x => x.mission == mid && x.generation == gen && now - x.started < 3600000
+  let some latest := rows.back? | return ""
+  if latest.output then return if latest.finished then "" else "Streaming"
+  if latest.finished && latest.http ≥ 200 && latest.http < 300 then return ""
+  let waiting := rows.filter fun x => !x.finished && !x.output
+  let failed := rows.filter fun x => x.finished && !x.output && x.http ≥ 400
+  let error := match failed.back? with
+    | some x => s!"Provider returned HTTP {x.http} before first output"
+    | none => ""
+  let some first := waiting[0]? | return error
+  let secs := (now - first.started) / 1000
+  let overlap := if waiting.size > 1 then s!" · {waiting.size} requests pending" else ""
+  if !error.isEmpty then return error ++ s!" · waiting {secs}s" ++ overlap
+  if secs < 10 then return ""
+  let label := if secs ≥ 60 then "Provider slow" else "Waiting for provider"
+  return s!"{label} · {secs}s without output" ++ overlap
+
+def readInferenceLabel (store : CoreStore) (mid : String) (gen : Nat) : IO String := do
+  let some cache := store.inference? | return ""
+  let rows ← cache.atomically do get
+  return inferenceLabel rows mid gen (← IO.monoMsNow)
 
 def recordProxyAttempt (store : CoreStore) (chainId missionId ownerUserId : String)
     (attempt : ProxyAttemptRecord) : IO Unit := do
