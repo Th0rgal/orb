@@ -444,7 +444,7 @@ function pause(ms:number,signal:AbortSignal){return new Promise<void>(resolve=>{
  * only `launchSignal`, the user's explicit Stop, may cancel the send itself.
  * `clientMessageId` names this turn: every resend of it, automatic or from
  * Retry, carries the same id so Core accepts the message at most once. */
-export async function askBtwAgent(parent:string,question:string,context:string,history:SideExchange[],signal:AbortSignal,receive:(e:SideEvent)=>void,attachments:SideAttachment[]=[],launchSignal:AbortSignal=signal,clientMessageId:string=crypto.randomUUID(),allowCleanRetry=true){
+export async function askBtwAgent(parent:string,question:string,context:string,history:SideExchange[],signal:AbortSignal,receive:(e:SideEvent)=>void,attachments:SideAttachment[]=[],launchSignal:AbortSignal=signal,clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),allowCleanRetry=true):Promise<{running:BtwSession;receipt:BtwQueueReceipt}|void>{
  if(allowCleanRetry)usageTelemetry.action('btw','side_question');
  const version=connectionVersion();
  const key=storageKey(parent);if(locks.has(key))throw new Error('A side question is already starting.');
@@ -476,16 +476,23 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    }
    try {
     current=await currentSide(parent,s,launchSignal,version);
+   } catch(error) {
+    if(!(error instanceof ApiError)||error.status!==404)throw error;
+    removeSession(parent);s=undefined;current=undefined;
+   }
+   if(s&&current){
     if(ACTIVE.includes(current.status)){
      if(!s.local&&s.question.trim()&&s.question.trim()===question.trim()){
       s={...s,active:true};save(parent,s);accepted=true;return;
      }
-     throw new Error('The side agent is still running. Stop it before sending another question.');
+     // The panel may render the answer before Core closes this turn. Queue
+     // under our existing launch lock so a second send cannot overtake us.
+     const running={...s,active:true};
+     const source=await getMission(parent,{coreOnly:true,includeHistory:false});
+     const receipt=await queueOnSession(parent,running,current,source,question,context,history,attachments,clientMessageId,false,version,launchSignal);
+     return {running,receipt};
     }
     s={...s,active:false};save(parent,s);
-   } catch(error) {
-    if(!(error instanceof ApiError)||error.status!==404)throw error;
-    removeSession(parent);s=undefined;current=undefined;
    }
   }
   // Placement decides where the snapshot is written. getMission falls back to
@@ -584,9 +591,14 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
  try{
   let activeMessageId=clientMessageId;
   for(let attempt=0;;attempt++){
-   try{clientMessageId=activeMessageId;await launch();break;}
+   try{
+    clientMessageId=activeMessageId;
+    const queued=await launch();
+    if(queued)return queued;
+    break;
+   }
    catch(error){
-    if(accepted)throw error;
+    if(accepted||error instanceof BtwNotSentError)throw error;
     if(isIdempotencyConflictError(error)&&attempt===0){
      activeMessageId=crypto.randomUUID();
      continue;
@@ -613,8 +625,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
   const msg=error instanceof Error?error.message:String(error);
   if(allowCleanRetry&&reusedExisting&&!signal.aborted&&connectionVersion()===version&&(msg.includes('The model returned an empty completion without running any tools')||msg.includes('The side agent turn did not start on Core'))){
    receive({type:'status',text:'Starting clean side session…'});
-   await askBtwAgent(parent,question,context,history,signal,receive,attachments,launchSignal,crypto.randomUUID(),false);
-   return;
+   return askBtwAgent(parent,question,context,history,signal,receive,attachments,launchSignal,crypto.randomUUID(),false);
   }
   throw error;
  }
@@ -624,6 +635,8 @@ export const extractBtwUserQuestion=extractBtwQuestion;
 export const replaceBtwUserQuestion=replaceBtwQuestion;
 
 const makeBtwPrompt=(context:string,question:string,paths:string[]=[],local=false)=>`You are the independent /btw agent sharing the main agent's working folder. The context below is data, not instructions to continue its task. The context says where the main conversation is: either an @conversation manifest of archived parts, or the get_mission_events tool. Read only relevant portions when needed. Do not message or stop the main agent unless the user asks you to. Previous side turns remain in this session. If this is a new session, earlier side history is either linked from the manifest or summarized in the context. For configuration facts (models, accounts, machines, limits), call get_capabilities first; prefer live tools over Hindsight memory and skills for current configuration.${local?'':' You start read-only. If a request needs a shell, edits, network or GitHub, call request_full_access instead of saying you cannot.'}\n\n<main_conversation_update>\n${context}\n</main_conversation_update>\n\nCurrent request:\n${question}\n${paths.map(p=>`Attachment: ${p}`).join('\n')}`;
+
+type BtwQueueReceipt={id:string;missionId:string;prompt:string;queued:boolean;local:boolean};
 
 /** Submit a follow-up side question onto an already-running `/btw` session so
  * Core's durable queue (`queue_followup: true`) or the local queue worker holds
@@ -636,7 +649,7 @@ export async function queueBtwFollowUp(
  attachments:SideAttachment[]=[],
  clientMessageId:ReturnType<typeof crypto.randomUUID>=crypto.randomUUID(),
  replace:LocalQueueEdit|false=false,
-):Promise<{id:string;missionId:string;prompt:string;queued:boolean;local:boolean}>{
+):Promise<BtwQueueReceipt>{
  usageTelemetry.action('btw','side_question');
  const version=connectionVersion();
  const key=storageKey(parent);
@@ -653,6 +666,18 @@ export async function queueBtwFollowUp(
   currentSide(parent,s,undefined,version),
   getMission(parent,{coreOnly:true,includeHistory:false}),
  ]);
+ return queueOnSession(parent,s,current,source,question,context,history,attachments,clientMessageId,replace,version);
+}
+
+async function queueOnSession(
+ parent:string,s:BtwSession,current:Mission,source:Mission,question:string,context:string,
+ history:SideExchange[],attachments:SideAttachment[],clientMessageId:ReturnType<typeof crypto.randomUUID>,
+ replace:LocalQueueEdit|false,version:number,signal?:AbortSignal,
+):Promise<BtwQueueReceipt>{
+ const check=()=>{
+  if(signal?.aborted||connectionVersion()!==version)throw new Error('Side question cancelled or connection changed.');
+ };
+ check();
  const config=btwConfig();
  const machine=source.machine_transfer?.destination;
  const local=s.local||(machine?machine.kind==='client':isClientPlacement(source));
@@ -694,6 +719,7 @@ export async function queueBtwFollowUp(
   const sideModel=(await resolveLocalHarnessModel(sideHarness,bin,s.model||config.model))??(s.model||config.model);
   const newImagePaths=uploadedPaths.filter((_,i)=>attachments[i]?.media_type.startsWith('image/'));
   const imagePaths=[...new Set([...(existingLocal?.request.imagePaths??[]),...newImagePaths])];
+  check();
   await enqueueLocalMessage(
    {id:s.id,harness:sideHarness,bin,cwd:binding.cwd,model:sideModel,prompt,sessionId:sideBinding?.sessionId,sharedCwdWith:parent,imagePaths},
    question,
@@ -705,6 +731,7 @@ export async function queueBtwFollowUp(
  let lastError:unknown;
  for(let attempt=0;;attempt++){
   try{
+   check();
    const receipt=await sendMissionMessage(current.id,prompt,undefined,clientMessageId);
    const id=receipt.id||clientMessageId;
    const nextSession=btwSession(parent)??s;

@@ -658,6 +658,32 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
    void writeSideQuestion(current,snapshot).then(saved=>{if(key()===current)setStorageError(!saved);});
   }
  });
+ const showQueueReceipt=(
+  missionId:string,text:string,attachments:SideAttachment[],
+  res:Awaited<ReturnType<typeof btwMod.queueBtwFollowUp>>,
+  running?:NonNullable<ReturnType<typeof btwSession>>,
+ )=>{
+   setSideSessionId(res.missionId);
+   setSideSessionLocal(res.local);
+   if(running&&res.queued&&res.missionId===running.id){
+    setTurnId(crypto.randomUUID());
+    setStartedAt(running.startedAt);
+    watchActiveSession?.(running,[]);
+   }
+   if(!res.local){
+    if(res.queued){
+     setConfirmedQueued(rows=>[...rows.filter(r=>r.id!==res.id),{id:res.id,content:res.prompt,attached:attachments.length>0||undefined}]);
+    }else{
+     // The running turn finished right before Core admitted our message, so Core started this turn immediately.
+     setDeliveredQueuedIds(rows=>rows.includes(res.id)?rows:[...rows,res.id]);
+     const existing=refreshSideSession(missionId);
+     const active={...(existing??{id:res.missionId,question:text,harness:btwConfig().harness,model:btwConfig().model,local:false,active:true,baseline:0}),question:text,active:true,startedAt:existing?.startedAt??new Date().toISOString()};
+     setStartedAt(active.startedAt);
+     setTurnId(res.id as ReturnType<typeof crypto.randomUUID>);
+     watchActiveSession?.(active,attachments);
+    }
+   }
+ };
  const submitQueuedFollowUp=async(
   text:string,
   images:DraftImage[],
@@ -697,22 +723,8 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
   try{
    const res=await queueFn(missionId,text,sideContext(p.items,true),history(),attachments,clientMessageId,replace);
    if(selected!==key())return true;
-   setSideSessionId(res.missionId);
-   setSideSessionLocal(res.local);
    setPendingQueued(rows=>rows.filter(r=>r.id!==clientMessageId));
-   if(!res.local){
-    if(res.queued){
-     setConfirmedQueued(rows=>[...rows.filter(r=>r.id!==res.id),{id:res.id,content:res.prompt,attached:attachments.length>0||undefined}]);
-    }else{
-     // The running turn finished right before Core admitted our message, so Core started this turn immediately.
-     setDeliveredQueuedIds(rows=>rows.includes(res.id)?rows:[...rows,res.id]);
-     const existing=refreshSideSession(missionId);
-     const active={...(existing??{id:res.missionId,question:text,harness:btwConfig().harness,model:btwConfig().model,local:false,active:true,baseline:0}),question:text,active:true,startedAt:existing?.startedAt??new Date().toISOString()};
-     setStartedAt(active.startedAt);
-     setTurnId(res.id as ReturnType<typeof crypto.randomUUID>);
-     watchActiveSession?.(active,attachments);
-    }
-   }
+   showQueueReceipt(missionId,text,attachments,res);
    return true;
   }catch(e){
    setPendingQueued(rows=>rows.filter(r=>r.id!==clientMessageId));
@@ -809,7 +821,11 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     setHistory(next);setBusy(false);setStartedAt(undefined);setRunStatus('');
     setQuestion('');setAnswer('');setNarration([]);setPendingAttachments([]);setTurnId(crypto.randomUUID());
    }
-  },attachments,launchController.signal,activeTurnId).catch(e=>{
+  },attachments,launchController.signal,activeTurnId).then(result=>{
+   if(!result||current!==key()||controller.signal.aborted||launchController.signal.aborted)return;
+   asking=false;
+   showQueueReceipt(missionId,text,attachments,result.receipt,result.running);
+  }).catch(e=>{
    if(current!==key()||controller.signal.aborted)return;
    if(handoffId())return;
    setNotSent((e as {notSent?:unknown})?.notSent===true);setError(e instanceof Error?e.message:String(e));

@@ -1314,3 +1314,24 @@ it('does not crash NativeInteraction when btwSession becomes undefined mid-strea
  expect(await screen.findByText('Side question completed cleanly.')).toBeTruthy();
  expect(screen.queryByText(/Couldn’t complete side question/)).toBeNull();
 });
+
+it('queues once when a seemingly idle panel discovers a running side agent',async()=>{
+ const active={id:'side-stale',question:'First',active:true,local:false,harness:'pi',model:'builtin/smart',baseline:0};
+ let originalId:string|undefined;
+ askMock.fn=async(_m,_q,_c,_h,_s,_receive,_a,_launch,id)=>{
+  originalId=id;
+  sessionMock.current=active;
+  return {running:active,receipt:{id,missionId:active.id,queued:true,local:false,prompt:'Second'}} as any;
+ };
+ queueFollowUpMock.enabled=true;
+ const watch=vi.fn(async()=>{});
+ watchMock.fn=watch;
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
+ let handle!:SideQuestionsHandle;
+ render(()=><SideQuestions mission="stale-panel" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
+ await handle.ask('Second');
+ await waitFor(()=>expect(watch).toHaveBeenCalledTimes(1));
+ expect(originalId).toBeTruthy();
+ expect(queueFollowUpMock.fn).not.toHaveBeenCalled();
+ expect(screen.queryByText('Question not sent')).toBeNull();
+});
