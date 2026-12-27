@@ -42,7 +42,7 @@ need to execute the binaries and their dependencies.
 ## orb-deploy installs them
 
 `orb-deploy <sha>` checks out the commit and runs
-`orb_release.py fetch --core-rev <sha>`:
+`orb_release.py fetch --rev <sha>`:
 
 1. finds the newest unexpired `orb-release-x86_64-<tree>` uploaded by a
    `.github/workflows/ci.yml` run whose head repository is this repository and
@@ -62,7 +62,7 @@ the host self-test is skipped (`ORB_DEPLOY_SELFTEST=1` runs it anyway).
 A commit that changes no Lean input has no build of its own, because CI skips
 the Test job. Its binaries are the nearest first-parent ancestor's, chosen by the
 rule CI skipped it with: the changes since that ancestor must not select `test`
-in the commit's own `ci/domains.toml`. The search stops at the first ancestor
+(`node-aarch64` for ARM workers) in the commit's own `ci/domains.toml`. The search stops at the first ancestor
 that differs, so a Lean change never gets an older build.
 
 | Found | Exit | `orb-deploy` |
@@ -76,7 +76,8 @@ deploy that failed is still not repeated. It records in
 `/var/lib/orb-deploy/lag.json` since when production has been behind, and
 `orb-monitor` reports a lag of more than a day.
 
-The host never compiles unasked. `ORB_DEPLOY_BUILD=1` builds with
+The host never compiles unasked. (`--rollout-nodes`, a manual command, still builds the ARM
+workers on their builder.) `ORB_DEPLOY_BUILD=1` builds with
 `build_orb_bins.sh` in its persistent, already-warm tree and runs
 `orb-core-test` and `orb-node-test`. It does not import a `lean-cas` pack: on
 30 Nov that import took 11 min on agent-core for no measured gain over the warm tree.

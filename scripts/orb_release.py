@@ -13,7 +13,7 @@ Commands:
   check-x86-isa FILE                              check a staged Linux executable
   package  --out DIR [--tree T] [--commit C]      (CI) tar the built binaries
   pack-cas --out DIR [--tree T] [--commit C]      (CI) export the turbo-lean CAS
-  fetch    --core-rev C --dest DIR                the binaries for commit C, see below
+  fetch    --rev C --dest DIR                     the binaries for commit C, see below
   fetch    --tree T --dest DIR                    download, verify, unpack one exact tree
   cache-pull [--rev REV]                          import the nearest ancestor's CAS pack
 
@@ -28,7 +28,7 @@ Tree, not commit: a squash merge onto an unchanged master has exactly the tree
 the PR's merge ref was tested with, so its artifact serves the master commit.
 
 A commit that changes no Lean input has no artifact of its own: CI skips the Test
-job. `--core-rev` then takes the nearest ancestor's, by the same rule CI skipped it.
+job. `--rev` then takes the nearest ancestor's, by the same rule CI skipped it.
 Exit 75 means "not published yet, or GitHub is unreachable: try again later". Any
 other failure is real, and a bad artifact never falls back to an older one.
 """
@@ -523,8 +523,8 @@ def fetch(gh: GitHub, tree: str, dest: Path, arch: str, gated: bool = False) -> 
     if not candidates:
         raise NoRelease(f"no artifact {name}")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    errors, skipped = [], []
-    for artifact in candidates[:3]:
+    skipped = []
+    for artifact in candidates[:20]:
         run_id = artifact["workflow_run"]["id"]
         run = gh.trusted_run(run_id)
         if run is None:
@@ -540,19 +540,20 @@ def fetch(gh: GitHub, tree: str, dest: Path, arch: str, gated: bool = False) -> 
                 unzip_members(work / "a.zip", {TAR_NAME, MANIFEST}, work)
                 manifest = verify_and_unpack(work, dest, tree, arch)
             except (ReleaseError, zipfile.BadZipFile, tarfile.TarError, OSError) as e:
-                errors.append(f"run {run_id}: {e}")
-                continue
+                raise ReleaseError(f"run {run_id}: {e}") from e  # never hidden by another build
         manifest["source_run"] = run.get("html_url")
         return manifest
-    if errors:
-        raise ReleaseError("; ".join(errors + skipped))
     raise NoRelease("; ".join(skipped))
 
 
-def same_core_inputs(rev: str, max_ancestors: int, root: Path = ROOT):
-    """`rev`, then each first-parent ancestor CI would build the same Core binaries from.
+# The CI job that builds each architecture's binaries (ci/domains.toml).
+BUILD_JOBS = {"x86_64": "test", "aarch64": "node-aarch64"}
 
-    The rule is CI's own: the changes since that ancestor do not select the Test job, judged by
+
+def same_inputs(rev: str, job: str, max_ancestors: int, root: Path = ROOT):
+    """`rev`, then each first-parent ancestor whose build of `job` would be the same.
+
+    The rule is CI's own: the changes since that ancestor do not select the job, judged by
     `rev`'s ci/domains.toml. It stops at the first ancestor that differs.
     """
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -568,44 +569,19 @@ def same_core_inputs(rev: str, max_ancestors: int, root: Path = ROOT):
         changed = subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", commit, commits[0]], cwd=root)
         paths = [p for p in changed.decode("utf-8", "surrogateescape").split("\0") if p]
-        if "test" in ci_plan.plan(paths, domains)["jobs"]:
+        if job in ci_plan.plan(paths, domains)["jobs"]:
             return
         yield commit
 
 
-def fetch_core(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 200, root: Path = ROOT) -> dict:
-    """The Core binaries for `rev`. A release that fails verification ends the search."""
-    for commit in same_core_inputs(rev, max_ancestors, root):
+def fetch_commit(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 200, root: Path = ROOT) -> dict:
+    """The binaries for `rev`. A release that fails verification ends the search."""
+    for commit in same_inputs(rev, BUILD_JOBS[arch], max_ancestors, root):
         try:
             return fetch(gh, tree_of(commit, cwd=root), dest, arch, gated=True)
         except NoRelease as e:
             print(f"orb_release: {commit[:12]}: {e}", file=sys.stderr)
-    raise NoRelease(f"CI has no tested {arch} build with the Core sources of {rev}")
-
-
-# What the worker binaries are built from. Core and the desktop shell also live under lean/.
-WORKER_INPUTS = ("lean/lean-toolchain", "lean/lakefile.lean", "lean/Orb", "lean/LeanMesh", "lean/OrbNetLeaf",
-                 "lean/OrbBin", "lean/OrbNode", "shared")
-
-
-def fetch_worker(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 20, root: Path = ROOT) -> dict:
-    """The worker built for `rev`, or for the nearest ancestor with the same sources.
-
-    CI skips the Lean jobs for a commit that touches neither, so its own tree has no artifact.
-    """
-    def inputs(commit: str) -> str:
-        return git("ls-tree", commit, "--", *WORKER_INPUTS, cwd=root)
-
-    commits = git("rev-list", "--first-parent", f"--max-count={max_ancestors}", rev, cwd=root).split()
-    want, error = inputs(commits[0]), None
-    for commit in commits:
-        if inputs(commit) != want:
-            break
-        try:
-            return fetch(gh, tree_of(commit, cwd=root), dest, arch)
-        except ReleaseError as e:
-            error = error or e
-    raise error or ReleaseError(f"no {arch} worker for {rev}")
+    raise NoRelease(f"CI has no tested {arch} build with the sources of {rev}")
 
 
 # --------------------------------------------------------------------------- cache-pull
@@ -665,8 +641,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("fetch")
     source = s.add_mutually_exclusive_group(required=True)
     source.add_argument("--tree")
-    source.add_argument("--core-rev", help="commit to deploy; its build, or the nearest ancestor's with the same Core sources")
-    source.add_argument("--worker-rev",help="commit whose worker sources match; may resolve to an ancestor's build")
+    # The orb-deploy installed before this change still says --worker-rev.
+    source.add_argument("--rev", "--worker-rev", dest="rev",
+                        help="commit to deploy: its build, or the nearest ancestor's with the same sources")
     s.add_argument("--dest", required=True, type=Path)
     s.add_argument("--arch", default=machine_arch())
     s.add_argument("--token-file")
@@ -700,8 +677,7 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         gh = GitHub(token)
         if args.cmd == "fetch":
-            doc = (fetch_worker(gh, args.worker_rev, args.dest, args.arch) if args.worker_rev
-                   else fetch_core(gh, args.core_rev, args.dest, args.arch) if args.core_rev
+            doc = (fetch_commit(gh, args.rev, args.dest, args.arch) if args.rev
                    else fetch(gh, args.tree, args.dest, args.arch))
         else:
             doc = cache_pull(gh, args.rev, args.max_ancestors, cache_dir=args.cache_dir, dry_run=args.dry_run)

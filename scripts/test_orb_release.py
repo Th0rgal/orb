@@ -182,35 +182,48 @@ class PackageRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(r.ReleaseError, "arch"):
             r.verify_and_unpack(out, self.tmp / "installed-x86", TREE, "x86_64")
 
-    def test_worker_falls_back_to_an_ancestor_with_the_same_sources(self):
-        repo = self.tmp / "worker-repo"
-        run = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                                         "-c", "commit.gpgsign=false", *a], cwd=repo, check=True, capture_output=True)
-        repo.mkdir()
-        run("init", "-q")
-        commits = []
-        for path, text in (("lean/OrbNode/a", "old"), ("shared/s", "s"), ("lean/OrbNode/a", "new"), ("lean/OrbDesktop/ui", "1"), ("notes/n", "1")):
-            (repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (repo / path).write_text(text)
-            run("add", "-A")
-            run("commit", "-qm", path)
-            commits.append(r.git("rev-parse", "HEAD", cwd=repo))
-        asked = []
+    def test_a_bad_build_is_never_hidden_by_another_one(self):
+        good = artifact_zip(self.out, self.tmp / "good.zip")
+        bad = artifact_zip(self.out, self.tmp / "bad.zip", {"evil": "x"})
 
-        def fake_fetch(_gh, tree, _dest, _arch):
-            asked.append(tree)
-            if tree != built:
-                raise r.ReleaseError(f"no artifact {tree}")
-            return {"tree": tree}
+        class Two(FakeGitHub):
+            def __init__(self, answers):
+                super().__init__(good)
+                self.answers = answers
 
-        trees = [r.tree_of(c, cwd=repo) for c in commits]
-        with patch.object(r, "fetch", fake_fetch):
-            built = trees[2]
-            self.assertEqual(r.fetch_worker(None, commits[4], self.tmp / "w", "aarch64", root=repo)["tree"], trees[2])
-            built, asked[:] = trees[1], []
-            with self.assertRaisesRegex(r.ReleaseError, trees[4]):
-                r.fetch_worker(None, commits[4], self.tmp / "w", "aarch64", root=repo)
-            self.assertEqual(asked, [trees[4], trees[3], trees[2]])
+            def get_json(self, path):
+                doc = super().get_json(path)
+                if "artifacts" in doc:
+                    doc["artifacts"] = [{**doc["artifacts"][0], "created_at": f"2026-11-30T00:00:0{9 - n}Z"}
+                                        for n in range(len(self.answers))]
+                return doc
+
+            def download(self, url, dest, limit=r.MAX_ZIP_BYTES):
+                answer = self.answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                dest.write_bytes(answer.read_bytes())
+
+        for second in (good, r.Unreachable("timeout")):
+            with self.subTest(second=second), self.assertRaisesRegex(r.ReleaseError, "unexpected artifact contents"):
+                r.fetch(Two([bad, second]), TREE, self.tmp / "x", "x86_64")
+
+    def test_builds_of_failed_runs_do_not_hide_an_older_good_one(self):
+        class Many(FakeGitHub):
+            def get_json(self, path):
+                doc = super().get_json(path)
+                if "artifacts" in doc:
+                    one = doc["artifacts"][0]
+                    doc["artifacts"] = [{**one, "created_at": f"2026-11-30T00:00:0{n}Z", "workflow_run": {**one["workflow_run"], "id": n}}
+                                        for n in range(6)]
+                return doc
+
+            def gate_passed(self, run):
+                self.asked = getattr(self, "asked", 0) + 1
+                return self.asked == 6
+
+        gh = Many(artifact_zip(self.out, self.tmp / "a.zip"))
+        self.assertEqual(r.fetch(gh, TREE, self.tmp / "y", "x86_64", gated=True)["tree"], TREE)
 
     def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
         node = self.root / r.RELEASE_BINS["sandboxed-node"]
@@ -301,9 +314,10 @@ class PackageRoundTrip(unittest.TestCase):
 
 
 class CoreRelease(unittest.TestCase):
-    """`fetch --core-rev`: which commit's build a deploy may install, and what each failure means."""
+    """`fetch --rev`: which commit's build a deploy may install, and what each failure means."""
 
-    DOMAINS = ('[[domain]]\nname = "lean"\npaths = ["lean/*"]\njobs = ["test"]\n'
+    DOMAINS = ('[[domain]]\nname = "worker"\npaths = ["lean/node/*"]\njobs = ["test", "node-aarch64"]\n'
+               '[[domain]]\nname = "lean"\npaths = ["lean/*"]\njobs = ["test"]\n'
                '[[domain]]\nname = "ci"\npaths = ["ci/*"]\nfull = true\n'
                '[[domain]]\nname = "notes"\npaths = ["notes/*"]\njobs = []\n')
 
@@ -331,7 +345,7 @@ class CoreRelease(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "c")
         return self.git("rev-parse", "HEAD")
 
-    def fetched(self, published: dict, limit: int = 200):
+    def fetched(self, published: dict, arch: str = "x86_64"):
         """The commit whose build is installed. `published` maps a commit to what its lookup raises."""
         rev, asked = self.git("rev-parse", "HEAD"), []
         trees = {r.tree_of(c, cwd=self.root): (c, error) for c, error in published.items()}
@@ -345,7 +359,7 @@ class CoreRelease(unittest.TestCase):
             return {"commit": commit}
 
         with patch.object(r, "fetch", fetch), patch("sys.stderr", io.StringIO()):
-            return r.fetch_core(None, rev, self.root / "out", "x86_64", limit, self.root)["commit"], len(asked)
+            return r.fetch_commit(None, rev, self.root / "out", arch, root=self.root)["commit"], len(asked)
 
     def test_a_commit_without_lean_changes_uses_the_build_it_was_tested_with(self):
         built = self.commit({"lean/Core.lean": "2"})
@@ -365,6 +379,16 @@ class CoreRelease(unittest.TestCase):
                 self.commit({"notes/a.md": "3"})
                 with self.assertRaises(r.NoRelease):
                     self.fetched({old: None})
+
+    def test_an_arm_worker_is_rebuilt_only_for_its_own_sources(self):
+        old = self.commit({"notes/a.md": "2"})
+        self.commit({"lean/Core.lean": "2"})
+        self.assertEqual(self.fetched({old: None}, "aarch64"), (old, 2))
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None})
+        self.commit({"lean/node/Runner.lean": "1"})
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None}, "aarch64")
 
     def test_moving_a_lean_file_away_counts_as_a_lean_change(self):
         old = self.git("rev-parse", "HEAD")
