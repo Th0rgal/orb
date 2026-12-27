@@ -3310,6 +3310,21 @@ def run : IO Unit := do
       check (reference == toString seq) "terminal names the committed answer in the same generation"
       let .ok (some detail) ← missionDetailJson store answerMid
         | throw (IO.userError "missing settled mission detail")
+      -- A route names the model that last answered it; side calls and direct choices do not show.
+      let served := fun (choice : String) => do
+        let .ok _ ← execParamQuery db "UPDATE missions SET model_override=?2 WHERE id=?1;" #[answerMid, choice]
+          | throw (IO.userError "served model choice")
+        let .ok (some body) ← missionDetailJson store answerMid | throw (IO.userError "served model detail")
+        return ((OrbBin.Json.parse body).toOption.bind (·.fieldStr? "served_model")).getD ""
+      check ((← served "builtin/smart") == "") "nothing is named before a model answers"
+      for (asked, provider, model) in [("builtin/smart", "openai", "gpt-old"), ("builtin/smart", "anthropic", "claude-new"),
+          ("other/side-call", "xai", "grok-side"), ("claude-direct", "anthropic", "claude-direct"), ("xai/grok", "xai", "grok")] do
+        let .ok _ ← execParamQuery db
+            "INSERT INTO proxy_usage(timestamp,model,provider,mission_id,requested_model) VALUES('t0',?3,?2,?4,?1);"
+            #[asked, provider, model, answerMid] | throw (IO.userError "served model usage")
+      check ((← served "builtin/smart") == "anthropic/claude-new") "a route shows the model that answered last"
+      check ((← served "claude-direct") == "" && (← served "xai/grok") == "") "a direct choice needs no second name"
+      check ((← served "") == "anthropic/claude-new") "no choice means the default route"
       let .ok firstPage ← queryMissionEventsPage store answerMid (some 0) none 1
         | throw (IO.userError "missing first covered page")
       for cursor in #[none, some (0 : UInt64)] do

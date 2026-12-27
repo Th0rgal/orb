@@ -1477,6 +1477,14 @@ def sanitizeAutomationVariablesJson (jv : JVal) : String :=
     renderCompact (.obj kept)
   | _ => "{}"
 
+/-- The model that last answered for a mission `m` whose own choice only names a route, such as
+    `builtin/smart`: "provider/model", or '' when the choice already is the model or nothing answered yet.
+    A harness also calls other models for side work, so only requests for that choice count. -/
+def servedModelSql : String :=
+  "COALESCE((SELECT CASE WHEN u.requested_model IN (u.model,u.provider||'/'||u.model) THEN '' ELSE u.provider||'/'||u.model END " ++
+  "FROM (SELECT requested_model,provider,model FROM proxy_usage WHERE mission_id=m.id ORDER BY id DESC LIMIT 200) u " ++
+  "WHERE u.requested_model=COALESCE(NULLIF(m.model_override,''),'builtin/smart') LIMIT 1),'')"
+
 def missionDetailJson
     (st : CoreStore)
     (missionId : String)
@@ -1503,7 +1511,7 @@ def missionDetailJson
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
     autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
-    missionLineageSql (callerUserId?.map fun _ => 2) ++ " " ++
+    missionLineageSql (callerUserId?.map fun _ => 2) ++ "," ++ servedModelSql ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id " ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;"
   let rows ← execParamQuery st.missionsDb sql (#[missionId] ++ callerUserId?.toArray)
   match rows with
@@ -1611,6 +1619,7 @@ def missionDetailJson
     return .ok (some (
       s!"\{\"id\":{jsonEscape (cell r 0)},\"title\":{jsonEscape (cell r 1)},\"status\":{jsonEscape status}," ++
       s!"\"backend\":{jsonEscape (cell r 3)},\"model_override\":{jsonEscape modelOverride},\"model_effort\":{jsonEscape modelEffort}," ++
+      s!"\"served_model\":{if (cell r 55).isEmpty then "null" else jsonEscape (cell r 55)}," ++
       s!"\"project\":{projJson},\"folder\":{jsonEscape folderVal},\"placement_revision\":{placeRev}," ++
       s!"\"parent_mission_id\":{parentJson},\"live_children_count\":{liveChildrenCount},\"track\":{jsonEscape track},\"github_pr\":{jsonEscape githubPr}," ++
       s!"\"working_directory\":{jsonEscape workDir},\"workspace_id\":{jsonEscape wsIdVal},\"workspace_name\":{wsNameJson}," ++
