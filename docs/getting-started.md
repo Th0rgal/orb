@@ -34,7 +34,7 @@ This guide walks you through connecting **Orb** (desktop and Android) to your **
 
 ## 4. Launch Your First Mission
 
-![Creating an agent in Orb on macOS](../screenshots/orb-setup.webp)
+![Creating an agent in Orb](../screenshots/orb-setup.webp)
 
 1. Press `⌘N` (**New Agent**) or `⌘2` (**Cloud agent**).
 2. Choose a **Project** and an execution mode:

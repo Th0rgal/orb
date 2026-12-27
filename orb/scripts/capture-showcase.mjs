@@ -8,7 +8,7 @@
  *
  * Captures crisp WebP screenshots into `screenshots/` (or `--out-dir`) and
  * syncs copies into `docs-site/public/images/`:
- *   - orb-desktop.webp   (main Verity showcase mission, Worked fold, Lean 4 diff, /btw)
+ *   - orb-desktop.webp   (main Verity showcase mission, Worked fold, Lean 4 diff)
  *   - orb-providers.webp (Providers / Inference tab with mock accounts & quota bars)
  *   - orb-setup.webp     (New Agent / Setup or Inbox view)
  *
@@ -351,6 +351,18 @@ async function waitForUiReady(page) {
   await page.waitForTimeout(500);
 }
 
+/** Loaded content has painted, and nothing on the page reports a failure. */
+async function settle(page) {
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(500);
+  // The preset switch is for people trying the demo, not part of the product. The header is redrawn
+  // as pages load, so hide it last.
+  await page.evaluate(() => document.querySelectorAll(".demo-pill").forEach((pill) => pill.style.setProperty("display", "none", "important")));
+  if (await page.locator(".demo-pill").first().isVisible()) throw new Error("The demo preset switch is in the picture");
+  const alerts = await page.locator("[role=alert]:visible").allInnerTexts();
+  if (alerts.length) throw new Error(`The page shows an error: ${alerts.join(" | ")}`);
+}
+
 async function clickFirstVisible(page, selectors) {
   for (const selector of selectors) {
     const locator = page.locator(selector).first();
@@ -389,21 +401,15 @@ async function captureScreenshots(browser, baseUrl, port, opts, tmpDir, external
     await page.goto(`${baseUrl}/${DEMO_QUERY}`, { waitUntil: "networkidle", timeout: 30_000 });
     await waitForUiReady(page);
 
-    // 1. Main Verity showcase mission with Worked fold, Lean 4 diff, colored sidebar, docked /btw
+    // 1. Main Verity showcase mission with Worked fold, Lean 4 diff, colored sidebar
     await clickFirstVisible(page, [
       "[data-project-navigation] button.row.agent:has-text('Verity')",
       "#orb-sidebar button:has-text('Verity')",
     ]);
-    await page.waitForTimeout(300);
-
-    const btwToggle = page.locator("button[aria-label='Side question']").first();
-    if ((await btwToggle.count()) > 0 && (await btwToggle.isVisible())) {
-      const expanded = await btwToggle.getAttribute("aria-expanded");
-      if (expanded !== "true") {
-        await btwToggle.click();
-        await page.waitForTimeout(400);
-      }
-    }
+    // The project tree and the highlighted proof both load after the first paint.
+    await page.locator("#orb-sidebar").getByText("lakefile.lean").waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.querySelectorAll(".scroll pre span[class], .scroll pre span[style]").length > 0, null, { timeout: 15_000 });
+    await settle(page);
 
     const desktopPng = path.join(tmpDir, "orb-desktop.png");
     await page.screenshot({ path: desktopPng, type: "png" });
@@ -421,7 +427,8 @@ async function captureScreenshots(browser, baseUrl, port, opts, tmpDir, external
     if (!openedProviders) {
       throw new Error("Could not find Inference / Providers navigation button in sidebar");
     }
-    await page.waitForTimeout(600);
+    await page.getByText("Spark local GPU").first().waitFor({ timeout: 15_000 });
+    await settle(page);
 
     const providersPng = path.join(tmpDir, "orb-providers.png");
     await page.screenshot({ path: providersPng, type: "png" });
@@ -438,7 +445,8 @@ async function captureScreenshots(browser, baseUrl, port, opts, tmpDir, external
     if (!openedSetup) {
       throw new Error("Could not find New Agent or Inbox navigation button in sidebar");
     }
-    await page.waitForTimeout(500);
+    await page.locator(".new-agent").getByText("Opus 5.5").first().waitFor({ timeout: 15_000 });
+    await settle(page);
 
     const setupPng = path.join(tmpDir, "orb-setup.png");
     await page.screenshot({ path: setupPng, type: "png" });
@@ -557,7 +565,7 @@ async function main() {
     await waitForServer(baseUrl, 30_000);
 
     const { chromium } = await import("@playwright/test");
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
 
     const screenshots = await captureScreenshots(
       browser,
