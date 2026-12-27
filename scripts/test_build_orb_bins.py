@@ -36,7 +36,7 @@ cp crt.o lean/lib/Scrt1.o; cp crt.o lean/lib/crt1.o''')
             self.assertIn("__libc_csu_init", before.stderr, "the fixture must reproduce the failure")
             source = SCRIPT.read_text()
             function = source[source.index("link_libraries_only() {"):source.index("\nbuild_lean_package()")]
-            filtered = sh(function + "\nlink_libraries_only lean/lib libs; ls libs")
+            filtered = sh(function + "\nlink_libraries_only $PWD/lean/lib libs; ls libs")
             self.assertEqual(filtered.stdout.split(), ["libgmp.a"], filtered.stderr)
             after = sh(link, LIBRARY_PATH=f"{tmp}/libs")
             self.assertEqual(after.returncode, 0, after.stderr)
