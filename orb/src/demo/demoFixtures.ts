@@ -251,10 +251,10 @@ const DEMO_PROVIDER_USAGE: Record<string, ProviderUsage> = {
     account_email: "thomas@orb.demo",
     organization: "Verity Research",
     unified_status: "allowed",
-    unified_5h_utilization: 34,
+    unified_5h_utilization: 0.34,
     unified_5h_reset: isoOffset(3 * 3600_000),
     unified_5h_status: "allowed",
-    unified_7d_utilization: 19,
+    unified_7d_utilization: 0.19,
     unified_7d_reset: isoOffset(4 * 86400_000),
     unified_7d_status: "allowed",
     anthropic_model_windows: [
