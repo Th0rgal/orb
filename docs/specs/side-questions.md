@@ -134,6 +134,11 @@ conversation rather than an isolated browser-only draft array:
      `POST /api/control/message` with `queue_followup: true` and a stable
      `client_message_id` (or `enqueueLocalMessage` when the side session is
      client-placed locally).
+   - If the panel appears idle after a reply but Core still reports a running
+     child (including a permission wait), route the unsubmitted question to
+     that child's queue with the original ID and attachments. Reattach to the
+     running turn unless Core immediately starts the follow-up. A failed
+     enqueue keeps the question available for Retry. Never stop the child.
    - Queued rows render through the shared `RemoteQueue` / `QueuedMessages` (desktop),
      `OrbFollowUpQueue` (iOS), and `OrbFollowUpQueueView` (Android) components,
      supporting **Edit**, **Send now** (`POST /api/control/queue/:id/send-now?interrupt=true`),
