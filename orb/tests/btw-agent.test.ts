@@ -345,7 +345,7 @@ it('reports remote capacity waits instead of pretending the side agent is answer
  expect(btwQueueStatus({status:'paused'} as any)).toBe('Side agent paused');
 });
 
-it.each(['pending','waiting_background','paused'])('does not create another side agent when a stale local flag hides a %s session',async(status)=>{
+it.each(['active','pending','waiting_background','paused'])('does not create another side agent when a stale local flag hides a %s session',async(status)=>{
  vi.mocked(getMission).mockImplementation(async id=>({id,status:id==='stale-parent'?'active':'awaiting_user',history:[],tags:[],created_at:'',updated_at:''}));
  const {getMissionEvents}=await import('../src/stream');
  vi.mocked(getMissionEvents).mockResolvedValue([{event_type:'assistant_message',content:'First answer',sequence:1,id:1,timestamp:''}]);
@@ -354,8 +354,30 @@ it.each(['pending','waiting_background','paused'])('does not create another side
  expect(btwSession('stale-parent')?.active).toBe(false);
  vi.mocked(getMission).mockImplementation(async id=>({id,status,history:[],tags:[],created_at:'',updated_at:''}));
  vi.mocked(api).mockClear();
- await expect(askBtwAgent('stale-parent','Second','',[],new AbortController().signal,()=>{})).rejects.toThrow('still running');
+ const id=crypto.randomUUID();
+ vi.mocked(sendMissionMessage).mockResolvedValueOnce({id,queued:true} as any);
+ const controller=new AbortController();
+ const result=await askBtwAgent('stale-parent','Second','',[],controller.signal,()=>{},[],controller.signal,id);
+ expect(result).toMatchObject({running:{id:'stale-child',active:true,question:'First'},receipt:{id,queued:true}});
+ expect(sendMissionMessage).toHaveBeenCalledTimes(1);
+ expect(sendMissionMessage).toHaveBeenCalledWith('stale-child',expect.stringContaining('Second'),undefined,id);
  expect(api).not.toHaveBeenCalled();
+});
+
+it('keeps the same child and message ID after a queue refusal and Retry',async()=>{
+ const {ApiError}=await import('../src/api');
+ vi.mocked(getMission).mockImplementation(async id=>({id,status:'awaiting_user',history:[],tags:[],created_at:'',updated_at:''}));
+ vi.mocked(api).mockResolvedValue({id:'busy-child'});
+ const signal=new AbortController().signal;
+ await askBtwAgent('busy-parent','First','',[],signal,()=>{});
+ vi.mocked(getMission).mockImplementation(async id=>({id,status:'active',history:[],tags:[],created_at:'',updated_at:''}));
+ const id=crypto.randomUUID();
+ vi.mocked(sendMissionMessage).mockRejectedValueOnce(new ApiError(404,'Queue unavailable')).mockResolvedValueOnce({id,queued:false} as any);
+ const submit=()=>askBtwAgent('busy-parent','Second','',[],signal,()=>{},[],signal,id);
+ await expect(submit()).rejects.toMatchObject({notSent:true});
+ expect(btwSession('busy-parent')?.id).toBe('busy-child');
+ await expect(submit()).resolves.toMatchObject({receipt:{id,queued:false}});
+ expect(vi.mocked(sendMissionMessage).mock.calls.map(call=>[call[0],call[3]])).toEqual([['busy-child',id],['busy-child',id]]);
 });
 
 it('replaces a deleted saved side mission without hiding other lookup errors',async()=>{
