@@ -163,6 +163,17 @@ structure MissionEventDispatchState where
   queue    : Array PendingMissionEventNotice := #[]
   draining : Bool := false
 
+/-- Process-local diagnostics only. No prompts, keys, raw errors or routing decisions. -/
+structure InferenceSample where
+  mission : String
+  generation : Nat
+  request : String
+  started : Nat
+  output : Bool := false
+  finished : Bool := false
+  http : Nat := 0
+  deriving Inhabited
+
 /-- Core SQLite database bundle across `missions.db`, `projects.db`, `ask.db`, and `idempotency_keys.db`. -/
 structure CoreStore where
   rootDir             : String
@@ -172,6 +183,7 @@ structure CoreStore where
   askDb               : SqliteDb
   idempotencyDb       : SqliteDb
   closedRef           : IO.Ref Bool
+  inference? : Option (Std.Mutex (Array InferenceSample)) := none
   eventListenersRef?  : Option (IO.Ref (Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))) := none
   eventDispatchState? : Option (Std.Mutex MissionEventDispatchState) := none
 
@@ -443,7 +455,22 @@ private def contextFilterSql :=
   "typeof(COALESCE(json_extract(payload,'$.epoch'),0))='integer' AND COALESCE(json_extract(payload,'$.epoch'),0)>=0 AND " ++
   "typeof(COALESCE(json_extract(payload,'$.revision'),seq))='integer' AND COALESCE(json_extract(payload,'$.revision'),seq)>=0 END"
 
+/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
+    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
+    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
+def deadContinuationOwnerStatusesSql : String :=
+  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
+
 def missionsAdditiveAlters : Array String := #[
+  -- docs/specs/btw-full-access.md. Beside `missions`, so a decision commits with the authority it changes.
+  "CREATE TABLE IF NOT EXISTS full_access_requests(id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, title TEXT NOT NULL, " ++
+    "reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');",
+  "CREATE INDEX IF NOT EXISTS idx_full_access_mission ON full_access_requests(mission_id, status);",
+  -- A stopped, cancelled or failed mission can be resumed; its unanswered request must not come back with it.
+  "CREATE TRIGGER IF NOT EXISTS full_access_expires AFTER UPDATE OF status,superseded_by_mission_id ON missions " ++
+    "WHEN NEW.status IN (" ++ deadContinuationOwnerStatusesSql ++ ") OR COALESCE(NEW.superseded_by_mission_id,'')<>'' " ++
+    "OR (NEW.status='interrupted' AND NEW.terminal_reason IN ('hosted_stop','remote_goal_stopped')) BEGIN " ++
+    "UPDATE full_access_requests SET status='expired' WHERE mission_id=NEW.id AND status='pending'; END;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
@@ -1620,7 +1647,8 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
       let closedRef ← IO.mkRef false
       let evListenersRef ← IO.mkRef (#[] : Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))
       let evDispatchState ← Std.Mutex.new ({} : MissionEventDispatchState)
-      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
+      let inference ← Std.Mutex.new (#[] : Array InferenceSample)
+      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, inference? := some inference, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
 
 /-- Idempotently close all SQLite handles in `CoreStore` (prevents double-close). -/
 def closeCoreStore (st : CoreStore) : IO Unit := do
@@ -1774,6 +1802,47 @@ structure ProxyAttemptRecord where
   totalMs : Nat
   stream : Bool
   keepaliveFrames : Nat := 0
+
+/-- New attempts evict the oldest sample. Late callbacks never resurrect evicted requests. -/
+def noteInference (store : CoreStore) (mid : String) (gen : Nat) (rid : String)
+    (start output finished : Bool) (http : Nat := 0) : IO Unit := do
+  let some cache := store.inference? | return
+  if mid.isEmpty || gen == 0 then return
+  let now ← IO.monoMsNow
+  cache.atomically do
+    let xs ← get
+    if start then
+      let recent := xs.filter fun x => x.request != rid && now - x.started < 3600000
+      let kept := if recent.size < 512 then recent else recent.extract 1 recent.size
+      set (kept.push { mission := mid, generation := gen, request := rid, started := now })
+    else
+      set (xs.map fun x =>
+        if x.request == rid && x.mission == mid && x.generation == gen && !x.finished then
+          { x with output := x.output || output, finished, http }
+        else x)
+
+def inferenceLabel (xs : Array InferenceSample) (mid : String) (gen now : Nat) : String := Id.run do
+  let rows := xs.filter fun x => x.mission == mid && x.generation == gen && now - x.started < 3600000
+  let some latest := rows.back? | return ""
+  if latest.output then return if latest.finished then "" else "Streaming"
+  if latest.finished && latest.http ≥ 200 && latest.http < 300 then return ""
+  let waiting := rows.filter fun x => !x.finished && !x.output
+  let failed := rows.filter fun x => x.finished && !x.output && x.http ≥ 400
+  let error := match failed.back? with
+    | some x => s!"Provider returned HTTP {x.http} before first output"
+    | none => ""
+  let some first := waiting[0]? | return error
+  let secs := (now - first.started) / 1000
+  let overlap := if waiting.size > 1 then s!" · {waiting.size} requests pending" else ""
+  if !error.isEmpty then return error ++ s!" · waiting {secs}s" ++ overlap
+  if secs < 10 then return ""
+  let label := if secs ≥ 60 then "Provider slow" else "Waiting for provider"
+  return s!"{label} · {secs}s without output" ++ overlap
+
+def readInferenceLabel (store : CoreStore) (mid : String) (gen : Nat) : IO String := do
+  let some cache := store.inference? | return ""
+  let rows ← cache.atomically do get
+  return inferenceLabel rows mid gen (← IO.monoMsNow)
 
 def recordProxyAttempt (store : CoreStore) (chainId missionId ownerUserId : String)
     (attempt : ProxyAttemptRecord) : IO Unit := do
@@ -2574,16 +2643,23 @@ def visibleContinuationSql : String :=
   "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
   "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
 
-/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
-    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
-    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
-def deadContinuationOwnerStatusesSql : String :=
-  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
-
 /-- `true` when `status` is one of `deadContinuationOwnerStatusesSql` (single source of truth). -/
 def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- A turn that was prepared with write tools must not start once they were revoked
+    (docs/specs/btw-full-access.md). `mode` is the authority the launch was built with; a revoke also
+    marks submissions already on their way. A failed read refuses. Runs in the caller's transaction. -/
+def launchRevokedUnlocked (st : CoreStore) (missionId mode jobId : String) : IO Bool := do
+  match ← execParamQueryUnlocked st.missionsDb
+      ("SELECT 1 WHERE (?2<>'readonly' AND EXISTS(SELECT 1 FROM missions m JOIN full_access_requests f ON f.mission_id=m.id " ++
+       "WHERE m.id=?1 AND m.authority_mode='readonly' AND f.status='revoked')) " ++
+       "OR EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=?3 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.authority_revoked')=1);")
+      #[missionId, mode, jobId] with
+  | .ok rows => return rows.size > 1
+  | .error _ => return true
 
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
@@ -2596,7 +2672,7 @@ def runRetrySourcesSql : String :=
 /-- Only this slot can be replaced, carried between turns or transferred.
     The prefix is a static SQL table alias (including the dot), never user input. -/
 def missionTimerSql (aliasPrefix : String) : String :=
-  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'full-access')"
 
 /-- Shared by restart and launch settlement. A run retry has its own occurrence
     identity, so another armed row cannot replace it. -/

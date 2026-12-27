@@ -129,7 +129,9 @@ object OrbApprovalQueue {
         return when (i["kind"]) {
             "desktop_control" -> "Control live desktop"
             "privilege" -> OrbPrivilegeAccess.title(r)
-            "mission_access" -> {
+            "mission_access" -> if (i["tier"] == "full_access")
+                "Give ${mission(str(r, "target_title"), str(r, "target_mission_id"))} full access"
+            else {
                 val verb = if (i["tier"] == "control_mission" || str(r, "scope") == "control") "Control" else "Read"
                 "$verb ${mission(str(r, "target_title"), str(r, "target_mission_id"))}"
             }
@@ -156,7 +158,9 @@ object OrbApprovalQueue {
         return when (i["kind"]) {
             "desktop_control" -> "Allows screenshots and input · ${r["ttl_minutes"]} min maximum"
             "privilege" -> "Allows ${OrbPrivilegeAccess.unlocks(r)} · ${OrbPrivilegeAccess.lifetime(r)}"
-            "mission_access" -> {
+            "mission_access" -> if (i["tier"] == "full_access")
+                "Can run commands, edit files, and use the network and GitHub · until you revoke it"
+            else {
                 val hrs = (r["ttl_hours"] as? Number)?.toInt() ?: 0
                 if (i["tier"] == "control_mission" || str(r, "scope") == "control")
                     "Allows messages, answers, cancel and resume · $hrs h"
@@ -243,7 +247,7 @@ object OrbApprovalQueue {
         val tier = when (kind) {
             "privilege" -> str(r, "scope")
             "secret" -> str(r, "kind")
-            else -> if (str(r, "scope") == "control") "control_mission" else "read_mission"
+            else -> when (str(r, "scope")) { "control" -> "control_mission"; "full" -> "full_access"; else -> "read_mission" }
         }
         val target = when (kind) {
             "privilege" -> str(r, "target_host")

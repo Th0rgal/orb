@@ -123,6 +123,12 @@ private def userDecisionToolJson : String :=
   "\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":0,\"default\":300}," ++
   "\"reversible\":{\"type\":\"boolean\",\"default\":true}}}}"
 
+private def fullAccessToolJson : String :=
+  "{\"name\":\"request_full_access\"," ++
+  "\"description\":\"For a read-only `/btw` side agent only: ask the user, with one fingerprint, to turn this side agent into a full mission (shell, file edits, network, GitHub, and every Orb tool). Use it as soon as a request needs something you cannot do read-only, instead of telling the user you lack access. When it returns `pending` with `auto_resume: true`, say what you asked for and end your turn; Orb resumes you with the decision.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"reason\"],\"properties\":{" ++
+  "\"reason\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":500,\"description\":\"What you will do with it, in one plain sentence. The user sees it on the approval.\"}}}}"
+
 private def privilegeBrokerToolsJson : String :=
   "{\"name\":\"request_privileged_access\"," ++
   "\"description\":\"Request temporary root or privileged host/deploy access from Thomas via Touch ID / Face ID. Defaults to the duration of the current mission session (`session_scoped: true`) and automatically resumes this mission once Thomas approves or denies (`auto_resume: true`). For local root (`target_host: \\\"self\\\"`), use `orb-sudo <cmd>` with the returned `lease_token` or call `execute_privileged_command`. For fleet hosts (e.g. `\\\"thomas-md\\\"`, `\\\"dgx-spark\\\"`, `\\\"umbrel\\\"`, `\\\"ashur\\\"`, `\\\"babylon\\\"`, `\\\"nippur\\\"`, `\\\"uruk\\\"`, `\\\"lagash\\\"`, `\\\"nimrud\\\"`, `\\\"agent-core\\\"`), call `execute_privileged_command` once approved.\"," ++
@@ -172,7 +178,7 @@ private def previewToolsJson : String :=
 
 private def appendSharedTools (baseJson : String) : String :=
   if baseJson.endsWith "\n]" then
-    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ privilegeBrokerToolsJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ ",\n" ++ previewToolsJson ++ "\n]"
+    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ fullAccessToolJson ++ ",\n" ++ privilegeBrokerToolsJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ ",\n" ++ previewToolsJson ++ "\n]"
   else
     baseJson
 

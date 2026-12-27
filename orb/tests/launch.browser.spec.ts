@@ -399,6 +399,16 @@ test("capability read failure refuses before POST and reports support as last kn
   await expect(page.getByRole("button",{name:"Resume",exact:true})).toHaveCount(0);
   const action=page.getByRole("button",{name:"Resume Goal",exact:true});
   if (role === "owner") {
+   // The row reads as one bar: evenly padded, clear of the composer and lined up with it.
+   const box=async(selector:string)=>(await page.locator(selector).boundingBox())!;
+   const [bar,button,composer]=[await box(".remote-goal-status"),(await action.boundingBox())!,await box(".dock .composer")];
+   const above=button.y-bar.y, below=bar.y+bar.height-button.y-button.height;
+   expect(Math.abs(above-below)).toBeLessThanOrEqual(1);
+   expect(above).toBeGreaterThanOrEqual(5);
+   expect(composer.y-bar.y-bar.height).toBeGreaterThanOrEqual(7);
+   expect(Math.abs(bar.x-composer.x)).toBeLessThanOrEqual(1);
+   expect(Math.abs(bar.width-composer.width)).toBeLessThanOrEqual(1);
+   await page.screenshot({path:`test-results/remote-goal-${failedGoal?"failed":"blocked"}.png`});
    await action.click();
    await expect.poll(()=>resumeRequests).toEqual([{run_generation:9}]);
   } else {

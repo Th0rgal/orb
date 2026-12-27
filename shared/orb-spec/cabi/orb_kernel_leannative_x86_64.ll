@@ -1771,9 +1771,9 @@ b26.i:                                            ; preds = %jp2.thread.i, %jp2.
 
 jp0.i:                                            ; preds = %b28.i, %jp1.i, %b16.i
   %jphi2_381620.i = phi i32 [ %jphi2_381621.i, %jp1.i ], [ %jphi2_381621.i, %b28.i ], [ %spec.select3.i, %b16.i ]
-  %jphi0_5.i = phi i32 [ 0, %jp1.i ], [ 0, %b28.i ], [ 65536, %b16.i ]
+  %jphi0_6.i = phi i32 [ 0, %jp1.i ], [ 0, %b28.i ], [ 65536, %b16.i ]
   %jphi0_8.i = phi i32 [ 805306368, %jp1.i ], [ %spec.select9.i, %b28.i ], [ 536870912, %b16.i ]
-  %0 = or i32 %jphi2_381620.i, %jphi0_5.i
+  %0 = or i32 %jphi2_381620.i, %jphi0_6.i
   %1 = or i32 %0, %jphi0_8.i
   %v12_40.i = or i32 %1, %switch.select.i
   %v15_43.i = or i32 %v12_40.i, 1
@@ -7644,12 +7644,12 @@ entry:
   %t34.i = icmp ne i8 %a1.fr, 1
   %t29.not.i = icmp eq i8 %a0, 2
   %spec.select5.i = select i1 %t29.not.i, i32 %a4, i32 %a3
-  %jphi1_22.i = or i1 %t26.not.i, %t34.i
+  %jphi1_21.i = or i1 %t26.not.i, %t34.i
   %jphi1_23.in.i = select i1 %t26.not.i, i32 %spec.select5.i, i32 %a4
   %t36.not.i = icmp ne i32 %a2, %a5
   %t40.i = icmp ne i32 %jphi1_23.in.i, %a6
   %narrow.i = select i1 %t36.not.i, i1 true, i1 %t40.i
-  %0 = and i1 %jphi1_22.i, %spec.select.i
+  %0 = and i1 %jphi1_21.i, %spec.select.i
   %narrow11.i = select i1 %0, i1 %narrow.i, i1 false
   %res = zext i1 %narrow11.i to i8
   ret i8 %res

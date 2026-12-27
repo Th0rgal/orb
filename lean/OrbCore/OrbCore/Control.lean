@@ -2867,9 +2867,21 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let proxyReqStartMs ← IO.monoMsNow
   let attemptRequestId ← newUuidV4
   let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let diagMid := attrMid?.getD ""
+  let diagGen ← if diagMid.isEmpty then pure 0 else do
+    match ← execParamQuery st.store.missionsDb
+        "SELECT run_generation FROM missions WHERE id=?1 AND status='active';" #[diagMid] with
+    | .ok rows => pure (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0)
+    | .error _ => pure 0
+  let note := fun (idx : Nat) (beginning output finished : Bool) (http : Nat) =>
+    noteInference st.store diagMid diagGen s!"{attemptRequestId}:{idx}" beginning output finished http
   let attemptRecorder : AttemptRecorder := {
     requestId := attemptRequestId
-    write := recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "")
+    beginAttempt := fun idx => note idx true false false 0
+    firstOutput := fun idx => note idx false true false 0
+    write := fun attempt => do
+      note attempt.attemptIndex false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
+      recordProxyAttempt st.store attemptChainId diagMid (proxyOwnerUserId?.getD "") attempt
   }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
@@ -4073,7 +4085,8 @@ private def launchLocalCoreMissionTurn
         #[claim.id, claim.requestId, missionId, s!"{claim.generation}", s!"{nextGen}"]
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
-    carryArmedWakeupsForward query missionId nextGen.toNat ts
+    if ← launchRevokedUnlocked st.store missionId mission.authorityMode "" then return .error "launch_generation_fenced"
+    carryArmedWakeupsForward query missionId nextGen.toNat ts mission.authorityMode
     let changed ← query hostActivationSql
       #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
@@ -8626,7 +8639,7 @@ private def dispatchMissionActions
         "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state<>'terminal')," ++
         "(SELECT COUNT(*) FROM mission_events ev WHERE ev.mission_id=m.id)," ++
         "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.phase=1)," ++
-        "COALESCE(e.verified,1) " ++
+        "COALESCE(e.verified,1),m.run_generation " ++
         "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id WHERE m.id=?1;"
       match ← execParamQuery st.store.missionsDb sql #[mid] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -8649,6 +8662,9 @@ private def dispatchMissionActions
         let evCnt := (r[12]?.bind String.toNat?).getD 0
         let armedWakeups := (r[13]?.bind String.toNat?).getD 0
         let evVerified := ((r[14]?.bind String.toNat?).getD 1) != 0
+        let inference ← if status == "active" then
+          readInferenceLabel st.store mid ((r[15]?.bind String.toNat?).getD 0)
+        else pure ""
         let effReason := if !evReason.isEmpty then evReason else mReason
         let hasEv := !evRecorded.isEmpty || !evReason.isEmpty
         let verdict := deriveMissionHealthVerdict
@@ -8661,7 +8677,7 @@ private def dispatchMissionActions
         let (bgArms, stallArms) ← match ← readSupervision st.store mid with | .ok p => pure p | .error _ => pure (0, 0)
         return .ok (mkJson 200 (
           s!"\{\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape status},\"health_verdict\":{jsonEscape verdict}," ++
-          s!"\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
+          s!"\"inference_activity\":{jsonEscape inference},\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
         ))
 
   -- Bootstrap Bundle (`GET /api/control/bootstrap`): `{missions, projects, inbox_state}` in 1 authorized response.
@@ -11854,6 +11870,23 @@ private def dispatchResumeAndSettings
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    -- Revoking full access also ends the turn that was running with it, and only that one: the fence
+    -- names its generation, and a turn that starts later is read-only already.
+    if sCode == 200 && req.method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
+      let stop? := (OrbBin.Json.parse sBody).toOption.bind (·.field? "stop")
+      if let some mid := stop?.bind (·.fieldStr? "mission_id") then
+        let gen := (stop?.bind (·.fieldNat? "run_generation")).getD 0
+        for _ in [:10] do
+          let some m ← getMission? st.store mid | break
+          if m.runGeneration.toNat != gen || !#["active", "pending", "waiting_background"].contains m.status then break
+          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false
+              (some (m.stateRevision.toNat, gen)) nowEpochSec (allowSubmitting := true) with
+          | .ok (nextGen, _) =>
+            if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid nextGen
+            break
+          -- The row moved: read it again. A submission still on its way is refused on its own.
+          | .error "transfer_source_changed" | .error "interrupt_cas_lost" => IO.sleep 100
+          | .error _ => break
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
         req.method == "GET" && cleanPath == "/api/approvals/queue" then do
         let items ← desktopApprovalItems st.store nowEpochSec

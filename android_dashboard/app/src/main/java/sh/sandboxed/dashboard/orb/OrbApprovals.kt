@@ -421,10 +421,10 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
     suspend fun load() = coroutineScope {
         val needProjects = projects.isEmpty()
         // Mission access requests do not depend on Bitwarden being configured.
-        val accessTask = async { runCatching { OrbJSON.dictList(dictOf(core.request("/api/mission-access"))["requests"]) } }
+        val accessTask = async { runCatching { OrbJSON.dictList(dictOf(core.request("/api/mission-access?full_access=1"))["requests"]) } }
         val privTask = async { runCatching { dictOf(core.request("/api/privilege-access")) } }
         val meshTask = async { runCatching { dictOf(core.request("/api/mesh/status")) } }
-        val queueTask = async { runCatching { OrbApprovalQueue.queueItems(dictOf(core.request("/api/approvals/queue"))) } }
+        val queueTask = async { runCatching { OrbApprovalQueue.queueItems(dictOf(core.request("/api/approvals/queue?full_access=1"))) } }
         val devicesTask = async { runCatching { dictOf(core.request("/api/approvals/devices")) } }
         val brokerTask = async { runCatching { dictOf(core.request("/api/bitwarden/broker")) } }
         val projectsTask = if (needProjects) {
@@ -575,9 +575,9 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
     val livePrivilege = remember(privilege, grantTime) { privilege.filter { OrbPrivilegeAccess.isLive(it, grantTime) } }
     val liveAccess = remember(access, grantTime) {
         val active = access.filter {
-            it["state"] == "approved" && runCatching {
+            it["state"] == "approved" && (it["scope"] == "full" || runCatching {
                 java.time.Instant.parse(it["expires_at"] as String).isAfter(grantTime)
-            }.getOrDefault(false)
+            }.getOrDefault(false))
         }
         OrbActivityCompaction.dedupeMissionGrants(active)
     }
@@ -903,12 +903,13 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "${OrbApprovalQueue.actorLabel(g)} → ${missionName(g["target_title"], g["target_mission_id"])}",
+                                        OrbApprovalQueue.actorLabel(g) + if (g["scope"] == "full") "" else " → ${missionName(g["target_title"], g["target_mission_id"])}",
                                         color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
-                                    val accessScope = if ((g["scope"] as? String) == "control") "Control" else "Read only"
+                                    val accessScope = when (g["scope"]) { "control" -> "Control"; "full" -> "Full access"; else -> "Read only" }
                                     Text(
-                                        "$accessScope · " + (grantMinutesLeft(g["expires_at"] as? String)?.let { "${formatMinutes(it)} left" } ?: ""),
+                                        "$accessScope · " + if (g["scope"] == "full") "until you revoke it"
+                                            else grantMinutesLeft(g["expires_at"] as? String)?.let { "${formatMinutes(it)} left" } ?: "",
                                         color = OrbStyle.textMuted, fontSize = 12.sp
                                     )
                                 }

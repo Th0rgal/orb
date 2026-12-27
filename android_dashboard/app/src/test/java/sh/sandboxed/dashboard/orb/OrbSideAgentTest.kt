@@ -1,6 +1,7 @@
 package sh.sandboxed.dashboard.orb
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +48,23 @@ class OrbSideAgentTest {
         assertEquals("builtin/smart", OrbSideAgent.defaultModel("pi", emptyMap()))
         assertEquals("builtin/smart", OrbSideAgent.defaultModel("opencode", withPlan))
         assertTrue(OrbSideAgent.prompt("ctx", "Which models?").contains("call get_capabilities first"))
+        assertTrue(OrbSideAgent.prompt("ctx", "Push it").contains("call request_full_access instead of saying you cannot"))
+        assertFalse(OrbSideAgent.prompt("ctx", "Push it", local = true).contains("request_full_access"))
+    }
+
+    @Test
+    fun theAutomaticTurnAfterAnApprovalIsNotAQuestion() {
+        val live = mapOf("presentation" to "automatic_reminder", "origin" to "time", "delay_seconds" to 0)
+        assertTrue(OrbSideAgent.isAutomaticUserEvent("The user approved full access. Continue.", live))
+        assertFalse(OrbSideAgent.isAutomaticUserEvent("Continue.", mapOf("presentation" to "user", "origin" to "user")))
+    }
+
+    @Test
+    fun onlyAKnownReadOnlySessionIsRotated() {
+        assertTrue(OrbSideAgent.shouldRotateIdleSession("readonly", 1000, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession("readonly", 0, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession("writer", 1000, 0L))
+        assertFalse(OrbSideAgent.shouldRotateIdleSession(null, 1000, 0L))
     }
 
     @Test

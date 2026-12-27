@@ -1753,7 +1753,7 @@ def runAllTests : IO UInt32 := do
       assertTrue s!"Catalog {role} count ({tools.size} >= {expectedMin})" (tools.size ≥ expectedMin)
       for memTool in ["memory_search_knowledge", "memory_get_knowledge_page", "memory_get_knowledge_tree", "memory_recall",
                       "request_macbook_tether", "list_macbook_tethers", "revoke_macbook_tether",
-                      "request_privileged_access", "list_privileged_access", "revoke_privileged_access", "execute_privileged_command"] do
+                      "request_full_access", "request_privileged_access", "list_privileged_access", "revoke_privileged_access", "execute_privileged_command"] do
         assertTrue s!"Catalog {role} includes {memTool}"
           (tools.any (fun t => (t.fieldStr? "name") == some memTool))
       for removed in ["accept_project_track", "accept_project_track_evidence", "accept_task", "add_project_steer", "answer_project_decision", "board_status", "cancel_project_task", "get_project_tasks", "get_situation", "invalidate_project_track_evidence", "plan_project_tasks", "plan_tasks", "record_project_decision", "reject_task", "reopen_project_track", "review_task", "set_project_track", "update_project_task"] do

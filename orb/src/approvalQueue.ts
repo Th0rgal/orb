@@ -51,7 +51,7 @@ export function riskOf(kind: ApprovalKind, tier: string, request: Record<string,
 /** A per-kind request as a queue item, for a Core without the queue. */
 export function legacyItem(kind: ApprovalKind, r: PrivilegeRequest | SecretAccessRequest | MissionAccessRequest): ApprovalItem {
   const request = r as unknown as Record<string, unknown>;
-  const tier = kind === "privilege" ? str(request.scope) : kind === "secret" ? str(request.kind) : str(request.scope) === "control" ? "control_mission" : "read_mission";
+  const tier = kind === "privilege" ? str(request.scope) : kind === "secret" ? str(request.kind) : str(request.scope) === "control" ? "control_mission" : str(request.scope) === "full" ? "full_access" : "read_mission";
   const target = kind === "privilege" ? str(request.target_host) : kind === "mission_access" ? str(request.target_mission_id) : str(request.key) || str(request.project_id) || "*";
   const missionId = str(request.requester_mission_id) || str(request.mission_id);
   const subject = ((request.requester_subject ?? request.requester) ?? null) as RequesterSubject | null;
@@ -104,7 +104,7 @@ export async function getApprovalQueue(): Promise<{ items: ApprovalItem[]; decis
       privilege_requests?: unknown[];
       secret_requests?: unknown[];
       mission_access_requests?: unknown[];
-    }>("/api/approvals/queue");
+    }>("/api/approvals/queue?full_access=1");
     const hasPerKindLists =
       Array.isArray(res?.privilege_requests) ||
       Array.isArray(res?.secret_requests) ||
@@ -162,6 +162,7 @@ export function itemTitle(i: Pick<ApprovalItem, "kind" | "tier" | "request">): s
   const r = i.request;
   if (i.kind === "privilege") return requestTitle({ scope: str(r.scope) as PrivilegeScope, target_host: str(r.target_host) });
   if (i.kind === "mission_access") {
+    if (i.tier === "full_access") return `Give ${missionLabel(str(r.target_title) || null, str(r.target_mission_id))} full access`;
     const verb = i.tier === "control_mission" || str(r.scope) === "control" ? "Control" : "Read";
     return `${verb} ${missionLabel(str(r.target_title) || null, str(r.target_mission_id))}`;
   }
@@ -193,6 +194,7 @@ export function itemDetail(i: Pick<ApprovalItem, "kind" | "tier" | "request">, p
     return `Allows ${scopeUnlocks(p)} · ${lifetimeLabel(p)}`;
   }
   if (i.kind === "mission_access") {
+    if (i.tier === "full_access") return "Can run commands, edit files, and use the network and GitHub · until you revoke it";
     const hrs = Number(r.ttl_hours) || 0;
     return i.tier === "control_mission" || str(r.scope) === "control"
       ? `Allows messages, answers, cancel and resume · ${hrs} h`

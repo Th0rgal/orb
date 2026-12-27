@@ -1545,6 +1545,7 @@ it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configur
  const body=JSON.parse(String((vi.mocked(api).mock.calls.find(c=>c[0]==='/api/control/missions/pi-parent/btw/agent')![1] as RequestInit).body));
  expect(body).toMatchObject({backend:'pi',model_override:'builtin/smart'});
  expect(body.side_question).toContain('call get_capabilities first');
+ expect(body.side_question).toContain('call request_full_access instead of saying you cannot');
  expect(btwSession('pi-parent')).toMatchObject({id:'pi-child',harness:'pi',model:'builtin/smart'});
  expect(fetchSpy).not.toHaveBeenCalled();
  fetchSpy.mockRestore();
@@ -1778,6 +1779,26 @@ it.each([false, true])("a full read keeps the streamed text that completes a sto
   } finally {
     open.mockRestore();
   }
+});
+
+it.each([["readonly", false], ["writer", true]] as const)("a long %s side session is reused: %s", async (authority_mode, reused) => {
+  const { askBtwAgent, BTW_MAX_SESSION_TURNS } = await import("../src/btwAgent");
+  const { getMissionEvents } = await import("../src/stream");
+  const parent = `rotate-${authority_mode}`, at = "2026-01-01T00:00:00Z";
+  const child = { id: `side-${authority_mode}`, backend: "pi", model_override: "builtin/smart", status: "awaiting_user", authority_mode,
+    tags: [`btw-parent:${parent}`], title: null, history: [], created_at: at, updated_at: at };
+  vi.mocked(getMission).mockImplementation(async id => (id === parent ? { ...child, id: parent, status: "active", tags: [], authority_mode: "writer" } : child) as never);
+  vi.mocked(sendMissionMessage).mockResolvedValue({ id: "msg", queued: false } as never);
+  vi.mocked(api).mockImplementation(async () => child as never);
+  vi.mocked(getMissionEvents).mockResolvedValue([{ event_type: "assistant_message", content: "Done", sequence: 2, id: 2, timestamp: at }] as never);
+  const stop = new AbortController(); stop.abort();
+  const ask = (question: string) => askBtwAgent(parent, question, "", [], stop.signal, () => {}, [], new AbortController().signal);
+  await ask("First");
+  const key = "agent:" + sideQuestionKey(parent), saved = JSON.parse(localStorage.getItem(key)!);
+  localStorage.setItem(key, JSON.stringify({ ...saved, active: false, turnCount: BTW_MAX_SESSION_TURNS }));
+  vi.mocked(sendMissionMessage).mockClear();
+  await ask("Next");
+  expect(vi.mocked(sendMissionMessage).mock.calls.length > 0).toBe(reused);
 });
 
 it("reads the whole thread again after a partial pointer read", async () => {

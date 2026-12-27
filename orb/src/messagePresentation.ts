@@ -93,7 +93,7 @@ const AUTOMATIC_USER_SOURCES = new Set([
 export function isAutomaticUserEvent(content: string, metadata?: unknown): boolean {
   const meta = metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : undefined;
   const source = typeof meta?.source === "string" ? meta.source : undefined;
-  if (source && AUTOMATIC_USER_SOURCES.has(source)) return true;
+  if ((source && AUTOMATIC_USER_SOURCES.has(source)) || meta?.presentation === "automatic_reminder") return true;
   if (meta?.backgroundWake !== undefined || meta?.resumePrompt === true) return true;
   const trimmed = content.trim();
   if (!trimmed) return false;

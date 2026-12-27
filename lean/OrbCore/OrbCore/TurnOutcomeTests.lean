@@ -1021,6 +1021,83 @@ private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys
   else
     check (attached == 1 && state == s!"active:0:{jid}" && runs == "1") "recover the ordinary run without its old Goal"
 
+/-- docs/specs/btw-full-access.md: a revoke or an approval that overlaps a launch, on the real launch paths. -/
+private def verifyFullAccessLaunches (store : CoreStore) (fd : LeanSys.Posix.Fd)
+    (root : String) (newMission : String → String → IO Unit) : IO Unit := do
+  let db := store.missionsDb
+  let now : UInt64 := 1795800000
+  let sup ← newRemoteJobSupervisor "full-access-launches"
+  let exec := fun (sql : String) (params : Array String) => do
+    if let .error e ← execParamQuery db sql params then throw (IO.userError s!"full access launch fixture: {e}")
+  -- An idle side agent the user just upgraded.
+  let upgraded := fun (mid : String) => do
+    newMission mid "[\"remote-node:mockgoalchecks\",\"side-question\",\"btw-parent:p\"]"
+    exec "UPDATE missions SET status='completed',authority_mode='readonly' WHERE id=?1;" #[mid]
+    let asked ← OrbCore.SecretAndApproval.mcpRequestFullAccess store mid "Push a branch" now
+    let id := (asked.fieldStr? "request_id").getD ""
+    check (← (OrbCore.SecretAndApproval.decideFullAccess store id true now).map Except.isOk) "fixture approval"
+    return id
+  let revoke := fun (id : String) => do
+    check (match ← OrbCore.SecretAndApproval.revokeFullAccess? store id (now + 1) with | some (.ok _) => true | _ => false) "fixture revoke"
+  let spec := fun (mid : String) (goal : Bool) => ({
+    missionId := mid, targetNodeId := "mockgoalchecks", backend := "codex", prompt := "Push it", authorityMode := "writer",
+    goalDispatch? := if goal then some ("", 1) else none } : RemoteTurnSpec)
+  let cancelled := fun (jid : String) => withMockNodeRequest fd fun conn req => do
+    check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "the revoked job is cancelled on its machine"
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
+  let runs := fun (jid : String) => cellOf db "SELECT COUNT(*) FROM mission_runs WHERE remote_job_id=?1;" #[jid]
+  -- Prepared with write tools, revoked before it was sent: nothing reaches the machine.
+  for goal in #[false, true] do
+    let mid := s!"m-full-access-unsent-{goal}"
+    revoke (← upgraded mid)
+    let refused ← submitRemoteMissionTurn store none none none sup root (spec mid goal) 24
+    check (match refused with | .error e => e.contains "remote_authority_revoked" | _ => false)
+      s!"a launch prepared before the revoke is refused (goal={goal})"
+    check ((← cellOf db "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id=?1;" #[mid]) == "0") "and leaves no job"
+  -- Revoked while the machine is accepting it: the job is cancelled and never becomes the mission's turn.
+  let id ← upgraded "m-full-access-sending"
+  let submit ← IO.asTask (submitRemoteMissionTurn store none none none sup root (spec "m-full-access-sending" false) 24)
+  let job ← IO.mkRef ""
+  withMockNodeRequest fd fun conn req => do
+    let .ok body := OrbBin.Json.parseBytes req.bodySlice.toByteArray | throw (IO.userError "full access launch body")
+    job.set ((body.fieldStr? "job_id").getD "")
+    revoke id
+    mockNodeReply conn "200 OK" "{\"accepted\":true}"
+  cancelled (← job.get)
+  check (match ← IO.ofExcept submit.get with | .error "remote_authority_revoked" => true | _ => false) "a launch in flight is refused"
+  check ((← runs (← job.get)) == "0") "and never runs as this mission's turn"
+  -- The machine's answer was lost, so the job is found again later.
+  let uncertain := fun (mid authority : String) => do
+    let jid := s!"job-{mid}"
+    exec ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
+      "VALUES(?1,?2,'mockgoalchecks','uncertain',?3,'t0','t0');")
+      #[jid, mid, "{\"backend\":\"codex\",\"authority_mode\":\"" ++ authority ++ "\"}"]
+    exec "INSERT INTO mission_runs(id,mission_id,generation,execution_state) VALUES(?1,?2,1,'terminal');" #[s!"run-{mid}", mid]
+    sup.mu.atomically do modify (·.push jid)
+    return jid
+  let found := fun (jid : String) => withMockNodeRequest fd fun conn req => do
+    check (req.method == "GET" && req.path == s!"/jobs/{jid}") "the lost job is probed"
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "running")]))
+  revoke (← upgraded "m-full-access-lost-writer")
+  let writerJob ← uncertain "m-full-access-lost-writer" "writer"
+  let writerNode ← IO.asTask do
+    found writerJob
+    cancelled writerJob
+  let attached ← reconcileUncertainRemoteSubmissions store none none none sup root false
+  IO.ofExcept writerNode.get
+  check (attached == 0 && (← runs writerJob) == "0") "a lost job with revoked tools is cancelled, not adopted"
+  -- A read-only turn that overlapped the approval must not swallow the turn the approval starts.
+  discard <| upgraded "m-full-access-lost-reader"
+  let readerJob ← uncertain "m-full-access-lost-reader" "readonly"
+  let readerNode ← IO.asTask (found readerJob)
+  let adopted ← reconcileUncertainRemoteSubmissions store none none none sup root false
+  IO.ofExcept readerNode.get
+  let wake ← cellOf db
+    "SELECT phase||':'||run_generation FROM mission_continuations WHERE mission_id='m-full-access-lost-reader' AND source='full-access';"
+  let generation ← cellOf db "SELECT run_generation FROM missions WHERE id='m-full-access-lost-reader';"
+  check (adopted == 1 && generation == "2" && wake == "1:2") s!"the approved turn still follows it (wake={wake} generation={generation})"
+  exec "DELETE FROM mission_continuations WHERE mission_id='m-full-access-lost-reader';" #[]
+
 private def verifyGoalStartupRetry (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) (stop : Bool) : IO Unit := do
   let jid := s!"job-{mid}"
@@ -3057,6 +3134,21 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
 
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
+  let pending : InferenceSample := { mission := "a", generation := 1, request := "first", started := 0 }
+  let later := { pending with request := "second", started := 302000 }
+  let failed := { pending with finished := true, http := 500 }
+  check (inferenceLabel #[pending] "a" 1 9999 == "" &&
+    inferenceLabel #[pending] "a" 1 10000 == "Waiting for provider · 10s without output" &&
+    inferenceLabel #[pending] "a" 1 60000 == "Provider slow · 60s without output")
+    "first-output wait thresholds"
+  check ((inferenceLabel #[pending, later] "a" 1 303000).endsWith "2 requests pending" &&
+    (inferenceLabel #[failed, later] "a" 1 408000).startsWith "Provider returned HTTP 500" &&
+    inferenceLabel #[failed, { later with output := true }] "a" 1 409000 == "Streaming")
+    "overlapping requests and delayed provider failure"
+  check (inferenceLabel #[failed] "b" 1 409000 == "" &&
+    inferenceLabel #[failed] "a" 2 409000 == "" &&
+    inferenceLabel #[failed] "a" 1 3600000 == "")
+    "no cross-mission, cross-generation or expired hints"
   -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
   let queued := firstOutputDeadline none false 1680 900
   let started := firstOutputDeadline queued true 1681 900
@@ -3425,6 +3517,7 @@ def run : IO Unit := do
            let mid := s!"m-terminal-goal-followup-{replaced}-{stopped}"
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyTerminalGoalFollowupRecovery store checksFd root mid replaced stopped
+         verifyFullAccessLaunches store checksFd root newMission
          newMission "m-explicit-goal-resume" "[\"remote-node:mockgoalchecks\"]"
          verifyRemoteGoalResume store "m-explicit-goal-resume"
          newMission "m-usage-restart" "[\"remote-node:mockgoalchecks\"]"

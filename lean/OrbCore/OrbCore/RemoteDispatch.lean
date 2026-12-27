@@ -4375,6 +4375,7 @@ partial def spawnRemoteJobPoller
     let mut lastOutput ← nowEpoch
     let pollStart := lastOutput
     let mut lastHint : UInt64 := 0
+    let mut nextInferenceHint : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -4622,13 +4623,22 @@ partial def spawnRemoteJobPoller
                     emitMissionPresentationNotice store missionId "mission_activity" (activity? := some label)
                     lastHint := nowSec
                 previousWork := sample
+            -- Presentation only. Never count HTTP headers, retries or worker heartbeats as output.
+            if confirmedRunning && ownsNow && initialOffset == 0 && !acc.sawActivity &&
+                !cancelSent && nowSec ≥ nextInferenceHint then
+              nextInferenceHint := nowSec + 10
+              let hint ← readInferenceLabel store missionId capturedGen.toNat
+              if !hint.isEmpty then
+                emitMissionPresentationNotice store missionId "mission_activity" (activity? := some hint)
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
               -- the node confirms cancellation or reports its actual terminal state.
               if let .ok _ ← claimOwnedRemoteStop store missionId jobId capturedGen.toNat nowIso true then
+                let hint ← readInferenceLabel store missionId capturedGen.toNat
+                let cause := if hint.startsWith "Provider returned HTTP" then hint ++ ". " else ""
                 recordTurnDiagnostic store broadcastHub? missionId retryTurn
-                  (renderCompact (.obj #[("message", .str s!"{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
+                  (renderCompact (.obj #[("message", .str s!"{cause}{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
@@ -5117,6 +5127,7 @@ partial def submitRemoteMissionTurn
   let proxyTokSha := missionProxyTokenSha256 prep.proxyToken
   let preMeta := renderCompact (.obj #[
     ("backend", .str spec.backend),
+    ("authority_mode", .str spec.authorityMode),
     ("side_question", .bool spec.sideQuestion),
     ("submit_lease_expires", JVal.uint64 leaseExpires),
     ("goal_generation", spec.goalDispatch?.map (fun g => JVal.uint64 g.2) |>.getD .null),
@@ -5133,6 +5144,7 @@ partial def submitRemoteMissionTurn
   let intentRes ← match spec.goalDispatch? with
     | some (cid, gen) => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       let .ok owners ← query ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1) FROM missions m WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
         #[spec.missionId, s!"{gen}", if cid.isEmpty then "1" else "0"]
         | return .error "remote_goal_owner_read_failed"
@@ -5157,6 +5169,7 @@ partial def submitRemoteMissionTurn
         #[jobId, spec.missionId, effTarget, preMeta, submitNowIso]
     | none => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some claim := spec.wakeupClaim? then
         let .ok mRows ← query
           "SELECT COALESCE(status,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;"
@@ -5244,6 +5257,7 @@ partial def submitRemoteMissionTurn
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
     let txRes ← withImmediateTx store.missionsDb do
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some (cid, expected) := spec.goalDispatch? then
         match ← remoteGoalDispatchOwned store spec.missionId jobId expected cid.isEmpty with
         | .error e => return .error e
@@ -5268,7 +5282,7 @@ partial def submitRemoteMissionTurn
         s!"remote-job:{jobId}" s!"remote-node:{effTarget}" then return .error e
       if let .error e ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jobId, nowIso] then return .error e
-      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso
+      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso spec.authorityMode
       let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso nowSec none
       if let .error e := result then return .error e
       if let some claim := spec.wakeupClaim? then
@@ -5277,7 +5291,7 @@ partial def submitRemoteMissionTurn
     let committedGen ← match txRes with
     | .ok g => pure g
     | .error dbErr =>
-      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" then
+      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" || dbErr == "remote_authority_revoked" then
         cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim? sup.providerHub?
         return .error dbErr
       -- The node accepted the work but Core could not activate its owner row.
@@ -5463,6 +5477,8 @@ def reconcileUncertainRemoteSubmissions
           "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
           | return .error "remote_dispatch_pending_read_failed"
         if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
+        let launchedAs := (metaJv.fieldStr? "authority_mode").getD ""
+        if ← launchRevokedUnlocked store mid launchedAs jid then return .error "remote_authority_revoked"
         let .ok gRows ← execParamQueryUnlocked store.missionsDb
           "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
           #[mid] | return .error "remote_dispatch_generation_read_failed"
@@ -5485,7 +5501,7 @@ def reconcileUncertainRemoteSubmissions
           | .error e => return .error e
           | .ok false => return .error "remote_goal_dispatch_fenced"
           | .ok true => pure ()
-        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso
+        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso launchedAs
         if let .error e ← insertMissionRunUnlocked
           store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
           s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
@@ -5498,7 +5514,7 @@ def reconcileUncertainRemoteSubmissions
         return .ok nextGen.toUInt64
       match txRes with
       | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
-      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" =>
+      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" | .error "remote_authority_revoked" =>
         cancelFencedSubmission store mc? relayHub? mid jid node proxyTokSha nowIso nowSec wakeup?
       | .error _ =>
         -- The accepted job is still owned by Core; keep it probeable rather
@@ -6630,6 +6646,7 @@ def tickContinuationScheduler
                 let fencedRemote :=
                   dispErr == "remote_wakeup_dispatch_fenced" ||
                   dispErr == "remote_launch_intent_failed:wakeup_claim_fenced" ||
+                  dispErr.endsWith "remote_authority_revoked" ||
                   dispErr == "remote_goal_dispatch_fenced"
                 if !fencedRemote then
                   -- A transient failure of a re-armable wake-up is retried quietly (checked after
@@ -6652,7 +6669,7 @@ def tickContinuationScheduler
                     if sRows.size > 1 then
                       let curSt := (cell sRows[1]! 0).trimAscii.toString
                       let curTr := (cell sRows[1]! 1).trimAscii.toString
-                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curSt == "acknowledged" || curSt == "cancelled"
+                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curTr == "full_access_revoked" || curSt == "acknowledged" || curSt == "cancelled"
                   if !stoppedOrArchived && !claim.companions.isEmpty then
                     let companionOk ← withImmediateTx store.missionsDb do
                       verifyWakeupCompanionsOwnedUnlocked store.missionsDb mid claim.generation claim.companions

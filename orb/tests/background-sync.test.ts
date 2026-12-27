@@ -682,6 +682,16 @@ describe("warm background sync & off-mode quickness", () => {
       await Promise.all([before, after]);
       expect(lists).toBe(sent + 2);
       expect(btwSession(parent)?.active).toBe(true);
+
+      // The read above left question A (all this server has). Core's own message after an approval
+      // continues it; it is not a new question.
+      send({ type: "assistant_message", id: "c2", sequence: 9, content: "Waiting for approval", success: true, at });
+      send({ type: "user_message", id: "auto", sequence: 10, content: "The user approved full access. Continue.", source: "wakeup", at: "2026-01-01T00:03:00Z",
+        metadata: { presentation: "automatic_reminder", origin: "time", delay_seconds: 0 } });
+      send({ type: "assistant_message", id: "c3", sequence: 11, content: "Final answer", success: true, at });
+      send({ type: "mission_status_changed", status: "completed" });
+      await vi.waitFor(() => expect(JSON.stringify(peekWarmBtwState(parent))).toContain("Final answer"));
+      expect(peekWarmBtwState(parent)?.history).toMatchObject([{ question: "A", answer: "Final answer" }]);
     } finally {
       detach();
       release();
