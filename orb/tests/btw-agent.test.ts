@@ -1862,3 +1862,13 @@ it("rejects a child open for another mission without replacing local side histor
     open.mockRestore();
   }
 });
+
+it('leaves a finished side turn to its watcher and keeps transfer stops strict',async()=>{
+ localStorage.setItem('agent:'+sideQuestionKey('race'),JSON.stringify({id:'side',question:'Q',harness:'pi',model:'builtin/smart',local:false,active:true,baseline:0}));
+ vi.mocked(getMission).mockResolvedValue({id:'side',status:'active',history:[],tags:[],title:'Side',created_at:'',updated_at:''});
+ const terminal=new ApiError(409,'{"error":"mission_terminal"}');
+ vi.mocked(cancelMission).mockRejectedValueOnce(terminal).mockRejectedValueOnce(terminal).mockRejectedValueOnce(new ApiError(409,'{"error":"transfer_source_changed"}'));
+ await expect(stopBtw('race')).resolves.toBe('terminal');
+ await expect(stopBtw('race','side')).rejects.toBe(terminal);
+ await expect(stopBtw('race')).rejects.toThrow('transfer_source_changed');
+});

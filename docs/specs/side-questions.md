@@ -433,3 +433,12 @@ Two invariants prevent both the orphaned recovery answer and the `409` conflict:
   side-session action, automatic `OrbSideAgent.shouldRotateSession` rotation,
   incremental `since_seq` live polling, queued `user_message` isolation, and
   OpenCode compaction stripping.
+
+### Desktop Send and Stop race
+
+When Send gives way to Stop, a second pointer click in the same spot within
+400 ms belongs to Send. It must neither cancel the child nor submit again.
+Keyboard Stop and a deliberate later Stop remain available. If the child
+finishes before cancellation, its watcher owns the result. A late stop reply
+must never replace a completed answer or affect a subsequent turn. Other
+cancel failures remain visible. Queue transfers still require a confirmed stop.
