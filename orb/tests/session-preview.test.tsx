@@ -3,6 +3,11 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionPreview, type SessionPreviewData } from "../src/SessionPreview";
 import { localSessionGit } from "../src/localAgents";
+import { getMission } from "../src/api";
+vi.mock("../src/api", async (original) => ({
+  ...(await original<typeof import("../src/api")>()),
+  getMission: vi.fn().mockResolvedValue({ id: "remote", served_model: null }),
+}));
 vi.mock("../src/localAgents", () => ({
   localSessionGit: vi
     .fn()
@@ -95,6 +100,23 @@ describe("session title preview", () => {
     expect(screen.getByText("Ashur")).toBeTruthy();
     expect(screen.queryByText(/context/)).toBeNull();
     expect(screen.queryByText("Default model")).toBeNull();
+  });
+  it("names the model that answered a route, again after it changed", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getMission)
+      .mockResolvedValueOnce({ id: "remote", served_model: "anthropic/claude-opus-5-6" } as never)
+      .mockResolvedValueOnce({ id: "remote", served_model: "openai/gpt-6.3-astra" } as never);
+    render(() => <SessionPreview data={{ ...base, id: "remote", local: false, model: "Smart (Default)", harness: "Pi", effort: undefined }} />);
+    const title = screen.getByRole("button");
+    fireEvent.click(title);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText(/Smart \(Default\)/).textContent).toContain("Smart (Default) anthropic/claude-opus-5-6");
+    fireEvent.keyDown(title, { key: "Escape" });
+    await vi.advanceTimersByTimeAsync(5000);
+    fireEvent.click(title);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText("openai/gpt-6.3-astra")).toBeTruthy();
+    expect(screen.queryByText("anthropic/claude-opus-5-6")).toBeNull();
   });
   it("ignores a late Git response from a previously selected session", async () => {
     let resolve!: (value: { repository: string }) => void;
