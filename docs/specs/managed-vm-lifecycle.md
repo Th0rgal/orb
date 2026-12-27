@@ -512,7 +512,10 @@ lean.ci sizes are priced at an internal rate per vCPU-hour,
 32 vCPUs, about USD 195 a month), so a lean.ci machine's cost compares with Boat's
 (0.9 cents per vCPU-hour) and counts toward the daily caps like any rental. A rate of 0
 makes lean.ci free again; neither the global nor a user's daily cap refuses a zero-cost
-machine (concurrency, TTL and the fleet switch still apply). Extension is per provider (`Provider.supportsExtend`,
+machine (concurrency, TTL and the fleet switch still apply). The two ARM64 sizes
+(`arm64-large`, `arm64-2xlarge`) always cost 0, whatever the rate: they run on Attack
+Compute credits its owner grants. lean.ci's own ARM64 limits
+(`LEANCI_ATTACK_ARM64_MAX_MACHINES`, `LEANCI_ATTACK_ARM64_DAILY_CAP_CREDITS`) bound them. Extension is per provider (`Provider.supportsExtend`,
 `supports_extend` in the catalog): declared for boat and colab, discovered for lean.ci
 from `lifecycle.extend` of `GET /vms/capabilities` (absent block = not supported).
 
