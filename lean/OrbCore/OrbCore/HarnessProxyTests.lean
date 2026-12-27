@@ -158,7 +158,16 @@ def run : IO Unit := do
       s!"a failed node job's error carries the harness's last scrubbed lines: {msg}"
   check (remoteExitError "pi" "command exited with code 1" "" == "pi exited with code 1") "without a log the code alone"
   check (remoteExitError "pi" "command exited with code 137: killed by cgroup OOM limit" jobLog ==
-      "pi exited with code 137: killed by cgroup OOM limit") "the node's own detail is kept"
+      "[orb:harness_out_of_memory] pi exited with code 137: killed by cgroup OOM limit") "the node's own detail is kept"
+  -- Mission 0709299d (22 Dec 2026): a bare 137 matched no code, so a goal failed with no retry.
+  let killed := remoteExitError "antigravity" "command exited with code 137" ""
+  check (killed == "[orb:harness_exited] antigravity exited with code 137" &&
+      classifyTransientTurnFailureText? killed == some .harnessExited &&
+      classifyTransientTurnFailureText? (remoteExitError "antigravity"
+        "command exited with code 137: killed by cgroup OOM limit" "") == some .harnessExited &&
+      (classifyTransientTurnFailureText? (remoteExitError "antigravity" "command exited with code 1" "")).isNone &&
+      (classifyTransientTurnFailureText? (remoteExitError "codex" "command exited with code 137" "")).isNone)
+    s!"a harness killed by SIGKILL is recoverable, an ordinary failure is not: {killed}"
   check (remoteExitError "pi" "job timed out" jobLog == "job timed out") "other node errors are kept"
   let longLog := String.intercalate "\n" ((List.range 50).map fun i => (s!"line {i} ").pushn 'x' 200)
   check ((remoteExitError "codex" "command exited with code 2" longLog).length < 500) "the tail is bounded"

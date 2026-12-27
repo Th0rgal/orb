@@ -61,3 +61,13 @@ the parent transcript before yielding to the next task. A pinned transcript
 must have at most two pixels of bottom gap even on the first frame with the
 panel visible. Keep a reader's existing anchor when unpinned. The /btw
 case in send-fluidity.browser.spec.ts samples the parent across lazy mount.
+
+### Streaming formatted prose
+
+In both the transcript and /btw, appending later Markdown blocks must preserve
+the native selection inside an unchanged formatted paragraph. In
+`Markdown.tsx`, `renderBlockSlot` keeps the inline nodes when the block kind,
+text and inline hydration state are stable. Changed text and worker completion
+must still render. The /btw regression in `markdown.test.tsx` selects plain
+text, bold text and a wrapped suffix, then appends a list. Replacing the
+inline nodes leaves only the plain prefix selected.

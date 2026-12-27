@@ -40,6 +40,6 @@ services automatically.
 `pnpm test`, `pnpm build`, and `pnpm test:browser tests/files.browser.spec.ts`
 from `orb/`. The browser fixture covers dark/light layouts, narrow windows,
 references, search, Markdown/source switching, and draft preservation.
-`cargo test --manifest-path orb/src-tauri/Cargo.toml file_browser` checks
-filesystem confinement. Linux core/node compilation is required because the
-existing backend has Linux-specific filesystem calls.
+Filesystem confinement checks now run in the Lean backend (`lean/OrbCore/` and
+`lean/OrbLocald/`, replacing the retired `orb/src-tauri/` crate). Linux core/node
+compilation is required because the existing backend has Linux-specific filesystem calls.

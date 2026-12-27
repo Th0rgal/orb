@@ -7,9 +7,14 @@
   "completeness": "partial",
   "models": [
     {
+      "id": "claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "description": "Complex agentic coding, 1M context"
+    },
+    {
       "id": "claude-opus-5-5",
       "name": "Claude Opus 5.5",
-      "description": "Default for complex agentic coding, always-adaptive thinking, 1M context"
+      "description": "Complex agentic coding, always-adaptive thinking, 1M context"
     },
     {
       "id": "claude-opus-5",
@@ -27,9 +32,14 @@
       "description": "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context"
     },
     {
+      "id": "claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "description": "Efficient coding and everyday tasks, 1M context"
+    },
+    {
       "id": "claude-sonnet-5-5",
       "name": "Claude Sonnet 5.5",
-      "description": "Latest Sonnet, efficient for routine tasks"
+      "description": "Sonnet, efficient for routine tasks"
     },
     {
       "id": "claude-sonnet-4-6",

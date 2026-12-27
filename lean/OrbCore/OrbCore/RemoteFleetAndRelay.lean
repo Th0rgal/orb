@@ -18,6 +18,8 @@ import LeanSys.Http
 import OrbNetLeaf.Crypto
 import OrbNetLeaf.TlsHttp
 import OrbBin.Json
+import OrbNode.Spec
+import OrbBin.CodingHealth
 import OrbBin.PosixExt
 import OrbBin.HttpClient
 import OrbCore.Store
@@ -700,6 +702,8 @@ def probeStaticNodeHeartbeat
       let lastSeenVal :=
         if !nowIso.isEmpty then JVal.str nowIso
         else optStrJVal (hb.fieldStr? "timestamp")
+      let coding := OrbBin.CodingHealth.project (hb.fieldOrNull "coding_identity") (← nowEpoch)
+      let hb := hb.removeField "coding_identity"
       let sanitizedHb : JVal :=
         if isAdmin then hb
         else
@@ -726,6 +730,8 @@ def probeStaticNodeHeartbeat
         ]
       fields := fields ++ #[
         ("protocol_version", optNatJVal (hb.fieldNat? "protocol_version")),
+        ("feature_level", optNatJVal (hb.fieldNat? "feature_level")),
+        ("outdated", .bool (OrbNode.Spec.nodeOutdated (hb.fieldNat? "feature_level"))),
         ("capacity_total", JVal.nat cap),
         ("capacity_available", JVal.nat availSlots),
         ("available_slots", JVal.nat availSlots),
@@ -738,9 +744,15 @@ def probeStaticNodeHeartbeat
         ("mem_available_bytes", optUInt64JVal (hb.fieldUInt64? "mem_available_bytes")),
         ("disk_total_bytes", optUInt64JVal (hb.fieldUInt64? "disk_total_bytes")),
         ("disk_available_bytes", optUInt64JVal (hb.fieldUInt64? "disk_available_bytes")),
+        ("disk_reserved_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reserved_bytes")),
+        ("disk_reclaimable_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimable_bytes")),
+        ("disk_reclaimed_bytes", optUInt64JVal (hb.fieldUInt64? "disk_reclaimed_bytes")),
+        ("last_cleanup_epoch", optUInt64JVal (hb.fieldUInt64? "last_cleanup_epoch")),
+        ("disk_auto_admissible", optBoolJVal ((NodeLiveness.diskAdmission? hb 0).map fun w => (w &&& 256) != 0)),
         ("disk_pressure_pinned", .bool ((hb.fieldBool? "disk_pressure_pinned").getD false)),
         ("cached_toolchains", .arr (toolchains.map .str)),
         ("lean_runtime_ready", optBoolJVal leanReady?),
+        ("coding_identity", coding),
         ("source_bundle_capacity", (hb.field? "source_bundle_capacity").getD .null),
         ("last_seen", lastSeenVal),
         ("error", .null),
@@ -824,22 +836,6 @@ def observeNodeApi (store : CoreStore) (node status now : String) (ping : IO Boo
         ("incident_id", .str (cell r 1)), ("message", .str s!"Node `{node}` answers ping but its API is unresponsive.")])
       if let .error e ← appendMissionEvent store (cell r 0) "error" payload now then throw (IO.userError e)
 
-def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
-  let (enabled, nodes) ← loadStaticRemoteNodes
-  if !enabled then return
-  for sn in nodes do
-    let firstHb ← probeStaticNodeHeartbeat sn
-    let hb ←
-      if (firstHb.fieldStr? "status").getD "" == "offline" then do
-        IO.sleep 300
-        probeStaticNodeHeartbeat sn #[] "" false 5000
-      else
-        pure firstHb
-    observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
-      let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
-      try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0
-      catch _ => return false
-
 /-- Probe all configured static nodes concurrently so 9 nodes complete in a single ~15ms RTT. -/
 def probeAllStaticNodesParallel
     (staticNodes : Array StaticRemoteNode)
@@ -901,6 +897,28 @@ def saveNodeHeartbeatCache (dataRoot : String) (previous next : JVal) : IO Unit 
     if let .error _ ← (IO.FS.rename tmp path).toBaseIO then
       discard <| (IO.FS.removeFile tmp).toBaseIO
 
+def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
+  let (enabled, nodes) ← loadStaticRemoteNodes
+  if !enabled then return
+  let observed ← nowEpoch
+  let mut samples := #[]
+  for sn in nodes do
+    let firstHb ← probeStaticNodeHeartbeat sn
+    let hb ←
+      if (firstHb.fieldStr? "status").getD "" == "offline" then do
+        IO.sleep 300
+        probeStaticNodeHeartbeat sn #[] "" false 5000
+      else
+        pure firstHb
+    samples := samples.push (hb.setField "last_seen" (.str (formatEpochIso8601Utc observed)))
+    observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
+      let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
+      try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0
+      catch _ => return false
+  -- Placement must stay fresh without a client polling the fleet view.
+  let previous ← loadNodeHeartbeatCache store.rootDir
+  saveNodeHeartbeatCache store.rootDir previous (NodeLiveness.updateCache previous samples observed)
+
 /-- Non-terminal jobs per node in Core's ledger. -/
 def activeJobsByNode (store : CoreStore) : IO (Array (String × Nat)) := do
   match ← execParamQuery store.missionsDb
@@ -944,7 +962,7 @@ def buildComputeFleetJVal
         if let some store := store? then
           return item.setField "launch_block" (.str (← nativeOwnerLaunchBlock store id owner))
     return item
-  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed)
+  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed nowSec)
   let jobLoad ← match store? with
     | some store => activeJobsByNode store
     | none => pure #[]
@@ -1295,17 +1313,24 @@ def resolveManagedSpawnSize (provider : String) (args : JVal)
       if field == "cpu" then cpu := value else ram := value
   let fits : JVal → Bool := fun size =>
     (size.fieldNat? "cpu").getD 0 ≥ cpu && (size.fieldNat? "ram_gb").getD 0 ≥ ram
+  let requestedArch ← match (args.fieldStr? "arch").map (·.trimAscii.toString.toLower) with
+    | none | some "" | some "x86_64" | some "amd64" => pure "x86_64"
+    | some "aarch64" | some "arm64" => pure "aarch64"
+    | some _ => throw "invalid_arch"
   if let some requested := args.fieldStr? "size" then
     let size := requested.trimAscii.toString.toLower
     let some shape := sizes.find? (·.fieldStr? "size" == some size)
       | throw "provider_invalid_size"
+    if (args.fieldStr? "arch").isSome && (shape.fieldStr? "arch").getD "x86_64" != requestedArch then
+      throw "managed_size_arch_mismatch"
     if !fits shape then throw "managed_size_below_requirements"
     return size
   if (args.field? "size").isSome then throw "provider_invalid_size"
+  let archSizes := sizes.filter fun shape => (shape.fieldStr? "arch").getD "x86_64" == requestedArch
   if cpu == 0 && ram == 0 then
-    let some size := (sizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
+    let some size := (archSizes[0]?).bind (·.fieldStr? "size") | throw "provider_invalid_size"
     return size
-  let candidates := sizes.filter fits
+  let candidates := archSizes.filter fits
   let selected := candidates.foldl (fun best shape => match best with
     | none => some shape
     | some current =>
@@ -1679,6 +1704,12 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
     | .error e => return .error e
     | .ok (some current) => return .ok (managedLifecycleResult current (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     | .ok none => pure ()
+  -- Per-profile lifecycle capabilities fence ARM64 profiles before provider-wide capabilities.
+  if m.provider == "leanci" then
+    if action == "extend" && !ManagedProvider.leanciProfileSupportsExtend m.size then
+      return .error "managed_provider_extend_unsupported"
+    if (action == "stop" || action == "resume") && !ManagedProvider.leanciProfileSupportsStopResume m.size then
+      return .error "managed_provider_stop_resume_unsupported"
   -- An injected provider (tests) declares its own abilities; the registry gates real ones
   -- that cannot discover stop/resume dynamically.
   if ctx.override?.isNone then
@@ -1838,6 +1869,8 @@ def createManagedSnapshot
   ensureManagedSnapshotsTable mc
   let some (m, _) ← getManagedMachine? mc machineId
     | return .error "managed_machine_missing"
+  if m.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots m.size then
+    return .error "managed_provider_snapshots_unsupported"
   let effName :=
     let t := snapName.trimAscii.toString
     if t.isEmpty then s!"snap-{m.sandboxName}" else t
@@ -1969,14 +2002,23 @@ def dispatchRemoteFleetAndRelayRoutes?
   if method == "GET" && segs.length == 4 &&
       segs[0]? == some "api" && segs[1]? == some "managed-machines" && segs[2]? == some "bootstrap-binary" then
     let mid := segs[3]!
-    let some _ ← getManagedMachine? mc mid
+    let some (m, _) ← getManagedMachine? mc mid
       | return some (jsonErr 404 "managed_machine_not_found")
-    match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
-    | some (path, bytes) =>
-      let sha := bytesToHexLower (sha256Bytes bytes)
-      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} path={path} bytes={bytes.size} sha256={sha}"
+    let targetArch := ManagedProvider.managedMachineArch m.provider m.size
+    match ← OrbCore.NodeRelease.resolveReleaseBinaryBytes? "sandboxed-node" targetArch with
+    | some (path, bytes, sha) =>
+      IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
       return some (200, "application/octet-stream", bytes)
-    | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+    | none =>
+      if targetArch == "x86_64" then
+        match ← firstExistingReadableNonEmptyBootstrapBinary? bootstrapBinaryCandidates with
+        | some (path, bytes) =>
+          let sha := bytesToHexLower (sha256Bytes bytes)
+          IO.eprintln s!"[orb-core] managed bootstrap binary machine={mid} arch={targetArch} path={path} bytes={bytes.size} sha256={sha}"
+          return some (200, "application/octet-stream", bytes)
+        | none => return some (jsonErr 404 "bootstrap_binary_unavailable")
+      else
+        return some (jsonErr 404 "bootstrap_binary_unavailable")
 
   -- 2. Authenticated relay HTTP tunnel (`* /api/managed-machines/relay/tunnel/:id/*`)
   if segs.length ≥ 5 &&

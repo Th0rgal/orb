@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"check": null, "line": "Unknown"},
+    {"check": {"ready": true, "checked_at": 2000, "github": true, "signing": true}, "line": "GitHub passed · Signing passed"},
+    {"check": {"ready": false, "checked_at": 2000, "github": true, "signing": false}, "line": "GitHub passed · Signing failed"},
+    {"check": {"ready": false, "checked_at": 2000, "github": false, "signing": true}, "line": "GitHub failed · Signing passed"},
+    {"check": {"ready": false, "checked_at": 2000, "github": false, "signing": false}, "line": "GitHub failed · Signing failed"}
+  ]
+}

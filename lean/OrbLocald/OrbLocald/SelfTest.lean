@@ -3598,6 +3598,17 @@ def main : IO UInt32 := do
   if (← assertTrue "failover_post_without_idem_blocked" (!(canFailoverRequest "POST" false 1 defaultFailoverOrigins))) then passed := passed + 1
   total := total + 1
   if (← assertTrue "failover_post_with_idem_allowed" (canFailoverRequest "POST" true 2 defaultFailoverOrigins)) then passed := passed + 1
+  let transferPath := "/api/control/missions/source/transfer-archive"
+  let budget? := transferArchiveBudget? "POST" transferPath
+  total := total + 1
+  if (← assertTrue "transfer_archive_bounded_single_origin"
+      (budget? == some (4000, 9000) &&
+       transferArchiveBudget? "post" (transferPath ++ "?v=1") == budget? &&
+       (transferArchiveBudget? "GET" transferPath).isNone &&
+       (transferArchiveBudget? "POST" (transferPath ++ "/other")).isNone &&
+       (transferArchiveBudget? "POST" "/api/control/missions/source/fork").isNone &&
+       !canFailoverRequest "POST" budget?.isNone 1 defaultFailoverOrigins &&
+       !canRetryOriginRound "POST" budget?.isNone 0 0)) then passed := passed + 1
   -- A Core restart fails every edge at once: retry the rotation for ~20 s, then name the primary.
   total := total + 1
   if (← assertTrue "core_restart_retry_rounds_bounded"
@@ -3858,7 +3869,7 @@ def main : IO UInt32 := do
   IO.FS.createDirAll (homeRoot / ".codex" / "skills" / "global-only")
   IO.FS.createDirAll (projRoot / ".agents" / "skills" / "shared-skill")
   IO.FS.writeFile (homeRoot / ".codex" / "skills" / "shared-skill" / "SKILL.md") "Global fallback description.\n"
-  IO.FS.writeFile (homeRoot / ".codex" / "skills" / "global-only" / "SKILL.md") "---\ndescription: \"Global helper\"\n---\nBody\n"
+  IO.FS.writeFile (homeRoot / ".codex" / "skills" / "global-only" / "SKILL.md") "---\ndescription: >-\n  Global\n  helper\n---\nBody\n"
   IO.FS.writeFile (projRoot / ".agents" / "skills" / "shared-skill" / "SKILL.md") "---\ndescription: \"Project override\"\n---\nBody\n"
 
   let skillsFound ← invocableSkillsIn homeRoot projRoot "codex"

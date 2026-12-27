@@ -122,7 +122,7 @@ describe("managed machine formatting", () => {
   });
 });
 
-import { nodeLabel, rememberNodeNames, nodeSize, nodeProvider, managedFleetLabel, groupManagedNodesByProvider, managedFleetGroupSummary } from "../src/machines/nodes";
+import { codingIdentityLine, nodeLabel, rememberNodeNames, nodeSize, nodeProvider, managedFleetLabel, groupManagedNodesByProvider, managedFleetGroupSummary } from "../src/machines/nodes";
 import { availabilityLine } from "../src/AntigravityProvider";
 import { placeholder } from "../src/ManagedMachines";
 import { machineName, stateLabel, isStarting, groupMachinesByProvider, providerGroupSummary } from "../src/managedMachineModel";
@@ -430,4 +430,12 @@ describe("zero-price provider (lean.ci)", () => {
     expect(initialManagedProvider([{ ...leanci, is_default: false }])).toBe("leanci");
     expect(initialManagedProvider([])).toBe("boat");
   });
+});
+
+import codingIdentityFixture from "../../shared/orb-spec/fixtures/coding-identity.json";
+
+it("describes signing and GitHub observations independently", () => {
+  for (const { check, line } of codingIdentityFixture.cases) {
+    expect(codingIdentityLine(check)).toBe(line);
+  }
 });

@@ -1,10 +1,16 @@
+import { cacheReset as resetFixture } from "../src/pageCache";
 import { page, raw, ref } from "./answerFixture";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { kernelAbi } from "../src/orbKernelAbi";
 import { observeAnswer, recoverAnswer } from "../src/answerRecovery";
 import { storedToStream, type MissionOpenBundle } from "../src/stream";
 import { flushPendingPersistedTranscripts, putTranscript } from "../src/missionCache";
 import * as persistence from "../src/persistentCache";
+
+// Each fixture seeds a separate history for the same mission ID.
+// The observed answer may be ahead of the consumed page ending at 84.
+const consumedPage = { cursor: 84, rawIntervals: [[1, 84]] as [number, number][] };
+beforeEach(() => resetFixture());
 
 const exactBody = (event: typeof raw) => ({
   ...page, events: [event], page_max_seq: 93, next_cursor: 93,
@@ -94,7 +100,7 @@ it("distinguishes authoritative non-text outcomes from incomplete evidence", () 
 it("never persists the shadow decision or lets it advance the live cursor", () => {
   const save = vi.spyOn(persistence, "savePersistedTranscript").mockResolvedValue(undefined);
   try {
-    putTranscript("shadow", { fromLog: true, items: [], stream: [], cursor: 11, answerObservation: prior });
+    putTranscript("shadow", { fromLog: true, items: [], stream: [], cursor: 11, rawIntervals: [[1, 11]], answerObservation: prior });
     flushPendingPersistedTranscripts();
     const snapshot = save.mock.calls.find(args => args[1] === "shadow")?.[2];
     expect(snapshot).toMatchObject({ cursor: 11 });
@@ -307,7 +313,8 @@ it("guards the first /open and forced retry before either can overwrite an overl
       [earlier, { ...earlier, content: "Conflict" }],
     ] as const) {
       const row = storedToStream(cached)!;
-      putTranscript("m", { cursor: 84, items: [], stream: [row], answerObservation: observeAnswer(historyScope(), "m", page, []) });
+      resetFixture();
+      putTranscript("m", { ...consumedPage, items: [], stream: [row], answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockReset().mockResolvedValueOnce({ ...suffix, events: [incoming] }).mockResolvedValueOnce({ ...full, events: [incoming] });
       for (const force of [false, true]) {
         const snap = await refreshTranscript("m", force);
@@ -332,7 +339,8 @@ it("allows a replacement identity after a fresh epoch or explicit server reset",
   try {
     for (const reset of [false, true]) {
       const changed = { ...suffix, reset, recovery: { ...suffix.recovery, epoch: reset ? ref.epoch : "42" } };
-      putTranscript("m", { cursor: 84, items: [], stream: [storedToStream({ ...raw, id: 5, content: "Old" })!],
+      resetFixture();
+      putTranscript("m", { ...consumedPage, items: [], stream: [storedToStream({ ...raw, id: 5, content: "Old" })!],
         answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockReset().mockResolvedValueOnce(changed).mockResolvedValueOnce({
         ...changed, reset: false, recovery: { ...changed.recovery, after: "0" },
@@ -356,7 +364,7 @@ it("retains a disk row on conflicting exact recovery and accepts a matching retr
   const full = { ...suffix, recovery: { ...suffix.recovery, after: "0" }, events: [] };
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
-    putTranscript("m", { cursor: 84, items: [], stream: [old] });
+    putTranscript("m", { ...consumedPage, items: [], stream: [old] });
     open.mockResolvedValueOnce(suffix).mockResolvedValueOnce(full).mockResolvedValueOnce(exactBody(raw));
     const conflict = await refreshTranscript("m");
     expect(conflict.answerIncomplete).toBe(true);
@@ -394,7 +402,8 @@ it("can attest a live answer missing its storage ID, but never a conflicting one
     const earlier = storedToStream({ ...raw, id: 1, sequence: 84, content: "Earlier" })!;
     const event = { ...raw, event_id: "known" };
     for (const eventId of ["other", "known"]) {
-      putTranscript("m", { cursor: 84, items: [], stream: [earlier],
+      resetFixture();
+      putTranscript("m", { ...consumedPage, items: [], stream: [earlier],
         answerObservation: observeAnswer(historyScope(), "m", page, []) });
       open.mockResolvedValueOnce({ ...suffix, events: [] }).mockImplementationOnce(async () => {
         applyLiveEventsToTranscriptCache("m", [
@@ -426,7 +435,7 @@ it("a changed job in the same epoch re-anchors coverage without discarding confl
   const old = storedToStream({ ...raw, id: 8, content: "Previous" })!;
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
-    putTranscript("m", { cursor: 84, items: [], stream: [old],
+    putTranscript("m", { ...consumedPage, items: [], stream: [old],
       answerObservation: observeAnswer(historyScope(), "m", page, []) });
     open.mockResolvedValueOnce(changed).mockResolvedValueOnce({
       ...changed, recovery: { ...changed.recovery, after: "0" },
@@ -448,7 +457,7 @@ it("a delayed fresh tail preserves later live answers", async () => {
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
     const later = storedToStream({ ...raw, sequence: 99, id: 8, content: "Later" })!;
-    putTranscript("m", { cursor: 84, items: [], stream: [later] });
+    putTranscript("m", { ...consumedPage, items: [], stream: [later] });
     open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0" } });
     const result = await refreshTranscript("m", true);
     expect(result.stream.map(e => e.sequence)).toContain(99);
@@ -466,7 +475,7 @@ it("a live conflict with an earlier suffix row while awaiting exact read survive
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
     const earlier = storedToStream({ ...raw, id: 1, sequence: 84, content: "Earlier" })!;
-    putTranscript("m", { cursor: 84, items: [], stream: [earlier], answerObservation: observeAnswer(historyScope(), "m", page, []) });
+    putTranscript("m", { ...consumedPage, items: [], stream: [earlier], answerObservation: observeAnswer(historyScope(), "m", page, []) });
     open.mockResolvedValueOnce({ ...suffix, events: [{ ...raw, sequence: 90, id: 6, event_id: "incoming" }] }).mockImplementationOnce(async () => {
       applyLiveEventsToTranscriptCache("m", [{ type: "assistant_message", sequence: 90, eventId: "live", data: { content: "Different" } }]);
       return exactBody(raw);
@@ -485,7 +494,7 @@ it("a non-target answer from another mission is never published", async () => {
   const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
-    putTranscript("m", { cursor: 84, items: [], stream: [body] });
+    putTranscript("m", { ...consumedPage, items: [], stream: [body] });
     open.mockResolvedValueOnce({
       ...suffix, recovery: { ...suffix.recovery, after: "0" },
       events: [{ ...raw, sequence: 90, mission_id: "other", id: 12, content: "wrong mission" }, raw],
@@ -503,8 +512,8 @@ it("switching mission canaries during an exact read aborts without clobbering ei
   const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
-    putTranscript("m", { cursor: 84, items: [], stream: [body] });
-    putTranscript("other", { cursor: 13, items: [], stream: [] });
+    putTranscript("m", { ...consumedPage, items: [], stream: [body] });
+    putTranscript("other", { cursor: 13, rawIntervals: [[1, 13]], items: [], stream: [] });
     open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0" }, events: [] }).mockImplementationOnce(async () => {
       sessionStorage.setItem("orb.answerRecovery.canary", "other");
       return exactBody(raw);
@@ -531,7 +540,7 @@ it("validates the whole initial tail and spine on cold opens and after reset", a
         cacheReset();
         open.mockReset();
         if (reset) {
-          putTranscript("m", { cursor: 84, items: [], stream: [old] });
+          putTranscript("m", { ...consumedPage, items: [], stream: [old] });
           open.mockResolvedValueOnce({ ...suffix, reset: true });
         }
         open.mockResolvedValueOnce({
@@ -557,7 +566,7 @@ it("checks intermediate pages again if a live conflict arrives during a later ra
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
     const earlier = { ...raw, id: 1, sequence: 84, content: "Earlier" };
-    putTranscript("m", { cursor: 84, items: [], stream: [storedToStream(earlier)!] });
+    putTranscript("m", { ...consumedPage, items: [], stream: [storedToStream(earlier)!] });
     open.mockResolvedValueOnce({ ...page, events: [earlier] }).mockResolvedValueOnce({
       ...suffix, page_max_seq: 90, recovery: { ...suffix.recovery, through: "90" },
       events: [{ ...raw, sequence: 90, id: 6, event_id: "old" }],
@@ -612,6 +621,7 @@ it("resumes a validated suffix after a failed range read, including terminal non
   const mid = { ...raw, sequence: 90, id: 8, content: "Progress" };
   try {
     for (const [outcome, action] of [["no_output", "noOutput"], ["failed", "failed"], ["cancelled", "cancelled"]]) {
+      resetFixture();
       putTranscript("m", { items: [], stream: [] });
       open.mockReset().mockResolvedValueOnce(page)
         .mockResolvedValueOnce({ ...suffix, events: [mid], page_max_seq: 90,
@@ -753,6 +763,7 @@ it("reanchors after a retry conflict or rollback instead of replaying the reject
   try {
     for (const rollback of [true, false]) {
       sessionStorage.setItem("orb.answerRecovery.canary", "m");
+      resetFixture();
       putTranscript("m", { items: [], stream: [] });
       open.mockReset().mockResolvedValueOnce({ ...page, events: [mid], page_max_seq: 90,
         recovery: { ...ref, through: "90" } }).mockResolvedValueOnce(null);
@@ -862,7 +873,7 @@ it("retains a preview and cursor after a malformed delivery so a valid forced re
   const full = { ...suffix, recovery: { ...suffix.recovery, after: "0" } };
   sessionStorage.setItem("orb.answerRecovery.canary", "m");
   try {
-    putTranscript("m", { cursor: 84, items: [], stream: [preview],
+    putTranscript("m", { ...consumedPage, items: [], stream: [preview],
       answerObservation: observeAnswer(historyScope(), "m", page, []) });
     const corrupt = { ...raw, content: "Corrupt", partial: "true" as unknown as boolean };
     open.mockResolvedValue(null).mockResolvedValueOnce({ ...full, events: [corrupt] });

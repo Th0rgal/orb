@@ -11,6 +11,7 @@
 
 import { nativeInvoke, type NativeInvoke } from "./native";
 import { isOptimisticMissionId, persistableMissionRows } from "./persistableState";
+import { isDemoMode } from "./demo/demoMode";
 
 const DB_NAME = "orb-cache-v1";
 const DB_VERSION = 1;
@@ -163,18 +164,21 @@ function isUnsupportedCacheCommandError(err: unknown): boolean {
 }
 
 function activeLocaldCache(): NativeInvoke | null {
+  if (isDemoMode()) return null;
   const invoke = nativeInvoke();
   if (!invoke || invoke === unsupportedInvoke) return null;
   return invoke;
 }
 
 function activeLocaldSlicedCache(): NativeInvoke | null {
+  if (isDemoMode()) return null;
   const invoke = activeLocaldCache();
   if (!invoke || invoke === unsupportedSlicedInvoke) return null;
   return invoke;
 }
 
 function openDb(): Promise<IDBDatabase | null> {
+  if (isDemoMode()) return Promise.resolve(null);
   if (typeof indexedDB === "undefined" || !indexedDB) {
     dbPromise = null;
     dbSource = null;
@@ -780,6 +784,7 @@ export async function clearPersistentCache(): Promise<void> {
   knownDbTranscriptIds = null;
   knownDbHotTranscriptIds = null;
   lastSavedStamp = 0;
+  if (isDemoMode()) return;
   const invoke = nativeInvoke();
   if (invoke) {
     try {

@@ -88,6 +88,13 @@ python3 scripts/rolling_upgrade_nodes.py \
 
 # 5. Recover and uncordon a node left cordoned or mid-swap after a failed rollout or SIGTERM:
 python3 scripts/rolling_upgrade_nodes.py --recover-node <node-id>
+
+# 6. Close one node to new jobs for manual work, then reopen it. Running jobs finish.
+#    A release also lifts a cordon with no recorded owner (one set in the Machines
+#    page, for example), so find out why it was set first. Neither command changes a
+#    cordon recorded to a different owner:
+python3 scripts/rolling_upgrade_nodes.py --hold-node <node-id> --cordon-owner <who>
+python3 scripts/rolling_upgrade_nodes.py --release-node <node-id> --cordon-owner <who>
 ```
 
 ### Inventory, SSH, and sudo prerequisites
@@ -135,14 +142,18 @@ For each node, the rollout controller:
     (plus sibling worker units) and `orb-privd`, saves `.prev` backups,
     atomically swaps all three binaries, writes `Environment=ORB_BUILD_SHA=<sha>`
     to `/etc/systemd/system/sandboxed-node.service.d/30-build.conf`, and restarts
-    `orb-privd` and `sandboxed-node`.
+    `orb-privd` and `sandboxed-node`. A node that updated itself runs the copy in
+    `<state dir>/bin/sandboxed-node` as a child of the installed binary: that child
+    is not a job (its own children are), and the same swap also replaces an older copy
+    (backup: `.rollout-prev`), because the installed binary hands over to it. An
+    unconfirmed self-update reports `BUSY:self_update_pending`.
 4. Verifies `/heartbeat` (and `/api/health`) reports `online: true`, the expected
     `build_sha`, and the expected `binary_sha256` map for `sandboxed-node`,
     `sandboxed-mcp`, and `orb-privd`, then uncordons the node and clears its
     cordon-ledger entry.
 5. On any activation or health-check failure, automatically restores all `.prev`
-    binaries and `30-build.conf`, quarantines the failed `.new` artifacts as
-    `.new.failed`, restarts the previous binaries, leaves the node cordoned, and
+    binaries, any replaced self-updated copy and `30-build.conf`, quarantines the
+    failed `.new` artifacts as `.new.failed`, restarts the previous binaries, leaves the node cordoned, and
     halts the rollout before touching the next node. To recover a node left
     cordoned or mid-swap after a rollout failure or `SIGTERM`, run
     `python3 scripts/rolling_upgrade_nodes.py --recover-node <node-id>` (or
@@ -1239,6 +1250,22 @@ another device has lost its local session pointer. Retrying the same dispatch
 key recovers its existing mission; a new key receives a conflict identifying
 the existing side mission rather than silently accepting another job.
 
+### Worker versions
+
+Core offers a node only a worker built for its architecture. CI builds x86_64 in
+`Test` and aarch64 in `aarch64 worker`, and `orb-deploy` publishes both once
+production is healthy. A commit that leaves the worker's sources alone may have
+no aarch64 build of its own, so the nearest ancestor's is used. If there is none,
+the deploy prints a warning and those nodes keep their build.
+
+A node reports `feature_level` (`OrbNode.Spec.nodeFeatureLevel`) in its heartbeat.
+Core marks a node below its own level `outdated`. Desktop and Android show
+"Update pending", and `orb-monitor` alerts when that lasts a day on a node seen
+in the last hour. A node updates
+itself when it is idle. A node that never calls Core's release heartbeat cannot
+update itself (`dgx-spark-admin`, which shares its binary with `dgx-spark`): use
+`scripts/rolling_upgrade_nodes.py`.
+
 ### Native job memory containment
 
 On Linux with systemd, each job scope sets `MemoryMax` and `MemoryHigh`
@@ -1281,10 +1308,20 @@ reduce or offload the offending workload.
 Scopes use `OOMPolicy=continue`: an oversized child tool is killed without
 systemd stopping the entire harness and its sibling subagents. If the harness
 recovers and exits successfully, the earlier child OOM does not convert its
-success into a failed mission. Available kernel OOM evidence is appended to a failure or timeout without
-replacing its primary cause; explicit cancellation retains precedence. An
-already-retired successful scope may no longer expose its counters, so this
-diagnostic is best effort.
+success into a failed mission.
+
+About once a second the node raises `oom_score_adj` to 1000 for the tools running
+under a recognized harness, so the kernel kills a build before the harness that
+started it, even when the harness uses more memory. The harness, its MCP helpers
+and the wrappers above it keep their value. A harness that exceeds the budget
+with no tool left to kill is still killed.
+
+The node samples the scope's `memory.events` on every tick, because systemd
+removes a transient scope and its counters when the last process exits. If the
+scope is already gone, the node checks whether its parent's hierarchical counter
+rose since that sample. When a job exits 137 and an OOM kill was recorded, its
+error ends with `killed by cgroup OOM limit`; otherwise it is a bare 137. Core
+retries both, except for Codex, see [typed errors](specs/typed-errors.md). Explicit cancellation keeps precedence.
 
 Scope names include a stable namespace derived from the configured node ID
 and work directory. Startup only reaps that instance's queued and synchronous

@@ -446,6 +446,10 @@ class OrbSendFlowTest {
         assertEquals("Please run /skill:rust-audit  now", inserted.first)
         assertEquals(listOf("rust-audit"), OrbSkillSlash.selectedSkillNames(inserted.first, available))
         assertEquals("Please run now", OrbSkillSlash.removeSkill(inserted.first, "rust-audit"))
+        val code = "if x:\n    a  = 1\n    if y:\n        b = 2"
+        assertEquals(code, OrbSkillSlash.removeSkill("/skill:rust-audit $code", "rust-audit"))
+        assertEquals("fix this\n$code", OrbSkillSlash.removeSkill("fix this /skill:rust-audit \n$code", "rust-audit"))
+        assertEquals("steps:\n  first\n  then", OrbSkillSlash.removeSkill("steps:\n  /skill:rust-audit first\n  then", "rust-audit"))
         assertEquals("Use /rust-audit and /lean-proof", OrbSkillSlash.skillPreview("Use /skill:rust-audit and /skill:lean-proof"))
         assertEquals("/rust-audit inspect kernel", OrbJSON.cleanTitle("/skill:rust-audit inspect kernel"))
 

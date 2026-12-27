@@ -205,3 +205,11 @@ Desktop (`orb/src/backgroundSync.ts`) and Android (`OrbBackgroundSync.kt`) share
        clean, pending turns always force authoritative Core reconciliation, and
        any partial `/btw` event fetch failure keeps the parent marked dirty (see
        [`docs/specs/side-questions.md`](../specs/side-questions.md)).
+
+### Live missions restored from disk
+
+A disk hit is a replay baseline. For a live sidebar target, the bounded
+background queue must catch up from the server before treating that hit as
+current. A foreground open can adopt this request. A failed read preserves
+the disk fallback and leaves it dirty. A subsequent sidebar poll must not
+refetch a clean snapshot. See the disk-to-live replay in missionCache.test.ts.

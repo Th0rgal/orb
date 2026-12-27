@@ -87,3 +87,11 @@ describe("provider usage limits", () => {
     expect(alert.querySelector("details pre")?.textContent).toBe(raw);
   });
 });
+
+it("explains an interrupted worker without discarding the receipt", () => {
+  const raw = "node restarted while the job was in flight";
+  render(() => <ErrorNotice title="Mission failed" error={raw} />);
+  expect(screen.getByRole("alert").classList.contains("warning")).toBe(true);
+  expect(screen.getByText("Worker restarted")).toBeTruthy();
+  expect(screen.getByText(raw).closest("details")?.open).toBe(false);
+});

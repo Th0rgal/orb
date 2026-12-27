@@ -50,7 +50,7 @@ def extendWorker (mc : ManagedComputeStore) (fleet : ManagedFleetState) (provide
   return .ok updated
 
 private def safeState (state : String) : String :=
-  if #["ready","running","idle","busy","starting","provisioning","archived","archiving","stopped","deleted","destroyed","error","failed","reaped","offline"].contains state
+  if #["ready","running","idle","busy","starting","provisioning","archived","archiving","stopped","parked","deleted","destroyed","error","failed","reaped","offline"].contains state
     then state else "unknown"
 
 /-- Read-only operator probe: Core's row beside the provider's own view. It never
@@ -150,9 +150,10 @@ private def eventOnce (store : CoreStore) (m : ManagedMachine) (kind message : S
     passive `mission_events` notices alone leave it asleep across the 5-minute warning and
     deadlocked when an expired VM stops onto a recoverable archived disk (whose jobs stay owned
     pending `resume_managed_machine`). Arm an immediate one-shot `time` wakeup unless another
-    `time` wakeup is already due within 30 seconds. -/
+    `time` wakeup is already due within 30 seconds. With `vmGone`, a child on that VM that
+    already ended `interrupted` or `failed` counts too: the VM's loss is what ended it. -/
 private def wakeCoordinatingOwner (store : CoreStore) (m : ManagedMachine)
-    (stage reason prompt : String) (nowEpoch : UInt64) : IO Unit := do
+    (stage reason prompt : String) (nowEpoch : UInt64) (vmGone : Bool := false) : IO Unit := do
   if m.ownerMission.isEmpty then return
   let some owner ← getMission? store m.ownerMission | return
   if !m.ownerUserId.isEmpty && owner.ownerUserId != m.ownerUserId then return
@@ -160,7 +161,8 @@ private def wakeCoordinatingOwner (store : CoreStore) (m : ManagedMachine)
   let nodeTag := s!"\"remote-node:managed-{m.id}\""
   let hasLiveChild : Bool := match ← execParamQuery store.missionsDb
       ("SELECT 1 FROM missions ch WHERE ch.parent_mission_id=?1 " ++
-       "AND ch.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background') " ++
+       "AND ch.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background'" ++
+       (if vmGone then ",'interrupted','failed') " else ") ") ++
        "AND instr(COALESCE(ch.tags,''), ?2) > 0 LIMIT 1;")
       #[m.ownerMission, nodeTag] with
     | .ok rows => decide (rows.size > 1)
@@ -214,9 +216,30 @@ private def reconcileExpiredResume (mc : ManagedComputeStore) (m : ManagedMachin
     for premature termination (`reaped`/`deleted`/`destroyed`/404/410) prior to TTL expiry. -/
 def silentProbeDelaySec : UInt64 := 180
 
+/-- lean.ci's reason on a VM that a CI job displaced (`parked`, or `reaped` when the disk could
+    not be kept). -/
+def ciPreemptionCode : String := "preempted_by_ci"
+
+/-- A `ready` VM its provider parked (lean.ci: powered off, disk kept) moves to `stopped`, which
+    is what admits `resume_managed_machine`, and its coordinating owner is told how to go on. -/
+private def settleParkedMachine (mc : ManagedComputeStore) (store : CoreStore)
+    (m : ManagedMachine) (remote : Machine) (nowEpoch : UInt64) : IO (Option JVal) := do
+  let .ok obs := observeProviderPayload m.provider m.id 200 (.obj #[("state", .str "parked")]) | return none
+  let .ok _ ← applyProviderObservation mc { obs with
+      expectedProviderId? := some m.providerId, expectedBootEpoch? := some m.nodeBootEpoch
+    } nowEpoch 0 1 | return none
+  let cause := if remote.error == ciPreemptionCode then "was temporarily parked by CI preemption"
+    else s!"was parked by {m.provider}"
+  let message := s!"Managed VM {m.sandboxName} (managed-{m.id}) {cause}: it is powered off, its processes ended and its disk is kept. " ++
+    s!"Call resume_managed_machine (machine_id=\"{m.id}\") to continue without losing disk state, then restart the interrupted work; if the provider is at capacity, retry later."
+  discard <| eventOnce store m "managed_machine_parked" message nowEpoch "parked"
+  wakeCoordinatingOwner store m "parked" "managed_machine_parked" message nowEpoch (vmGone := true)
+  return some (.obj #[("id", .str m.id), ("provider_state", .str "parked"), ("was_billable", .bool false)])
+
 /-- If a `ready` managed VM has gone silent on the relay before its TTL expires, ask its
-    provider whether the exact current VM is permanently gone. Only conclusive provider loss
-    closes the lease early; running/stopped VMs and transient provider errors are left alone. -/
+    provider about the exact current VM. Conclusive provider loss closes the lease early and a
+    parked VM becomes `stopped` (`settleParkedMachine`); both wake the coordinating owner.
+    Running VMs and transient provider errors are left alone. -/
 private def reconcileSilentManagedMachine (mc : ManagedComputeStore) (store : CoreStore)
     (m : ManagedMachine) (resolve : Resolver) (nowEpoch : UInt64) : IO (Option JVal) := do
   if m.status != "ready" || m.providerId.isEmpty || m.lastPollSec == 0 ||
@@ -228,6 +251,9 @@ private def reconcileSilentManagedMachine (mc : ManagedComputeStore) (store : Co
   if resumeRows.size > 1 then return none
   let .ok provider ← resolve m.provider | return none
   let observed ← provider.get m.providerId
+  if let .ok remote := observed then
+    if remote.providerId == m.providerId && remote.state == "parked" then
+      return ← settleParkedMachine mc store m remote nowEpoch
   let loss? : Option (ProviderObservation × String) := match observed with
     | .ok remote =>
       if remote.providerId != m.providerId then none
@@ -256,9 +282,14 @@ private def reconcileSilentManagedMachine (mc : ManagedComputeStore) (store : Co
   | .error _ => return none
   | .ok _ =>
     let .ok () ← recordManagedProviderLoss mc m observedState usage | return none
-    discard <| eventOnce store m "managed_machine_provider_lost"
-      s!"Managed VM {m.sandboxName} (managed-{m.id}) was reported {observedState} by {m.provider} before its TTL expired; its compute lease is closed."
-      nowEpoch observedState usage
+    let cause := match observed with
+      | .ok remote => if remote.error == ciPreemptionCode then " after CI preemption" else ""
+      | .error _ => ""
+    let message := s!"Managed VM {m.sandboxName} (managed-{m.id}) was reported {observedState} by {m.provider}{cause} before its TTL expired; its compute lease is closed."
+    discard <| eventOnce store m "managed_machine_provider_lost" message nowEpoch observedState usage
+    wakeCoordinatingOwner store m "lost" "managed_machine_provider_lost"
+      (message ++ " Work on its disk that was not pushed, harvested or snapshotted is gone: check what survives, then continue on a new VM.")
+      nowEpoch (vmGone := true)
     return some (.obj #[("id", .str m.id), ("provider_state", .str observedState), ("was_billable", .bool false)])
 
 /-- How long an expired machine's stopped (archived) disk is kept for `resume_managed_machine`

@@ -715,11 +715,13 @@ private def loadSnapshotModelsForProvider (catalogDir : System.FilePath) (pid : 
 
 private def fallbackCatalogProviders : Array (String × String × String × String × Array (String × String × String)) := #[
   ("anthropic", "Claude (Subscription)", "subscription", "Included in Claude Max", #[
-    ("claude-opus-5-5", "Claude Opus 5.5", "Default for complex agentic coding, always-adaptive thinking, 1M context"),
+    ("claude-opus-5-6", "Claude Opus 5.6", "Complex agentic coding, 1M context"),
+    ("claude-opus-5-5", "Claude Opus 5.5", "Complex agentic coding, always-adaptive thinking, 1M context"),
     ("claude-opus-5", "Claude Opus 5", "Complex agentic coding, adaptive thinking, 1M context"),
     ("claude-fable-5-2", "Claude Fable 5.2", "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context"),
     ("claude-mythos-5-2", "Claude Mythos 5.2", "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context"),
-    ("claude-sonnet-5-5", "Claude Sonnet 5.5", "Latest Sonnet, efficient for routine tasks"),
+    ("claude-sonnet-5-6", "Claude Sonnet 5.6", "Efficient coding and everyday tasks, 1M context"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5", "Sonnet, efficient for routine tasks"),
     ("claude-sonnet-4-6", "Claude Sonnet 4.6", "Balanced speed and capability"),
     ("claude-haiku-5-5", "Claude Haiku 5.5", "Latest Haiku, fastest for quick answers")
   ]),
@@ -746,6 +748,8 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("grok-4.6", "Grok 4.6", "Previous flagship Grok model")
   ]),
   ("open-router", "OpenRouter (API Key)", "pay-per-token", "Aggregator routing through OpenRouter", #[
+    ("anthropic/claude-opus-5.6", "Claude Opus 5.6", "Anthropic Claude via OpenRouter"),
+    ("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-opus-5.5", "Claude Opus 5.5", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-opus-5", "Claude Opus 5", "Anthropic Claude via OpenRouter"),
     ("anthropic/claude-fable-5.2", "Claude Fable 5.2", "Anthropic Claude Fable 5.2 via OpenRouter"),
@@ -2863,9 +2867,21 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let proxyReqStartMs ← IO.monoMsNow
   let attemptRequestId ← newUuidV4
   let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let diagMid := attrMid?.getD ""
+  let diagGen ← if diagMid.isEmpty then pure 0 else do
+    match ← execParamQuery st.store.missionsDb
+        "SELECT run_generation FROM missions WHERE id=?1 AND status='active';" #[diagMid] with
+    | .ok rows => pure (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0)
+    | .error _ => pure 0
+  let note := fun (idx : Nat) (beginning output finished : Bool) (http : Nat) =>
+    noteInference st.store diagMid diagGen s!"{attemptRequestId}:{idx}" beginning output finished http
   let attemptRecorder : AttemptRecorder := {
     requestId := attemptRequestId
-    write := recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "")
+    beginAttempt := fun idx => note idx true false false 0
+    firstOutput := fun idx => note idx false true false 0
+    write := fun attempt => do
+      note attempt.attemptIndex false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
+      recordProxyAttempt st.store attemptChainId diagMid (proxyOwnerUserId?.getD "") attempt
   }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
@@ -3192,7 +3208,8 @@ private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.Warm
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
     processes exceeding `MISSION_STUCK_SECONDS` (default 900s, min 30s), while leaving
-    explicitly paused/awaiting/terminal missions untouched. -/
+    explicitly paused/awaiting/terminal missions untouched. Live foreground tools get
+    the remote hung-run budget when longer. Interactive questions wait for an answer. -/
 def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     (nowEpochOverride? : Option UInt64 := none)
     (stuckSecondsOverride? : Option UInt64 := none) : IO Nat := do
@@ -3204,6 +3221,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     | none =>
       let envVal := ((← IO.getEnv "MISSION_STUCK_SECONDS").bind String.toNat?).getD 900
       pure (max 30 envVal).toUInt64
+  let toolSecs := max stuckSecs (← OrbCore.RemoteDispatch.hungRunSecs)
   let runs ← mgr.runsRef.get
   let activeGroups ← mgr.activeGroupsRef.get
   let warmProcs ← mgr.warmProcsRef.get
@@ -3218,7 +3236,12 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
-    let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
+    if !procDead && !(← OrbBin.ClaudeControl.pendingControlRequestsFor mgr mid).isEmpty then continue
+    -- An answer can arrive during the process probe. Re-read its progress stamp.
+    let current ← runRef.get
+    if current.done || current.stopping || current.generation != run.generation then continue
+    let limit := if current.toolInFlight then toolSecs else stuckSecs
+    let some reason := localHarnessVerdict? procDead nowSec current.lastProgressEpoch limit
       | continue
     let claim ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
@@ -3535,7 +3558,7 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
       return .error e
     return .ok (some payload, true)
   match ← OrbCore.RemoteDispatch.retryAnswerWrite
-      (appendPreparedMissionEvent st.store missionId "mission_status_changed" ts prepare) with
+      (appendPreparedMissionStatus st.store missionId ts prepare) with
   | .error _ =>
     IO.eprintln "[orb-core] host completion transaction failed"
     return false
@@ -3564,6 +3587,8 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
             (trimmed.filter (fun p => p.1 != cid)).push (cid, missionId)
       let pl := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str nm), ("args", args)])
       discard <| appendMissionEvent st.store missionId "tool_call" pl ts generation?
+    else if let some thoughtId := (if evType == "thinking" then payload.fieldStr? "thought_id" else none) then
+      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts generation?
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
@@ -4060,7 +4085,8 @@ private def launchLocalCoreMissionTurn
         #[claim.id, claim.requestId, missionId, s!"{claim.generation}", s!"{nextGen}"]
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
-    carryArmedWakeupsForward query missionId nextGen.toNat ts
+    if ← launchRevokedUnlocked st.store missionId mission.authorityMode "" then return .error "launch_generation_fenced"
+    carryArmedWakeupsForward query missionId nextGen.toNat ts mission.authorityMode
     let changed ← query hostActivationSql
       #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
@@ -4413,11 +4439,9 @@ def updateMissionBoundManagedNode (store : CoreStore) (missionId concreteNode no
     #[missionId, newTagsJson, nowIso]
   return newTagsJson
 
-/-- Launch a read-only `/btw` side mission that answers `jv.side_question` about `srcMid`.
-    Shared by `POST /api/control/missions/:id/btw/agent` and the `ask_mission` MCP tool.
-    The caller has already been authorized for `srcMid`. Returns (HTTP status, JSON body). -/
 private def remoteDispatchHttpStatus (error : String) : Nat :=
-  if error == "node_owner_required" then 403
+  if error == diskFloorRefusal then 422
+  else if error == "node_owner_required" then 403
   else if error == "quota_wait_pending" || error.startsWith "remote_dispatch_busy:" then 409
   else if error.startsWith "REMOTE_HARNESS_UNSUPPORTED:" ||
           error.startsWith "REMOTE_PROMPT_REQUIRED:" ||
@@ -4456,22 +4480,27 @@ private def vpnExitShortageNote (st : CoreAppState) (error : String) : IO String
     explained in plain words and carries `retry_after_secs`; `error` keeps the code. `exitNote`
     (`vpnExitShortageNote`) says when the accounts need more exits than are configured. -/
 private def remoteDispatchErrorBody (error : String) (exitNote : String := "") : String :=
-  let vpnPrefix := "antigravity_vpn_unavailable:"
-  let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
-  match OrbCore.AccountVpnPool.transientRetrySecs? reason with
-  | none => s!"\{\"error\":{jsonEscape error}}"
-  | some secs =>
-    let cause :=
-      if reason == "airvpn_device_in_use" then
-        "AirVPN still lists an earlier connection of this account's VPN device"
-      else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
-      else "This account's VPN exit is in use by another account"
-    let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+  if error == diskFloorRefusal then
     renderCompact (.obj #[
-      ("error", .str error),
-      ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
-        (if exitNote.isEmpty then "" else " " ++ exitNote))),
-      ("retry_after_secs", .num (toString secs))])
+      ("code", .str "remote_disk_floor"),
+      ("error", .str "The machine needs more free disk space to start this job. Free up space and retry.")])
+  else
+    let vpnPrefix := "antigravity_vpn_unavailable:"
+    let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
+    match OrbCore.AccountVpnPool.transientRetrySecs? reason with
+    | none => s!"\{\"error\":{jsonEscape error}}"
+    | some secs =>
+      let cause :=
+        if reason == "airvpn_device_in_use" then
+          "AirVPN still lists an earlier connection of this account's VPN device"
+        else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
+        else "This account's VPN exit is in use by another account"
+      let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+      renderCompact (.obj #[
+        ("error", .str error),
+        ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
+          (if exitNote.isEmpty then "" else " " ++ exitNote))),
+        ("retry_after_secs", .num (toString secs))])
 
 private def hungNodeJsonBody (nodeId cause : String) : String :=
   renderCompact (.obj #[("error", .str cause), ("reason", .str "hung_node"), ("node_id", .str nodeId)])
@@ -4490,6 +4519,7 @@ private def resolveDirectTargetOrHungError (st : CoreAppState) (mid targetNode :
     return .error (503, hungNodeJsonBody effNode cause)
   return .ok effNode
 
+/-- Launch a read-only side mission for an authorized REST or ask_mission caller. -/
 private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (srcMid : String)
     (jv : JVal) (hdrIdemKey : String) (nowEpochSec : UInt64) : IO (Nat × String) := do
   let bodyIdemKey := ((jv.fieldStr? "idempotency_key").getD "").trimAscii.toString
@@ -4781,36 +4811,63 @@ private def dispatchMissionControlAndGitRoutes?
       if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
         return some (.ok (mkJson cCode cBody))
       let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
-      let includeHistory := missionHistoryRequested rawTarget
+      let qParams := parseQueryParams rawTarget
+      let number := fun (name : String) => (qParams.find? (·.1 == name)).bind (·.2.toNat?)
+      let includeHistory := qParams.any (fun pair => pair.1 == "include_history" && #["true","1"].contains pair.2)
+      let (stateRevision, head) ← match ← openHead st.store mid with
+        | .error err => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape err}}"))
+        | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
+        | .ok (some pair) => pure pair
+      if number "since_seq" == some head && number "known_revision" == some stateRevision then
+        return some (.ok (mkJson 200 s!"\{\"protocol\":1,\"unchanged\":true,\"max_seq\":{head},\"state_revision\":{stateRevision}}"))
       match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId includeHistory with
       | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
       | .ok none => return some (.ok (mkJson 404 "{\"error\":\"mission_not_found\"}"))
       | .ok (some mJson) =>
-        let qParams := parseQueryParams rawTarget
-        let limNat := ((qParams.find? (fun p => p.1 == "limit")).bind (fun p => p.2.toNat?)).getD 200
-        let sinceSeq? := ((qParams.find? (fun p => p.1 == "since_seq")).bind (fun p => p.2.toNat?)).map Nat.toUInt64
-        let maxPayload := ((qParams.find? (fun p => p.1 == "max_payload")).bind (fun p => p.2.toNat?)).getD 4096
-        let spineLim := ((qParams.find? (fun p => p.1 == "spine_limit")).bind (fun p => p.2.toNat?)).getD 80
-        let tailTurns? := ((qParams.find? (fun p => p.1 == "tail_turns")).bind (fun p => p.2.toNat?)).map (fun n => max 1 (min 20 n))
+        let limNat := max 1 (min 500 ((number "limit").getD 200))
+        let sinceSeq? := (number "since_seq").map Nat.toUInt64
+        let maxPayload := (number "max_payload").getD 256
+        let spineLim := (number "spine_limit").getD 80
+        let tailTurns? := number "tail_turns"
+        let lag := number "tail_on_lag" == some 1 && sinceSeq?.any (fun cursor => head - cursor.toNat > limNat)
+        let budget := max 2 (min 131072 ((number "max_tail_bytes").getD 131072))
+        let coldBudget := if sinceSeq?.isNone && tailTurns?.isSome then some budget else none
         let minSeq? ←
           match sinceSeq?, tailTurns? with
-          | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns
+          | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns budget
           | _, _ => pure none
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? with
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag true with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
+          let .ok context ← openContext st.store mid pg.maxSeq
+            | return some (.ok (mkJson 500 "{\"error\":\"context_failed\"}"))
+          let .ok btw ← activeBtw st.store mid callerOpt
+            | return some (.ok (mkJson 500 "{\"error\":\"btw_failed\"}"))
+          let gap ← if lag && pg.hasMore then do
+              let cursor := sinceSeq?.getD 0
+              let boundary := pg.nextCursor.getD 0
+              if boundary > cursor + 1 then
+                let .ok (bridge, continuation) ← gapSpine st.store mid cursor boundary
+                  | return some (.ok (mkJson 500 "{\"error\":\"gap_spine_failed\"}"))
+                let extra := (continuation.map fun next => s!"\"gap_spine_has_more\":true,\"gap_spine_next_cursor\":{next},").getD ""
+                pure s!"{extra}\"gap_spine\":{bridge},\"gap\":\{\"from_seq\":{cursor + 1},\"to_seq\":{boundary - 1}},"
+              else pure ""
+            else pure ""
           let queueJson ← match ← listRemoteQueueJson st.store "core" mid with
             | .ok qj => pure qj
             | .error _ => pure "[]"
           let (spineJson, spineHasMore, spineNextCursor?) ←
             if sinceSeq?.isNone && pg.hasMore && spineLim > 0 then
-              match ← queryMissionEventsPage st.store mid none pg.nextCursor spineLim #[] (some maxPayload) (some "transcript") with
+              let remaining := coldBudget.map (fun cap => cap - pg.eventsJson.utf8ByteSize)
+              match ← queryMissionEventsPage st.store mid none pg.nextCursor spineLim #[] (some maxPayload) (some "transcript") none remaining with
               | .ok spg => pure (spg.eventsJson, spg.hasMore, spg.nextCursor)
               | .error _ => pure ("[]", false, none)
             else
               pure ("[]", false, none)
-          let ncJson := match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let pmJson := match pg.pageMaxSeq with | some v => s!"{v}" | none => "null"
+          -- A lagging client that got every row since its cursor has nothing left to page.
+          let ncJson := if lag && gap.isEmpty then pmJson else
+            match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let hmJson := if pg.hasMore then "true" else "false"
           let shmJson := if spineHasMore then "true" else "false"
           let sncJson := match spineNextCursor? with | some v => s!"{v}" | none => "null"
@@ -4825,6 +4882,7 @@ private def dispatchMissionControlAndGitRoutes?
             else pure ""
           let bundle :=
             s!"\{\"protocol\":1,\"mission\":{mJson},\"events\":{pg.eventsJson},\"spine\":{spineJson}," ++
+            s!"{gap}\"state_revision\":{stateRevision},\"context\":{renderCompact context},\"active_btw\":{renderCompact btw}," ++
             s!"\"queue\":{queueJson},\"max_seq\":{pg.maxSeq},\"has_more\":{hmJson}," ++
             s!"\"spine_has_more\":{shmJson},\"spine_next_cursor\":{sncJson}," ++
             s!"\"next_cursor\":{ncJson},\"page_max_seq\":{pmJson},\"reset\":{resetJson}{recovery}}"
@@ -5273,7 +5331,7 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
   let cRows ← execParamQuery st.store.missionsDb
     ("SELECT c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
      "COALESCE(c.trigger_kind,'time'), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
-     "COALESCE(m.placement_kind,''), COALESCE(m.status,'awaiting_user') " ++
+     "COALESCE(m.placement_kind,''), COALESCE(m.status,'awaiting_user'), CASE WHEN c.trigger_kind='time' THEN max(0,c.due_epoch-unixepoch(c.created_at)) END " ++
      "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1 LIMIT 1;") #[cid]
   match cRows with
   | .error e => return mkJson 500 s!"\{\"error\":{jsonEscape e}}"
@@ -5330,6 +5388,7 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
         ("type", .str "user_message"),
         ("content", .str effPrompt),
         ("source", .str "wakeup"),
+        ("metadata", wakeupMetadata trigKind (cell r 9).toNat?),
         ("continuation_id", .str cid)
       ])
       discard <| appendMissionEvent st.store cMid "user_message" payload nowIso
@@ -5453,11 +5512,13 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     else
       s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl},\"description\":{jsonEscape desc}}"
   let claudeModels : Array String := #[
-    mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Default for complex agentic coding, always-adaptive thinking, 1M context",
+    mkOpt "claude-opus-5-6" "Claude (Subscription) — Claude Opus 5.6" "Complex agentic coding, 1M context",
+    mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Complex agentic coding, always-adaptive thinking, 1M context",
     mkOpt "claude-opus-5" "Claude (Subscription) — Claude Opus 5" "Complex agentic coding, adaptive thinking, 1M context",
     mkOpt "claude-fable-5-2" "Claude (Subscription) — Claude Fable 5.2" "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context",
     mkOpt "claude-mythos-5-2" "Claude (Subscription) — Claude Mythos 5.2" "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context",
-    mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Latest Sonnet, efficient for routine tasks",
+    mkOpt "claude-sonnet-5-6" "Claude (Subscription) — Claude Sonnet 5.6" "Efficient coding and everyday tasks, 1M context",
+    mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Sonnet, efficient for routine tasks",
     mkOpt "claude-sonnet-4-6" "Claude (Subscription) — Claude Sonnet 4.6" "Balanced speed and capability",
     mkOpt "claude-haiku-5-5" "Claude (Subscription) — Claude Haiku 5.5" "Latest Haiku, fastest for quick answers"
   ]
@@ -5480,10 +5541,12 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     mkOpt "grok-build-latest" "xAI — Grok Build (Latest)" "Rolling Grok Build alias"
   ]
   let mut opencodeModels : Array String := #[
+    mkOpt "anthropic/claude-opus-5-6" "Anthropic — Claude Opus 5.6" "",
     mkOpt "anthropic/claude-opus-5-5" "Anthropic — Claude Opus 5.5" "",
     mkOpt "anthropic/claude-opus-5" "Anthropic — Claude Opus 5" "",
     mkOpt "anthropic/claude-fable-5-2" "Anthropic — Claude Fable 5.2" "",
     mkOpt "anthropic/claude-mythos-5-2" "Anthropic — Claude Mythos 5.2" "",
+    mkOpt "anthropic/claude-sonnet-5-6" "Anthropic — Claude Sonnet 5.6" "",
     mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
     mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
     mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
@@ -5496,8 +5559,8 @@ private def renderBackendModelsJsonFor (st : CoreAppState) (caller : CallerPrinc
     mkOpt "muse/muse-spark-1.3" "Meta Muse — Muse Spark 1.3" ""
   ]
   let mut seenOpenCode : Array String := #[
-    "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
-    "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
+    "anthropic/claude-opus-5-6", "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
+    "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-6", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
     "openai/gpt-6.3-astra", "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
     "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
   ]
@@ -5767,6 +5830,190 @@ private def handlePreviewProxyRoute?
       else
         outHdrs := outHdrs.push (k, v)
     return some { status := stCode, contentType := ctype, extraHdrs := outHdrs, body := bodyBytes }
+
+private def applyMissionStatus
+    (st : CoreAppState) (mid nextStatus successorId : String) (nowEpochSec : UInt64)
+    (revision? generation? : Option Nat) (target? : Option TransferTarget)
+    (job? : Option String := none) : IO (Nat × String) := do
+  let transfer := !successorId.isEmpty
+  let nowIso := formatEpochIso8601Utc nowEpochSec
+  let started ← IO.monoMsNow
+  let remoteChecked ← IO.mkRef (none : Option Nat)
+  let blockedRef ← IO.mkRef (#[] : Array String)
+  -- The missions that block archiving `targetId`: the remote fence names the descendants
+  -- that hold live work; a local harness still running names `targetId` itself.
+  let fenceArchiveFor (targetId : String) : IO (Array String) := do
+    -- Each retained descendant still needs its own native process fence. The
+    -- remote query covers the whole retained tree inside this same transaction.
+    if !transfer || (← remoteChecked.get).isNone then
+      let before ← IO.monoMsNow
+      let blockers ← remoteArchiveFenceBlockersUnlocked st.store (if transfer then mid else targetId) transfer
+      if transfer then
+        remoteChecked.set (some ((← IO.monoMsNow) - before))
+      if !blockers.isEmpty then return blockers
+    let some mgr := st.warmMgr? | return #[]
+    let admitted ← mgr.registration.atomically do
+      if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false
+      if (← mgr.activeGroupsRef.get).any (·.1 == targetId) then return false
+      if let some (_, entry) := (← mgr.warmProcsRef.get).find? (·.1 == targetId) then
+        if !(← entry.aliveRef.get) then return false
+        if (← OrbBin.ClaudeControl.getRunState? mgr targetId).any (!·.done) then return false
+      mgr.launchGenerations.modify (·.erase targetId)
+      return true
+    return if admitted then #[] else #[targetId]
+  let revoke := fun id => revokeContinuationsUnlocked st.store id nowIso true
+  match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId
+      (some blockedRef) revision? generation? target? job? (some revoke) with
+  | .ok changedIds =>
+    let committed ← IO.monoMsNow
+    if !changedIds.isEmpty then
+      for changedId in changedIds do
+        -- An archived mission must not be woken again by its own reminders.
+        if !transfer && nextStatus == "acknowledged" then
+          discard <| revokeContinuations st.store changedId nowIso true
+        let payload := renderCompact (.obj #[("status", .str nextStatus), ("mission_id", .str changedId)])
+        discard <| appendMissionEvent st.store changedId "mission_status_changed" payload nowIso
+        if !(← isBroadcastHubBridged st.broadcastHub?) then
+          publishControlEvent st.broadcastHub? "mission_status_changed" payload (some changedId)
+      discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
+      -- Transfer commits already invalidate both endpoints in the store.
+      -- A plain status change still invalidates the requested view once.
+      if !transfer then emitMissionPresentationNotice st.store mid "mission_updated"
+    if transfer then
+      let remoteMs := (← remoteChecked.get).getD 0
+      let doneAt ← IO.monoMsNow
+      IO.eprintln s!"[handoff] commit_ms={committed - started} remote_fence_ms={remoteMs} postcommit_ms={doneAt - committed} changed={changedIds.size}"
+    return (200, s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape nextStatus}}")
+  | .error "mission_not_found" => return (404, "{\"error\":\"mission_not_found\"}")
+  | .error "mission_running" =>
+    -- Which missions refused (the mission itself or descendants), so a client can say what to stop.
+    let blocked ← blockedRef.get
+    let idsJson := "[" ++ String.intercalate "," ((blocked.extract 0 20).toList.map jsonEscape) ++ "]"
+    let sourceBlocking := if blocked.contains mid then "true" else "false"
+    return (409, (
+      "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"," ++
+      s!"\"blocking_mission_ids\":{idsJson},\"blocking_count\":{blocked.size},\"source_blocking\":{sourceBlocking}}"))
+  | .error "transfer_source_changed" => return (409, "{\"error\":\"transfer_source_changed\"}")
+  | .error "transfer_lineage_conflict" => return (409, "{\"error\":\"transfer_lineage_conflict\"}")
+  | .error "successor_not_found" => return (404, "{\"error\":\"successor_not_found\"}")
+  | .error "successor_owner_mismatch" => return (403, "{\"error\":\"successor_owner_mismatch\"}")
+  | .error "successor_not_fork" => return (400, "{\"error\":\"successor_not_fork\"}")
+  | .error "successor_changed" => return (409, "{\"error\":\"successor_changed\"}")
+  | .error "successor_archived" => return (409, "{\"error\":\"successor_archived\"}")
+  | .error e => return (500, s!"\{\"error\":{jsonEscape e}}")
+
+/-- Archiving is a continuation of an already started fork. The only persisted
+    inputs are its identity, optimistic fences, selected settings and caller epoch.
+    Neither polling nor restart can create a second fork or issue another stop. -/
+private def submitHandoff (store : CoreStore) (caller : CallerPrincipal)
+    (mid successorId : String) (revision generation : Nat)
+    (target? : Option TransferTarget) (now : UInt64) (pollOnly : Bool) : IO (Nat × String) := do
+  let db := store.missionsDb
+  let unavailable := (503, "{\"error\":\"transfer_store_unavailable\"}")
+  let changed := (409, "{\"error\":\"transfer_source_changed\"}")
+  let conflict := (409, "{\"error\":\"transfer_lineage_conflict\"}")
+  let args := handoffArgs mid successorId caller.userId caller.sessionEpoch revision generation target?
+  -- A response lost after COMMIT needs only this exact, current receipt. No new
+  -- archive, no transcript or descendant scan, and no stale historical receipt.
+  let readReceipt : IO (Option (Nat × String)) := do
+    let .ok rows ← execParamQuery db
+        ("SELECT m.state_revision,m.run_generation,EXISTS(" ++
+         "SELECT 1 FROM mission_handoff_receipts r WHERE r.source_id=m.id AND r.successor_id=d.id " ++
+         "AND r.request_revision=?4 AND r.request_generation=?5 AND r.committed_revision=m.state_revision " ++
+         "AND r.committed_generation=m.run_generation AND m.status='acknowledged' " ++
+         "AND m.superseded_by_mission_id=d.id AND d.parent_mission_id=m.id " ++
+         "AND d.status NOT IN ('acknowledged','archived') AND d.superseded_by_mission_id='' " ++
+         "AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0), " ++
+         "d.id<>m.id AND d.parent_mission_id=m.id AND instr(COALESCE(d.tags,''),'\"fork-of:'||m.id||'\"')>0 " ++
+         "FROM missions m JOIN missions d ON d.id=?2 AND d.owner_user_id=m.owner_user_id " ++
+         "WHERE m.id=?1 AND m.owner_user_id=?3;")
+        #[mid, successorId, caller.userId, toString revision, toString generation]
+      | return some unavailable
+    let some row := rows[1]? | return some changed
+    let rev := (cell row 0).toNat?
+    let gen := (cell row 1).toNat?
+    if cell row 2 == "1" then
+      return some (200, renderCompact (.obj #[("ok", .bool true), ("status", .str "acknowledged"),
+        ("mission_id", .str mid), ("successor_mission_id", .str successorId),
+        ("state_revision", JVal.nat (rev.getD 0)), ("run_generation", JVal.nat (gen.getD 0))]))
+    if cell row 3 != "1" then return some (400, "{\"error\":\"successor_not_fork\"}")
+    if rev != some revision || gen != some generation then return some changed
+    return none
+  if let some reply ← readReceipt then return reply
+  let pending := (202, renderCompact (.obj #[("ok", .bool true), ("status", .str "pending"),
+    ("mission_id", .str mid), ("successor_mission_id", .str successorId), ("retry_after_ms", JVal.nat 750)]))
+  let .ok jobs ← execParamQuery db
+      ("SELECT id,failure_code,failure_body,successor_id=?2 AND owner_id=?3 AND session_epoch=?4 " ++
+       "AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9 AS matches_selection,owner_id=?3 AND session_epoch<>?4 " ++
+       "FROM mission_handoff_jobs WHERE source_id=?1 AND (failure_code=0 OR matches_selection) " ++
+       "ORDER BY matches_selection DESC LIMIT 1;") args
+    | return unavailable
+  if let some job := jobs[1]? then
+    let same := cell job 3 == "1"
+    let failure := (cell job 1).toNat?.getD 500
+    if same && failure == 0 then return pending
+    if pollOnly then return if same then (failure, cell job 2) else conflict
+    -- A new selection cannot consume a different selection’s refusal.
+    if !same && cell job 4 != "1" then return conflict
+    let .ok _ ← execParamQuery db
+        ("DELETE FROM mission_handoff_jobs WHERE id=?1 AND owner_id=?2 AND " ++
+         "EXISTS(SELECT 1 FROM users WHERE id=?2 AND session_epoch=?3 AND disabled=0) AND " ++
+         "(session_epoch<>?3 OR failure_code<>0);")
+        #[cell job 0, caller.userId, toString caller.sessionEpoch]
+      | return unavailable
+    let retryable := failure == 503 || (failure == 409 && (cell job 2).contains "\"mission_running\"")
+    if same && !retryable then return (failure, cell job 2)
+  if pollOnly then return (← readReceipt).getD (409, "{\"error\":\"transfer_not_submitted\"}")
+  let id ← newUuidV4
+  let .ok inserted ← execParamQuery db handoffInsertSql
+      (args ++ #[id, toString now, toString (now + 300), "0"])
+    | return unavailable
+  if inserted.size > 1 then return pending
+  -- A simultaneous identical request may have won the insert.
+  let .ok won ← execParamQuery db
+      ("SELECT id FROM mission_handoff_jobs WHERE source_id=?1 AND successor_id=?2 AND owner_id=?3 " ++
+       "AND session_epoch=?4 AND revision=?5 AND generation=?6 AND backend=?7 AND model=?8 AND effort=?9;") args
+    | return unavailable
+  if won.size > 1 then return pending
+  -- A worker may have committed and retired the job between the first
+  -- receipt read and INSERT. Recheck before reporting a conflict.
+  return (← readReceipt).getD conflict
+
+/-- One background owner serializes bounded batches. Restart after the archive
+    but before job retirement replays the store's existing handoff receipt. -/
+def tickHandoffs (st : CoreAppState) (now : UInt64) : IO Unit := do
+  let db := st.store.missionsDb
+  let .ok jobs ← execParamQuery db
+      ("SELECT id,source_id,successor_id,revision,generation,backend,model,effort,attempts,deadline " ++
+       "FROM mission_handoff_jobs WHERE failure_code=0 AND due<=CAST(?1 AS INTEGER) ORDER BY due LIMIT 8;")
+      #[toString now]
+    | return
+  for job in jobs.extract 1 jobs.size do
+    let id := cell job 0
+    let attempts := (cell job 8).toNat?.getD 5
+    let deadline := (cell job 9).toNat?.getD 0
+    let optional := fun (i : Nat) => (job[i]?).filter (!·.isEmpty)
+    let target? := (optional 5).map fun backend => TransferTarget.mk backend (optional 6) (optional 7)
+    let (code, body) ← do
+      if now.toNat > deadline || (cell job 3).toNat?.isNone || (cell job 4).toNat?.isNone then
+        pure (409, "{\"error\":\"transfer_source_changed\"}")
+      else
+        try
+          applyMissionStatus st (cell job 1) "acknowledged" (cell job 2) now
+            (cell job 3).toNat? (cell job 4).toNat? target? (some id)
+        catch _ => pure (503, "{\"error\":\"transfer_store_unavailable\"}")
+    if code == 200 then
+      discard <| execParamQuery db "DELETE FROM mission_handoff_jobs WHERE id=?1;" #[id]
+    else if code ≥ 500 && attempts < 5 then
+      let delay := 2 ^ attempts + (← IO.monoMsNow) % 3
+      discard <| execParamQuery db
+        "UPDATE mission_handoff_jobs SET attempts=attempts+1,due=?2 WHERE id=?1;"
+        #[id, toString (now.toNat + delay)]
+    else
+      let msg := if code ≥ 500 then "{\"error\":\"transfer_store_unavailable\"}" else body
+      discard <| execParamQuery db
+        "UPDATE mission_handoff_jobs SET failure_code=?2,failure_body=?3 WHERE id=?1;"
+        #[id, toString code, msg]
 
 -- Keep dispatch in tail-called sections to bound elaboration memory. Only the
 -- entry point resolves the caller. Each protected section receives that same caller.
@@ -7454,6 +7701,7 @@ private def dispatchProtectedRoutes
       if transferStop?.isSome && expected?.isNone then
         return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
+      let stopStart ← IO.monoMsNow
       let remoteGoal := ((← getMission? st.store mid).map (·.goalMode)).getD false
       if !remoteGoal && expected?.isNone then
         discard <| cancelActiveRemoteJobForMission st.store st.managedStore? st.relayHub? mid "Mission stopped on Core"
@@ -7462,6 +7710,7 @@ private def dispatchProtectedRoutes
       let reason := if remoteGoal then "remote_goal_stopped" else "hosted_stop"
       match ← hostedStopWithReceipt st.store mid nowIso reason false expected? nowEpochSec with
       | .ok (gen, revision) =>
+        let stopCommitted ← IO.monoMsNow
         if expected?.isSome then
           syncMacTetherRelaySlots st.store st.macTether? nowEpochSec
           discard <| bumpTetherGen st.macTether?
@@ -7474,6 +7723,9 @@ private def dispatchProtectedRoutes
           if !(← isBroadcastHubBridged st.broadcastHub?) then
             publishControlEvent st.broadcastHub? "goal_status" payload (some mid)
         discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
+        if expected?.isSome then
+          let stopDone ← IO.monoMsNow
+          IO.eprintln s!"[handoff] stop_ms={stopCommitted - stopStart} stop_postcommit_ms={stopDone - stopCommitted}"
         return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen},\"state_revision\":{revision}}")
       | .error "transfer_source_changed" => return .ok (mkJson 409 "{\"error\":\"transfer_source_changed\"}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
@@ -7560,56 +7812,19 @@ private def dispatchProtectedRoutes
           return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
         if (← authorizeMissionOp st caller successorId true).isSome then
           return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
-      let nowIso := formatEpochIso8601Utc nowEpochSec
-      let blockedRef ← IO.mkRef (#[] : Array String)
-      -- The missions that block archiving `targetId`: the remote fence names the descendants
-      -- that hold live work; a local harness still running names `targetId` itself.
-      let fenceArchiveFor (targetId : String) : IO (Array String) := do
-        let blockers ← remoteArchiveFenceBlockersUnlocked st.store targetId transfer
-        if !blockers.isEmpty then return blockers
-        let some mgr := st.warmMgr? | return #[]
-        let admitted ← mgr.registration.atomically do
-          if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false
-          if (← mgr.activeGroupsRef.get).any (·.1 == targetId) then return false
-          if let some (_, entry) := (← mgr.warmProcsRef.get).find? (·.1 == targetId) then
-            if !(← entry.aliveRef.get) then return false
-            if (← OrbBin.ClaudeControl.getRunState? mgr targetId).any (!·.done) then return false
-          mgr.launchGenerations.modify (·.erase targetId)
-          return true
-        return if admitted then #[] else #[targetId]
-      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) revision? generation? target? with
-      | .ok changedIds =>
-        if !changedIds.isEmpty then
-          for changedId in changedIds do
-            -- An archived mission must not be woken again by its own reminders.
-            if nextStatus == "acknowledged" then
-              discard <| revokeContinuations st.store changedId nowIso true
-            let payload := renderCompact (.obj #[("status", .str nextStatus), ("mission_id", .str changedId)])
-            discard <| appendMissionEvent st.store changedId "mission_status_changed" payload nowIso
-            if !(← isBroadcastHubBridged st.broadcastHub?) then
-              publishControlEvent st.broadcastHub? "mission_status_changed" payload (some changedId)
-          discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
-          -- Transfer commits already invalidate both endpoints in the store.
-          -- A plain status change still invalidates the requested view once.
-          if !transfer then emitMissionPresentationNotice st.store mid "mission_updated"
-        return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape nextStatus}}")
-      | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
-      | .error "mission_running" =>
-        -- Which missions refused (the mission itself or descendants), so a client can say what to stop.
-        let blocked ← blockedRef.get
-        let idsJson := "[" ++ String.intercalate "," ((blocked.extract 0 20).toList.map jsonEscape) ++ "]"
-        let sourceBlocking := if blocked.contains mid then "true" else "false"
-        return .ok (mkJson 409 (
-          "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"," ++
-          s!"\"blocking_mission_ids\":{idsJson},\"blocking_count\":{blocked.size},\"source_blocking\":{sourceBlocking}}"))
-      | .error "transfer_source_changed" => return .ok (mkJson 409 "{\"error\":\"transfer_source_changed\"}")
-      | .error "transfer_lineage_conflict" => return .ok (mkJson 409 "{\"error\":\"transfer_lineage_conflict\"}")
-      | .error "successor_not_found" => return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
-      | .error "successor_owner_mismatch" => return .ok (mkJson 403 "{\"error\":\"successor_owner_mismatch\"}")
-      | .error "successor_not_fork" => return .ok (mkJson 400 "{\"error\":\"successor_not_fork\"}")
-      | .error "successor_changed" => return .ok (mkJson 409 "{\"error\":\"successor_changed\"}")
-      | .error "successor_archived" => return .ok (mkJson 409 "{\"error\":\"successor_archived\"}")
-      | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+      if (jv.field? "durable").isSome && (transferArchive?.isNone || (jv.fieldBool? "durable").isNone) then
+        return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if (jv.field? "poll_only").isSome && (jv.fieldBool? "durable" != some true || (jv.fieldBool? "poll_only").isNone) then
+        return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+      if jv.fieldBool? "durable" == some true then
+        if caller.isLegacyUnscoped || caller.isDevOperator then
+          return .ok (mkJson 400 "{\"error\":\"durable_owner_required\"}")
+        let some rev := revision? | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let some gen := generation? | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let (code, body) ← submitHandoff st.store caller mid successorId rev gen target? nowEpochSec ((jv.fieldBool? "poll_only").getD false)
+        return .ok (mkJson code body)
+      let (code, body) ← applyMissionStatus st mid nextStatus successorId nowEpochSec revision? generation? target?
+      return .ok (mkJson code body)
   dispatchMissionActions st req nowEpochSec rawTarget cleanPath reqOrigin? caller mkJson queueRefusal utcDay
 
 private def dispatchMissionActions
@@ -8051,7 +8266,33 @@ private def dispatchMissionActions
       let sideQ := (jv.fieldBool? "side_question").getD false
       let sidePrompt? := jv.fieldStr? "prompt"
       let nowIso := formatEpochIso8601Utc nowEpochSec
+      let mut archive? : Option ForkArchiveIntent := none
+      if let some archive := jv.field? "archive_after_fork" then
+        let some rev := archive.fieldNat? "expected_state_revision"
+          | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let some gen := archive.fieldNat? "expected_run_generation"
+          | return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        let backend := (reqBackend?.getD "").trimAscii.toString.toLower
+        if newMid.trimAscii.isEmpty || newMid == srcMid || jv.fieldStr? "id" != some newMid ||
+            jv.fieldStr? "idempotency_key" != some newMid || backend.isEmpty ||
+            sideQ || sidePrompt?.isSome || (jv.field? "replacement").isSome ||
+            (jv.field? "replace_message_id").isSome then
+          return .ok (mkJson 400 "{\"error\":\"invalid_transfer_fence\"}")
+        if caller.isLegacyUnscoped || caller.isDevOperator then
+          return .ok (mkJson 400 "{\"error\":\"durable_owner_required\"}")
+        else
+          let model? := (reqModelOv?.map (·.trimAscii.toString)).filter (!·.isEmpty)
+          let effort? := (rawEffort?.map (·.trimAscii.toString.toLower)).filter (!·.isEmpty)
+          archive? := some {
+            id := (← newUuidV4)
+            sessionEpoch := caller.sessionEpoch
+            revision := rev
+            generation := gen
+            target := TransferTarget.mk backend model? effort?
+            now := nowEpochSec
+          }
       let forkReq : ForkMissionRequest := {
+        archive? := archive?
         sourceMissionId := srcMid
         newMissionId := newMid
         targetBackend? := reqBackend?
@@ -8398,7 +8639,7 @@ private def dispatchMissionActions
         "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state<>'terminal')," ++
         "(SELECT COUNT(*) FROM mission_events ev WHERE ev.mission_id=m.id)," ++
         "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.phase=1)," ++
-        "COALESCE(e.verified,1) " ++
+        "COALESCE(e.verified,1),m.run_generation " ++
         "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id WHERE m.id=?1;"
       match ← execParamQuery st.store.missionsDb sql #[mid] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -8421,6 +8662,9 @@ private def dispatchMissionActions
         let evCnt := (r[12]?.bind String.toNat?).getD 0
         let armedWakeups := (r[13]?.bind String.toNat?).getD 0
         let evVerified := ((r[14]?.bind String.toNat?).getD 1) != 0
+        let inference ← if status == "active" then
+          readInferenceLabel st.store mid ((r[15]?.bind String.toNat?).getD 0)
+        else pure ""
         let effReason := if !evReason.isEmpty then evReason else mReason
         let hasEv := !evRecorded.isEmpty || !evReason.isEmpty
         let verdict := deriveMissionHealthVerdict
@@ -8433,7 +8677,7 @@ private def dispatchMissionActions
         let (bgArms, stallArms) ← match ← readSupervision st.store mid with | .ok p => pure p | .error _ => pure (0, 0)
         return .ok (mkJson 200 (
           s!"\{\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape status},\"health_verdict\":{jsonEscape verdict}," ++
-          s!"\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
+          s!"\"inference_activity\":{jsonEscape inference},\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
         ))
 
   -- Bootstrap Bundle (`GET /api/control/bootstrap`): `{missions, projects, inbox_state}` in 1 authorized response.
@@ -8572,11 +8816,10 @@ private def dispatchMissionActions
           return .ok (mkJson 404 "{\"error\":\"not_found\"}")
       let track := (JsonTape.lookupString? tape "track").getD ""
       let repo := ((JsonTape.lookupString? tape "github_pr").orElse (fun _ => JsonTape.lookupString? tape "repo")).getD ""
-      let rawDiskNat := (JsonTape.lookupNat? tape "estimated_disk_gib").getD 0
-      if rawDiskNat > maxReservedDiskGib.toNat then
-        abortIdem
-        return .ok (mkJson 400 "{\"error\":\"invalid_estimated_disk_gib\"}")
-      let diskGib := rawDiskNat.toUInt64
+      let some diskGib := OrbCore.NodeLiveness.estimateGiB? (bodyVal?.getD .null) maxReservedDiskGib
+        | do
+          abortIdem
+          return .ok (mkJson 400 "{\"error\":\"invalid_estimated_disk_gib\"}")
       let writerFlag? := bodyVal?.bind (·.fieldBool? "writer")
       let baseReqTags : Array String :=
         match bodyVal?.bind (·.fieldArr? "tags") with
@@ -8632,7 +8875,7 @@ private def dispatchMissionActions
             let rnLow := rn.toLower
             if rnLow == "auto" || rnLow.startsWith "auto:" then
               let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOverride
-              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? with
+              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? diskGib baseReqTags with
               | .node chosen =>
                 let stripped := baseReqTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
                 pure (.ok (some chosen, stripped.push s!"remote-node:{chosen}"))
@@ -11627,6 +11870,23 @@ private def dispatchResumeAndSettings
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    -- Revoking full access also ends the turn that was running with it, and only that one: the fence
+    -- names its generation, and a turn that starts later is read-only already.
+    if sCode == 200 && req.method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
+      let stop? := (OrbBin.Json.parse sBody).toOption.bind (·.field? "stop")
+      if let some mid := stop?.bind (·.fieldStr? "mission_id") then
+        let gen := (stop?.bind (·.fieldNat? "run_generation")).getD 0
+        for _ in [:10] do
+          let some m ← getMission? st.store mid | break
+          if m.runGeneration.toNat != gen || !#["active", "pending", "waiting_background"].contains m.status then break
+          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false
+              (some (m.stateRevision.toNat, gen)) nowEpochSec (allowSubmitting := true) with
+          | .ok (nextGen, _) =>
+            if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid nextGen
+            break
+          -- The row moved: read it again. A submission still on its way is refused on its own.
+          | .error "transfer_source_changed" | .error "interrupt_cas_lost" => IO.sleep 100
+          | .error _ => break
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
         req.method == "GET" && cleanPath == "/api/approvals/queue" then do
         let items ← desktopApprovalItems st.store nowEpochSec
@@ -13102,6 +13362,13 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
            -- Same column as the `try`: one column less puts the pause after the loop, and the pass
            -- then repeats without a break, holding the missions database mutex (18-30 Nov 2026).
            IO.sleep 2000
+      -- A single owner drains persisted handoffs even when the requesting client disconnects.
+      discard <| IO.asTask (prio := .dedicated) do
+        while !(← store.closedRef.get) do
+          try
+            tickHandoffs appState (← coreEpochSec)
+          catch _ => IO.eprintln "[handoff] worker pass failed"
+          IO.sleep 750
       discard <| IO.asTask (prio := .dedicated) (providerUsageUpkeepLoop providerHub store cfg.workingDir)
       discard <| IO.asTask (prio := .dedicated) do
         let rawIntervalMs := ((← IO.getEnv "SANDBOXED_NODE_API_MONITOR_INTERVAL_MS").bind String.toNat?).getD 30000

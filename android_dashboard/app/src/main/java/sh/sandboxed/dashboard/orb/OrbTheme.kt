@@ -120,8 +120,11 @@ fun Modifier.orbPressClickable(
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    LaunchedEffect(isPressed, enabled) {
-        if (isPressed && enabled) onPressDown?.invoke()
+    val pressDown = androidx.compose.runtime.rememberUpdatedState(onPressDown)
+    if (enabled && onPressDown != null) LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is androidx.compose.foundation.interaction.PressInteraction.Press) pressDown.value?.invoke()
+        }
     }
     val scale by animateFloatAsState(
         targetValue = if (isPressed) 0.985f else 1f,
@@ -477,6 +480,7 @@ object OrbProjectAppearance {
     }
 
     private fun save() {
+        if (OrbDemoMode.isActive) return
         val p = prefs ?: return
         val editor = p.edit().clear()
         for ((k, v) in customColors) {

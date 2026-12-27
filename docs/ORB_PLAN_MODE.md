@@ -52,15 +52,9 @@ not sufficient to advertise the feature.
 Automated coverage includes native request identity, one-shot responses,
 cancellation, stale-generation cleanup, retained drafts, native capability
 visibility, remote undelivered replies, revision without approval, and a WebKit
-reload/approval test at desktop and narrow widths. The authenticated smoke tests
-are ignored by default and create only temporary test files:
+reload/approval test at desktop and narrow widths. Historical smoke tests (from the retired `orb/src-tauri/` runner; superseded by `lean/OrbLocald/` and `orb/tests/`):
 
 ```sh
-ORB_PLAN_HARNESS=codex ORB_PLAN_BIN=/path/to/codex ORB_PLAN_REVISE=1 \
-  cargo test --manifest-path orb/src-tauri/Cargo.toml native_plan_roundtrip -- --ignored
-ORB_PLAN_HARNESS=claudecode ORB_PLAN_BIN=/path/to/claude \
-  cargo test --manifest-path orb/src-tauri/Cargo.toml native_plan_roundtrip -- --ignored
-CODEX_CLI_PATH=/path/to/codex cargo test --lib core_native_plan_roundtrip -- --ignored
 cd orb
 pnpm exec vitest run tests/native-interaction.test.tsx tests/goal.test.tsx
 pnpm exec playwright test native-interaction.browser.spec.ts
@@ -114,8 +108,7 @@ A command that never exits held a conversation busy for 33 minutes after its
 final answer: a polling loop waited for a line that another broken loop could
 never print. From outside, such a loop looks the same as a long build the agent
 waits for, so Orb sets no time limit. It asks the agent instead, through the
-open stdin (`ClaudeBackground::unchecked` and `Recheck` in
-`orb/src-tauri/src/local_agents.rs`):
+open stdin (originally `ClaudeBackground::unchecked` and `Recheck` in the retired Rust runner; now owned by `lean/OrbLocald/` and `lean/OrbBin/`):
 
 - When a turn ends while shell commands (`local_bash`) still run, the agent is
   asked once per command to keep the ones it waits for and to stop the others.

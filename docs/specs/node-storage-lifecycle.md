@@ -98,3 +98,75 @@ is a promise of reclaimable space. Missing/unreadable indexes stay unattributed.
 Tests must cover running/unretired and interrupted scratch, delayed reclamation,
 failed execution, symlinks/replacement, persisted restart recovery, and node UUID
 attribution. Only temporary test directories may be removed during validation.
+
+## Worker reclamation contract (Lean runtime)
+
+For a service-user raw command, Lean build or synchronous lease, the runner
+overrides temporary environment keys after merging payload values. It provides
+a disposable Cargo target by default. Explicit artifact targets and outputs in
+the workspace remain the caller's responsibility. The brokered Unix-user lane
+has its own home and never borrows writable scratch from the service user.
+
+The worker first verifies systemd scope shutdown. A missing scope handle for a running service job, ambiguous cancellation, or
+failed verification leaves the scratch live. A recovered lost job needs the
+original recorded scope identity and verified shutdown. Queued jobs never
+launched, and per-user jobs never given the service directory, may retire
+their unused directory without a service-user scope.
+A verified execution can rename its own job or exec directory to a random
+retirement name and commit that name with the existing retirement receipt.
+No other name is eligible. A crash before that commit can strand an orphan,
+which requires inspection. Neither a legacy retired row nor a recreated job path
+confers deletion authority.
+
+The background worker samples available capacity independently of the request
+mutex. At 75% use or the configured free-space floor (whichever comes first),
+it supplies measured retired candidate bytes to Orb.Kernel.nodeGcStep. Scratch
+ages are 72 hours normally, six hours under pressure and zero when aged
+candidates cannot cover the deficit. Outside emergency pressure a global
+aged-receipt check defers fresh reclamation until older pages drain.
+Shared dependency caches, transfers and
+artifacts have no scratch receipt and stay outside this controller. It never
+treats a cache name or an old mtime as sufficient proof.
+
+On Linux the adapter checks the recorded identities through directory handles,
+refuses mount transitions, unlinks symlinks as leaves and acknowledges a
+successful removal after syncing the parent. Unsupported environments retain
+data. Each pass is time and batch limited, with a rotating cursor so invalid
+rows cannot permanently occupy every slot. Heartbeat values describe the
+eligible bytes remaining in the sampled batch, its observed positive free
+space delta capped at bytes processed, and the last successful sweep time.
+Concurrent writes can affect the observed delta. A failed pass retains prior
+telemetry. An interrupted pass retries the same immutable name.
+
+Regression traces exercise retirement followed by recreation, before/after
+retention cutoffs, alias substitution, refusal of a live or unowned directory,
+and a dangling link to an external marker. Run the node self tests and
+`python3 lean/OrbNode/OrbNode/test_scratch_gc.py` on Linux.
+
+## Offline toolchain maintenance
+
+Shared Turbo-Lean GC continues through the existing fleet cache timer. Elan
+releases use a narrower path because multiple dormant workspaces can pin them.
+For a dedicated Linux worker, first drain and stop the worker. Use an audited
+operator-reviewed release and the actual work root. Install `retire_elan.py`
+and `scratch_gc.py` from `lean/OrbNode/OrbNode` together in a root-owned
+directory outside any workspace. Run the preview directly as the dedicated
+worker account (no intermediary shell under that account).
+
+```sh
+sudo -u sandboxed-node /usr/bin/python3 -I /usr/local/lib/orb/retire_elan.py \
+  --work-dir /var/lib/sandboxed-node --release v4.33.1
+```
+
+Append `--apply` for exactly that reviewed release. Confirm external projects
+do not share the work-root cache. The helper never executes the worker's Elan
+or Lean binary. It rejects root execution, running or ambiguous workers, live
+worker jobs (excluding the lingering systemd user manager and PAM helper),
+unsettled job rows, linked installations, the last version,
+recent installations, pinned versions in Elan settings and version pins under
+the worker tree including dormant checkouts. Unresolvable project version
+aliases block deletion. It takes the same SQLite admission fence for the final
+check and rename, then removes only the verified installation through directory
+handles. Interrupted retirements leave a hidden directory for operator review.
+Restart and check the node heartbeat. System Elan, personal installations and
+legacy data without ownership evidence remain untouched.

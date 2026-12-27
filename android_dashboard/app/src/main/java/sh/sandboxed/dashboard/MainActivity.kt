@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import sh.sandboxed.dashboard.orb.OrbAppRoot
 import sh.sandboxed.dashboard.orb.OrbCore
 import sh.sandboxed.dashboard.orb.OrbDeepLink
+import sh.sandboxed.dashboard.orb.OrbDemoMode
 import sh.sandboxed.dashboard.orb.OrbGitHubSignIn
 import sh.sandboxed.dashboard.orb.OrbLog
 import sh.sandboxed.dashboard.orb.OrbMaterialTheme
@@ -52,8 +53,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        OrbCore.getInstance(applicationContext).onForeground()
-        UsageTelemetry.onForeground()
+        val orbCore = OrbCore.getInstance(applicationContext)
+        orbCore.onForeground()
+        if (!orbCore.isDemoMode) {
+            UsageTelemetry.onForeground()
+        }
     }
 
     override fun onStop() {
@@ -75,12 +79,21 @@ class MainActivity : FragmentActivity() {
     private fun handleIncomingIntent(intent: Intent?, orbCore: OrbCore) {
         if (intent == null) return
 
-        // Launch extras for automated testing & quick setup
-        val extraBase = intent.getStringExtra("orb_base_url")?.trim()
-        val extraToken = intent.getStringExtra("orb_token")?.trim()
-        if (!extraBase.isNullOrEmpty()) {
-            orbCore.configureSession(extraBase, extraToken ?: orbCore.token, null)
-            lifecycleScope.launch { orbCore.refreshAll() }
+        // Offline demo mode (`orb_demo_preset` extra or `?demo=1&preset=showcase|stress`)
+        val demoPreset = OrbDemoMode.resolvePreset(
+            intent.getStringExtra("orb_demo_preset"),
+            intent.dataString
+        )
+        if (demoPreset != null) {
+            orbCore.enterDemoMode(demoPreset)
+        } else {
+            // Launch extras for automated testing & quick setup
+            val extraBase = intent.getStringExtra("orb_base_url")?.trim()
+            val extraToken = intent.getStringExtra("orb_token")?.trim()
+            if (!extraBase.isNullOrEmpty()) {
+                orbCore.configureSession(extraBase, extraToken ?: orbCore.token, null)
+                lifecycleScope.launch { orbCore.refreshAll() }
+            }
         }
         if (intent.getBooleanExtra("orb_open_inbox", false)) orbCore.requestInboxOpen()
         if (intent.getBooleanExtra("orb_open_settings", false)) orbCore.requestSettingsOpen()
@@ -98,7 +111,7 @@ class MainActivity : FragmentActivity() {
             is OrbDeepLink.Project -> orbCore.requestProjectFocus(link.slug)
             is OrbDeepLink.Mission -> orbCore.requestMissionFocus(link.id)
             is OrbDeepLink.Documents -> orbCore.requestDocumentsFocus(link.slug)
-            is OrbDeepLink.GitHubCallback -> acceptGitHubCallback(orbCore, link)
+            is OrbDeepLink.GitHubCallback -> if (!orbCore.isDemoMode) acceptGitHubCallback(orbCore, link)
         }
     }
 

@@ -19,12 +19,9 @@ Nothing is sent anywhere, nothing is auto-submitted.
 | Path | Role |
 | --- | --- |
 | `orb/src/Voice.tsx` | `VoiceButton`: idle → recording → transcribing → `onText`; language chip; cancel/Esc; error bubble. `voiceAvailable()` gates the mic everywhere. |
-| `orb/src/voice.ts` | Recorder (ScriptProcessorNode → resample → WAV), Tauri bridge (raw body + `x-language` header), language preference, caret insertion. |
+| `orb/src/voice.ts` | Recorder (ScriptProcessorNode → resample → WAV), native RPC bridge (raw body + `x-language` header), language preference, caret insertion. |
 | `orb/src/App.tsx` | Minimal wiring: the composer's empty-state button is the mic when voice exists, dictation lands at the caret, `scope` per conversation. |
-| `orb/src-tauri/src/voice.rs` | Worker lifecycle and the five commands; compiles and is unit-tested on Linux, reports `supported` only on macOS/aarch64. |
-| `orb/src-tauri/permissions/voice.toml` + `capabilities/default.json` | The app has an ACL manifest, so the commands must be allowed explicitly (`allow-voice`). |
-| `orb/src-tauri/Info.plist` | `NSMicrophoneUsageDescription`; Tauri embeds it into the dev binary and merges it into the bundle. |
-| `orb/src-tauri/Entitlements.plist` | `com.apple.security.device.audio-input`, referenced from `tauri.conf.json` for packaged builds. |
+| `lean/OrbLocald/OrbLocald/Rpc.lean` + `lean/OrbCore/OrbCore/TelemetryAndVoice.lean` | Voice RPC commands (`voice_*`) and Core relay (`/api/voice/transcribe`), replacing the retired `orb/src-tauri/` Rust module, permissions, Info.plist, and entitlements. |
 | `orb/voice/worker.py` | Persistent stdio worker; embedded into the binary with `include_str!` and written to the voice home on spawn, so dev and packaged builds ship the same code. |
 | `orb/voice/mlx_audio_cohere_quant_patch.py` | Vendored loader patch from the model card (hash-pinned; header explains what it does). |
 | `orb/voice/install.sh` / `requirements.txt` | Reproducible isolated venv + explicit model download. No global installs. |
@@ -164,14 +161,4 @@ The worker, quantization patch, protocol, model pin, and venv location are
 unchanged. Do not recreate the shared venv while voiced uses it. Installation
 and daemon lifecycle remain in Murmure's `scripts/install-voiced.sh`.
 
-Opt-in native smoke tests (16 kHz mono PCM WAV containing speech):
-
-```sh
-cd orb/src-tauri
-ORB_VOICE_TEST_WAV=/path/to/speech.wav cargo test voice::tests::installed_voiced_transcribe_cancel_reconnect -- --ignored --exact
-ORB_VOICE_SOCKET=off ORB_VOICE_TEST_WAV=/path/to/speech.wav cargo test voice::tests::installed_private_worker_fallback -- --ignored --exact
-```
-
-The first connects to the installed daemon and checks transcription, cancel,
-reconnection and stable daemon PID. The second explicitly starts and releases
-Orb's private worker. Neither test installs or kills voiced.
+Native voice checks now live in `lean/OrbLocald/` and `orb/voice/test_worker.py` (the earlier `orb/src-tauri/` Rust smoke tests were retired).

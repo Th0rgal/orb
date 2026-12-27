@@ -483,6 +483,8 @@ def run : IO Unit := do
         (orbProv.fieldStr? "apiKey" == some "!printenv SANDBOXED_PROXY_API_KEY" &&
          orbProv.fieldStr? "baseUrl" == some "https://orbcore.thomas.md/v1" &&
          orbModels.any (fun m => m.fieldStr? "id" == some "builtin/smart") &&
+         orbModels.any (fun m => m.fieldStr? "id" == some "anthropic/claude-opus-5-6") &&
+         orbModels.any (fun m => m.fieldStr? "id" == some "anthropic/claude-sonnet-5-6") &&
          orbModels.any (fun m => m.fieldStr? "id" == some "anthropic/claude-opus-5-5") &&
          orbModels.any (fun m => m.fieldStr? "id" == some "custom/model-x"))
     finally

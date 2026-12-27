@@ -1821,43 +1821,10 @@ fun OrbInboxView(
             if (accountScope != OrbDisk.currentScope()) return@LaunchedEffect
             val cacheKey = "mission_events_${row.id}"
             val wasInMemory = OrbReadCache.hasRowsInMemory(cacheKey)
-            var evs = OrbReadCache.loadRowsAsync(cacheKey)
+            val evs = OrbReadCache.loadRowsAsync(cacheKey)
             if (accountScope != OrbDisk.currentScope()) return@LaunchedEffect
             if (!wasInMemory && evs.isNotEmpty()) {
                 anyLoaded = true
-            }
-            if (evs.isEmpty() && idx < 12) {
-                val clearEp = OrbReadCache.clearEpoch()
-                val isCloudRow = row.str("backend")?.startsWith("cloud_") == true
-                val openBundle = if (!isCloudRow) core.fetchMissionOpenBundle(row.id, null, limit = 120) else null
-                if (accountScope != OrbDisk.currentScope() || clearEp != OrbReadCache.clearEpoch()) return@LaunchedEffect
-                if (openBundle != null) {
-                    val spineRows = OrbJSON.dictList(openBundle["spine"]).map { OrbRow(it) }
-                    val tailRows = OrbJSON.dictList(openBundle["events"]).map { OrbRow(it) }
-                    val spineHasMore = openBundle["spine_has_more"] as? Boolean
-                    val isColdSpineTruncated =
-                        OrbJSON.bool(openBundle, "has_more") == true &&
-                            (spineHasMore == true || (spineHasMore == null && spineRows.size >= 80))
-                    evs = OrbReadCache.reconcilePrefetchedEvents(cacheKey, spineRows + tailRows, accountScope, clearEp)
-                    val histCandidates = evs.filter { (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes }
-                    if (!isColdSpineTruncated && histCandidates.isNotEmpty()) {
-                        OrbReadCache.reconcilePrefetchedHistory("mission_msgs_${row.id}", histCandidates, accountScope, clearEp)
-                    }
-                    if (evs.isNotEmpty()) {
-                        anyLoaded = true
-                    }
-                } else {
-                    val fetched = orbTry(OrbLog.Category.Network, "/api/control/missions") {
-                        core.fetchRows("/api/control/missions/${core.encodeComponent(row.id)}/events?limit=120", "events")
-                    }.getOrDefault(emptyList())
-                    if (accountScope != OrbDisk.currentScope() || clearEp != OrbReadCache.clearEpoch()) return@LaunchedEffect
-                    if (fetched.isNotEmpty()) {
-                        evs = OrbReadCache.reconcilePrefetchedEvents(cacheKey, fetched, accountScope, clearEp)
-                        if (evs.isNotEmpty()) {
-                            anyLoaded = true
-                        }
-                    }
-                }
             }
             val priority = if (OrbMissionUnreadStore.isUnread(row)) idx else idx + 20
             OrbInboxDigestStore.request(core, row, evs, priority = priority)
@@ -1912,6 +1879,23 @@ fun OrbInboxView(
         modeFilteredItems.filter { OrbProjectAppearance.slug(it.project) == slug }
     }
 
+    LaunchedEffect(listState, visibleItems, workingMissions) {
+        val candidates = buildMap {
+            for (mission in workingMissions) put("working-${mission.id}", mission)
+            for (item in visibleItems) if (item.isUnread) {
+                put("needs-${item.id}", item.mission)
+                put("done-${item.id}", item.mission)
+            }
+        }
+        androidx.compose.runtime.snapshotFlow {
+            if (listState.isScrollInProgress) emptyList() else listState.layoutInfo.visibleItemsInfo
+                .mapNotNull { candidates[it.key.toString()] }.distinctBy { it.id }.take(5)
+        }.collect { rows ->
+            if (OrbBackgroundSyncMonitor.active && !OrbBackgroundSyncMonitor.state.dataSaver) {
+                rows.forEach { core.prefetchMissionSingle(it.id, it.str("backend")?.startsWith("cloud_") == true, speculative = true) }
+            }
+        }
+    }
     val needsInputItems = remember(visibleItems) { visibleItems.filter { it.kind == OrbInboxKind.NeedsInput } }
     val finishedItems = remember(visibleItems) { visibleItems.filter { it.kind == OrbInboxKind.Finished } }
 
@@ -2489,6 +2473,7 @@ fun OrbInboxView(
                                 }
                             ) {
                                 OrbInboxCard(
+                                    core = core,
                                     item = item,
                                     isFocused = highlightedItemId == item.id,
                                     isReplying = replyingItemId == item.id,
@@ -2574,6 +2559,7 @@ fun OrbInboxView(
                                 }
                             ) {
                                 OrbInboxCard(
+                                    core = core,
                                     item = item,
                                     isFocused = highlightedItemId == item.id,
                                     isReplying = replyingItemId == item.id,
@@ -2763,6 +2749,7 @@ private fun OrbInboxSectionHeader(title: String, count: Int) {
 
 @Composable
 private fun OrbInboxCard(
+    core: OrbCore,
     item: OrbInboxItem,
     isFocused: Boolean = false,
     isReplying: Boolean,
@@ -2862,7 +2849,7 @@ private fun OrbInboxCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .orbPressClickable { onTogglePeek() },
+                .orbPressClickable(onPressDown = { core.prefetchMissionSingle(item.mission.id) }) { onTogglePeek() },
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(

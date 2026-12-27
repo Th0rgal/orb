@@ -3,6 +3,8 @@
 Desktop/web overlays use SolidJS, CSS variables, and the primitives in `orb/src`.
 No additional UI library is needed. Native iOS and Android are separate clients.
 
+In `MissionFailure`, refreshing the same mission with the same failure text must preserve an open recovery dialog and its pending login. A different failure must replace the old recovery actions. See `orb/tests/google-plan-recovery.test.tsx`.
+
 ## Choose a primitive
 
 - A task that blocks the underlying view: `Dialog`.

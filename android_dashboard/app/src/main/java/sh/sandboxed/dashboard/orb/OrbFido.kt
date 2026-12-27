@@ -173,7 +173,7 @@ object OrbFido {
 
     private suspend fun streamOnce(core: OrbCore, onAnyEvent: () -> Unit): Throwable? =
         suspendCancellableCoroutine { cont ->
-            val source = core.openSSE(
+            val source = core.openSync(allowSse = true,
                 path = STREAM_PATH,
                 onEvent = { type, data ->
                     onAnyEvent()

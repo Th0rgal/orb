@@ -1,4 +1,5 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import * as api from "../src/api";
 import { GooglePlanRecovery } from "../src/GooglePlanRecovery";
@@ -63,4 +64,20 @@ it("shows only manageable sign-ins, keeps resume after reconnect and offers othe
   expect(ui.queryByText("user2@example.test · Reconnect")).toBeNull();
   fireEvent.click(ui.getByText("Resume"));
   expect(onResume).toHaveBeenCalledOnce();
+});
+
+it("keeps a pending reconnect across mission snapshots until the failure changes", async () => {
+  const [mission, setMission] = createSignal({ id: "m", backend: "opencode", status: "failed", status_message: expired } as api.Mission);
+  vi.spyOn(api, "listProviders").mockResolvedValue(providers);
+  vi.spyOn(api, "api").mockResolvedValue(state());
+  const ui = render(() => <MissionFailure mission={mission()}
+    recoveryActions={text => text === expired && <GooglePlanRecovery harness="opencode" />} />);
+  const button = await ui.findByText("user2@example.test · Reconnect");
+  vi.mocked(api.api).mockReturnValueOnce(new Promise<never>(() => {}));
+  fireEvent.click(button);
+  const starting = await screen.findByText("Starting the account login…");
+  setMission(previous => ({ ...previous }));
+  expect(starting.isConnected).toBe(true);
+  setMission(previous => ({ ...previous, status_message: "Other error" }));
+  expect(starting.isConnected).toBe(false);
 });

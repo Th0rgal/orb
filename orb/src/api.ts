@@ -1,4 +1,5 @@
 import { confirmsSend } from "./sendReconciliation";
+import { DEMO_API_URL, DEMO_JWT, isDemoMode } from "./demo/demoMode";
 import { observeCoreMissionTitle } from "./renames";
 import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
@@ -75,6 +76,7 @@ const ENDPOINT_COOLDOWN_MS = 20_000;
 const DELTA_CURSOR_OVERLAP_MS = 2_000;
 
 export function getApiUrl(): string {
+  if (isDemoMode()) return DEMO_API_URL;
   return localStorage.getItem(URL_KEY) ?? DEFAULT_URL;
 }
 
@@ -308,6 +310,9 @@ export function transportFetch(
   explicitPriority?: RequestPriority,
   defaultWireTimeoutMs?: number,
 ): Promise<Response> {
+  if (isDemoMode()) {
+    return import("./demo/demoTransport").then((m) => m.handleDemoRequest(path, init));
+  }
   const target = (explicitBase ?? getApiUrl()).trim().replace(/\/+$/, "");
   const streaming = isStreamingFetch(path, init);
   const rawPrio = headerValue(init?.headers, "X-Orb-Priority") as RequestPriority | undefined;
@@ -432,12 +437,14 @@ async function transportFetchDirect(target: string, path: string, init?: Request
 }
 
 export function setApiUrl(url: string) {
+  if (isDemoMode()) return;
   const clean = url.trim().replace(/\/+$/, "");
   if (clean !== getApiUrl()) resetTransportState();
   quotaSafeStorage.setItem(URL_KEY, clean);
 }
 
 export function getJwt(): string | null {
+  if (isDemoMode()) return DEMO_JWT;
   return localStorage.getItem(JWT_KEY);
 }
 
@@ -488,7 +495,7 @@ export function sanitizeWsErrorText(error: unknown): string {
 }
 
 const [connected, setConnected] = createSignal(!!getJwt());
-export const isConnected = connected;
+export const isConnected = (): boolean => isDemoMode() || connected();
 const [sessionExpired, setSessionExpired] = createSignal(false);
 /** Core refused to renew the session: the sign-in form says so and keeps URL and username. */
 export const isSessionExpired = sessionExpired;
@@ -596,6 +603,7 @@ function desktopCredential(url: string, token: string, options?: ConnectionOptio
 }
 
 export function setConnection(url: string, token: string, options?: ConnectionOptions): void | Promise<void> {
+  if (isDemoMode()) return;
   if (options?.persist !== false && accountHandoff()) {
     return persistDesktopConnection(desktopCredential(url, token, options))
       .then(() => setConnection(url, token, { persist: false, username: options?.username }));
@@ -635,6 +643,7 @@ export function setConnection(url: string, token: string, options?: ConnectionOp
  * An expired session keeps local missions bound to this endpoint, ready for the next sign-in.
  */
 export function clearConnection(options?: { persist?: boolean; expired?: boolean }): void | Promise<void> {
+  if (isDemoMode()) return;
   const token = getJwt();
   const expected = token ? { api_url: getApiUrl(), token } : undefined;
   if (expected && options?.persist !== false && accountHandoff()) {
@@ -929,6 +938,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Best-effort parse of a structured core error body. */
+export function errorBody(error: unknown): Record<string, unknown> | null {
+  if (!(error instanceof ApiError)) return null;
+  const text = error.detail.trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Typed `409 Conflict` classifications aligned with `OrbLocald.Spec.verifyLocalConflictDisposition` (`SM-23`, `SM-26`). */
 export type ConflictDispositionTag =
   | "stopping"
@@ -982,6 +1004,8 @@ export function noteAbort(request: string, reason: AbortReason, ms: number): voi
   note("request-aborted", entry);
   if (import.meta.env?.DEV) console.warn("[orb] request aborted", entry);
 }
+const isFetchFailure = (error: unknown) => error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+
 /** A failure that says nothing about the request itself: the connection
  * stalled, dropped or timed out, or a proxy answered for an unreachable Core.
  * Only idempotent operations may retry on it. */
@@ -989,7 +1013,7 @@ export function isTransientNetworkError(error: unknown): boolean {
   if (error instanceof ApiError) return GATEWAY_STATUSES.includes(error.status);
   if (error instanceof InvalidApiResponseError) return true;
   if (isAbortError(error)) return true;
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
@@ -1107,7 +1131,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
   if (error instanceof RequestTimeoutError || isAbortError(error)) return false;
   if (error instanceof InvalidApiResponseError) return error.streamReadFailed;
   // orb-locald already retried every edge for ~20 s before answering `upstream_unreachable`.
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 async function sendRequest<T>(
@@ -1263,6 +1287,13 @@ export interface RemoteNodeView {
   disk_total_bytes?: number | null;
   disk_available_bytes?: number | null;
   disk_pressure_pinned?: boolean;
+  disk_auto_admissible?: boolean | null;
+  min_free_disk_bytes?: number | null;
+  disk_reserved_bytes?: number | null;
+  coding_identity?: { ready: boolean; github: boolean; signing: boolean; checked_at: number } | null;
+  disk_reclaimable_bytes?: number | null;
+  disk_reclaimed_bytes?: number | null;
+  last_cleanup_epoch?: number | null;
   id: string;
   /** Human name for managed machines ("small-a"); `id` stays immutable. */
   display_name?: string | null;
@@ -1285,6 +1316,8 @@ export interface RemoteNodeView {
   quarantined_harnesses?: string[];
   admin_only?: boolean;
   core_colocated?: boolean;
+  /** Core relies on node behaviour this node does not report yet. */
+  outdated?: boolean;
 }
 
 /**
@@ -1563,6 +1596,7 @@ function catalogStorageKey(path: string, token = getJwt()): string {
 }
 
 function pruneStaleCatalogKeys(keepKey: string, path: string): void {
+  if (isDemoMode()) return;
   const suffix = `:${path}`;
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -1590,7 +1624,7 @@ export function lastBackendModels(): Record<string, BackendModelOption[]> | unde
 async function cachedCatalog<T>(path:string, valid?: (value: unknown) => boolean, force = false, allowCachedFallback = true):Promise<T>{
  const version=connectionVersion(),token=getJwt();
  const key=catalogStorageKey(path,token);
- try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}return value;}
+ try{const value=await api<T>(path,force?{method:"GET"}:undefined);if(valid && !valid(value))throw new Error("Couldn’t load projects. The server returned an invalid response.");if(version===connectionVersion()){catalogMemory.set(key,value);if(!isDemoMode()){pruneStaleCatalogKeys(key,path);try{localStorage.setItem(key,JSON.stringify(value));}catch{}}}return value;}
  catch(error){
   if(!allowCachedFallback||version!==connectionVersion()||getJwt()!==token||error instanceof ApiError)throw error;
   if(catalogMemory.has(key)){const mem=catalogMemory.get(key);if(!valid || valid(mem))return mem as T;}
@@ -1656,10 +1690,16 @@ export function availableModelSuccessor(backend: string, value: string, models: 
   const namespace = slash < 0 ? "" : value.slice(0, slash + 1);
   const provider = (backend === "opencode" || backend === "pi") ? namespace.slice(0, -1) : harnessProvider[backend];
   if (!provider || (namespace && namespace !== provider + "/")) return;
-  const successor = modelSuccessors[provider]?.[value.slice(namespace.length)];
-  if (typeof successor !== "string") return;
-  const candidate = namespace + successor;
-  return models.some(m => m.value === candidate && m.provider_id === providerId) ? candidate : undefined;
+  let current = value.slice(namespace.length);
+  let best: string | undefined;
+  for (let hop = 0; hop < 8; hop++) {
+    const next = modelSuccessors[provider]?.[current];
+    if (typeof next !== "string") break;
+    current = next;
+    const candidate = namespace + next;
+    if (models.some(m => m.value === candidate && m.provider_id === providerId)) best = candidate;
+  }
+  return best;
 }
 
 const isGooglePlanModelId = (value?: string | null): boolean =>
@@ -1811,7 +1851,9 @@ export async function listProviders(
   if (version === connectionVersion() && token === getJwt() && isConnected() && isAIProviderArray(list)) {
     const key = catalogStorageKey("/api/ai/providers", token);
     catalogMemory.set(key, list);
-    try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    if (!isDemoMode()) {
+      try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* ignore storage errors */ }
+    }
   }
   return list;
 }
@@ -2483,9 +2525,11 @@ export function recordMissionSyncCursor(rows: readonly Mission[], fullSync: bool
     syncedAt: fullSync ? Date.now() : (prev?.syncedAt ?? Date.now()),
     polls: fullSync ? 0 : ((prev?.polls ?? 0) + 1),
   };
-  try {
-    localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
-  } catch { /* ignore storage errors */ }
+  if (!isDemoMode()) {
+    try {
+      localStorage.setItem(missionCursorStorageKey(), JSON.stringify(next));
+    } catch { /* ignore storage errors */ }
+  }
 }
 
 export async function listMissions(limit = 200, options?: { updatedSince?: string }): Promise<Mission[]> {

@@ -66,9 +66,14 @@ export function remoteGoalPhase(
   return "blocked";
 }
 
-export function remoteGoalStatusLabel(projection: RemoteGoalProjection): string {
+export function remoteGoalStatusLabel(projection: RemoteGoalProjection, status?: string, reason?: string | null): string {
+  if (projection.phase === "active") {
+    if (reason === "awaiting_wakeup" || status === "awaiting_wakeup") return "Goal waiting for scheduled wakeup";
+    if (status === "waiting_background") return "Goal waiting for background work";
+  }
   if (projection.phase === "complete") return "Goal complete";
   if (projection.phase === "stopped") return "Goal stopped";
+  if (status === "failed" && reason === "remote_node_restarted") return "Goal interrupted";
   if (projection.phase === "blocked") return "Goal blocked";
   if (projection.phase === "paused") return "Goal paused";
   return projection.iteration > 0 ? `Goal in progress · iteration ${projection.iteration}` : "Goal in progress";

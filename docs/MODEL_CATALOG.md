@@ -189,3 +189,11 @@ remain excluded from the native harness, as before.
 Periodic refresh automatically recomputes the winners. OAuth sources that cannot
 be discovered still require the existing reviewed snapshot update workflow;
 this policy does not fabricate a newer release or guarantee CLI compatibility.
+
+## Claude 5.6
+
+Claude Code uses claude-opus-5-6 and claude-sonnet-5-6. Pi and OpenCode
+use the anthropic/ prefix. OpenRouter uses anthropic/claude-opus-5.6 and
+anthropic/claude-sonnet-5.6 within its own provider. The 5.5 choices remain
+valid for pinned missions. Recommend the newer model only when offered by
+the same provider. A catalog entry does not imply account entitlement.

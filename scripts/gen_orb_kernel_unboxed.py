@@ -34,7 +34,7 @@ os.environ.update(TURBO_LEAN_TELEMETRY="off", LEAN_NATIVE_TELEMETRY="off")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "shared/orb-spec/cabi/orb_kernel_unboxed.c"
 LEANSYS_REPO = "https://github.com/lfglabs-dev/lean-sys.git"
-LEANSYS_REV = "09a718d9358fd8ee6ecd39b891464867589c160f"
+LEANSYS_REV = "b90a82f2842152d48eb4f1d6680f7b865e6288a6"
 
 # Only scalar primitives with obvious C semantics are allowed; anything else
 # means the kernel started depending on the Lean runtime and must fail.

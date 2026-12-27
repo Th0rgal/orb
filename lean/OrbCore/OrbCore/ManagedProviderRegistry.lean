@@ -65,7 +65,19 @@ def catalogFields (provider : String) (capabilities : Option JVal := none)
         | .execSystemd => "exec_systemd" | .execSupervised => "exec_supervised")),
       ("sizes", .arr (match provider, capabilities with
         | "leanci", some body => (leanciCatalogProfiles body rate).map (fun (profile, capacity) =>
-            (sizeJson profile.size).setField "capacity" (.str capacity.wire))
+            (((sizeJson profile.size).setField "arch" (.str profile.arch)).setField
+              "lifecycle" (.obj #[
+                ("supports_extend", .bool profile.supportsExtend),
+                ("supports_free_stop", .bool profile.supportsStopResume),
+                ("supports_snapshots", .bool profile.supportsSnapshots)
+              ])).setField "capacity" (.str capacity.wire))
+        | "leanci", none => (leanciProfilesAt rate).map (fun profile =>
+            ((sizeJson profile.size).setField "arch" (.str profile.arch)).setField
+              "lifecycle" (.obj #[
+                ("supports_extend", .bool profile.supportsExtend),
+                ("supports_free_stop", .bool profile.supportsStopResume),
+                ("supports_snapshots", .bool profile.supportsSnapshots)
+              ]))
         | _, _ => entry.sizes.map sizeJson))]
 
 def catalogFieldsObserved (provider : String) (transport : Transport)

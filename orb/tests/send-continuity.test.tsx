@@ -71,7 +71,7 @@ it.each([
   expect(pendingMissionDetailRefresh(id)).toBeDefined();
   setActive(true);
   await waitFor(()=>expect(read).toHaveBeenCalledWith(id,{fresh:true,includeHistory:false}));
-  await waitFor(()=>expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain(blocked?'Goal blocked':'Goal in progress'));
+  await waitFor(()=>expect(view.container.querySelector('.remote-goal-status')?.textContent).toContain(blocked?'Goal blocked':'Goal waiting for scheduled wakeup'));
   expect(!!screen.queryByText('Resume Goal')).toBe(blocked);
   expect(pendingMissionDetailRefresh(id)).toBeUndefined();
  }finally{setMultiplexSyncEnabledForTest(false);setBackgroundSyncMode('auto');cacheReset();}
@@ -85,7 +85,7 @@ it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %
  const read=vi.mocked(getMission).mockResolvedValue(initial);
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
  const view=render(()=><NativeMissionView id={id} initial={initial}/>);
- await waitFor(()=>expect(screen.getByText('Goal in progress')).toBeDefined());
+ await waitFor(()=>expect(screen.getByText('Goal waiting for scheduled wakeup')).toBeDefined());
  const [,receive,lagged,ready,,,disconnect]=vi.mocked(streamMission).mock.calls.find(call=>call[0]===id)!;
  ready!();
  const recover=()=>{if(gap==='lag')lagged();else{disconnect!();ready!();}};
@@ -97,7 +97,7 @@ it.each(['lag','reconnect'])('refreshes Goal label and recovery together after %
  read.mockResolvedValue({...initial,state_revision:3});
  recover();
  await waitFor(()=>expect(screen.queryByText('Resume Goal')).toBeNull());
- expect(screen.getByText('Goal in progress')).toBeDefined();
+ expect(screen.getByText('Goal waiting for scheduled wakeup')).toBeDefined();
 });
 it('keeps the initial bubble mounted across native identity allocation and canonical receipt',async()=>{
  vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
@@ -552,7 +552,7 @@ it('reconciles missing final output on mount and status poll when reopening a se
    {type:'assistant_message' as const,eventId:'e79',sequence:79,data:{id:'e79',content:'Inference connection interrupted',success:false,resumable:true}},
    {type:'user_message' as const,eventId:'u82',sequence:82,data:{id:'u82',content:'[Automatic recovery] Inference connection interrupted stopped your previous turn.',source:'api:usage-limit-replay',queued:false}},
   ];
-  putTranscript(id,{items:buildTranscript(staleEvents),stream:staleEvents,fromLog:true,cursor:82});
+  putTranscript(id,{items:buildTranscript(staleEvents),stream:staleEvents,fromLog:true,rawIntervals:[[1,82]],cursor:82});
   expect(isMissionDirtyWhileUnfocused(id)).toBe(false);
 
   const completedMission:Mission={
@@ -609,7 +609,7 @@ it('reconciles missing final output on mount and status poll when reopening a se
    cacheReset();
    const pollId='7fd6aff9-poll-error-tail';
    const preRecoveryErrorEvents=staleEvents.slice(0,2);
-   putTranscript(pollId,{items:buildTranscript(preRecoveryErrorEvents),stream:preRecoveryErrorEvents,fromLog:true,cursor:79});
+   putTranscript(pollId,{items:buildTranscript(preRecoveryErrorEvents),stream:preRecoveryErrorEvents,fromLog:true,rawIntervals:[[1,79]],cursor:79});
    vi.mocked(getMission).mockResolvedValue({...completedMission,id:pollId});
    const pollFetched:string[]=[];
    let allowReply=false;
@@ -1015,7 +1015,7 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
    {type:'tool_call' as const,eventId:'tc-26558',sequence:26558,data:{tool_call_id:'call-28',name:'call_mcp_tool',args:{ToolName:'list_managed_machines'}}},
    {type:'tool_result' as const,eventId:'tr-26559',sequence:26559,data:{tool_call_id:'call-28',name:'call_mcp_tool',result:'{"active_machines":0}'}},
   ];
-  putTranscript(id,{items:buildTranscript(staleMidTurn),stream:staleMidTurn,fromLog:true,cursor:26559});
+  putTranscript(id,{items:buildTranscript(staleMidTurn),stream:staleMidTurn,fromLog:true,rawIntervals:[[26479,26559]],cursor:26559});
   applyLiveEventsToTranscriptCache(id,[{type:'mission_status_changed',data:{status:'completed',at:'2026-12-16T10:38:51Z'}}]);
 
   const completedMission:Mission={
@@ -1072,7 +1072,7 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
    {type:'user_message' as const,eventId:'u-1',sequence:26479,data:{id:'u-1',content:'Run wave 41',queued:false,at:'2026-12-16T10:17:33Z'}},
    {type:'assistant_message' as const,eventId:'a-151',sequence:26824,data:{id:'a-151',content:'Turn 151 interim reply.',success:true,at:'2026-12-16T10:34:11Z'}},
   ];
-  putTranscript(id2,{items:buildTranscript(settledTurn151),stream:settledTurn151,fromLog:true,cursor:26824,missionUpdatedAt:'2026-12-16T10:34:11Z'});
+  putTranscript(id2,{items:buildTranscript(settledTurn151),stream:settledTurn151,fromLog:true,rawIntervals:[[26479,26824]],cursor:26824,missionUpdatedAt:'2026-12-16T10:34:11Z'});
   const completedTurn152:Mission={...completedMission,id:id2,updated_at:'2026-12-16T10:38:51Z'};
   vi.mocked(getMission).mockResolvedValue(completedTurn152);
   fetchedUrls.length=0;
@@ -1114,4 +1114,17 @@ it('immediately resyncs a completed mission on open when cached transcript ends 
   setMultiplexSyncEnabledForTest(false);
   cacheReset();
  }
+});
+
+it('offers one goal recovery action after a forked worker restarts',async()=>{
+ const id='restart-fork';
+ const {getMission}=await import('../src/api');
+ const initial:Mission={id,title:null,status:'failed',history:[],created_at:'',updated_at:'',remote_node_id:'ashur',
+  tags:['forked-from:parent'],goal_mode:true,run_generation:156,state_revision:1,terminal_reason:'remote_node_restarted'};
+ vi.mocked(getMission).mockResolvedValue(initial);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ render(()=><NativeMissionView id={id} initial={initial}/>);
+ await waitFor(()=>expect(screen.getByText('Goal interrupted')).toBeDefined());
+ expect(screen.getAllByText('Resume Goal')).toHaveLength(1);
+ expect(screen.queryByText('Open original conversation')).toBeNull();
 });

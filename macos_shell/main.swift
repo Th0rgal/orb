@@ -1605,6 +1605,66 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         return scheme == "https" || scheme == "http" || scheme == "mailto"
     }
 
+    private static func normalizeDemoPreset(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "showcase": return "showcase"
+        case "stress": return "stress"
+        default: return nil
+        }
+    }
+
+    private static func isDemoValueToken(_ raw: String) -> Bool {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "showcase", "stress", "0", "false": return true
+        default: return false
+        }
+    }
+
+    static func parseDemoPreset(arguments: [String], environment: [String: String]) -> String? {
+        var cliOverride: (set: Bool, value: String?) = (false, nil)
+        var idx = 0
+        while idx < arguments.count {
+            let arg = arguments[idx]
+            if arg == "--demo" {
+                if idx + 1 < arguments.count {
+                    let next = arguments[idx + 1]
+                    if !next.hasPrefix("-") && isDemoValueToken(next) {
+                        cliOverride = (true, normalizeDemoPreset(next))
+                        idx += 2
+                        continue
+                    }
+                }
+                cliOverride = (true, "showcase")
+            } else if arg.hasPrefix("--demo=") {
+                let rawVal = String(arg.dropFirst("--demo=".count))
+                cliOverride = (true, normalizeDemoPreset(rawVal))
+            }
+            idx += 1
+        }
+        if cliOverride.set {
+            return cliOverride.value
+        }
+        if let envVal = environment["ORB_DEMO"] {
+            return normalizeDemoPreset(envVal)
+        }
+        return nil
+    }
+
+    static func appendDemoQuery(to baseURLString: String, preset: String?) -> String {
+        guard let preset, !preset.isEmpty else { return baseURLString }
+        let beforeHash: String
+        let hashSuffix: String
+        if let hashIdx = baseURLString.firstIndex(of: "#") {
+            beforeHash = String(baseURLString[..<hashIdx])
+            hashSuffix = String(baseURLString[hashIdx...])
+        } else {
+            beforeHash = baseURLString
+            hashSuffix = ""
+        }
+        let sep = beforeHash.contains("?") ? "&" : "?"
+        return "\(beforeHash)\(sep)demo=1&preset=\(preset)\(hashSuffix)"
+    }
+
     func installMainMenu() {
         let mainMenu = NSMenu()
 
@@ -2354,6 +2414,11 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         installMainMenu()
         installTerminationSignalHandlers()
         let env = ProcessInfo.processInfo.environment
+        let demoPreset = Self.parseDemoPreset(
+            arguments: Array(CommandLine.arguments.dropFirst()),
+            environment: env
+        )
+        let isDemoMode = (demoPreset != nil)
         let explicitPortEnv = env["ORB_LOCALD_PORT"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawPort = Int(explicitPortEnv) ?? 19479
         let preferredPort = (1024...65535).contains(rawPort) ? rawPort : 19479
@@ -2368,7 +2433,7 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             if let b = bundledLocald, FileManager.default.isExecutableFile(atPath: b.path) { return b }
             return nil
         }()
-        if let localdURL = resolvedLocald {
+        if !isDemoMode, let localdURL = resolvedLocald {
             let p = Process()
             p.executableURL = localdURL
             var childEnv: [String: String] = [
@@ -2394,10 +2459,13 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         }
 
         let ncEnv = env["ORB_NATIVE_CHROME"]?.lowercased()
-        let nativeChromeEnabled = (ncEnv != "0" && ncEnv != "false")
+        let nativeChromeEnabled = !isDemoMode && (ncEnv != "0" && ncEnv != "false")
         let initJs = Self.buildInitScript(port: port, token: token, nativeChrome: nativeChromeEnabled)
 
         let cfg = WKWebViewConfiguration()
+        if isDemoMode {
+            cfg.websiteDataStore = WKWebsiteDataStore.nonPersistent()
+        }
         // Keep the desktop shell's layer backing store and live sync active when occluded:
         // under memory pressure, WebKit's background page-visibility suppression marks remote
         // layer tiles volatile (`FailedToAcquireBufferSpan`), leaving non-isolated regions blank.
@@ -2473,12 +2541,18 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
         window.makeFirstResponder(webView)
         NSApp.activate(ignoringOtherApps: true)
         let preferredScheme = (env["ORB_URI_SCHEME"]?.lowercased() == "orb") ? "orb" : "tauri"
-        if let devUrl = env["ORB_DEV_URL"], let u = URL(string: devUrl), Self.isConfinedShellURL(u) {
+        if let devUrl = env["ORB_DEV_URL"],
+           let u = URL(string: Self.appendDemoQuery(to: devUrl, preset: demoPreset)),
+           Self.isConfinedShellURL(u) {
             webView.load(URLRequest(url: u))
-        } else if let u = URL(string: "\(preferredScheme)://localhost/") {
+        } else if let u = URL(string: Self.appendDemoQuery(to: "\(preferredScheme)://localhost/", preset: demoPreset)) {
             webView.load(URLRequest(url: u))
         } else if let html = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "dist") {
-            webView.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+            if isDemoMode, let annotatedFile = URL(string: Self.appendDemoQuery(to: html.absoluteString, preset: demoPreset)) {
+                webView.loadFileURL(annotatedFile, allowingReadAccessTo: html.deletingLastPathComponent())
+            } else {
+                webView.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+            }
         }
     }
 
@@ -2513,6 +2587,40 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
               let extMail = URL(string: "mailto:test@example.com"), Self.isSafeExternalOpenURL(extMail),
               let badJs = URL(string: "javascript:alert(1)"), !Self.isSafeExternalOpenURL(badJs) else {
             fputs("self-test failed: external open URL safety filter mismatch\n", stderr)
+            exit(1)
+        }
+
+        // Verify --demo / ORB_DEMO parser and demo query builder.
+        guard Self.parseDemoPreset(arguments: [], environment: [:]) == nil,
+              Self.parseDemoPreset(arguments: ["--demo"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: ["--demo=showcase"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: ["--demo=stress"], environment: [:]) == "stress",
+              Self.parseDemoPreset(arguments: ["--demo=1"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: ["--demo=true"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: ["--demo=0"], environment: ["ORB_DEMO": "1"]) == nil,
+              Self.parseDemoPreset(arguments: ["--demo=false"], environment: ["ORB_DEMO": "stress"]) == nil,
+              Self.parseDemoPreset(arguments: ["--demo", "stress"], environment: [:]) == "stress",
+              Self.parseDemoPreset(arguments: ["--demo", "showcase"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: ["--demo", "--other"], environment: [:]) == "showcase",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "1"]) == "showcase",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "true"]) == "showcase",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "showcase"]) == "showcase",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "stress"]) == "stress",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "STRESS"]) == "stress",
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "0"]) == nil,
+              Self.parseDemoPreset(arguments: [], environment: ["ORB_DEMO": "false"]) == nil else {
+            fputs("self-test failed: parseDemoPreset mismatch\n", stderr)
+            exit(1)
+        }
+        guard Self.appendDemoQuery(to: "tauri://localhost/", preset: nil) == "tauri://localhost/",
+              Self.appendDemoQuery(to: "tauri://localhost/", preset: "showcase") == "tauri://localhost/?demo=1&preset=showcase",
+              Self.appendDemoQuery(to: "http://127.0.0.1:1430/", preset: "stress") == "http://127.0.0.1:1430/?demo=1&preset=stress",
+              Self.appendDemoQuery(to: "http://127.0.0.1:1430/?foo=bar", preset: "stress") == "http://127.0.0.1:1430/?foo=bar&demo=1&preset=stress",
+              Self.appendDemoQuery(to: "tauri://localhost/#inbox", preset: "showcase") == "tauri://localhost/?demo=1&preset=showcase#inbox",
+              Self.appendDemoQuery(to: "tauri://localhost/?a=1#inbox", preset: "stress") == "tauri://localhost/?a=1&demo=1&preset=stress#inbox",
+              let demoConfinedURL = URL(string: Self.appendDemoQuery(to: "tauri://localhost/", preset: "showcase")),
+              Self.isConfinedShellURL(demoConfinedURL) else {
+            fputs("self-test failed: appendDemoQuery mismatch\n", stderr)
             exit(1)
         }
 

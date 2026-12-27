@@ -7,7 +7,7 @@ package «orb-desktop-native» where
 
 require «orb-spec» from ".."
 require «lean-ui» from git
-  "https://github.com/lfglabs-dev/lean-ui.git" @ "bb402c2c9727a4c001d173e733ff27ba1390e166" / "lean"
+  "https://github.com/lfglabs-dev/lean-ui.git" @ "8974ca94661fdea948f06a5c047e36eae214546a" / "lean"
 
 @[default_target]
 lean_lib «OrbDesktop» where

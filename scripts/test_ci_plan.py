@@ -121,7 +121,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # Linux job or an accidental ubuntu-24.04 -> ubuntu-latest change fails.
     FALLBACKS = {
         "ci.yml": {
-            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "publish-module-cache": "ubuntu-latest",
+            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "node-aarch64": "ubuntu-24.04-arm", "publish-module-cache": "ubuntu-latest",
             "fmt": "ubuntu-latest", "harness-contract": "ubuntu-24.04",
             "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-24.04",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
@@ -138,7 +138,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
-    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"test", "orb-desktop-shell", "ci-ok"},
+    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"test", "node-aarch64", "orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
 
     def test_native_cache_writers_and_readers_are_disjoint(self):
@@ -412,6 +412,8 @@ class PlanTest(unittest.TestCase):
         digest = ci_plan.hashlib.sha256(rules_path.read_bytes()).hexdigest()[:16]
         lifecycle_lean = (ROOT / "lean/OrbCore/OrbCore/ModelLifecycle.lean").read_text()
         self.assertIn(f"-- modelSuccessors.json sha256: {digest}", lifecycle_lean)
+        desktop = (ROOT / "lean/OrbDesktop/OrbDesktop/Core.lean").read_text()
+        self.assertIn(f"-- modelSuccessors.json sha256: {digest}", desktop)
         rules = ci_plan.json.loads(rules_path.read_text())
         for provider, mapping in rules["modelSuccessors"].items():
             for src in mapping:
@@ -585,6 +587,12 @@ class PlanTest(unittest.TestCase):
                   "orb/src/VirtualTurns.tsx"):
             self.assertIn("orb-performance", jobs([p]), p)
 
+    def test_desktop_dependency_inputs_select_browser_performance_and_nix(self):
+        nix = (ROOT / ".github/workflows/nix.yml").read_text()
+        for path in ("orb/package.json", "orb/pnpm-lock.yaml", "orb/pnpm-workspace.yaml"):
+            self.assertTrue({"orb-unit", "orb-browser", "orb-performance"} <= set(jobs([path])), path)
+            self.assertEqual(nix.count(f"      - '{path}'"), 2, path)
+
     def test_wakeup_mcp_runs_desktop_shell(self):
         for p in ("scripts/wakeup_mcp.py", "orb/tests/wakeup_mcp_test.py"):
             self.assertIn("orb-desktop-shell", jobs([p]), p)
@@ -656,6 +664,16 @@ class PlanTest(unittest.TestCase):
             r = ci_plan.plan([p], DOMAINS)
             self.assertTrue(r["full"], p)
             self.assertEqual(r["skipped"], [], p)
+
+    def test_demo_e2e_and_showcase_media_wiring(self):
+        self.assertEqual(ci_plan.claim("orb/scripts/capture-showcase.mjs", DOMAINS)["name"], "orb_web")
+        self.assertEqual(ci_plan.claim("scripts/run_demo_arm64_vm.py", DOMAINS)["name"], "policy")
+        self.assertEqual(ci_plan.claim("scripts/test_run_demo_arm64_vm.py", DOMAINS)["name"], "policy")
+        for wf_name in ("demo-e2e.yml", "showcase-media.yml"):
+            rel = f".github/workflows/{wf_name}"
+            self.assertEqual(ci_plan.claim(rel, DOMAINS)["name"], "ci")
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("\n  pull_request:", text, f"{wf_name} must remain non-blocking (no pull_request trigger)")
 
     def test_unknown_path_fails_closed(self):
         r = ci_plan.plan(["brand-new-dir/thing.bin"], DOMAINS)

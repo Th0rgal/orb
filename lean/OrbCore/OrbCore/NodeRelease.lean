@@ -187,7 +187,7 @@ def loadCliBundleManifestJVal (dataRoot : String) : IO JVal := do
           return jv
   return defaultCliBundleManifestJVal
 
-private def probeAgyBinaryVersion (path : String) (fallback : String) : IO String := do
+private def probeAgyBinaryVersion (path : String) : IO String := do
   if let some envVer ← getEnvNonEmpty "ORB_CLI_BUNDLE_AGY_VERSION" then
     return envVer.trimAscii.toString
   let fp := System.FilePath.mk path
@@ -195,18 +195,12 @@ private def probeAgyBinaryVersion (path : String) (fallback : String) : IO Strin
     let cached? ← agyVersionCache.atomically do return (← get).get? path
     if let some (sz, mt, ver) := cached? then
       if sz == md.byteSize && mt == md.modified then
-        return if ver.isEmpty then fallback else ver
-    let mut probed := ""
-    match ← (IO.Process.output { cmd := "timeout", args := #["3s", path, "--version"] }).toBaseIO with
-    | .ok out =>
-      if out.exitCode == 0 then
-        let firstLine := ((out.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
-        probed := OrbNode.AutoUpdate.normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
-    | .error _ => pure ()
+        return ver
+    let probed ← OrbNode.AutoUpdate.probeCliVersion path
     agyVersionCache.atomically do
       modify (·.insert path (md.byteSize, md.modified, probed))
-    return if probed.isEmpty then fallback else probed
-  return fallback
+    return probed
+  return ""
 
 /-- When `cli_bundle.harnesses.agy` has no explicit download URL and Core has an `agy` binary
     for `normArch`, serve it directly from `/api/node-releases/binaries/agy?arch=<arch>` so
@@ -218,8 +212,8 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
   let curUrl := (agyEntry?.bind (·.fieldStr? "url")).getD ""
   if !curUrl.isEmpty then return cliBundle
   let some (agyPath, agySha, _) ← resolveReleaseBinaryPathMeta? "agy" normArch | return cliBundle
-  let curVer := (agyEntry?.bind (·.fieldStr? "version")).getD "1.5.18"
-  let agyVer ← probeAgyBinaryVersion agyPath curVer
+  let agyVer ← probeAgyBinaryVersion agyPath
+  if agyVer.isEmpty then return cliBundle
   let newAgy := JVal.obj #[
     ("bin", .str "agy"),
     ("version", .str agyVer),
@@ -239,12 +233,26 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
 /-- The `aarch64` builds of the default x86_64 entries (Codex, Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
     An entry a manifest override changed is left as it is. -/
 private def aarch64CliEntries : Array (String × String × JVal) := #[
+  ("claude", "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.322.tgz", JVal.obj #[
+    ("bin", .str "claude"),
+    ("version", .str "2.1.322"),
+    ("url", .str "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.322.tgz"),
+    ("sha256", .str "74da2ac1f318733a976390a48486756ed8fd99dcc4bdb0b484e3cfd63f61ae5c"),
+    ("format", .str "npm-tgz"),
+    ("entry", .str "package/claude")]),
   ("codex", "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz", JVal.obj #[
     ("bin", .str "codex"),
     ("version", .str "0.177.3"),
     ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz"),
     ("sha256", .str "b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd"),
     ("format", .str "codex-npm-tgz")]),
+  ("opencode", "https://github.com/anomalyco/opencode/releases/download/v1.19.3/opencode-linux-x64-baseline.tar.gz", JVal.obj #[
+    ("bin", .str "opencode"),
+    ("version", .str "1.19.3"),
+    ("url", .str "https://github.com/anomalyco/opencode/releases/download/v1.19.3/opencode-linux-arm64.tar.gz"),
+    ("sha256", .str "7900818a6a98881edbbadab4b7525940eff3b9750040c200481f9f56cacee405"),
+    ("format", .str "tar.gz"),
+    ("entry", .str "opencode")]),
   ("pi", "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz", JVal.obj #[
     ("bin", .str "pi"),
     ("version", .str "1.9.0"),

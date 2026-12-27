@@ -208,7 +208,7 @@ mcp_sandboxed_assistant_start_mission(
 # zai, minimax, kimi, spark
 ```
 
-**Fable 5.2 and Mythos 5.2.** Virtuals is deprecated and no longer available. Claude Code defaults to Opus (`claude-opus-5-5`). For demanding reasoning and long-horizon agentic work, pass `model_override="claude-fable-5-2"` on `backend="claudecode"` (or `anthropic/claude-fable-5-2` on `opencode`); for Mythos-class reasoning on verified organizations, pass `model_override="claude-mythos-5-2"`. Older `claude-fable-5-1` / `claude-fable-5` IDs remain only for explicit compatibility and are never selected by default. Do NOT use `opencode` + `virtuals/...` — Virtuals has been removed from the provider catalog.
+**Fable 5.2 and Mythos 5.2.** Virtuals is deprecated and no longer available. For Claude Code use `claude-opus-5-6` or `claude-sonnet-5-6` where available. For demanding reasoning and long-horizon agentic work, pass `model_override="claude-fable-5-2"` on `backend="claudecode"` (or `anthropic/claude-fable-5-2` on `opencode`); for Mythos-class reasoning on verified organizations, pass `model_override="claude-mythos-5-2"`. Older `claude-fable-5-1` / `claude-fable-5` IDs remain only for explicit compatibility and are never selected by default. Do NOT use `opencode` + `virtuals/...` — Virtuals has been removed from the provider catalog.
 
 **Model ID gotchas:**
 - Z.AI: `glm-5.2`, `glm-5.1`, `glm-5-turbo` (lowercase, hyphenated)

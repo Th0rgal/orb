@@ -3,7 +3,7 @@ import { seenTurnStart, turnStartedAt } from "./TurnStatus";
 import { toMs, turnAgo, turnDate, turnTiming, workedFor, type TurnTiming } from "./turnTiming";
 import { useTooltip } from "./Tooltip";
 import { formatElapsed, useNow } from "./time";
-import {AutomaticReminder, reminderMessages} from "./AutomaticReminder";
+import {AutomaticReminder, reminderFor} from "./AutomaticReminder";
 import { ErrorToast } from "./toast";
 import {PromptEditor} from "./PromptEditor";
 import {VirtualTurns} from "./VirtualTurns";
@@ -16,7 +16,7 @@ import { FileReferenceContext } from "./fileReferenceContext";
 import { copyText } from "./clipboard";
 import { currentUser } from "./api";
 import { remoteLog } from "./remoteLog";
-import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
+import { ErrorNotice, isNonResumableError, isWorkerRestart } from "./ErrorNotice";
 // Shown only on a turn Google refused pending verification: loaded with its first such error.
 const VerifyAccountActions = lazy(() => import("./VerifyAccountActions").then(m => ({ default: m.VerifyAccountActions })));
 import { forkContext } from "./forkContext";
@@ -727,11 +727,6 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
   // Reconcile by stable keys: existing WorkFold/ToolRow instances and parsed
   // historical Markdown survive token updates and history resynchronization.
   const disclosures=new Map<string,boolean>();
-  const reminders = createMemo<Map<string, import("./AutomaticReminder").Reminder>>(
-    () => reminderMessages(p.items),
-    new Map(),
-    { equals: (a, b) => a.size === b.size && [...a].every(([k, v]) => b.get(k)?.origin === v.origin && b.get(k)?.seconds === v.seconds) },
-  );
   const checklist = createMemo(() => latestTaskList(p.items), null, { equals: sameChecklist });
   const followUps = createMemo(
     () => collectFollowUps(p.items),
@@ -757,7 +752,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     let turnIdx = 0;
     for (const item of nonQueuedItems()) {
       if (item.kind !== "user") continue;
-      if (backgroundWake(item.text, item.source) || reminders().has(item.key)) continue;
+      if (backgroundWake(item.text, item.source) || reminderFor(item)) continue;
       turnIdx += 1;
       const found = byTurn.get(turnIdx);
       if (found) map.set(item.key, found);
@@ -769,13 +764,13 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     for (let i = g.length - 1; i >= 0; i--) if (g[i].kind === "error") return g[i].key;
     return null;
   });
-  // An observer may attach after mount. Keep the input text items separate
-  // from Solid's mutable keyed store only in transcripts offering this hook.
+  // The store can promote a live row to a receipt key. Keep those mutable
+  // rows and any observed projection separate from the input transcript.
   const observed = "onTextRow" in p;
   const turns=createMemo<Array<{key:string;items:Grouped[]}>>((previous)=>{
     const cached=new Map(previous?.map(row=>[row.key,row]));
     const rows:Array<{key:string;items:Grouped[]}>=[];
-    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(observed && item.kind === "text" ? { ...item } : item);}
+    for(const item of groups()){if(item.kind==='user'||!rows.length)rows.push({key:item.key,items:[]});rows[rows.length-1].items.push(item.kind === "text" && (observed || item.live) ? { ...item } : item);}
     return rows.map(row=>{const old=cached.get(row.key);return old&&old.items.length===row.items.length&&old.items.every((item,index)=>item===row.items[index])?old:row;});
   },[]);
   const [turnStore,setTurns]=createStore<Array<{key:string;items:Grouped[]}>>([]);
@@ -785,16 +780,31 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
   createEffect(()=>{
     const next=turns(),prev=shownTurns;shownTurns=next;
     if(next.length<prev.length||prev.some((row,i)=>row!==next[i]&&row.key!==next[i].key)){setTurns(reconcile(next,{key:'key'}));return;}
-    batch(()=>{for(let i=0;i<next.length;i++)if(next[i]!==prev[i])setTurns(i,reconcile(next[i],{key:'key'}));});
+    batch(() => {
+      for (let i = 0; i < next.length; i++) {
+        if (next[i] === prev[i]) continue;
+        // The cumulative bubble belongs to this user turn. Promote its
+        // existing store entry before keyed reconciliation inserts tools
+        // or replaces its provisional identity with the durable receipt.
+        const old = prev[i]?.items;
+        const live = old?.findIndex(item => item.kind === "text" && item.cumulative && item.live);
+        if (live != null && live >= 0) {
+          const receipt = next[i].items.find(item => item.kind === "text" && item.cumulative && !item.live);
+          if (receipt && !old.some(item => item.key === receipt.key))
+            setTurns(i, "items", live, "key", receipt.key);
+        }
+        setTurns(i, reconcile(next[i], { key: "key" }));
+      }
+    });
   });
-  const searchText=(turn:{items:Grouped[]})=>turn.items.map(item=>item.kind==='user'?(reminders().has(item.key)?'':userMessageText(item.text,item.source)??''):item.kind==='text'?markdownText(remoteLog(item.text).text):'').filter(Boolean).join('\n');
+  const searchText=(turn:{items:Grouped[]})=>turn.items.map(item=>item.kind==='user'?(reminderFor(item)?'':userMessageText(item.text,item.source)??''):item.kind==='text'?markdownText(remoteLog(item.text).text):'').filter(Boolean).join('\n');
   // Rough height of a turn before it is first measured, from its text: rows
   // paged in above the reader start close to their real size, so the scroll
   // correction when they are measured is small instead of hundreds of px.
   const wrapped=(text:string,width:number)=>text.split('\n').reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/width)),0);
   const estimateTurn=(turn:{items:Grouped[]})=>turn.items.reduce((h,item)=>{
     if (item.kind === 'user') {
-      if (reminders().has(item.key)) return h + 32;
+      if (reminderFor(item)) return h + 32;
       const visible = userMessageText(item.text, item.source);
       return visible ? h + 54 + 21 * wrapped(visible, 92) : h;
     }
@@ -804,9 +814,9 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     }
     return h + (item.kind === 'error' ? 64 : 34);
   },0);
-  const turnTip = useTooltip<TurnTiming>(TURN_TIP_ID, t => <><div class="row-tip-title">{turnDate(t.completedAt)}</div><Show when={t.workedMs !== undefined}><div class="row-tip-meta">Worked for {workedFor(t.workedMs!)}</div></Show></>, { placement: "top-end", width: 200, class: "turn-tip" });
+
   return (
-    <TurnTipContext.Provider value={turnTip}><FollowUpsContext.Provider value={followUps}>
+    <TurnTimes id="turn-time-tip"><FollowUpsContext.Provider value={followUps}>
       <ToolCallLoaderContext.Provider value={p.loadToolCall}><DisclosureState.Provider value={disclosures}><VirtualTurns items={turnStore} estimate={estimateTurn} text={searchText} prepare={p.prepareSearch} needsPrepare={p.needsPrepareSearch} sizeKey={p.sizeKey} initialBottom={p.initialBottom}>{turn=><For each={turn.items}>
         {(item) => {
           switch (item.kind) {
@@ -822,7 +832,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
             case "user":
               // Only the turn still waiting for a reply animates: once anything
               // has been said or done after it, the work is visible on its own.
-              return <Show when={backgroundWake(item.text, item.source)} fallback={<Show when={reminders().get(item.key)} fallback={<UserTurn messageKey={item.key} text={item.text} images={item.images} source={item.source} senderUsername={item.senderUsername} attached={item.attached} onSend={p.onSend ? text => p.onSend!(text, item.messageId ?? (item.sequence !== undefined ? `seq:${item.sequence}` : undefined)) : undefined} pending={p.pending && item.key === lastUserKey()} sending={!!p.sending && item.messageId === p.sending} checkpoint={checkpointByUserKey().get(item.key)} onRestoreCheckpoint={p.onRestoreCheckpoint} />}>{reminder => <AutomaticReminder text={item.text} reminder={reminder()} />}</Show>}>
+              return <Show when={item.presentation !== "user" && backgroundWake(item.text, item.source)} fallback={<Show when={reminderFor(item)} fallback={<UserTurn messageKey={item.key} text={item.text} images={item.images} source={item.source} senderUsername={item.senderUsername} attached={item.attached} onSend={p.onSend ? text => p.onSend!(text, item.messageId ?? (item.sequence !== undefined ? `seq:${item.sequence}` : undefined)) : undefined} pending={p.pending && item.key === lastUserKey()} sending={!!p.sending && item.messageId === p.sending} checkpoint={checkpointByUserKey().get(item.key)} onRestoreCheckpoint={p.onRestoreCheckpoint} />}>{reminder => <AutomaticReminder text={item.text} reminder={reminder()} />}</Show>}>
                 {wake => <BackgroundWakeRow wake={wake()} />}
               </Show>;
             case "think":
@@ -844,7 +854,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
               return <ErrorNotice backend={p.backend} error={item.text} title={item.title ?? (item.cancelled ? "Mission cancelled" : "Mission failed")}>
                 <Show when={!item.cancelled && item.key === lastErrorKey()}>{p.recoveryActions?.(item.text, item.key)}</Show>
                 <Show when={item.accountAction} fallback={resume()}>{action => <Suspense fallback={resume()}><VerifyAccountActions action={action()} onRetry={!item.cancelled && item.key === lastErrorKey() ? p.onResume : undefined} fallback={resume()} /></Suspense>}</Show>
-                <Show when={p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
+                <Show when={!isWorkerRestart(item.text) && p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
               </ErrorNotice>;
             }
           }
@@ -854,20 +864,22 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
       <Show when={checklist()?.tasks.length}>
         <MissionTasksCard key={checklist()!.key} tasks={checklist()!.tasks} ended={p.working === false} outcome={turnOutcomeAfter(p.items, checklist()!.key)} />
       </Show>
-      {turnTip.surface}
-    </FollowUpsContext.Provider></TurnTipContext.Provider>
+    </FollowUpsContext.Provider></TurnTimes>
   );
 }
 
-const TURN_TIP_ID = "turn-time-tip";
+export function TurnTimes(p: { id: string; children: JSX.Element }) {
+  const turnTip = useTooltip<TurnTiming>(p.id, t => <><div class="row-tip-title">{turnDate(t.completedAt)}</div><Show when={t.workedMs !== undefined}><div class="row-tip-meta">Worked for {workedFor(t.workedMs!)}</div></Show></>, { placement: "top-end", width: 200, class: "turn-tip" });
+  return <TurnTipContext.Provider value={turnTip}>{p.children}{turnTip.surface}</TurnTipContext.Provider>;
+}
 type TurnTip = { bind: (value: TurnTiming) => Record<string, (event: never) => void> };
 /** One tooltip for every response row, so rows add no window listeners. */
 const TurnTipContext = createContext<TurnTip>();
-function TurnTime(p: { timing: TurnTiming }) {
+export function TurnTime(p: { timing: TurnTiming; sent?: boolean }) {
   const now = useNow(60_000);
   const tip = useContext(TurnTipContext);
   const label = createMemo(() => turnAgo(p.timing.completedAt, now()));
-  return <span class="response-time" tabindex="0" {...(tip?.bind(p.timing) ?? {})}><time datetime={new Date(p.timing.completedAt).toISOString()} aria-label={`Completed ${turnDate(p.timing.completedAt)}`}>{label()}</time></span>;
+  return <span class="response-time" tabindex="0" {...(tip?.bind(p.timing) ?? {})}><time datetime={new Date(p.timing.completedAt).toISOString()} aria-label={`${p.sent ? "Sent" : "Completed"} ${turnDate(p.timing.completedAt)}`}>{label()}</time></span>;
 }
 /** Latest known time in a turn, for an answer that carries none itself (a
  * harness receipt that stamped another bubble, narration-folded text, a

@@ -37,6 +37,8 @@ import {
   savePersistedTranscript,
 } from "../src/persistentCache";
 import {
+  heldAfterHistory,
+  storedToStream,
   getMissionOpenBundle,
   resetMissionOpenCapabilityForTest,
   setMultiplexSyncEnabledForTest,
@@ -89,7 +91,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     }));
     const result = await pending;
     expect(result.stream.map(e => e.data.content)).toEqual(["Saved"]);
-    expect(result.cursor).toBe(0);
+    expect(result.cursor).toBeUndefined();
   });
 
   it("preserves a cursorless live answer across an empty open and replaces its partial with history", async () => {
@@ -112,8 +114,8 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
       { id: 94, sequence: 94, event_type: "assistant_message", content: "Saved", timestamp: "" },
     ])));
     const stale = await refreshTranscript(id);
-    expect(stale.cursor).toBe(0);
-    expect(stale.stream.map(e => e.data.content)).toEqual(["question", "Preview"]);
+    expect(stale.cursor).toBeUndefined();
+    expect(stale.stream.map(e => e.data.content)).toEqual(["Preview", "question"]);
     const recovered = await refreshTranscript(id);
     expect(recovered.cursor).toBe(94);
     expect(recovered.stream.map(e => e.data.content)).toEqual(["question", "Saved"]);
@@ -132,7 +134,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
         page_max_seq: null, next_cursor: null,
       });
     }));
-    expect((await loadTranscript(id)).cursor).toBe(0);
+    expect((await loadTranscript(id)).cursor).toBeUndefined();
     const stream: StreamEvent[] = [
       { type: "assistant_message", sequence: 84, data: { content: "Earlier answer" } },
     ];
@@ -299,7 +301,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(fetch.mock.calls.at(-1)?.[0]).toBe(origin + "/api/health");
   });
 
-  it("hydrates pre-digested settled turns synchronously (syncBump) and consolidates desktop_bootstrap into 1 IPC", async () => {
+  it("hydrates pre-digested settled turns synchronously and consolidates desktop_bootstrap into 1 IPC", async () => {
     const invoked: string[] = [];
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
       invoke: vi.fn(async (cmd: string) => {
@@ -325,7 +327,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     expect(getJwt()).toBe("tok-boot");
     expect(localStorage.getItem("orb.theme")).toBe("dark");
 
-    // Persist a settled transcript and verify O(1) `settledItems` + `syncBump` frame-0 hydration!
+    // Persist a settled transcript and verify O(1) `settledItems` frame-0 hydration!
     vi.useFakeTimers();
     putTranscript("m-settled", {
       fromLog: true,
@@ -345,7 +347,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     forgetPrefetchPauses();
     cacheReset();
     const vBefore = transcriptVersion();
-    const hydrated = await hydrateTranscriptFromDisk("m-settled", { syncBump: true });
+    const hydrated = await hydrateTranscriptFromDisk("m-settled");
     expect(transcriptVersion()).toBeGreaterThan(vBefore);
     expect(hydrated?.items).toHaveLength(2);
     expect(hydrated?.settledItems).toHaveLength(2);
@@ -370,7 +372,7 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     } finally { stop(); }
   });
 
-  it("reconciles multiplex fallback IDs and canonical inbox pushes against stored answers", async () => {
+  it("reconciles multiplex fallback IDs for answers and six hourly reminders against history", async () => {
     const { checkInitialPage } = await import("../src/answerRecovery");
     let socket: { onmessage?: (ev: { data: string }) => void } | undefined;
     vi.stubGlobal("WebSocket", class {
@@ -416,6 +418,27 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
           expect(verdict(stored, received.at(-1)!)).toBe(value === true ? "accept" : "conflict");
         }
       }
+
+      const history: StreamEvent[] = [];
+      const start = received.length;
+      for (const sequence of [11077, 11105, 11123, 11141, 11344, 11408]) {
+        const wake = { mission_id: "m", sequence, timestamp: "", event_type: "user_message",
+          content: "Check progress", metadata: { source: "wakeup", presentation: "automatic_reminder",
+            origin: "time", delay_seconds: 3600 } };
+        history.push(storedToStream({ ...wake, id: sequence + 100000 })!,
+          { type: "assistant_message", sequence: sequence + 1, data: { content: "Answer " + sequence } });
+        send({ ...wake, type: "user_message", id: "seq-" + sequence,
+          id_synthetic: sequence === 11077 ? undefined : true });
+      }
+      const live = received.slice(start);
+      expect(live).toHaveLength(6);
+      const replay = buildTranscript([...history, ...heldAfterHistory(history, live)]);
+      expect(replay.filter(row => row.kind === "user")).toHaveLength(6);
+      expect(replay.at(-1)).toMatchObject({ kind: "text", text: "Answer 11408" });
+      expect(heldAfterHistory(history, live)).toEqual([]);
+      expect(buildTranscript([...history, ...live])).toHaveLength(12);
+      send({ type: "user_message", mission_id: "m", sequence: 11530, id: "seq-11530", id_synthetic: false });
+      expect(received.at(-1)?.data.id).toBe("seq-11530");
     } finally { stop(); }
   });
 

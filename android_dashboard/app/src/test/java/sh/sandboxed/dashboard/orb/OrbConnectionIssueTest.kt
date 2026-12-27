@@ -8,6 +8,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OrbConnectionIssueTest {
+    @Test fun reconnectBackoffCapsAndResetsOnOpen() {
+        val epoch = OrbCore.TransportEpochState(failThreshold = 10)
+        epoch.applyEndpoint("https://example.test", 0L)
+        var now = 100L
+        for (wait in listOf(2000L, 4000L, 8000L, 16000L, 30000L, 30000L)) {
+            epoch.noteWsFailure(null, now)
+            assertEquals(wait, epoch.reconnectDelayMs(now))
+            now += wait
+            assertEquals(0L, epoch.reconnectDelayMs(now))
+        }
+        epoch.noteWsReady(now)
+        epoch.noteWsFailure(null, now)
+        assertEquals(2000L, epoch.reconnectDelayMs(now))
+    }
+
     private val lanError = "Failed to connect to /192.168.1.5:8080"
 
     @Test fun privateAddresses() {

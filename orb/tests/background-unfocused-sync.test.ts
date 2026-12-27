@@ -400,6 +400,9 @@ describe("unopened live mission background sync & instant inbox_answer_push", ()
       ),
     );
 
+    sock.onmessage?.({data:JSON.stringify({type:"sync_caught_up",mission_id:"m-brand-new",cursor:42,replayed:0})});
+    expect(isMissionWarmLive("m-brand-new")).toBe(false);
+    expect(peekTranscript("m-brand-new")?.cursor).toBeUndefined();
     // Live incremental text_delta + assistant_message arrive BEFORE user ever clicks the mission!
     sock.onmessage?.({
       data: JSON.stringify({
@@ -556,7 +559,7 @@ describe("unopened live mission background sync & instant inbox_answer_push", ()
 });
 
 describe("two-stage viewport-tail-first cold reduction & terminal persistence coalescing", () => {
-  it("publishes newest 4 turns immediately on frame 0 when cold reduction exceeds 6 ms and hydrates older turns without losing live events", async () => {
+  it("publishes all turns on the first frame without losing live events", async () => {
     setConnection("http://cold-stage.test", "jwt-cold");
 
     // Build a 10-turn, 100-event cold transcript (10 events per turn: user + 4 tool_call/tool_result + assistant)
@@ -624,14 +627,12 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     });
 
     const frame0 = await loadTranscript("m-cold-large");
-    // Frame 0 immediately has newest 4 turns (turns 7..10) and did NOT block on older turns 1..6
     const frame0Users = frame0.items.filter((i) => i.kind === "user").map((i) => i.text);
-    expect(frame0Users).toEqual(["User turn 7", "User turn 8", "User turn 9", "User turn 10"]);
+    expect(frame0Users).toHaveLength(10);
     expect(
       frame0.items.some((i) => i.kind === "text" && i.text.includes("Assistant answer 10")),
     ).toBe(true);
 
-    // Live event arriving before idle hydration pass must NOT be lost!
     applyLiveEventsToTranscriptCache("m-cold-large", [
       {
         type: "assistant_message",
@@ -641,7 +642,6 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
       },
     ]);
 
-    // Wait for scheduled idle hydration pass to hydrate all 10 turns + live reply
     await vi.waitFor(() => {
       const hydrated = peekReadyTranscript("m-cold-large");
       const users = hydrated?.items.filter((i) => i.kind === "user") ?? [];
@@ -701,7 +701,7 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     expect(nativeCalls.some((c) => c.cmd === "ui_cache_put_transcript" && c.missionId === "m-mid")).toBe(true);
   });
 
-  it("never persists truncated 4-turn settledItems on early pagehide flush, persists full 10 turns after idle hydration, and cancels staged hydration on putTranscript", async () => {
+  it("persists all turns on early pagehide and restores them on restart", async () => {
     setConnection("http://cold-persist.test", "jwt-cold-persist");
 
     const events: StoredEvent[] = [];
@@ -778,11 +778,9 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     });
 
     const frame0 = await loadTranscript("m-cold-persist");
-    expect(frame0.stagedPending).toBe(true);
-    expect(frame0.items.filter((i) => i.kind === "user")).toHaveLength(4);
-    expect(idleQueue).toHaveLength(1);
+    expect(frame0.items.filter((i) => i.kind === "user")).toHaveLength(10);
+    expect(idleQueue).toHaveLength(0);
 
-    // 1. Early pagehide flush BEFORE idle hydration completes must NOT persist truncated 4-turn settledItems!
     window.dispatchEvent(new Event("pagehide"));
     await Promise.resolve();
     const earlyPersisted = await loadPersistedTranscriptTail<ReturnType<typeof peekReadyTranscript>>(
@@ -790,8 +788,7 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
       "m-cold-persist",
       200,
     );
-    expect(earlyPersisted?.snapshot?.settledItems).toEqual([]);
-    expect(earlyPersisted?.snapshot?.settledSeq).toBe(0);
+    expect(earlyPersisted?.snapshot?.settledSeq).toBe(100);
     expect(earlyPersisted?.snapshot?.stream).toHaveLength(100);
 
     // Cold boot from early flush rebuilds ALL 10 turns from stream (restore normal performance.now)
@@ -803,89 +800,9 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
     expect(rebootedEarly?.items.some((i) => i.kind === "user" && i.text === "Persist turn 1")).toBe(true);
     expect(rebootedEarly?.items.some((i) => i.kind === "user" && i.text === "Persist turn 10")).toBe(true);
 
-    // 2. Now test full idle hydration -> persistence -> restart round-trip
-    cacheReset();
-    forgetPrefetchPauses();
-    await clearPersistentCache();
-    resetPersistentCacheMemoryForTest();
-    idleQueue.length = 0;
-
-    fakeNow = 2000;
-    const perfSpy2 = vi.spyOn(performance, "now").mockImplementation(() => {
-      fakeNow += 7;
-      return fakeNow;
-    });
-
-    const staged2 = await loadTranscript("m-cold-persist");
-    expect(staged2.stagedPending).toBe(true);
-    // MissionView writes the merged tail back before idle rendering.
-    putTranscript("m-cold-persist", { ...staged2, items: [...staged2.items] });
-    expect(idleQueue).toHaveLength(1);
-
-    // Run idle hydration
-    perfSpy2.mockRestore();
-    const pendingIdle = idleQueue.shift()!;
-    expect(pendingIdle.cancelled).toBe(false);
-    pendingIdle.cb();
-
-    // A late preview must not undo the completed render.
-    putTranscript("m-cold-persist", { ...staged2 });
-    const hydrated = peekReadyTranscript("m-cold-persist")!;
-    expect(hydrated.stagedPending).toBeUndefined();
-    expect(hydrated.items.filter((i) => i.kind === "user")).toHaveLength(10);
-
-    // Flush persisted snapshot after hydration -> settledItems must hold all 10 turns!
-    flushPendingPersistedTranscripts();
-    await Promise.resolve();
-    const persistedFull = await loadPersistedTranscriptTail<ReturnType<typeof peekReadyTranscript>>(
-      historyScope(),
-      "m-cold-persist",
-      200,
-    );
-    expect(persistedFull?.snapshot?.settledSeq).toBe(100);
-    expect(
-      persistedFull?.snapshot?.settledItems?.filter((i) => i.kind === "user"),
-    ).toHaveLength(10);
-
-    // Simulate cold restart from SQLite/IDB: all 10 turns restore immediately
-    cacheReset();
-    forgetPrefetchPauses();
-    const rebootedFull = await hydrateTranscriptFromDisk("m-cold-persist");
-    expect(rebootedFull?.items.filter((i) => i.kind === "user")).toHaveLength(10);
-    expect(rebootedFull?.items.some((i) => i.kind === "user" && i.text === "Persist turn 1")).toBe(true);
-    expect(rebootedFull?.items.some((i) => i.kind === "text" && i.text.includes("Persist answer 10"))).toBe(true);
-
-    // 3. Overwriting via putTranscript cancels pending staged hydration
-    cacheReset();
-    forgetPrefetchPauses();
-    await clearPersistentCache();
-    resetPersistentCacheMemoryForTest();
-    idleQueue.length = 0;
-    fakeNow = 3000;
-    const perfSpy3 = vi.spyOn(performance, "now").mockImplementation(() => {
-      fakeNow += 7;
-      return fakeNow;
-    });
-    await loadTranscript("m-cold-persist");
-    perfSpy3.mockRestore();
-    expect(idleQueue).toHaveLength(1);
-    const replacementStream = [
-      { type: "user_message", sequence: 1, eventId: "u-rep", data: { id: "u-rep", content: "Replaced" } },
-    ];
-    putTranscript("m-cold-persist", {
-      fromLog: true,
-      cursor: 1,
-      items: buildTranscript(replacementStream),
-      stream: replacementStream,
-    });
-    expect(idleQueue[0].cancelled).toBe(true);
-    idleQueue[0].cb();
-    expect(peekReadyTranscript("m-cold-persist")?.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
-      "Replaced",
-    ]);
   });
 
-  it("preserves scheduled idle hydration across loadTranscript(id) disk reload (>6 ms) and early-return loadOlderTranscript", async () => {
+  it("keeps all turns during disk reload and early-return loadOlderTranscript", async () => {
     setConnection("http://disk-staged.test", "jwt-disk-staged");
 
     const events: StoredEvent[] = [];
@@ -978,30 +895,11 @@ describe("two-stage viewport-tail-first cold reduction & terminal persistence co
 
     const stagedDisk = await loadTranscript("m-disk-staged");
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(stagedDisk.stagedPending).toBe(true);
-    expect(stagedDisk.items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
-      "Disk turn 7",
-      "Disk turn 8",
-      "Disk turn 9",
-      "Disk turn 10",
-    ]);
-    // Scheduled idle callback must remain active (not cancelled by transcriptJob's fromDisk saveSnapshot)
-    // and not double-scheduled.
-    expect(idleQueue).toHaveLength(1);
-    expect(idleQueue[0].cancelled).toBe(false);
-
-    // An early-return loadOlderTranscript (hasOlder === false) during pending stage hydration must NOT cancel it
-    const olderNoop = await loadOlderTranscript("m-disk-staged");
-    expect(olderNoop.stagedPending).toBe(true);
-    expect(idleQueue).toHaveLength(1);
-    expect(idleQueue[0].cancelled).toBe(false);
-
-    // Fire the idle hydration callback -> hydrates all 10 turns and clears stagedPending
+    expect(stagedDisk.items.filter(i => i.kind === "user")).toHaveLength(10);
+    expect(idleQueue).toHaveLength(0);
+    await loadOlderTranscript("m-disk-staged");
     perfSpy2.mockRestore();
-    idleQueue[0].cb();
-
     const hydrated = peekReadyTranscript("m-disk-staged")!;
-    expect(hydrated.stagedPending).toBeUndefined();
     expect(hydrated.items.filter((i) => i.kind === "user")).toHaveLength(10);
     expect(hydrated.items.some((i) => i.kind === "user" && i.text === "Disk turn 1")).toBe(true);
     expect(hydrated.items.some((i) => i.kind === "user" && i.text === "Disk turn 10")).toBe(true);

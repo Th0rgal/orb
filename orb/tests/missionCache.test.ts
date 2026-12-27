@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { applyLiveEventsToTranscriptCache, flushPendingPersistedTranscripts, isMissionDirtyWhileUnfocused, isTranscriptBehindMission, missingReplyCursor, peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, refreshPresentationPreview, retainTranscript } from "../src/missionCache";
+import { applyLiveEventsToTranscriptCache, flushPendingPersistedTranscripts, isMissionDirtyWhileUnfocused, isTranscriptBehindMission, missingReplyCursor, peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, noteMissionPresentationHint, retainTranscript } from "../src/missionCache";
 import { cacheReset, prefetchProjectLimit } from "../src/pageCache";
 import { buildTranscript, hasSettledTurnReply, type StreamItem } from "../src/transcriptModel";
 import { clearConnection, setConnection } from "../src/api";
@@ -31,7 +31,7 @@ describe("transcript first-paint cache", () => {
     putTranscriptItems("m1", [user("hi"), { kind: "text", key: "t", text: "mashed", live: false }]);
     expect(peekReadyTranscript("m1")?.items).toEqual([user("hi")]);
   });
-  it("marks spine-preview refresh detailsPending so peekReadyTranscript never returns tool-stripped items", async () => {
+  it("keeps full items through an unfocused presentation hint", async () => {
     const fullEvents = [
       { type: "user_message" as const, eventId: "u1", sequence: 1, data: { id: "u1", content: "hi" } },
       { type: "tool_call" as const, eventId: "tc1", sequence: 2, data: { tool_call_id: "c1", name: "bash", args: { command: "ls" } } },
@@ -40,25 +40,9 @@ describe("transcript first-paint cache", () => {
     const release = retainTranscript("m-spine");
     release();
     expect(peekReadyTranscript("m-spine")?.items.some(i => i.kind === "tool")).toBe(true);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        new Response(
-          JSON.stringify({
-            profile: "presentation",
-            activity: "Working…",
-            events: [
-              { id: 1, event_id: "u1", sequence: 1, event_type: "user_message", content: "hi", timestamp: "" },
-              { id: 5, event_id: "a5", sequence: 5, event_type: "assistant_message", content: "done", timestamp: "" },
-            ],
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        ),
-      ),
-    );
-    await refreshPresentationPreview("m-spine");
-    expect(peekReadyTranscript("m-spine")).toBeUndefined();
-    expect(peekTranscript("m-spine")).toMatchObject({ activity: "Working…", fromLog: true, detailsPending: true });
+    noteMissionPresentationHint("m-spine", "mission_activity", { max_seq: 5 });
+    expect(isMissionDirtyWhileUnfocused("m-spine")).toBe(true);
+    expect(peekReadyTranscript("m-spine")?.items.some(i => i.kind === "tool")).toBe(true);
   });
 });
 
@@ -114,7 +98,7 @@ it("sequence-merges raw backfill after a newer offscreen preview", async () => {
   expect(snap.items.some(item=>"text" in item && item.text.includes("Answer 20"))).toBe(true);
 });
 
-it("adopts an in-flight prefetch on loadTranscript instead of aborting and fetching twice, while immediately firing foreground preview", async () => {
+it("adopts an in-flight prefetch on loadTranscript instead of aborting and fetching twice, without a parallel snapshot", async () => {
   const { peekTranscript } = await import("../src/missionCache");
   cacheReset(); forgetPrefetchPauses();
   let releaseEvents!: () => void;
@@ -145,8 +129,7 @@ it("adopts an in-flight prefetch on loadTranscript instead of aborting and fetch
   await vi.waitFor(() => expect(eventFetches).toBe(1));
   expect(snapshotFetches).toBe(0);
   const pendingLoad = loadTranscript("m-adopt");
-  await vi.waitFor(() => expect(peekTranscript("m-adopt")?.detailsPending).toBe(true));
-  expect(snapshotFetches).toBe(1);
+  expect(snapshotFetches).toBe(0);
   releaseEvents();
   const snap = await pendingLoad;
   expect(eventFetches).toBe(1);
@@ -220,6 +203,7 @@ it("requires settled text after trailing tools and preserves dirty state across 
       stream: midTurnAt26559,
       fromLog: true,
       cursor: 26559,
+      rawIntervals: [[26479, 26559]],
       missionUpdatedAt: "2026-12-16T10:30:14Z",
     });
     // Unfocused terminal status closes the live preamble bubble (`live: false`) without advancing `cursor`.
@@ -255,6 +239,52 @@ it("requires settled text after trailing tools and preserves dirty state across 
     expect(hasSettledTurnReply(settledSnap.items)).toBe(true);
     expect(isTranscriptBehindMission(settledSnap, { updated_at: "2026-12-16T10:38:51Z" })).toBe(false);
   } finally {
+    clearConnection();
+    await clearPersistentCache();
+    forgetPrefetchPauses();
+    cacheReset();
+  }
+});
+
+it.each([false, true])("catches up a live sidebar mission from disk (opened during prefetch: %s)", async opened => {
+  const { noteLiveMissionIds, refreshTranscript } = await import("../src/missionCache");
+  const id = "live-disk-replay";
+  await clearPersistentCache();
+  setConnection("http://live-disk.test", "jwt-test");
+  try {
+    const stream = [{ type: "assistant_message" as const, sequence: 1, eventId: "a1", data: { content: "Old" } }];
+    putTranscript(id, { stream, items: buildTranscript(stream), fromLog: true, cursor: 1, rawIntervals: [[1,1]] });
+    flushPendingPersistedTranscripts();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    forgetPrefetchPauses();
+    cacheReset();
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/queue")) return new Response("[]");
+      reads++;
+      await gate;
+      expect(url).toContain("since_seq=1");
+      return new Response(JSON.stringify({protocol:1, mission:{id}, max_seq:2, next_cursor:2, page_max_seq:2, events:[{ id: 2, sequence: 2, event_id: "a2", event_type: "assistant_message", content: "Latest", timestamp: "" }]}),
+        { headers: { "X-Orb-Events-Protocol": "1", "X-Has-More": "false", "X-Next-Cursor": "2", "X-Page-Max-Sequence": "2" } });
+    }));
+    noteLiveMissionIds([id]);
+    prefetchTranscript(id);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    expect(peekReadyTranscript(id)?.cursor).toBe(1);
+    const foreground = opened ? refreshTranscript(id) : undefined;
+    release();
+    if (foreground) expect((await foreground).cursor).toBe(2);
+    await vi.waitFor(() => expect(peekReadyTranscript(id)?.cursor).toBe(2));
+    expect(isMissionDirtyWhileUnfocused(id)).toBe(false);
+    expect((await loadTranscript(id)).stream.map(e => e.sequence)).toEqual([1, 2]);
+    prefetchTranscript(id);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(reads).toBe(1);
+  } finally {
+    noteLiveMissionIds([]);
+    vi.unstubAllGlobals();
     clearConnection();
     await clearPersistentCache();
     forgetPrefetchPauses();

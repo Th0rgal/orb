@@ -88,7 +88,8 @@ internal sealed class OrbMdBlock {
     data class Heading(val level: Int, val text: String) : OrbMdBlock()
     data class Paragraph(val text: String) : OrbMdBlock()
     data class CodeBlock(val language: String, val code: String) : OrbMdBlock()
-    data class ListBlock(val ordered: Boolean, val items: List<String>) : OrbMdBlock()
+    /** `start`: the number of the first item of an ordered list. */
+    data class ListBlock(val ordered: Boolean, val items: List<String>, val start: Int = 1) : OrbMdBlock()
     data class Quote(val text: String) : OrbMdBlock()
     /** All-empty `headers`: a loose pipe table without a header row (hidden). */
     data class Table(val headers: List<String>, val rows: List<List<String>>, val rightAligned: List<Boolean> = emptyList()) : OrbMdBlock()
@@ -97,12 +98,31 @@ internal sealed class OrbMdBlock {
     data object Divider : OrbMdBlock()
 }
 
+internal data class OrbTranscriptItem(val turn: OrbTurn, val index: Int = -1, val block: OrbMdBlock? = null, val footer: Boolean = false) {
+    val key = "${turn.id}:$index"
+    val contentType = block?.javaClass ?: turn.javaClass
+}
+
+internal fun transcriptItems(turn: OrbTurn, stream: OrbStreamBlocks? = null): List<OrbTranscriptItem> {
+    if (turn !is OrbTurn.Assistant || turn.text.isBlank() || turn.text.contains("<file", true) ||
+        turn.text.contains("<image", true) || OrbQuizParser.split(turn.text).any { it is OrbSegment.Quiz }
+    ) return listOf(OrbTranscriptItem(turn))
+    val cleaned = cleanRichText(turn.text, turn.isStreaming)
+    val blocks = if (turn.isStreaming && stream != null) stream.blocks(cleaned) else OrbMdCache.parse(cleaned)
+    if (blocks.size < 2) return listOf(OrbTranscriptItem(turn))
+    return buildList {
+        if (!turn.isStreaming) add(OrbTranscriptItem(turn, footer = true))
+        for (index in blocks.indices.reversed()) add(OrbTranscriptItem(turn, index, blocks[index]))
+    }
+}
+
 @Composable
-private fun OrbNativeMarkdown(
+internal fun OrbNativeMarkdown(
     markdown: String,
     tone: OrbRichTextTone,
     modifier: Modifier = Modifier,
-    streaming: Boolean = false
+    streaming: Boolean = false,
+    singleBlock: OrbMdBlock? = null
 ) {
     val context = LocalContext.current
     val files = LocalOrbFiles.current
@@ -112,7 +132,8 @@ private fun OrbNativeMarkdown(
         if (truncated) inlinePreview(markdown, MAX_TRANSCRIPT_ROW_CHARS) else markdown
     }
     val streamBlocks = remember { OrbStreamBlocks() }
-    val blocks = remember(effectiveSource, streaming) {
+    val blocks = remember(effectiveSource, streaming, singleBlock) {
+        if (singleBlock != null) return@remember listOf(singleBlock)
         runCatching {
             if (streaming) streamBlocks.blocks(effectiveSource) else OrbMdCache.parse(effectiveSource)
         }.getOrElse { listOf(OrbMdBlock.Paragraph(effectiveSource)) }
@@ -179,7 +200,7 @@ private fun OrbNativeMarkdown(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = if (block.ordered) "${itemIdx + 1}." else "•",
+                                    text = if (block.ordered) "${block.start + itemIdx}." else "•",
                                     color = OrbStyle.textSecondary,
                                     fontSize = 14.sp,
                                     lineHeight = 21.sp
@@ -672,13 +693,16 @@ private fun isMdTableSeparator(cells: List<String>): Boolean =
     }
 
 private fun parseStandaloneImage(trimmed: String): Pair<String, String>? {
-    if (!trimmed.startsWith("![") || !trimmed.endsWith(")")) return null
-    val closeBracket = trimmed.indexOf("](")
-    if (closeBracket < 2) return null
-    val alt = trimmed.substring(2, closeBracket)
-    val url = trimmed.substring(closeBracket + 2, trimmed.length - 1).trim()
-    if (url.isEmpty() || url.contains(')') || url.contains('\n')) return null
-    return alt to url
+    if (!trimmed.startsWith("![")) return null
+    val image = OrbMath.linkAt(trimmed, 1) ?: return null
+    return if (image.end == trimmed.length && image.url.isNotEmpty()) image.label to image.url else null
+}
+
+/** `# Title`. A line like `#2958 is merged` is text. */
+internal fun mdHeading(trimmed: String): OrbMdBlock.Heading? {
+    val hashes = trimmed.takeWhile { it == '#' }.length
+    if (hashes !in 1..6 || trimmed.getOrNull(hashes) != ' ') return null
+    return OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1))
 }
 
 private fun isDisplayMathStart(trimmed: String): Boolean =
@@ -692,6 +716,22 @@ internal fun isMdBlockStandaloneImage(trimmed: String): Boolean =
 
 internal fun isMdBlockDisplayMathStart(trimmed: String): Boolean =
     isDisplayMathStart(trimmed)
+
+private val orderedItem = Regex("""^\d{1,3}\. """)
+
+/** The text of an indented line that goes on with the list item above it, else null. */
+internal fun listContinuation(line: String): String? {
+    val t = line.trim()
+    if (t.isEmpty() || !line[0].isWhitespace()) return null
+    val startsBlock = t == "---" || t == "***" ||
+        listOf("```", "~~~", "- ", "* ", "> ").any(t::startsWith) || orderedItem.containsMatchIn(t) ||
+        isMdTableRow(t) || isDisplayMathStart(t) || parseStandaloneImage(t) != null
+    return if (startsBlock) null else t
+}
+
+internal fun MutableList<String>.continueLast(text: String) {
+    this[lastIndex] += "\n" + text
+}
 
 internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
     val blocks = mutableListOf<OrbMdBlock>()
@@ -721,13 +761,10 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
             idx++
             continue
         }
-        if (trimmed.startsWith("#")) {
-            val hashes = trimmed.takeWhile { it == '#' }.length
-            if (hashes in 1..4 && trimmed.length > hashes && trimmed[hashes] == ' ') {
-                blocks.add(OrbMdBlock.Heading(hashes, trimmed.drop(hashes + 1)))
-                idx++
-                continue
-            }
+        mdHeading(trimmed)?.let { heading ->
+            blocks.add(heading)
+            idx++
+            continue
         }
         if (isDisplayMathStart(trimmed)) {
             val openDelim = if (trimmed.startsWith("$$")) "$$" else "\\["
@@ -808,8 +845,10 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
                 val t = lines[idx].trim()
                 if (t.startsWith("- ") || t.startsWith("* ")) {
                     items.add(t.drop(2))
-                    idx++
-                } else break
+                } else {
+                    items.continueLast(listContinuation(lines[idx]) ?: break)
+                }
+                idx++
             }
             blocks.add(OrbMdBlock.ListBlock(false, items))
             continue
@@ -822,10 +861,12 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
                 val d = t.indexOf(". ")
                 if (d in 1..3 && t.substring(0, d).all { it.isDigit() }) {
                     items.add(t.substring(d + 2))
-                    idx++
-                } else break
+                } else {
+                    items.continueLast(listContinuation(lines[idx]) ?: break)
+                }
+                idx++
             }
-            blocks.add(OrbMdBlock.ListBlock(true, items))
+            blocks.add(OrbMdBlock.ListBlock(true, items, start = trimmed.substring(0, dotIdx).toInt()))
             continue
         }
         val paraLines = mutableListOf<String>()
@@ -834,7 +875,7 @@ internal fun parseMdBlocks(source: String): List<OrbMdBlock> {
             val t = l.trim()
             if (t.isEmpty() ||
                 t.startsWith("```") ||
-                t.startsWith("#") ||
+                mdHeading(t) != null ||
                 t.startsWith("- ") ||
                 t.startsWith("* ") ||
                 t.startsWith("> ") ||

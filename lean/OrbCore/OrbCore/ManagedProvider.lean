@@ -28,6 +28,9 @@ structure Machine where
       when the provider reports them. -/
   queuePosition : Option Nat := none
   etaSecs : Option Nat := none
+  /-- The provider's own reason for the machine's state, when it gives one. Upstream text:
+      compare it with known codes, never show or store it. -/
+  error : String := ""
   deriving Repr, BEq
 
 structure Snapshot where

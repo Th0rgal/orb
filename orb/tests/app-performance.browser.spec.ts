@@ -43,6 +43,9 @@ test('whole app: open, stream, switch, sidebar refresh and idle polls', async ({
    await row('Long mission').click();
    await expect(page.getByText('Step 59', {exact: true})).toBeVisible();
   });
+  // The replay ends in a final reply. Start a fresh turn before measuring deltas.
+  core.push('user_message', {mission_id: LONG, id: 'perf-follow-up', content: 'Summarize the changes.'});
+  await expect(page.getByText('Summarize the changes.', {exact: true})).toBeVisible();
   report.stream = await measure(page, core, async () => {
    for (let i = 0; i < 200; i++) {
     core.push('text_delta', {mission_id: LONG, content: `word${i} `});

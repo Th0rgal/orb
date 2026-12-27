@@ -226,6 +226,28 @@ class OrbReadCacheTest {
     }
 
     @Test
+    fun prefetchUpgradesSpineAndCanonicalRevisionThenResetClearsBothCaches() {
+        val events = "mission_events_$key"
+        val messages = "mission_msgs_$key"
+        val base = mapOf("mission_id" to key, "sequence" to 42, "event_type" to "assistant_message_canonical")
+        fun page(text: String, revision: Int, spine: Boolean) = listOf(OrbRow(base + mapOf(
+            "content" to text, "metadata" to mapOf("revision" to revision), "_spine" to spine)))
+        for (page in listOf(page("preview", 1, true), page("full original", 1, false), page("new", 2, false), page("stale preview", 3, true))) {
+            OrbReadCache.reconcilePrefetchedEvents(events, page)
+            OrbReadCache.reconcilePrefetchedHistory(messages, page)
+        }
+        val expected = OrbReadCache.readMemoryRows(events)
+        assertEquals("new", expected.single().str("content"))
+        assertEquals("new", OrbReadCache.readMemoryRows(messages).single().str("content"))
+        fun reset() = OrbReadCache.replaceResetTranscript(key, expected, emptyList(), OrbDisk.currentScope(),
+            OrbReadCache.clearEpoch(), OrbReadCache.missionMutationGeneration(key))
+        assertTrue(reset())
+        assertFalse(reset())
+        assertTrue(OrbReadCache.loadRows(events).isEmpty())
+        assertTrue(OrbReadCache.loadRows(messages).isEmpty())
+    }
+
+    @Test
     fun eventPrefetchRetainsEvictedConcurrentSave() = reconcileAcrossEviction(history = false)
 
     @Test

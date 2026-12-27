@@ -78,6 +78,10 @@ def claim (store : CoreStore) (mc : ManagedComputeStore) (req : Request) (newOwn
     let previousOwner := cell row 1
     if !(← siblingEnded store req previousOwner) then continue
     if ← hasActiveJobs store machineId then continue
+    let some (candidate, _) ← getManagedMachine? mc machineId | continue
+    if ManagedProvider.managedMachineArch req.provider req.size !=
+        ManagedProvider.managedMachineArch candidate.provider candidate.size then
+      continue
     let .ok taken ← execParamQuery mc.db
         ("UPDATE managed_machines SET owner_mission=?3 WHERE id=?1 AND owner_mission=?2 AND phase_code=1 " ++
          "AND cordoned=0 RETURNING id;") #[machineId, previousOwner, newOwner]

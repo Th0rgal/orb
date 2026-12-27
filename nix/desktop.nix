@@ -9,16 +9,21 @@ let
   # `.#orb-desktop.core` for live sidebar tests); building `orb-desktop`
   # itself never evaluates or compiles `OrbCore` or `OrbNode`.
   core = callPackage ./package.nix {inherit turbo-lean;};
+  uiManifest = [ ../orb/package.json ../orb/pnpm-lock.yaml ../orb/pnpm-workspace.yaml ];
+  uiSource = files: lib.fileset.toSource {
+    root = ../orb;
+    fileset = lib.fileset.unions (uiManifest ++ files);
+  };
   webUi = stdenv.mkDerivation {
     pname = "orb-ui";
     inherit (desktopBins) version;
-    src = ../orb;
+    src = uiSource [ ../orb/src ../orb/public ../orb/index.html ../orb/tsconfig.json ../orb/vite.config.ts ];
     pnpmDeps = fetchPnpmDeps {
       pname = "orb-desktop";
       inherit (desktopBins) version;
-      src = ../orb;
+      src = uiSource [];
       fetcherVersion = 5;
-      hash = "sha256-Dd/+Hxbe0bef8hp/37aIfpVgqYuf0XXPspotz8rW5fw=";
+      hash = "sha256-SXch5FjgfTkWAWJBHz8TAY2l4gcXZyW3y0mMxX6BtZ8=";
     };
     nativeBuildInputs = [nodejs pnpm pnpmConfigHook];
     ORB_BUILD_ID = revision;
@@ -31,7 +36,15 @@ in
 stdenv.mkDerivation {
   pname = "orb-desktop";
   version = desktopBins.version;
-  src = ../.;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../macos_shell/icons/icon.png
+      ../scripts/orb-signer-linux.py
+      ../nix/orb-desktop.hyprland.conf
+      ../nix/orb-desktop.hyprland.lua
+    ];
+  };
   passthru = {inherit core desktopBins webUi orb-webview-host;};
   dontConfigure = true;
   dontBuild = true;
@@ -60,6 +73,7 @@ stdenv.mkDerivation {
     # LeanUI + WPE WebKit, no GTK (docs/ui/leanui-wpe.md P4): default Linux desktop shell.
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-wpe" \
       --add-flags "--leanui-wpe" \
+      --set LEANUI_WEBVIEW_EMIT_THEME 1 \
       --set ORB_WEBVIEW_HOST "${orb-webview-host}/bin/orb-webview-host" \
       --set ORB_LOCALD_BIN "$out/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
       --set ORB_SIGNER_BIN "$out/bin/orb-signer" \

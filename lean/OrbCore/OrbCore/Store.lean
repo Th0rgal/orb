@@ -163,6 +163,17 @@ structure MissionEventDispatchState where
   queue    : Array PendingMissionEventNotice := #[]
   draining : Bool := false
 
+/-- Process-local diagnostics only. No prompts, keys, raw errors or routing decisions. -/
+structure InferenceSample where
+  mission : String
+  generation : Nat
+  request : String
+  started : Nat
+  output : Bool := false
+  finished : Bool := false
+  http : Nat := 0
+  deriving Inhabited
+
 /-- Core SQLite database bundle across `missions.db`, `projects.db`, `ask.db`, and `idempotency_keys.db`. -/
 structure CoreStore where
   rootDir             : String
@@ -172,6 +183,7 @@ structure CoreStore where
   askDb               : SqliteDb
   idempotencyDb       : SqliteDb
   closedRef           : IO.Ref Bool
+  inference? : Option (Std.Mutex (Array InferenceSample)) := none
   eventListenersRef?  : Option (IO.Ref (Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))) := none
   eventDispatchState? : Option (Std.Mutex MissionEventDispatchState) := none
 
@@ -218,6 +230,18 @@ def missionsSchemaSql : String :=
   remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS mission_handoff_jobs (" ++
+  "source_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,id TEXT PRIMARY KEY," ++
+  "successor_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,owner_id TEXT NOT NULL," ++
+  "session_epoch INTEGER NOT NULL,revision INTEGER NOT NULL,generation INTEGER NOT NULL," ++
+  "backend TEXT NOT NULL,model TEXT NOT NULL,effort TEXT NOT NULL,due INTEGER NOT NULL," ++
+  "deadline INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0," ++
+  "from_fork INTEGER NOT NULL DEFAULT 0,failure_code INTEGER NOT NULL DEFAULT 0,failure_body TEXT NOT NULL DEFAULT '');" ++
+  -- Preserve refused selections independently of the one live worker per source.
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_handoff_selection ON mission_handoff_jobs(" ++
+  "source_id,successor_id,owner_id,session_epoch,revision,generation,backend,model,effort);" ++
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_handoff_active ON mission_handoff_jobs(source_id) WHERE failure_code=0;" ++
+  "CREATE INDEX IF NOT EXISTS idx_handoff_pending ON mission_handoff_jobs(due) WHERE failure_code=0;" ++
   "CREATE TABLE IF NOT EXISTS mission_handoff_receipts (" ++
   "source_id TEXT PRIMARY KEY REFERENCES missions(id) ON DELETE CASCADE,successor_id TEXT NOT NULL," ++
   "request_revision INTEGER,request_generation INTEGER,committed_revision INTEGER NOT NULL,committed_generation INTEGER NOT NULL);" ++
@@ -417,7 +441,36 @@ def normalizeLegacyInfistarProvider (rawType rawName rawBaseUrl : String) : Stri
   else
     (pType, bTrim)
 
+private def btwParentSql (tags : String) : String :=
+  s!"(SELECT substr(value,12) FROM json_each(CASE WHEN json_valid({tags}) THEN {tags} ELSE '[]' END) " ++
+  "WHERE type='text' AND value GLOB 'btw-parent:*' LIMIT 1)"
+
+private def contextOrderSql :=
+  "COALESCE(json_extract(payload,'$.epoch'),0) DESC,COALESCE(json_extract(payload,'$.revision'),seq) DESC,seq ASC"
+
+private def contextFilterSql :=
+  "event_type='context' AND CASE WHEN json_valid(payload) THEN " ++
+  "json_type(payload,'$.used_tokens')='integer' AND json_extract(payload,'$.used_tokens')>=0 AND " ++
+  "json_type(payload,'$.limit_tokens')='integer' AND json_extract(payload,'$.limit_tokens')>0 AND " ++
+  "typeof(COALESCE(json_extract(payload,'$.epoch'),0))='integer' AND COALESCE(json_extract(payload,'$.epoch'),0)>=0 AND " ++
+  "typeof(COALESCE(json_extract(payload,'$.revision'),seq))='integer' AND COALESCE(json_extract(payload,'$.revision'),seq)>=0 END"
+
+/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
+    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
+    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
+def deadContinuationOwnerStatusesSql : String :=
+  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
+
 def missionsAdditiveAlters : Array String := #[
+  -- docs/specs/btw-full-access.md. Beside `missions`, so a decision commits with the authority it changes.
+  "CREATE TABLE IF NOT EXISTS full_access_requests(id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, title TEXT NOT NULL, " ++
+    "reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');",
+  "CREATE INDEX IF NOT EXISTS idx_full_access_mission ON full_access_requests(mission_id, status);",
+  -- A stopped, cancelled or failed mission can be resumed; its unanswered request must not come back with it.
+  "CREATE TRIGGER IF NOT EXISTS full_access_expires AFTER UPDATE OF status,superseded_by_mission_id ON missions " ++
+    "WHEN NEW.status IN (" ++ deadContinuationOwnerStatusesSql ++ ") OR COALESCE(NEW.superseded_by_mission_id,'')<>'' " ++
+    "OR (NEW.status='interrupted' AND NEW.terminal_reason IN ('hosted_stop','remote_goal_stopped')) BEGIN " ++
+    "UPDATE full_access_requests SET status='expired' WHERE mission_id=NEW.id AND status='pending'; END;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
@@ -554,6 +607,14 @@ def missionsAdditiveAlters : Array String := #[
   "CREATE INDEX IF NOT EXISTS idx_current_bubble ON mission_events(mission_id,(CASE WHEN seq > 0 THEN seq ELSE COALESCE(sequence,0) END) DESC,id DESC) WHERE event_type IN ('user_message','text_delta','assistant_message','assistant_message_canonical');",
   "CREATE INDEX IF NOT EXISTS idx_mission_events_mission_seq ON mission_events(mission_id, seq) WHERE seq > 0;",
   "CREATE INDEX IF NOT EXISTS idx_mission_events_mission_type_seq ON mission_events(mission_id, event_type, seq) WHERE seq > 0;",
+  "ALTER TABLE missions ADD COLUMN btw_parent TEXT;",
+  "CREATE INDEX IF NOT EXISTS idx_active_btw ON missions(btw_parent,owner_user_id,updated_at DESC,id DESC) WHERE btw_parent IS NOT NULL AND status NOT IN ('acknowledged','archived','deleted');",
+  "CREATE TRIGGER IF NOT EXISTS btw_insert AFTER INSERT ON missions WHEN instr(NEW.tags,'btw-parent:')>0 " ++
+    s!"BEGIN UPDATE missions SET btw_parent={btwParentSql "NEW.tags"} WHERE id=NEW.id; END;",
+  "CREATE TRIGGER IF NOT EXISTS btw_retag AFTER UPDATE OF tags ON missions WHEN OLD.tags IS NOT NEW.tags " ++
+    s!"BEGIN UPDATE missions SET btw_parent={btwParentSql "NEW.tags"} WHERE id=NEW.id; END;",
+  s!"UPDATE missions SET btw_parent={btwParentSql "missions.tags"} WHERE btw_parent IS NULL AND instr(tags,'btw-parent:')>0;",
+  s!"CREATE INDEX IF NOT EXISTS idx_context_version ON mission_events(mission_id,{contextOrderSql}) WHERE {contextFilterSql};",
   "CREATE INDEX IF NOT EXISTS idx_missions_updated_at ON missions(updated_at DESC);",
   "CREATE INDEX IF NOT EXISTS idx_missions_project_updated ON missions(project, updated_at DESC);",
   "CREATE INDEX IF NOT EXISTS idx_cloud_executions_mission_id ON cloud_executions(mission_id);",
@@ -569,7 +630,10 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE account_cyber_access ADD COLUMN hardware_key_at TEXT NOT NULL DEFAULT '';",
   "CREATE INDEX IF NOT EXISTS idx_mission_search_docs_mission ON mission_search_docs(mission_id);",
   "CREATE INDEX IF NOT EXISTS idx_mission_runs_mission ON mission_runs(mission_id);",
-  "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);"
+  "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);",
+  "ALTER TABLE mission_handoff_jobs ADD COLUMN from_fork INTEGER NOT NULL DEFAULT 0;",
+  "CREATE INDEX IF NOT EXISTS idx_transfer_queue ON remote_message_queue(mission_id,phase);",
+  "CREATE INDEX IF NOT EXISTS idx_transfer_outbox ON effect_outbox(mission_id,delivered,phase);"
 ]
 
 def projectsAdditiveAlters : Array String := #[
@@ -1583,7 +1647,8 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
       let closedRef ← IO.mkRef false
       let evListenersRef ← IO.mkRef (#[] : Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))
       let evDispatchState ← Std.Mutex.new ({} : MissionEventDispatchState)
-      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
+      let inference ← Std.Mutex.new (#[] : Array InferenceSample)
+      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, inference? := some inference, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
 
 /-- Idempotently close all SQLite handles in `CoreStore` (prevents double-close). -/
 def closeCoreStore (st : CoreStore) : IO Unit := do
@@ -1737,6 +1802,47 @@ structure ProxyAttemptRecord where
   totalMs : Nat
   stream : Bool
   keepaliveFrames : Nat := 0
+
+/-- New attempts evict the oldest sample. Late callbacks never resurrect evicted requests. -/
+def noteInference (store : CoreStore) (mid : String) (gen : Nat) (rid : String)
+    (start output finished : Bool) (http : Nat := 0) : IO Unit := do
+  let some cache := store.inference? | return
+  if mid.isEmpty || gen == 0 then return
+  let now ← IO.monoMsNow
+  cache.atomically do
+    let xs ← get
+    if start then
+      let recent := xs.filter fun x => x.request != rid && now - x.started < 3600000
+      let kept := if recent.size < 512 then recent else recent.extract 1 recent.size
+      set (kept.push { mission := mid, generation := gen, request := rid, started := now })
+    else
+      set (xs.map fun x =>
+        if x.request == rid && x.mission == mid && x.generation == gen && !x.finished then
+          { x with output := x.output || output, finished, http }
+        else x)
+
+def inferenceLabel (xs : Array InferenceSample) (mid : String) (gen now : Nat) : String := Id.run do
+  let rows := xs.filter fun x => x.mission == mid && x.generation == gen && now - x.started < 3600000
+  let some latest := rows.back? | return ""
+  if latest.output then return if latest.finished then "" else "Streaming"
+  if latest.finished && latest.http ≥ 200 && latest.http < 300 then return ""
+  let waiting := rows.filter fun x => !x.finished && !x.output
+  let failed := rows.filter fun x => x.finished && !x.output && x.http ≥ 400
+  let error := match failed.back? with
+    | some x => s!"Provider returned HTTP {x.http} before first output"
+    | none => ""
+  let some first := waiting[0]? | return error
+  let secs := (now - first.started) / 1000
+  let overlap := if waiting.size > 1 then s!" · {waiting.size} requests pending" else ""
+  if !error.isEmpty then return error ++ s!" · waiting {secs}s" ++ overlap
+  if secs < 10 then return ""
+  let label := if secs ≥ 60 then "Provider slow" else "Waiting for provider"
+  return s!"{label} · {secs}s without output" ++ overlap
+
+def readInferenceLabel (store : CoreStore) (mid : String) (gen : Nat) : IO String := do
+  let some cache := store.inference? | return ""
+  let rows ← cache.atomically do get
+  return inferenceLabel rows mid gen (← IO.monoMsNow)
 
 def recordProxyAttempt (store : CoreStore) (chainId missionId ownerUserId : String)
     (attempt : ProxyAttemptRecord) : IO Unit := do
@@ -2537,16 +2643,23 @@ def visibleContinuationSql : String :=
   "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
   "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
 
-/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
-    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
-    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
-def deadContinuationOwnerStatusesSql : String :=
-  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
-
 /-- `true` when `status` is one of `deadContinuationOwnerStatusesSql` (single source of truth). -/
 def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- A turn that was prepared with write tools must not start once they were revoked
+    (docs/specs/btw-full-access.md). `mode` is the authority the launch was built with; a revoke also
+    marks submissions already on their way. A failed read refuses. Runs in the caller's transaction. -/
+def launchRevokedUnlocked (st : CoreStore) (missionId mode jobId : String) : IO Bool := do
+  match ← execParamQueryUnlocked st.missionsDb
+      ("SELECT 1 WHERE (?2<>'readonly' AND EXISTS(SELECT 1 FROM missions m JOIN full_access_requests f ON f.mission_id=m.id " ++
+       "WHERE m.id=?1 AND m.authority_mode='readonly' AND f.status='revoked')) " ++
+       "OR EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=?3 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.authority_revoked')=1);")
+      #[missionId, mode, jobId] with
+  | .ok rows => return rows.size > 1
+  | .error _ => return true
 
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
@@ -2559,7 +2672,7 @@ def runRetrySourcesSql : String :=
 /-- Only this slot can be replaced, carried between turns or transferred.
     The prefix is a static SQL table alias (including the dot), never user input. -/
 def missionTimerSql (aliasPrefix : String) : String :=
-  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'full-access')"
 
 /-- Shared by restart and launch settlement. A run retry has its own occurrence
     identity, so another armed row cannot replace it. -/
@@ -4014,6 +4127,35 @@ structure TransferTarget where
   backend : String
   model? : Option String
   effort? : Option String
+  deriving Repr, DecidableEq
+
+/-- A confirmed stopped source may authorize the archive alongside an idle fork.
+    Keep the selection the operator actually requested, including optional defaults. -/
+structure ForkArchiveIntent where
+  id : String
+  sessionEpoch : UInt64
+  revision : Nat
+  generation : Nat
+  target : TransferTarget
+  now : UInt64
+  deriving Repr, DecidableEq
+
+def handoffArgs (source dest owner : String) (epoch : UInt64) (revision generation : Nat)
+    (target? : Option TransferTarget) : Array String :=
+  #[source, dest, owner, toString epoch, toString revision, toString generation,
+    (target?.map (·.backend)).getD "", (target?.bind (·.model?)).getD "", (target?.bind (·.effort?)).getD ""]
+
+def handoffInsertSql : String :=
+  "INSERT OR IGNORE INTO mission_handoff_jobs " ++
+  "(source_id,successor_id,owner_id,session_epoch,revision,generation,backend,model,effort,id,due,deadline,from_fork) " ++
+  "SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13 FROM missions m JOIN missions d " ++
+  "ON d.id=?2 AND d.parent_mission_id=m.id AND d.owner_user_id=m.owner_user_id " ++
+  "WHERE m.id=?1 AND m.owner_user_id=?3 AND m.state_revision=?5 AND m.run_generation=?6 " ++
+  "AND (?13='0' OR (d.status='awaiting_user' AND d.placement_kind<>'client' " ++
+  "AND m.placement_kind<>'client' AND m.superseded_by_mission_id='' AND m.status IN " ++
+  "('interrupted','cancelled','paused','completed','succeeded','failed','not_feasible','blocked','acknowledged'," ++
+  "'waiting_user','awaiting_user','waiting_for_user','needs_input','awaiting_approval','error','errored','timed_out'))) " ++
+  "RETURNING id;"
 
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
     `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
@@ -4140,8 +4282,34 @@ def setMissionStatusFromClientCascade
     (successorId : String := "")
     (blockedBy? : Option (IO.Ref (Array String)) := none)
     (expectedRevision? expectedGeneration? : Option Nat := none)
-    (target? : Option TransferTarget := none) : IO (Except String (Array String)) := do
+    (target? : Option TransferTarget := none)
+    (handoffJob? : Option String := none)
+    (revokeTransfer? : Option (String → IO (Except String Nat)) := none) : IO (Except String (Array String)) := do
+  let started ← IO.monoMsNow
+  let entered ← IO.mkRef started
   let result : Except String (Array String × Bool) ← withImmediateTx st.missionsDb do
+    entered.set (← IO.monoMsNow)
+    -- Revalidate the durable worker's authority inside the same writer transaction as adoption.
+    if let some job := handoffJob? then
+      let .ok rows ← execParamQueryUnlocked st.missionsDb
+          ("SELECT j.from_fork,d.status,d.state_revision,d.run_generation FROM mission_handoff_jobs j " ++
+           "JOIN users u ON u.id=j.owner_id JOIN missions d ON d.id=j.successor_id AND d.owner_user_id=j.owner_id " ++
+           "JOIN missions m ON m.id=j.source_id AND m.owner_user_id=j.owner_id " ++
+           "WHERE j.id=?1 AND j.source_id=?2 AND j.successor_id=?3 AND j.failure_code=0 " ++
+           "AND j.deadline>=CAST(?4 AS INTEGER) AND u.disabled=0 AND u.session_epoch=j.session_epoch;")
+          #[job, missionId, successorId, toString (← coreEpochSec)]
+        | return .error "transfer_authority_unavailable"
+      let some row := rows[1]? | return .error "transfer_source_changed"
+      if row[0]? == some "1" &&
+          (row[1]? != some "awaiting_user" || row[2]? != some "1" || row[3]? != some "1") then
+        return .error "successor_changed"
+    else if nextStatus == "acknowledged" then
+      -- A synchronous archive cannot choose a different successor while
+      -- the durable worker still owns the source.
+      let .ok pending ← execParamQueryUnlocked st.missionsDb
+          "SELECT 1 FROM mission_handoff_jobs WHERE source_id=?1 AND failure_code=0;" #[missionId]
+        | return .error "transfer_authority_unavailable"
+      if pending.size > 1 then return .error "transfer_lineage_conflict"
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -4233,6 +4401,10 @@ def setMissionStatusFromClientCascade
           -- archived missions' remaining armed continuations can never fire.
           if let .error e ← retireOwnerTerminalContinuationsUnlocked st id updatedAt then
             return .error e
+          -- The receipt must not outlive an interrupted post-commit queue cleanup.
+          if transfer then
+            if let some revoke := revokeTransfer? then
+              if let .error e ← revoke id then return .error e
         if transfer then
           let receipt ← execParamQueryUnlocked st.missionsDb
             ("INSERT OR REPLACE INTO mission_handoff_receipts " ++
@@ -4241,7 +4413,14 @@ def setMissionStatusFromClientCascade
             #[missionId, successorId, (expectedRevision?.map toString).getD "",
               (expectedGeneration?.map toString).getD ""]
           if let .error e := receipt then return .error e
+          -- The committed source version supersedes every old selection.
+          if let .error e ← execParamQueryUnlocked st.missionsDb
+              "DELETE FROM mission_handoff_jobs WHERE source_id=?1;" #[missionId] then return .error e
         return .ok (toArchive, transfer)
+  if !successorId.isEmpty then
+    let finished ← IO.monoMsNow
+    let acquired ← entered.get
+    IO.eprintln s!"[handoff] db_wait_ms={acquired - started} transaction_ms={finished - acquired} success={result.isOk}"
   match result with
   | .error e => return .error e
   | .ok (changed, adopted) =>
@@ -5443,7 +5622,7 @@ def noteRemoteJobWork (st : CoreStore) (mid jid : String) (now : UInt64)
   let col := if cpuOnly then "last_cpu_epoch" else "last_progress_epoch"
   let .ok rows ← execParamQuery st.missionsDb
     ("UPDATE remote_node_jobs SET " ++ col ++ "=CAST(?3 AS INTEGER) " ++
-     "WHERE job_id=?2 AND mission_id=?1 AND state='running' AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
+     "WHERE job_id=?2 AND mission_id=?1 AND state IN ('queued','running') AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
      "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?1 AND m.status='active' " ++
      "AND m.placement_job_id=?2) RETURNING job_id;")
     #[mid, jid, toString now] | return false
@@ -5637,6 +5816,48 @@ private def insertPreparedEventUnlocked (db : SqliteDb) (missionId : String) (se
       return .error "mission_event_insert_missing"
     return .ok ()
 
+private def automaticSources := #["api:usage-limit-replay", "background-task", "idle-worker-watchdog",
+  "transport_auto_resume", "remote-build-terminal", "task-board", "background_wake", "job", "durable_job_terminal"]
+
+def wakeupMetadata (trigger : String) (delay : Option Nat) : JVal :=
+  let presentation := if #["child_mission_terminal", "child_mission"].contains trigger then "child_settled"
+    else if trigger == "time" then "automatic_reminder" else "background_wake"
+  .obj #[("presentation", .str presentation), ("origin", .str trigger),
+    ("delay_seconds", ((delay.map JVal.nat).getD .null))]
+
+def stampPresentation (kind raw : String) : String := Id.run do
+  if kind != "user_message" then return raw
+  let doc := match OrbBin.Json.parse raw with
+    | .ok value@(.obj _) => value
+    | _ => JVal.obj #[("content", .str raw)]
+  let metadata := match doc.field? "metadata" with
+    | some value@(.obj _) => value
+    | _ => JVal.obj #[]
+  let field := fun name => match metadata.fieldOrNull name with
+    | .null => doc.fieldOrNull name
+    | value => value
+  let source := (field "source").asStr?.getD "user"
+  let supplied := (field "presentation").asStr?.getD ""
+  let presentation :=
+    if #["user", "automatic_reminder", "child_settled", "background_wake"].contains supplied then supplied
+    else if #["child_mission", "child_mission_terminal", "child_settled"].contains source then "child_settled"
+    else if #["wakeup", "scheduler", "automatic_reminder"].contains source then "automatic_reminder"
+    else if automaticSources.contains source || field "backgroundWake" != .null ||
+        field "resumePrompt" == .bool true || field "resumePrompt" == .nat 1 then "background_wake"
+    else "user"
+  let origin := ((metadata.fieldStr? "origin").orElse fun _ => doc.fieldStr? "origin").getD source
+  let delay := (metadata.fieldNat? "delay_seconds").orElse fun _ => doc.fieldNat? "delay_seconds"
+  let stamped := ((metadata.setField "presentation" (.str presentation)).setField "origin" (.str origin)).setField
+    "delay_seconds" ((delay.map JVal.nat).getD .null)
+  return renderCompact (doc.setField "metadata" stamped)
+
+def stampContextVersion (kind raw : String) (seq : UInt64) : String := Id.run do
+  if kind != "context" then return raw
+  let .ok doc := OrbBin.Json.parse raw | return raw
+  let epoch := (doc.fieldNat? "epoch").getD 0
+  let revision := (doc.fieldNat? "revision").getD seq.toNat
+  return renderCompact ((doc.setField "epoch" (.nat epoch)).setField "revision" (.nat revision))
+
 /-- Prepare domain changes and their event under a single SQLite write lock.
     Only use unlocked database operations in `prepare`. Returning no payload
     rolls back the transaction and returns a previous result without notifying
@@ -5675,6 +5896,7 @@ def appendPreparedMissionEvent {α : Type}
       let some payloadJson := payload?
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .ok (0, false, "", result)
+      let payloadJson := stampPresentation eventType payloadJson
       let seqRes ← execParamQueryUnlocked st.missionsDb
         nextEventSeqSql #[missionId]
       let .ok srs := seqRes
@@ -5686,6 +5908,7 @@ def appendPreparedMissionEvent {α : Type}
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error e
         nextSeq := nextSeq + 1
+      let payloadJson := stampContextVersion eventType payloadJson nextSeq
       let ins ← insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType payloadJson createdAt clientFields?
       match ins with
       | .error e =>
@@ -5724,13 +5947,45 @@ def appendPreparedMissionEvent {α : Type}
     | none, _ => pure ()
     return .ok (committedSeq, payloadJson, result)
 
+/-- Attach the exact version produced by a status transition while its write
+    lock is still held. Never infer a version later from the current mission:
+    an old notice could then appear to belong to a replacement turn. -/
+def appendPreparedMissionStatus {α : Type} (st : CoreStore) (missionId createdAt : String)
+    (prepare : IO (Except String (Option String × α))) :
+    IO (Except String (UInt64 × String × α)) := do
+  let versioned : IO (Except String (Option String × α)) := do
+    let prepared ← prepare
+    let .ok (some raw, result) := prepared | return prepared
+    let .ok doc := OrbBin.Json.parse raw | return .error "invalid_status_payload"
+    let some status := doc.fieldStr? "status" | return .error "missing_status"
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+        "SELECT run_generation,state_revision FROM missions WHERE id=?1 AND status=?2;" #[missionId, status]
+      | return .error "status_version_read_failed"
+    let some row := rows[1]? | return .error "status_version_mismatch"
+    let some generation := row[0]?.bind String.toNat? | return .error "invalid_status_generation"
+    let some revision := row[1]?.bind String.toNat? | return .error "invalid_status_revision"
+    let stamped := (doc.setField "run_generation" (.nat generation)).setField "state_revision" (.nat revision)
+    return .ok (some (renderCompact stamped), result)
+  appendPreparedMissionEvent st missionId "mission_status_changed" createdAt versioned
+
 /-- The final message anchors the batch so all notices follow the child commit. -/
 def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : String)
-    (events : Array (String × String)) : IO (Except String Unit) := do
+    (events : Array (String × String)) (intent? : Option ForkArchiveIntent := none) :
+    IO (Except String Unit) := do
+  let insert : IO (Except String Unit) := do
+    if let .error e ← insertNewMissionUnlocked st m historyJson then return .error e
+    if let some intent := intent? then
+      let args := handoffArgs m.parentMissionId m.id m.ownerUserId intent.sessionEpoch
+        intent.revision intent.generation (some intent.target)
+      let .ok rows ← execParamQueryUnlocked st.missionsDb handoffInsertSql
+          (args ++ #[intent.id, toString intent.now, toString (intent.now + 300), "1"])
+        | return .error "handoff_insert_failed"
+      if rows.size != 2 then return .error "transfer_source_changed"
+    return .ok ()
   let some (kind, body) := events.back?
-    | return ← withImmediateTx st.missionsDb (insertNewMissionUnlocked st m historyJson)
+    | return ← withImmediateTx st.missionsDb insert
   let prepare : IO (Except String (Option String × Unit)) := do
-    match ← insertNewMissionUnlocked st m historyJson with
+    match ← insert with
     | .error e => return .error e
     | .ok () => return .ok (some body, ())
   let result ← appendPreparedMissionEvent st m.id kind m.createdAt prepare (preceding := events.pop)
@@ -5749,15 +6004,12 @@ def appendMissionEvent
     return .ok (some payloadJson, ())
   return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
-/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
-    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
-    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
-    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
-    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
-    and incremental `"delta"`) to live event listeners in commit order. -/
-def upsertMissionTextDelta
-    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
-    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+/-- Commit one revision of a growing event: update the row `openRow?` finds, or insert one. An
+    error from `openRow?` stops the write.
+    Allocates the next `seq`, and dispatches `livePayloadJson` to listeners in commit order. -/
+private def upsertGrowingEvent
+    (st : CoreStore) (missionId eventType fullPayloadJson livePayloadJson createdAt : String)
+    (openRow? : IO (Except String (Option Nat))) : IO (Except String UInt64) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5771,7 +6023,6 @@ def upsertMissionTextDelta
         else
           set { s with queue := nextQ, draining := true }
           return true
-  let codexKey := codexItemId?.getD ""
   let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
     if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
@@ -5782,27 +6033,10 @@ def upsertMissionTextDelta
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
       let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
-        "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
-        #[missionId]
-      let lastNonDeltaId : Nat :=
-        match nonDeltaRes with
-        | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
-        | .error _ => 0
-      let openRes ← execParamQueryUnlocked st.missionsDb
-        ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
-         "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
-         "AND id>CAST(?2 AS INTEGER) " ++
-         "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
-        #[missionId, s!"{lastNonDeltaId}"]
-      let existingId? : Option Nat :=
-        match openRes with
-        | .ok rows =>
-          if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
-            (rows[1]![0]?).bind String.toNat?
-          else
-            none
-        | .error _ => none
+      let found ← openRow?
+      let .ok existingId? := found
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error (match found with | .error e => e | .ok _ => "open_row_failed")
       let writeRes : Except String Unit ←
         match existingId? with
         | some rowId =>
@@ -5812,7 +6046,7 @@ def upsertMissionTextDelta
           | .error e => pure (.error e)
           | .ok _ => pure (.ok ())
         | none =>
-          insertPreparedEventUnlocked st.missionsDb missionId nextSeq "text_delta" fullPayloadJson createdAt
+          insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType fullPayloadJson createdAt
       match writeRes with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5823,7 +6057,7 @@ def upsertMissionTextDelta
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
         | .ok () =>
-          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, "text_delta", livePayloadJson, createdAt⟩
+          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, eventType, livePayloadJson, createdAt⟩
           return .ok (nextSeq, shouldSpawn)
   match txRes with
   | .error e => return .error e
@@ -5835,9 +6069,82 @@ def upsertMissionTextDelta
     | some ref, none =>
       let listeners ← ref.get
       for (_, cb) in listeners do
-        try cb missionId committedSeq "text_delta" livePayloadJson createdAt catch _ => pure ()
+        try cb missionId committedSeq eventType livePayloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
     return .ok committedSeq
+
+/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
+    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
+    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
+    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
+    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
+    and incremental `"delta"`) to live event listeners in commit order. -/
+def upsertMissionTextDelta
+    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
+    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+  let codexKey := codexItemId?.getD ""
+  upsertGrowingEvent st missionId "text_delta" fullPayloadJson livePayloadJson createdAt do
+    let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
+      "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
+      #[missionId]
+    let lastNonDeltaId : Nat :=
+      match nonDeltaRes with
+      | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+      | .error _ => 0
+    let openRes ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+       "AND id>CAST(?2 AS INTEGER) " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId, s!"{lastNonDeltaId}"]
+    return .ok (
+      match openRes with
+      | .ok rows =>
+        if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
+          (rows[1]![0]?).bind String.toNat?
+        else
+          none
+      | .error _ => none)
+
+/-- Whether `generation` is still this mission's running turn. For use inside a transaction. -/
+private def fenceGenerationUnlocked (st : CoreStore) (missionId : String) (generation? : Option UInt64) :
+    IO (Except String Unit) := do
+  let some generation := generation? | return .ok ()
+  match ← execParamQueryUnlocked st.missionsDb
+      "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';"
+      #[missionId, s!"{generation}"] with
+  | .error e => return .error e
+  | .ok rows => return if rows.size ≤ 1 then .error "event_generation_fenced" else .ok ()
+
+/-- Store a streamed thought as one row that grows, found again by its `thought_id`. -/
+def upsertMissionThought
+    (st : CoreStore) (missionId thoughtId payloadJson createdAt : String)
+    (generation? : Option UInt64 := none) : IO (Except String UInt64) :=
+  upsertGrowingEvent st missionId "thinking" payloadJson payloadJson createdAt do
+    if let .error e ← fenceGenerationUnlocked st missionId generation? then return .error e
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.thought_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='thinking' " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId] | return .error "thought_lookup_failed"
+    let some row := rows[1]? | return .ok none
+    return .ok (if row[1]? == some thoughtId then row[0]?.bind String.toNat? else none)
+
+/-- Whether this mission's `thinking` rows without a `thought_id` are pieces of a thought. Claude
+    and Pi stream thoughts, and Core stored each piece as a row until 22 December 2026. The other
+    harnesses report whole thoughts, which must stay separate. -/
+def storesThoughtPieces (st : CoreStore) (missionId : String) : IO Bool := do
+  let .ok rows ← execParamQuery st.missionsDb "SELECT LOWER(COALESCE(backend,'')) FROM missions WHERE id=?1;" #[missionId]
+    | return false
+  return #["claudecode", "claude", "pi"].contains ((rows[1]?.bind (·[0]?)).getD "")
+
+/-- Mark a stored piece of a thought, so clients join it to its neighbours. -/
+def stampThoughtPiece (pieces : Bool) (evType payloadJson : String) : String := Id.run do
+  if pieces && evType == "thinking" then
+    if let .ok (.obj pairs) := OrbBin.Json.parse payloadJson then
+      unless pairs.any (fun (k, _) => k == "thought_id") do
+        return renderCompact (.obj (pairs.push ("fragment", .bool true)))
+  return payloadJson
 
 /-- Strip internal `"delta"` field from a `text_delta` payload that already carries full `"content"`,
     keeping legacy SSE and non-incremental subscribers on exact full-snapshot semantics. -/
@@ -5881,11 +6188,19 @@ def hydrateMissionEventPayload
       pairs := pairs.push ("metadata", .obj mp)
   return renderCompact (.obj pairs)
 
+private def bytePrefix (text : String) (budget : Nat) : String := Id.run do
+  let mut result := ""
+  for character in text do
+    if result.utf8ByteSize + character.utf8Size > budget then break
+    result := result.push character
+  return result
+
 /-- Render one `mission_events` row (`id`, `mission_id`, `seq`, `event_type`, `payload`, `created_at`)
     as the `StoredEvent` JSON object expected by Desktop, iOS, and Android clients. -/
 def renderStoredMissionEventJson
     (rowId : UInt64) (missionId : String) (seq : UInt64)
     (evType rawPayload createdAt : String) (maxPayload? : Option Nat := none) : String := Id.run do
+  let rawPayload := stampPresentation evType rawPayload
   let mut content := rawPayload
   let mut eventIdJson := "null"
   let mut callIdJson := "null"
@@ -5919,6 +6234,9 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("queued", .bool q)
     if let some d := jv.fieldBool? "done" then
       extraMetaPairs := extraMetaPairs.push ("done", .bool d)
+    if evType == "thinking" then
+      for key in #["thought_id", "fragment", "from_sequence", "truncated"] do
+        if let some value := jv.field? key then extraMetaPairs := extraMetaPairs.push (key, value)
     if let some stVal := jv.fieldStr? "status" then
       extraMetaPairs := extraMetaPairs.push ("status", .str stVal)
     if let some srcVal := jv.fieldStr? "source" then
@@ -5941,6 +6259,9 @@ def renderStoredMissionEventJson
     if evType == "mission_status_changed" then
       if let some reason := jv.fieldStr? "reason" then
         extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != "reason")).push ("reason", .str reason)
+      for key in #["run_generation", "state_revision"] do
+        if let some version := jv.fieldNat? key then
+          extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != key)).push (key, .nat version)
     if message then
       -- A history read must not turn a preview into a complete answer.
       -- Keep malformed and conflicting copies visible to strict readers.
@@ -5952,7 +6273,7 @@ def renderStoredMissionEventJson
             extraMetaPairs := extraMetaPairs.push (key, value)
   if let some maxP := maxPayload? then
     if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && content.utf8ByteSize > maxP then
-      content := (content.take maxP).toString
+      content := bytePrefix content maxP
       if !extraMetaPairs.any (fun (k, _) => k == "truncated") then
         extraMetaPairs := extraMetaPairs.push ("truncated", .bool true)
   let metaJson := renderCompact (.obj extraMetaPairs)
@@ -5966,6 +6287,7 @@ def renderSyncWsEventJson
     (maxPayload? : Option Nat := none)
     (inboxPush : Bool := false)
     (incrementalDelta : Bool := false) : String := Id.run do
+  let rawPayload := stampContextVersion evType (stampPresentation evType rawPayload) seq
   let wireType := if inboxPush then "inbox_answer_push" else evType
   let mut kvs : Array (String × JVal) := #[
     ("type", .str wireType),
@@ -6008,7 +6330,7 @@ def renderSyncWsEventJson
             if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && (k == "args" || k == "result" || k == "content") then
               let asStr := match v with | .str s => s | other => renderCompact other
               if asStr.utf8ByteSize > maxP then
-                kvs := kvs.push (k, .str (asStr.take maxP).toString)
+                kvs := kvs.push (k, .str (bytePrefix asStr maxP))
                 kvs := kvs.push ("truncated", .bool true)
               else
                 kvs := kvs.push (k, v)
@@ -6040,7 +6362,7 @@ def renderSyncWsEventJson
     let mut text := rawPayload
     if let some maxP := maxPayload? then
       if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && text.utf8ByteSize > maxP then
-        text := (text.take maxP).toString
+        text := bytePrefix text maxP
         kvs := kvs.push ("truncated", .bool true)
     kvs := kvs.push ("id", .str s!"seq-{seq}")
     kvs := kvs.push ("id_synthetic", .bool true)
@@ -6083,31 +6405,84 @@ private def queryMissionSeqMeta (db : SqliteDb) (missionId : String) : IO (Excep
   let useIndexedSequence := hasNullSeq == 0 && hasZeroSeq == 0 && (maxSeqCol == 0 || maxSeqCol == maxSequenceCol)
   return .ok (maxSeq, useIndexedSequence)
 
-/-- Find the effective sequence number of the `nTurns`-th newest non-queued `user_message`
-    for `GET /api/control/missions/:id/open?tail_turns=N` (`1..20`). Returns `none` when the
-    mission has fewer than `nTurns` non-queued user turns (no slicing needed). -/
-def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat) : IO (Option UInt64) := do
+def openHead (st : CoreStore) (mid : String) : IO (Except String (Option (Nat × Nat))) := do
+  let sql := "SELECT state_revision,max(COALESCE((SELECT max(seq) FROM mission_events WHERE mission_id=?1 AND seq>0),0)," ++
+    "COALESCE((SELECT max(sequence) FROM mission_events WHERE mission_id=?1),0)) FROM missions WHERE id=?1;"
+  let .ok rows ← execParamQuery st.missionsDb sql #[mid] | return .error "open_head_failed"
+  let some row := rows[1]? | return .ok none
+  let some revision := row[0]?.bind String.toNat? | return .error "invalid_revision"
+  let some head := row[1]?.bind String.toNat? | return .error "invalid_head"
+  return .ok (some (revision, head))
+
+def openContext (st : CoreStore) (mid : String) (throughSeq : UInt64) : IO (Except String JVal) := do
+  let sql := s!"SELECT seq,payload FROM mission_events WHERE mission_id=?1 AND {contextFilterSql} " ++
+    s!"AND seq<=CAST(?2 AS INTEGER) ORDER BY {contextOrderSql} LIMIT 1;"
+  let .ok rows ← execParamQuery st.missionsDb sql #[mid, toString throughSeq] | return .error "context_failed"
+  let row := rows[1]?.getD #[]
+  let reading := (OrbBin.Json.parse (row[1]?.getD "{}")).toOption.getD .null
+  return .ok (.obj #[("epoch", .nat ((reading.fieldNat? "epoch").getD 0)),
+    ("revision", .nat ((reading.fieldNat? "revision").getD ((row[0]?.bind String.toNat?).getD 0))),
+    ("used_tokens", .nat ((reading.fieldNat? "used_tokens").getD 0)),
+    ("limit_tokens", .nat ((reading.fieldNat? "limit_tokens").getD 0))])
+
+def activeBtw (st : CoreStore) (mid : String) (viewer? : Option String) : IO (Except String JVal) := do
+  let sql := "WITH child AS (SELECT id,status,updated_at,opened_at FROM missions WHERE btw_parent=?1 AND " ++
+    "owner_user_id=(SELECT owner_user_id FROM missions WHERE id=?1 AND (?2='1' OR owner_user_id=?3)) " ++
+    "AND status NOT IN ('acknowledged','archived','deleted') ORDER BY updated_at DESC,id DESC LIMIT 1) " ++
+    "SELECT id,status,updated_at,COALESCE((SELECT count(*) FROM mission_events WHERE mission_id=child.id " ++
+    "AND event_type IN ('assistant_message','assistant_message_canonical') AND COALESCE(NULLIF(created_at,''),timestamp,'')>COALESCE(child.opened_at,'')),0)," ++
+    "(SELECT substr(COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.content') END,content,''),1,256) " ++
+    "FROM mission_events WHERE mission_id=child.id AND event_type IN ('assistant_message','assistant_message_canonical') " ++
+    "ORDER BY sequence DESC LIMIT 1) FROM child;"
+  let .ok rows ← execParamQuery st.missionsDb sql #[mid, if viewer?.isNone then "1" else "0", viewer?.getD ""]
+    | return .error "btw_lookup_failed"
+  let some row := rows[1]? | return .ok .null
+  let child := row[0]?.getD ""
+  let .ok (head, _) ← queryMissionSeqMeta st.missionsDb child | return .error "btw_head_failed"
+  return .ok (.obj #[("mission_id", .str child), ("status", .str (row[1]?.getD "")),
+    ("max_seq", .nat head.toNat), ("updated_at", .str (row[2]?.getD "")),
+    ("unread_count", .nat ((row[3]?.bind String.toNat?).getD 0)), ("preview", .str (row[4]?.getD ""))])
+
+def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
+    (maxTailBytes : Nat := 131072) : IO (Option UInt64) := do
   let clamped := max 1 (min 20 nTurns)
+  let sources := automaticSources ++ #["child_mission", "child_mission_terminal", "child_settled",
+    "wakeup", "scheduler", "automatic_reminder"]
+  let field := fun (name : String) =>
+    s!"COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.metadata.{name}'),json_extract(payload,'$.{name}')) END,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.{name}') END,NULL)"
+  let .ok (_, indexed) ← queryMissionSeqMeta st.missionsDb missionId | return none
+  let eff := if indexed then "sequence" else "(CASE WHEN seq > 0 THEN seq ELSE COALESCE(sequence,0) END)"
   let sql :=
-    "SELECT (CASE WHEN COALESCE(seq,0)>0 THEN seq ELSE COALESCE(sequence,0) END) AS eff_seq " ++
+    s!"SELECT {eff} AS eff_seq " ++
     "FROM mission_events " ++
     "WHERE mission_id=?1 AND event_type='user_message' " ++
-    "AND COALESCE(CASE WHEN json_valid(payload) THEN COALESCE(json_type(payload,'$.metadata.queued'),json_type(payload,'$.queued')) END," ++
-    "CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.queued') END,'false') != 'true' " ++
+    s!"AND COALESCE({field "queued"},0) NOT IN (1,'true') AND COALESCE(" ++
+    s!"CASE WHEN {field "presentation"} IN ('user','automatic_reminder','child_settled','background_wake') THEN {field "presentation"} END," ++
+    s!"CASE WHEN {field "source"} IN ('{String.intercalate "','" sources.toList}') OR {field "backgroundWake"} IS NOT NULL OR {field "resumePrompt"}=1 THEN 'automatic' ELSE 'user' END)='user' " ++
     "ORDER BY eff_seq DESC, id DESC LIMIT CAST(?2 AS INTEGER);"
-  match ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped}"] with
-  | .error _ => return none
-  | .ok rows =>
-    if rows.size ≤ clamped then
-      return none
-    let boundarySeq := (((rows[clamped]?.bind (·[0]?)).bind String.toNat?).getD 0).toUInt64
-    if boundarySeq == 0 then return none
-    return some boundarySeq
+  let .ok rows ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped + 1}"] | return none
+  let human := ((rows[clamped]?.bind (·[0]?)).bind String.toNat?).getD 0
+  let sizes := s!"SELECT {eff} AS pos, CASE WHEN event_type IN ('tool_call','tool_result','thinking') THEN 0 ELSE " ++
+    "length(CAST(COALESCE(NULLIF(NULLIF(payload,'{}'),''),content,'') AS BLOB)) END FROM mission_events " ++
+    s!"WHERE mission_id=?1 AND {eff}>=CAST(?2 AS INTEGER) AND NOT (event_type='text_delta' AND {eff}<" ++
+    "COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' AND seq>0),0)) " ++
+    "ORDER BY pos DESC,id DESC LIMIT 501;"
+  let mut total := 0
+  if let .ok lengths ← execParamQuery st.missionsDb sizes #[missionId, toString human] then
+    for index in [1:lengths.size] do
+      let row := lengths[index]!
+      total := total + ((row[1]?.bind String.toNat?).getD 0)
+      if total > maxTailBytes then
+        let pos := (row[0]?.bind String.toNat?).getD 0
+        return some (if index == 1 then pos else pos + 1).toUInt64
+  return if human > 0 then some human.toUInt64 else none
 
 /-- Query a cursor-paginated slice of `mission_events` matching `X-Orb-Events-Protocol: 1` semantics
     across both native `seq`/`payload` rows and legacy `sequence`/`content` rows.
     Pushes `typesFilter` / `view=transcript` into SQL `WHERE` *before* `LIMIT` and projects oversized
-    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set. -/
+    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set.
+    `activityTail` (the newest page of `/open`) lets only events other than thoughts count towards
+    `limit`, joins stored thought pieces, and shortens older thoughts past half the byte budget. -/
 def queryMissionEventsPage
     (st : CoreStore) (missionId : String)
     (sinceSeq? beforeSeq? : Option UInt64)
@@ -6115,7 +6490,8 @@ def queryMissionEventsPage
     (typesFilter : Array String := #[])
     (maxPayload? : Option Nat := none)
     (view? : Option String := none)
-    (minSeq? : Option UInt64 := none) : IO (Except String MissionEventsPage) := do
+    (minSeq? : Option UInt64 := none) (byteBudget? : Option Nat := none)
+    (rawTail : Bool := false) (activityTail : Bool := false) : IO (Except String MissionEventsPage) := do
   let clampedLim := max 1 (min 500 limit)
   let fetchLim := clampedLim + 1
   let (maxSeq, useIndexedSequence) ←
@@ -6178,16 +6554,19 @@ def queryMissionEventsPage
   -- cumulative `agy` deltas on settled turns), while keeping live in-flight `text_delta` events
   -- after the latest `assistant_message` and respecting explicit `types=text_delta` requests.
   let settledTextDeltaFilter :=
-    if !effTypes.isEmpty && effTypes.contains "text_delta" then ""
+    if rawTail || (!effTypes.isEmpty && effTypes.contains "text_delta") then ""
     else
       s!" AND NOT (event_type='text_delta' AND {effSeqExpr} < COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' AND seq>0), 0))"
-  let mut whereSql := s!"WHERE mission_id=?1 AND {resolvedHungNodeFilter}{settledTextDeltaFilter}"
+  let mut whereSql := if rawTail then "WHERE mission_id=?1" else s!"WHERE mission_id=?1 AND {resolvedHungNodeFilter}{settledTextDeltaFilter}"
   let forwardOrder ← do
     match sinceSeq?, beforeSeq? with
     | some s, _ =>
       params := params.push s!"{s}"
       whereSql := whereSql ++ s!" AND {effSeqExpr}>CAST(?{params.size} AS INTEGER)"
-      pure true
+      if let some upper := beforeSeq? then
+        params := params.push s!"{upper}"
+        whereSql := whereSql ++ s!" AND {effSeqExpr}<CAST(?{params.size} AS INTEGER)"
+      pure (!rawTail)
     | none, some b =>
       params := params.push s!"{b}"
       whereSql := whereSql ++ s!" AND {effSeqExpr}<CAST(?{params.size} AS INTEGER)"
@@ -6203,29 +6582,93 @@ def queryMissionEventsPage
       params := params.push t
       tPhs := tPhs.push s!"?{params.size}"
     whereSql := whereSql ++ s!" AND event_type IN ({String.intercalate "," tPhs.toList})"
-  params := params.push s!"{fetchLim}"
+  let activityTail := activityTail && !forwardOrder
+  if activityTail then
+    -- The page starts at the `limit`-th newest event that is not a thought.
+    let floorSql := s!"SELECT {effSeqExpr} AS eff_seq FROM mission_events {whereSql} AND event_type<>'thinking' " ++
+      s!"ORDER BY eff_seq DESC, id DESC LIMIT 1 OFFSET CAST(?{params.size + 1} AS INTEGER);"
+    let .ok floorRows ← execParamQuery st.missionsDb floorSql (params.push s!"{clampedLim}")
+      | return .error "mission_events_floor_failed"
+    if let some floor := floorRows[1]?.bind (·[0]?) then
+      params := params.push floor
+      whereSql := whereSql ++ s!" AND {effSeqExpr}>=CAST(?{params.size} AS INTEGER)"
+  let scanCap := 5000
+  let scanLim := if activityTail then scanCap + 1 else fetchLim
+  let pieces ← storesThoughtPieces st missionId
+  params := params.push s!"{scanLim}"
   let orderDir := if forwardOrder then "ASC" else "DESC"
+  let coldTail := sinceSeq?.isNone && beforeSeq?.isNone && effTypes.isEmpty
+  let (payloadCol, contentCol, overBudget) := match byteBudget? with
+    | none => (payloadExpr, contentExpr, "0")
+    | some cap =>
+      let protectNewest := if coldTail then s!"{effSeqExpr}<>{maxSeq} AND " else ""
+      let bounded := if activityTail then "'tool_call','tool_result','thinking'" else "'tool_call','tool_result'"
+      let oversized := protectNewest ++ s!"event_type NOT IN ({bounded}) AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
+      (s!"CASE WHEN {oversized} THEN '' ELSE {payloadExpr} END",
+       s!"CASE WHEN {oversized} THEN '' ELSE {contentExpr} END", oversized)
   let cols :=
-    s!"id,{effSeqExpr} AS eff_seq,event_type,{payloadExpr},COALESCE(NULLIF(created_at,''),timestamp,'')," ++
-    s!"COALESCE(event_id,''),COALESCE(tool_call_id,''),COALESCE(tool_name,''),{contentExpr},COALESCE(content_file,''),COALESCE(metadata,'')"
+    s!"id,{effSeqExpr} AS eff_seq,event_type,{payloadCol},COALESCE(NULLIF(created_at,''),timestamp,'')," ++
+    s!"COALESCE(event_id,''),COALESCE(tool_call_id,''),COALESCE(tool_name,''),{contentCol},COALESCE(content_file,''),COALESCE(metadata,''),{overBudget}"
   let orderCol := if useIndexedSequence then "sequence" else "eff_seq"
   let sql := s!"SELECT {cols} FROM mission_events {whereSql} ORDER BY {orderCol} {orderDir}, id {orderDir} LIMIT CAST(?{params.size} AS INTEGER);"
   let rowsRes ← execParamQuery st.missionsDb sql params
   let .ok rs := rowsRes | return .error "mission_events_query_failed"
-  let mut rawItems : Array (UInt64 × UInt64 × String × String × String) := Array.mkEmpty (if rs.size > 0 then rs.size - 1 else 0)
-  for i in [1:rs.size] do
+  let mut rawItems : Array (UInt64 × String) := #[]
+  let mut used := 2
+  -- `rs[0]` is the header.
+  let lastRow := if activityTail then min rs.size (scanCap + 1) else rs.size
+  let mut overflow : Bool := rs.size > lastRow
+  let mut counted := 0
+  let mut thoughtBytes := 0
+  let thoughtCap := (byteBudget?.getD 131072) / 2
+  let mut i := 1
+  while i < lastRow do
     let r := rs[i]!
+    let et := (r[2]?).getD ""
+    let thought := activityTail && et == "thinking"
+    if (!thought && counted == clampedLim) || r[11]? == some "1" then
+      overflow := true
+      break
     let rid := (((r[0]?).bind String.toNat?).getD 0).toUInt64
     let seq := (((r[1]?).bind String.toNat?).getD 0).toUInt64
-    let et := (r[2]?).getD ""
-    let pl ← hydrateMissionEventPayload st.rootDir
-      ((r[3]?).getD "") ((r[5]?).getD "") ((r[6]?).getD "") ((r[7]?).getD "")
-      ((r[8]?).getD "") ((r[9]?).getD "") ((r[10]?).getD "")
+    let hydrate : Array String → IO String := fun row => do
+      let raw ← hydrateMissionEventPayload st.rootDir
+        ((row[3]?).getD "") ((row[5]?).getD "") ((row[6]?).getD "") ((row[7]?).getD "")
+        ((row[8]?).getD "") ((row[9]?).getD "") ((row[10]?).getD "")
+      return stampThoughtPiece pieces et raw
+    let mut pl ← hydrate r
+    i := i + 1
+    if thought then
+      let parsed := (OrbBin.Json.parse pl).toOption.getD .null
+      let mut text := (parsed.fieldStr? "content").getD ""
+      let mut fields := match parsed with | .obj pairs => pairs | _ => #[]
+      let mut from_ := seq
+      if parsed.fieldBool? "fragment" == some true then
+        -- Rows are newest first: join the pieces right before this one.
+        let mut parts := #[text]
+        while i < lastRow && (rs[i]![2]?) == some "thinking" do
+          let piece := (OrbBin.Json.parse (← hydrate rs[i]!)).toOption.getD .null
+          if piece.fieldBool? "fragment" != some true then break
+          parts := parts.push ((piece.fieldStr? "content").getD "")
+          from_ := ((((rs[i]![1]?).bind String.toNat?)).getD 0).toUInt64
+          i := i + 1
+        text := String.join parts.reverse.toList
+        fields := fields.push ("from_sequence", .nat from_.toNat)
+      if thoughtBytes + text.utf8ByteSize > thoughtCap && text.utf8ByteSize > 256 then
+        text := bytePrefix text (max 256 (thoughtCap - thoughtBytes))
+        fields := fields.push ("truncated", .bool true)
+      thoughtBytes := thoughtBytes + text.utf8ByteSize
+      pl := renderCompact (.obj ((fields.filter (·.1 != "content")).push ("content", .str text)))
     let ts := (r[4]?).getD ""
-    rawItems := rawItems.push (rid, seq, et, pl, ts)
-  let hasMoreFromLimit := rawItems.size > clampedLim
-  let pageSlice := if hasMoreFromLimit then rawItems.extract 0 clampedLim else rawItems
-  let ordered := if forwardOrder then pageSlice else pageSlice.reverse
+    let item := renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?
+    used := used + item.utf8ByteSize + (if rawItems.isEmpty then 0 else 1)
+    if byteBudget?.any (used > ·) && !(coldTail && rawItems.isEmpty) then
+      overflow := true
+      break
+    unless thought do counted := counted + 1
+    rawItems := rawItems.push (seq, item)
+  let hasMoreFromLimit := overflow
+  let ordered := if forwardOrder then rawItems else rawItems.reverse
   let hasOlderBeforeMin : Bool ←
     if !hasMoreFromLimit && sinceSeq?.isNone && beforeSeq?.isNone then
       match minSeq? with
@@ -6239,21 +6682,19 @@ def queryMissionEventsPage
     else
       pure false
   let hasMore := hasMoreFromLimit || hasOlderBeforeMin
-  let mut jsonItems : Array String := Array.mkEmpty ordered.size
-  for (rid, seq, et, pl, ts) in ordered do
-    jsonItems := jsonItems.push (renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?)
+  let jsonItems := ordered.map Prod.snd
   let eventsJson := "[" ++ String.intercalate "," jsonItems.toList ++ "]"
   if ordered.isEmpty then
     return .ok {
       eventsJson := eventsJson
-      hasMore := false
-      nextCursor := if hasMore then some 0 else none
-      pageMaxSeq := if hasMore then some 0 else none
+      hasMore := hasMore
+      nextCursor := if hasMore then some (beforeSeq?.getD (maxSeq + 1)) else none
+      pageMaxSeq := none
       maxSeq := maxSeq
     }
   else
-    let firstSeq := ordered[0]!.2.1
-    let lastSeq := ordered[ordered.size - 1]!.2.1
+    let firstSeq := ordered[0]!.1
+    let lastSeq := ordered[ordered.size - 1]!.1
     let nextCur := if forwardOrder then lastSeq else firstSeq
     return .ok {
       eventsJson := eventsJson
@@ -6262,6 +6703,24 @@ def queryMissionEventsPage
       pageMaxSeq := some lastSeq
       maxSeq := maxSeq
     }
+
+def gapSpine (st : CoreStore) (mid : String) (sinceSeq upper : UInt64) : IO (Except String (String × Option UInt64)) := do
+  let mut cursor := sinceSeq
+  let mut chunks := #[]
+  let mut continuation := none
+  for _ in [:4] do
+    match ← queryMissionEventsPage st mid (some cursor) (some upper) 500 #[] none (some "transcript") with
+    | .error err => return .error err
+    | .ok page =>
+      if page.eventsJson != "[]" then chunks := chunks.push ((page.eventsJson.drop 1).dropEnd 1).toString
+      if !page.hasMore then
+        continuation := none
+        break
+      let some next := page.nextCursor | return .error "missing_gap_cursor"
+      if next ≤ cursor then return .error "stalled_gap_cursor"
+      cursor := next
+      continuation := some next
+  return .ok ("[" ++ String.intercalate "," chunks.toList ++ "]", continuation)
 
 /-- Replay `mission_events` rows strictly after `sinceSeq` (`seq > sinceSeq`) as `/api/control/sync`
     WebSocket frames (`(frames, cursorSeq, lagged)` where `lagged == true` if `> maxReplay` events were missed). -/
@@ -6294,6 +6753,7 @@ def queryMissionSyncReplayFrames
     let cnt := if rs.size > 0 then rs.size - 1 else 0
     if cnt > maxReplay then
       return .ok (#[], maxSeq, true)
+    let pieces ← storesThoughtPieces st missionId
     let mut frames : Array String := Array.mkEmpty cnt
     let mut lastSeq := s
     for i in [1:rs.size] do
@@ -6305,7 +6765,7 @@ def queryMissionSyncReplayFrames
         ((r[7]?).getD "") ((r[8]?).getD "") ((r[9]?).getD "")
       let ts := (r[3]?).getD ""
       lastSeq := seq
-      frames := frames.push (renderSyncWsEventJson missionId seq et pl ts maxPayload? false)
+      frames := frames.push (renderSyncWsEventJson missionId seq et (stampThoughtPiece pieces et pl) ts maxPayload? false)
     return .ok (frames, max maxSeq lastSeq, false)
 
 /-- Fetch full untruncated `tool_call` + `tool_result` event rows for `GET /api/control/missions/:id/tool-calls/:callId`. -/

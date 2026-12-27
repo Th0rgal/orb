@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import { api, connectionVersion, getApiUrl } from "./api";
-import { quotaSafeStorage, readString } from "./storage";
+import { quotaSafeStorage, readString, removeKey } from "./storage";
 
 export const projectColors = [
   { name: "Default", value: "", css: "" },
@@ -25,7 +25,7 @@ const syncKey = (slug: string, url = getApiUrl()) => `orb.projectColorSync:${url
 const wireName = (value: string) => projectColors.find(c => c.value === value && c.value)?.name.toLowerCase() ?? null;
 const fromWire = (name: string) => projectColors.find(c => c.value && c.name.toLowerCase() === name.trim().toLowerCase())?.value;
 const read = (name: string) => readString(name);
-const write = (name: string, value: string | null) => { try { if (value) quotaSafeStorage.setItem(name, value); else localStorage.removeItem(name); } catch { /* storage unavailable: the server copy still applies */ } };
+const write = (name: string, value: string | null) => { try { if (value) quotaSafeStorage.setItem(name, value); else removeKey(name); } catch { /* storage unavailable: the server copy still applies */ } };
 const stored = (slug: string, url?: string) => projectColors.find(c => c.value && c.value === read(key(slug, url)))?.value ?? "";
 
 /** Backends seen answering without the field: writes to them are skipped. */
@@ -51,7 +51,7 @@ export function projectCssColor(slug: string): string | undefined {
 export function setProjectColor(slug: string, color: string) {
   if (!projectColors.some(c => c.value === color)) return;
   const url = getApiUrl();
-  if (color) quotaSafeStorage.setItem(key(slug), color); else localStorage.removeItem(key(slug));
+  if (color) quotaSafeStorage.setItem(key(slug), color); else removeKey(key(slug));
   write(syncKey(slug, url), "pending");
   changedAt.set(`${url}:${slug}`, Date.now());
   setRevision(v => v + 1);

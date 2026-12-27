@@ -33,3 +33,17 @@ test('settings section lists pending, live grants with revoke, and the audit log
  await g.getByRole('button',{name:'Revoke'}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).calls.map((c:any)=>`${c.method} ${new URL(c.url).pathname}`))).toContain('DELETE /api/mission-access/g1');
 });
+
+test('full access for a /btw agent has its own label, no lifetime, and a working revoke',async({page})=>{
+ await page.goto('/tests/mission-access.html?full');
+ const s=page.getByTestId('mission-access-settings');
+ const row=s.locator('.bw-request-row').filter({hasText:'Full access for Bench · btw'});
+ await expect(row).toBeVisible();
+ await expect(row.getByRole('button',{name:'Allow full access'})).toBeVisible();
+ await expect(row.locator('.orb-select')).toHaveCount(0);
+ const g=s.getByTestId('mission-access-grant').filter({hasText:'Bench · btw'});
+ await expect(g).toContainText('Full access · until you revoke it');
+ await expect(g).not.toContainText('→');
+ await g.getByRole('button',{name:'Revoke'}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).calls.map((c:any)=>`${c.method} ${new URL(c.url).pathname}`))).toContain('DELETE /api/mission-access/f2');
+});

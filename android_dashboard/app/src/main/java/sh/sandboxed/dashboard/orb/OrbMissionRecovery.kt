@@ -33,6 +33,7 @@ internal object OrbMissionRecovery {
             "codex_exit_101" -> "Codex stopped unexpectedly. Review the last actions before resuming."
             "remote_auth_required", "remote_grok_auth_required" -> "Reconnect the provider account or repair the node’s Core credentials, then resume."
             "remote_configuration" -> "Check the node’s CLI, selected model and workspace before resuming."
+            "remote_node_restarted" -> "Worker restarted. Review the last actions before resuming here."
             "remote_transport_error" -> "Check the connection, then resume."
             "remote_quota" -> "Check the provider’s reset time before resuming."
             "remote_provider_policy" -> "The provider blocked this response. Review the request before resuming."

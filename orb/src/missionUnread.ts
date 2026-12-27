@@ -2,6 +2,7 @@ import { writeInboxState, type SharedInboxState } from "./inboxState";
 import { sideQuestionKey } from "./sideQuestionStorage";
 import { createSignal } from "solid-js";
 import { connectionVersion, getApiUrl, isConnected, markMissionOpened, type Mission } from "./api";
+import { isDemoMode } from "./demo/demoMode";
 
 const [unreadVersion, setUnreadVersion] = createSignal(0);
 export { unreadVersion };
@@ -88,6 +89,7 @@ function ensureSeenCache(): Record<string, number> {
 }
 
 function persistSeenCache(): void {
+  if (isDemoMode()) return;
   try {
     localStorage.setItem(storageKey(), JSON.stringify(seenCache));
   } catch {

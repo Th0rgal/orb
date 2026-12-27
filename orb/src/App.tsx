@@ -1,9 +1,9 @@
 import { streamMission, type StreamEvent } from "./stream";
+import { demoPreset, getDemoConfig, isDemoMode, setDemoPreset, type DemoPreset } from "./demo/demoMode";
 import {
   markUnfocusedMissionsDirty,
   noteMissionPresentationHint,
   recordPresentationActivity,
-  refreshPresentationPreview,
   registerTranscriptWarmer,
 } from "./missionCache";
 import { markUnfocusedBtwDirty, noteBtwPresentationHint } from "./btwAgent";
@@ -172,6 +172,7 @@ import {
   createProject,
   bumpProjects,
   projectsVersion,
+  bumpConnectionVersion,
   connectionVersion,
   getApiUrl,
   type Mission,
@@ -382,11 +383,14 @@ export default function App() {
     let disposed = false;
     let stopScrollbar: (() => void) | undefined;
     void import("./scrollbarHover").then(m => { if (!disposed) stopScrollbar = m.trackScrollbarHover(); });
-    void import("./softwareInventory").then(m => { if (!disposed) stop = m.monitorSoftware(); });
+    if (!isDemoMode()) {
+      void import("./softwareInventory").then(m => { if (!disposed) stop = m.monitorSoftware(); });
+    }
     onCleanup(() => { disposed = true; stopScrollbar?.(); stop?.(); });
   });
   createEffect(() => {
     connectionVersion();
+    if (isDemoMode()) return;
     const stop = startLocalQueueWorker();
     onCleanup(stop);
     let active = true;
@@ -397,7 +401,17 @@ export default function App() {
     onCleanup(() => { active = false; stopDelegations?.(); });
     onCleanup(startLocalWakeups());
   });
-  const [selected, setSelected] = createSignal<string | null>((() => { const saved = readString("orb.selectedConversation"); return saved && (PAGES.has(saved) || /^(m|pf|ps|sk|rm):/.test(saved)) ? settingsPageId(saved) : null; })());
+  const [selected, setSelected] = createSignal<string | null>((() => {
+    if (isDemoMode()) {
+      const cfg = getDemoConfig();
+      if (cfg.tab === "providers") return "providers";
+      if (cfg.tab === "inbox") return "inbox";
+      if (cfg.tab === "projects") return null;
+      return cfg.preset === "stress" ? "m:demo-stress-scroll" : "m:demo-verity-001";
+    }
+    const saved = readString("orb.selectedConversation");
+    return saved && (PAGES.has(saved) || /^(m|pf|ps|sk|rm):/.test(saved)) ? settingsPageId(saved) : null;
+  })());
   createEffect(() => {
     const next = selected() ?? "";
     if (readString("orb.selectedConversation") !== next) {
@@ -422,7 +436,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVis);
     });
   });
-  onMount(() => onCleanup(startUsageTelemetry()));
+  onMount(() => { if (!isDemoMode()) onCleanup(startUsageTelemetry()); });
   // One page view per selected page; the previous page is the entry point.
   createEffect(on(() => screenName(selected()), (screen, previous) => {
     const close = usageTelemetry.page(screen, "screen", previous ?? "launch");
@@ -1662,10 +1676,10 @@ export default function App() {
     return launchLocal(f.prompt, prompt, f.title?.trim() || missionTitle(f.prompt), projectSlug, pick, [], navigationVersion, { key: f.request_id, cwd: f.working_directory });
   };
   createEffect(on(isConnected, connected => {
-    if (connected) void connectClientLink((f) => startFromRemote(f));
+    if (connected && !isDemoMode()) void connectClientLink((f) => startFromRemote(f));
   }));
   createEffect(() => {
-    if (!isConnected()) return;
+    if (!isConnected() || isDemoMode()) return;
     void reportClientHarnesses(harnessChoices("local").map(c => ({ backend: c.backend.id, name: c.backend.name, models: c.models.map(m => ({ value: m.value, label: m.label })) })));
   });
 
@@ -2004,12 +2018,9 @@ export default function App() {
     let presentationTimer: ReturnType<typeof setTimeout> | undefined;
     let presentationConnected = false;
     let missionPollTick = 0;
-    const changed = new Set<string>();
     let needsList = false;
     const flushPresentation = () => {
       presentationTimer = undefined;
-      const ids = [...changed].slice(0, 12); changed.clear();
-      for (const id of ids) void refreshPresentationPreview(id).catch(swallow("presentation.refresh"));
       if (needsList) { needsList = false; void refreshMissions(); }
     };
     const applyPresentations = (events: StreamEvent[]) => {
@@ -2024,7 +2035,7 @@ export default function App() {
           if (data.kind !== "mission_activity") needsList = true;
           continue;
         }
-        noteMissionPresentationHint(id, data.kind);
+        noteMissionPresentationHint(id, data.kind, data);
         if (data.kind === "mission_activity") {
           recordPresentationActivity(id, data.label, true);
           continue;
@@ -2055,14 +2066,13 @@ export default function App() {
         });
         if (missing.size) needsList = true;
       }
-      for (const id of ambiguous) if (changed.size < 12) changed.add(id);
       if (ambiguous.size) needsList = true;
       if (needsList) presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
     };
     const connectPresentation = () => {
       stopPresentation?.(); stopPresentation = undefined;
       presentationConnected = false;
-      changed.clear(); needsList = false; clearTimeout(presentationTimer); presentationTimer = undefined;
+      needsList = false; clearTimeout(presentationTimer); presentationTimer = undefined;
       if (document.hidden || !isConnected()) return;
       stopPresentation = streamMission(
         null,
@@ -2135,7 +2145,8 @@ export default function App() {
       }
       return Promise.all([import("./approvalQueue"), import("./approvalQueueNotices")])
         .then(([aq, notices]) =>
-          aq.getApprovalQueue().then(({ items }) => {
+          aq.getApprovalQueue().then(({ items, decisions }) => {
+            notices.syncDecisions(decisions);
             // One queue for every kind: the card shows them all, the badges count each.
             setSecretRequests(items.filter((i) => i.kind === "secret").length);
             setAccessRequests(items.filter((i) => i.kind === "mission_access").length);
@@ -2496,6 +2507,53 @@ export default function App() {
           </Switch>
         </div>
         {/* A mission view portals its Chapters navigation here, beside the title-bar icons. */}
+        <Show when={isDemoMode()}>
+          <div
+            class="demo-pill"
+            data-testid="demo-pill"
+            role="group"
+            aria-label="Demo preset"
+            style={{
+              display: "inline-flex",
+              "align-items": "center",
+              gap: "4px",
+              padding: "2px 6px",
+              "border-radius": "999px",
+              border: "1px solid var(--border, rgba(128,128,128,0.28))",
+              background: "var(--surface-2, rgba(128,128,128,0.12))",
+              "font-size": "11px",
+              "line-height": "1.2",
+              "margin-right": "6px",
+            }}
+          >
+            <span style={{ opacity: "0.7", "font-weight": "600", "letter-spacing": "0.02em" }}>Demo</span>
+            {(["showcase", "stress"] as const).map((preset: DemoPreset) => (
+              <button
+                type="button"
+                data-testid={`demo-preset-${preset}`}
+                aria-pressed={demoPreset() === preset}
+                onClick={() => {
+                  if (demoPreset() === preset) return;
+                  setDemoPreset(preset);
+                  bumpConnectionVersion((v) => v + 1);
+                  open(preset === "stress" ? "m:demo-stress-scroll" : "m:demo-verity-001");
+                }}
+                style={{
+                  border: "none",
+                  "border-radius": "999px",
+                  padding: "2px 7px",
+                  cursor: "pointer",
+                  "font-size": "11px",
+                  background: demoPreset() === preset ? "var(--accent, #7c3aed)" : "transparent",
+                  color: demoPreset() === preset ? "#fff" : "inherit",
+                  opacity: demoPreset() === preset ? "1" : "0.75",
+                }}
+              >
+                {preset === "showcase" ? "Showcase" : "Stress"}
+              </button>
+            ))}
+          </div>
+        </Show>
         <Suspense><BuildSkewNotice /></Suspense>
         <div class="tb-tools" id="tb-tools" />
         <FilePanelButton />

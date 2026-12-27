@@ -1,4 +1,5 @@
 import { AgentSoftware } from "./AgentSoftware";
+import { isDemoMode } from "./demo/demoMode";
 import { ErrorToast } from "./toast";
 import { ResourceIcon } from "./ResourceIcon";
 import { readHistory, saveHistory, freshSamples, historyScope } from "./resourceCache";
@@ -10,6 +11,7 @@ import { providerLabel, type ManagedProviderInfo } from "./managedMachineModel";
 import {
   MACHINES,
   MANAGED_FLEET_COLLAPSE_AFTER,
+  codingIdentityLine,
   formatNodeSlotBadge,
   groupManagedNodesByProvider,
   isAdminOnlyNode,
@@ -119,7 +121,7 @@ function FleetRow(p: {
   };
   return <div class="p-acc-wrap"><button class="s-row p-acc-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
     <Show when={p.node} fallback={<Ic.CoreServerIcon size={18} />}><Ic.ComputeNodeIcon size={18} /></Show>
-    <div class="s-row-text"><div class="s-row-title" title={p.node?.display_name ? p.node.id : undefined}>{p.node ? p.node.display_name || p.node.id : "Core"}<Show when={isManagedNode(p.node)}><span class="m-tag">Managed</span><Show when={nodeProvider(p.node) && nodeProvider(p.node) !== "boat"}><span class="m-tag">{providerLabel(nodeProvider(p.node))}</span></Show></Show></div><div class="s-row-desc">{p.node ? `${p.node.status}${isManagedNode(p.node) && nodeSize(p.node) ? ` · ${nodeSize(p.node)}` : ""}${p.node.cordoned ? " · Cordoned" : ""}` : p.live ? "Live · Control plane" : p.core ? "Disconnected · Last snapshot" : "Connecting · Control plane"}</div></div>
+    <div class="s-row-text"><div class="s-row-title" title={p.node?.display_name ? p.node.id : undefined}>{p.node ? p.node.display_name || p.node.id : "Core"}<Show when={isManagedNode(p.node)}><span class="m-tag">Managed</span><Show when={nodeProvider(p.node) && nodeProvider(p.node) !== "boat"}><span class="m-tag">{providerLabel(nodeProvider(p.node))}</span></Show></Show></div><div class="s-row-desc">{p.node ? `${p.node.status}${isManagedNode(p.node) && nodeSize(p.node) ? ` · ${nodeSize(p.node)}` : ""}${p.node.cordoned ? " · Cordoned" : ""}${p.node.outdated && p.node.status === "online" ? " · Update pending" : ""}` : p.live ? "Live · Control plane" : p.core ? "Disconnected · Last snapshot" : "Connecting · Control plane"}</div></div>
     <Show when={slotBadge()}>{badge => <span class="s-row-desc">{badge()}</span>}</Show>
     <span class={`chev p-acc-chev ${open() ? "open" : ""}`}>›</span></button>
     <Show when={open()}><div class="p-acc-body machine-expanded">
@@ -129,6 +131,29 @@ function FleetRow(p: {
       <Resource label="Disk" used={disk()} total={p.node?.disk_total_bytes ?? p.core?.disk_total} />
       <Show when={p.node?.resource_history?.some(s => s.gpu != null)}><Resource label="GPU" value={p.node!.resource_history!.at(-1)?.gpu != null ? `${Math.round(p.node!.resource_history!.at(-1)!.gpu!)}%` : "Unavailable"} /></Show>
     </div>
+      <Show when={p.node && !isManagedNode(p.node) && p.node}>
+        {node => <SettingsRow title="Last coding identity check"
+          desc={codingIdentityLine(node().status === "online" ? node().coding_identity : null)} />}
+      </Show>
+      <Show when={p.node?.status === "online" && p.node.outdated}>
+        <SettingsRow title="Update pending" desc="This machine runs an older Orb worker. It updates by itself once no job is running." />
+      </Show>
+      <Show when={p.node?.status === "online" && p.node.disk_available_bytes != null && p.node}>
+        {node => <SettingsRow
+          title={node().disk_pressure_pinned ? "Storage · Job admission paused"
+            : node().disk_auto_admissible === false ? "Storage · Automatic placement paused" : "Storage"}
+          desc={[
+            [node().disk_available_bytes, "free"],
+            [node().disk_reserved_bytes, "reserved for jobs"],
+            [node().min_free_disk_bytes, "minimum free"],
+            [node().disk_reclaimable_bytes, "reclaimable scratch"],
+            [node().disk_reclaimed_bytes, "freed on last sweep"],
+          ].map(([value, name]) => typeof value === "number" ? gib(value) + " " + name : null)
+            .concat((node().last_cleanup_epoch ?? 0) > 0
+              ? "Last sweep " + new Date(node().last_cleanup_epoch! * 1000).toLocaleString() : null)
+            .filter(Boolean).join(" · ")}
+        />}
+      </Show>
       <Show when={isAdminUser() && p.node && !isManagedNode(p.node)}>
         <div class="machine-capacity-editor">
           <SettingsRow
@@ -264,6 +289,7 @@ function MachinesPage() {
   });
 
   onMount(() => {
+    if (isDemoMode()) return;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;

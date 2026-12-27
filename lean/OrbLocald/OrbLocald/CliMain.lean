@@ -241,7 +241,9 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
   else
     let rawRel := (req.path.drop expectedPfx.length).toString
     let relPath := if rawRel.isEmpty then "/" else if rawRel.startsWith "/" then rawRel else "/" ++ rawRel
-    let hasIdem := (findHeaderVal? req.headers "idempotency-key").isSome
+    let archiveBudget? := transferArchiveBudget? req.method relPath
+    -- Forward the actual key unchanged. Only restrict transport replay.
+    let hasIdem := archiveBudget?.isNone && (findHeaderVal? req.headers "idempotency-key").isSome
     let explicitPrio? := findHeaderVal? req.headers "x-orb-priority"
     let prio := classifyProxyRequestPriority req.method relPath explicitPrio?
     let baseFwdHdrs := req.headers.filter fun (k, _) =>
@@ -299,10 +301,13 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
              relPath.startsWith "/api/managed-machines/")
           -- Cold VPN allocation precedes the harness's 40 s sign-in URL wait.
           let upTimeoutMs : UInt32 :=
-            if isLongProvision then 540000
+            if let some (_, readMs) := archiveBudget? then readMs
+            else if isLongProvision then 540000
             else if req.method.toUpper == "POST" && relPath == "/api/google-ai-plan/sign-in" then 120000
             else 65000
-          let connTimeoutMs : UInt32 := if origins.size > 1 && idx + 1 < origins.size then 6000 else 12000
+          let connTimeoutMs : UInt32 :=
+            if let some (connectMs, _) := archiveBudget? then connectMs
+            else if origins.size > 1 && idx + 1 < origins.size then 6000 else 12000
           let hasAcceptEnc := (findHeaderVal? baseFwdHdrs "accept-encoding").isSome
           let fwdHdrs :=
             if hasAcceptEnc then baseFwdHdrs

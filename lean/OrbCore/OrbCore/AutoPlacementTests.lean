@@ -19,6 +19,37 @@ private def chooserTests : IO Unit := do
   check (choose fleet #["ashur", "babylon", "ur"] == none) "cordoned and reserved nodes are never a fallback"
   check (choose #[{ id := "ashur", activeJobs := 2 }, { id := "ur" }] #[] == some "ur") "fewest active jobs wins"
   check (choose #[] #[] == none) "empty fleet"
+  let ready : JVal := .obj #[("ready", .bool true), ("github", .bool true),
+    ("signing", .bool true), ("checked_at", JVal.nat 2000)]
+  let project := OrbBin.CodingHealth.project
+  check (project ready 2900 == ready && project ready 2901 == .null && project ready 1999 == .null)
+    "only recent, non-future identity checks reach the fleet"
+  let broken := (ready.setField "github" (.bool false)).setField "ready" (.bool false)
+  check (project broken 2100 == broken && project (ready.setField "signing" (.bool false)) 2100 == .null &&
+    project (ready.setField "detail" (.str "private")) 2100 == .null && project .null 2100 == .null)
+    "verified failure survives, inconsistent, missing or extended receipts do not"
+  let sample := JVal.obj #[("id", .str "a"), ("status", .str "online"), ("coding_identity", ready)]
+  let cache := NodeLiveness.updateCache (.obj #[]) #[sample] 2100
+  let offline := NodeLiveness.updateCache cache #[sample.setField "status" (.str "offline")] 2101
+  check ((cache.fieldOrNull "a").fieldOrNull "coding_identity" == ready &&
+    (offline.fieldOrNull "a").fieldOrNull "coding_identity" == .null)
+    "a silent worker loses the identity preference"
+  let workers : Array Candidate := #[{ id := "failed", codingReady? := some false },
+    { id := "unknown", activeJobs := 1 }, { id := "ready", activeJobs := 2, codingReady? := some true },
+    { id := "paused", cordoned := true, codingReady? := some true }]
+  check (choose workers #[] == some "failed" && choose workers #[] none true == some "ready" &&
+    choose workers #["ready"] none true == some "unknown" &&
+    choose workers #["ready", "unknown"] none true == some "failed")
+    "opt-in identity preference keeps exclusions, cordons and fallback"
+  let disk (free : Nat) : JVal := .obj #[("disk_available_bytes", JVal.nat (free * 1073741824)),
+    ("disk_reserved_bytes", JVal.nat (7 * 1073741824)), ("min_free_disk_bytes", JVal.nat (25 * 1073741824))]
+  let pick (size : UInt64) := choose #[
+    {id := "tight", diskWord? := NodeLiveness.diskAdmission? (disk 34) size},
+    {id := "roomy", diskWord? := NodeLiveness.diskAdmission? (disk 80) size}] #[]
+  check (pick 0 == some "roomy" && pick 49 == none)
+    "prefer headroom on ties and refuse an estimate that exceeds all candidates"
+  check (choose #[{ id := "full", diskWord? := NodeLiveness.diskAdmission? (disk 33) 0 }] #[] == none)
+    "the default estimate cannot consume another queued job's space"
   check (normalizeAll #[" Ashur ", "ashur", "", "UR"] == #["ashur", "ur"]) "exclusions are normalised and deduplicated"
   check (exclusionsOfTags #["remote-node:ur", "exclude-node:Ashur", "exclude-node:", "exclude-node:ashur"] == #["ashur"])
     "only exclusion tags count"
@@ -54,6 +85,19 @@ private def gatewayTests (root : String) : IO Unit := do
         ("j4", "ashur", "completed"), ("j5", "babylon", "lost")] do
       discard <| sql "INSERT INTO remote_node_jobs(job_id,node_id,state) VALUES(?1,?2,?3);" #[job, nodeId, state]
     check (← setPersistedNodeCordoned store.rootDir "nippur" true) "cordon fixture"
+    let sample : JVal := .obj #[("id", .str "babylon"), ("status", .str "online"),
+      ("disk_available_bytes", JVal.nat (24 * 1073741824))]
+    let (_, staticNodes) ← loadStaticRemoteNodes
+    let fresh := NodeLiveness.updateCache (.obj #[]) #[sample] (← coreEpochSec)
+    saveNodeHeartbeatCache store.rootDir (.obj #[]) fresh
+    let room ← candidates store staticNodes 2
+    let over ← candidates store staticNodes 3
+    let canFit (cs : Array Candidate) := (cs.find? (·.id == "babylon")).any (fun c => eligible #[] c)
+    check (canFit room && !canFit over) "Core accounts for active commitments between heartbeats"
+    let stale := NodeLiveness.updateCache (.obj #[]) #[sample] 1
+    saveNodeHeartbeatCache store.rootDir fresh stale
+    check (!canFit (← candidates store staticNodes)) "expired measurements never reopen a full worker"
+    saveNodeHeartbeatCache store.rootDir stale (.obj #[])
     check ((← lineageExclusions store "worker") == #["ashur"]) "an ancestor's exclusion binds a descendant"
     check ((← lineageExclusions store "free").isEmpty && (← lineageExclusions store "").isEmpty) "no exclusion by default"
     let start (mission : String) (extra : Array (String × JVal) := #[]) : IO JVal := do
@@ -78,10 +122,13 @@ private def gatewayTests (root : String) : IO Unit := do
     -- R15: `writer:false` must be persisted as readonly at the MCP launch
     -- boundary, rather than being inferred later from a tag or prompt.
     let readonlyReply ← start "readonly-launch" #[
-      ("writer", .bool false)]
+      ("writer", .bool false), ("estimated_disk_gib", .int 17)]
     let some readonlyId := ((readonlyReply.field? "result").getD .null).fieldStr? "mission_id"
       | throw (IO.userError "R15 start_mission(writer:false) did not create a mission")
-    let readonlyRows ← sql "SELECT authority_mode FROM missions WHERE id=?1;" #[readonlyId]
+    let readonlyRows ← sql "SELECT authority_mode,reserved_disk_gib FROM missions WHERE id=?1;" #[readonlyId]
+    check (readonlyRows[1]?.bind (·[1]?) == some "17") "MCP persists the requested estimate"
+    let oversized ← start "oversized" #[("estimated_disk_gib", .int 513)]
+    check ((errorOf oversized).1 == some "invalid_arguments") "reject oversized estimates before creating a mission"
     check ((readonlyRows[1]?.bind (·[0]?)).getD "" == "readonly")
       "R15 writer:false launch is persisted readonly"
     let readonlyClaims : McpSessionClaims := {
@@ -269,6 +316,24 @@ private def gatewayTests (root : String) : IO Unit := do
     -- Recovery/uncordoning clears the hang incident, restores placement eligibility, and preserves operator cordons.
     observeNodeApi store "babylon" "online" "t3" (pure false)
     check (← nodeApiHangCause? store "babylon").isNone "R19: healthy heartbeat clears the incident"
+    let diskError := "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+    let tick := ((← IO.monoMsNow) / 1000).toUInt64
+    check (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError tick).isSome
+      "disk refusal is pre-accept backpressure"
+    let held ← OrbCore.RemoteDispatch.tickRemoteFollowupPump store none none none dummySup root (now + 2)
+    let waiting ← sql "SELECT message_id FROM remote_message_queue WHERE mission_id='idle-bab' AND phase=0 AND state='waiting';"
+    let afterDisk ← sql "SELECT event_type FROM mission_events WHERE mission_id='idle-bab'"
+    check (held == 0 && waiting.size == 2 && afterDisk.size == idleEvsAfterPump.size)
+      "disk pressure preserves the queue without another dispatch error"
+    check (!(← OrbCore.RemoteDispatch.waitingForDisk dummySup "idle-bab" "babylon" (tick + 60)) &&
+      !(← OrbCore.RemoteDispatch.waitingForDisk dummySup "idle-bab" "ur" tick) &&
+      !(← OrbCore.RemoteDispatch.waitingForDisk dummySup "other" "babylon" tick) &&
+      (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" "remote_dispatch_uncertain:x" tick).isSome &&
+      (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 60)).isNone)
+      "disk delay expires, is scoped to the destination and never absorbs uncertainty"
+    OrbCore.RemoteDispatch.clearDiskWait dummySup "idle-bab" "babylon"
+    check (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 61)).isSome
+      "a successful dispatch resets the notice for a subsequent refusal"
     let csRecovered ← candidates store nodes
     check (choose (csRecovered.filter (·.id == "babylon")) #[] == some "babylon") "R19: recovered node eligible again"
     check (choose (csRecovered.filter (·.id == "nippur")) #[] == none) "R19: independent operator cordon preserved on recovery"

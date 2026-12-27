@@ -35,6 +35,10 @@ def Transient.reasonString : Transient → String
 /-- The tag that carries `code` inside a harness's error text. -/
 def tag (code : String) : String := s!"[orb:{code}]"
 
+/-- What a node appends to the exit error of a job whose cgroup recorded an OOM kill. Core turns
+    this receipt into `harness_out_of_memory`, so both sides must use the same text. -/
+def cgroupOomDetail : String := "killed by cgroup OOM limit"
+
 /-- Every code with a decided class. A code not listed here is unknown and falls back to the
     HTTP status (`transientStatus?`). Keep in step with `error-classes.json`. -/
 def registry : Array (String × ErrorClass) := #[
@@ -47,6 +51,7 @@ def registry : Array (String × ErrorClass) := #[
   ("model_cooldown",           .transient .providerUnavailable),
   ("overloaded_error",         .transient .providerUnavailable),
   ("harness_exited",           .transient .harnessExited),
+  ("harness_out_of_memory",    .transient .harnessExited),
   -- Permanent: configuration, access or quota; retrying cannot help.
   ("no_provider_for_model",    .permanent),
   ("skipped_configuration",    .permanent),

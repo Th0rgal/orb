@@ -29,6 +29,6 @@ Validation on 23 September 2026:
   removed through the authenticated API; absence was verified. Existing chains
   and the default chain were not changed. No real inference probe was sent.
 
-The rebuilt bundle is `orb/src-tauri/target/debug/bundle/macos/Orb.app`.
+The rebuilt macOS bundle is `macos_shell/build/Orb.app` (formerly `orb/src-tauri/` before the Lean 4 migration).
 An already-running bundled application picks up the frontend on its next launch;
 the local Vite client updates immediately. No server deployment is needed.

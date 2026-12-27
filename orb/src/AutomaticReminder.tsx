@@ -7,25 +7,13 @@ import type {StreamItem} from './transcriptModel';
 import {isSchedulerSource} from './messagePresentation';
 
 export type Reminder = {origin: string; seconds?: number};
-/** Legacy wakeups have no source: attribute only an exact successful tool prompt. */
-export function reminderMessages(items: StreamItem[]): Map<string, Reminder> {
-  const scheduled = new Map<string, Reminder>(), result = new Map<string, Reminder>();
-  for (const item of items) {
-    if (item.kind === 'tool' && item.done && !item.unresolved && /(?:^|__)schedule_?wakeup$/i.test(item.name)) {
-      const args = item.args as Record<string, unknown> | null;
-      const output = item.result as Record<string, unknown> | null;
-      if (args && typeof args.prompt === 'string' && !output?.error && output?.isError !== true) {
-        const seconds = Number(args.delaySeconds ?? args.delay_seconds);
-        scheduled.set(args.prompt, {origin: item.name === 'ScheduleWakeup' ? 'Scheduled by Claude' : 'Scheduled by the agent', seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : undefined});
-      }
-    }
-    if (item.kind === 'user') {
-      const reminder = (!item.source || isSchedulerSource(item.source)) ? scheduled.get(item.text) : undefined;
-      if (reminder || isSchedulerSource(item.source)) result.set(item.key, reminder ?? {origin: 'Mission scheduler'});
-      scheduled.delete(item.text);
-    }
-  }
-  return result;
+/** Classify a row identically whether or not its surrounding tools are loaded. */
+export function reminderFor(item: StreamItem): Reminder | undefined {
+  if (item.kind !== "user") return;
+  const automatic = item.presentation
+    ? ["automatic_reminder", "background_wake", "child_settled"].includes(item.presentation)
+    : isSchedulerSource(item.source) || item.source === "child_settled" || item.source === "background_wake";
+  if (automatic) return { origin: item.origin || "Mission scheduler", seconds: item.delaySeconds };
 }
 
 export function AutomaticReminder(p: {text: string; reminder: Reminder}) {

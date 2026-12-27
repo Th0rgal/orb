@@ -184,3 +184,20 @@ reports are in `<managed-root>/sync.log`. A failure is in `sync-error.log` and
 leaves the previous generation active.
 
 Container hook reconciliation requires Core’s `/api/workspaces/:id/exec-rooted` endpoint. It forces target-root namespace attachment regardless of the legacy nsenter setting. Older Core versions return 404 and leave reconciliation pending; upgrade Core before enabling container reconciliation. A missing generated `skill/SKILL.md` also triggers profile repair.
+
+## Worker login health
+
+Install the helper on enrolled workers before updating Core. Each successful
+coding-only sync for sandboxed-node or spark-admin reinstalls the UID-scoped
+login hook using the same pinned SSH destination. The installer preserves
+existing directory modes. Older installations with an inaccessible profile.d
+need their original system directory permissions restored once.
+
+The worker probes GitHub account identity and verifies a temporary signed
+commit through bash -lc with a fresh HOME and no inherited credentials.
+A missing hook must fail even when direct profile verification succeeds.
+The account owns a private health.json with only checked_at (Unix seconds),
+github, signing and ready. Either failure clears readiness. An unreachable
+worker leaves stale data, which consumers must treat as unknown. The next
+timer run retries every target. Health never authorizes a mission or proves
+write permission for an individual repository. No probe pushes or creates a PR.

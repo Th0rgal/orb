@@ -46,9 +46,9 @@ from `GET /api/model-routing/chains` and `GET /api/providers/backend-models`:
    `<Provider> — <Model>`) from `backends.opencode`, deduplicated against chain
    IDs.
 
-Core's `/v1` OpenAI-compatible proxy (`src/api/proxy.rs`), remote OpenCode
-plans (`src/api/control/remote_plan.rs`), and Orb Desktop's local routed runner
-(`orb/src-tauri/src/routed_opencode.rs`) accept both `builtin/<chain>` routes
+Core's `/v1` OpenAI-compatible proxy (`lean/OrbCore/OrbCore/Proxy.lean`), remote OpenCode
+plans (`lean/OrbCore/OrbCore/RemoteDispatch.lean`), and Orb Desktop's local routed runner
+(`lean/OrbLocald/OrbLocald/Rpc.lean`) accept both `builtin/<chain>` routes
 and configured `<provider>/<model>` identifiers.
 
 ## Client state ownership & ordering invariants

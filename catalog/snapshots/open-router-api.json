@@ -7,6 +7,11 @@
   "completeness": "partial",
   "models": [
     {
+      "id": "anthropic/claude-opus-5.6",
+      "name": "Claude Opus 5.6",
+      "description": "Anthropic Claude via OpenRouter"
+    },
+    {
       "id": "anthropic/claude-opus-5.5",
       "name": "Claude Opus 5.5",
       "description": "Anthropic Claude via OpenRouter"
@@ -25,6 +30,11 @@
       "id": "anthropic/claude-mythos-5.2",
       "name": "Claude Mythos 5.2",
       "description": "Anthropic Claude Mythos 5.2 via OpenRouter"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.6",
+      "name": "Claude Sonnet 5.6",
+      "description": "Anthropic Claude via OpenRouter"
     },
     {
       "id": "anthropic/claude-sonnet-4.6",

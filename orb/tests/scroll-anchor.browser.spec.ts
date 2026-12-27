@@ -127,7 +127,15 @@ for (const where of ["bottom", "middle"] as const) test(`stale cache then networ
       const x = b.left + b.width / 2;
       for (let dy = 8; dy < b.height; dy += 6) {
         const el = document.elementFromPoint(x, b.top + dy)?.closest(".user, .st-text");
-        if (el) { el.setAttribute("data-anchor", ""); return el.getBoundingClientRect().top; }
+        if (el) {
+          el.setAttribute("data-anchor", "");
+          // The top hit can be the prompt. Also track the answer whose
+          // preceding narration and tool fold appear on the next read.
+          const answer = el.closest("[data-turn-key]")?.querySelector(".st-text");
+          if (!answer) throw new Error("no answer in anchored turn");
+          answer.setAttribute("data-anchored-answer", answer.getAttribute("data-message-key")!);
+          return el.getBoundingClientRect().top;
+        }
       }
       throw new Error("no visible turn block in scroller");
     });
@@ -141,6 +149,11 @@ for (const where of ["bottom", "middle"] as const) test(`stale cache then networ
     worst = Math.max(worst, v);
   }
   expect(worst).toBeLessThanOrEqual(where === "bottom" ? 2 : 1);
+  if (where === "middle") {
+    const answer = page.locator("[data-anchored-answer]");
+    await expect(answer).toHaveCount(1);
+    expect(await answer.getAttribute("data-message-key")).toBe(await answer.getAttribute("data-anchored-answer"));
+  }
 });
 
 test("snapshot replacement that disconnects scrolled-up anchor clears --scroll-reserve and avoids blank void + upward wheel at top notifies older()", async ({ page }) => {

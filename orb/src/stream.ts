@@ -3,6 +3,7 @@ import {batch} from "solid-js";
 import { ApiError, InvalidApiResponseError, api, encodeWsJwtSubprotocol, recoverSessionAfter401, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
 import { log } from "./log";
 import { nativeInvoke } from "./native";
+import { isDemoMode } from "./demo/demoMode";
 import { requestDone, streamLoad, timed } from "./diagnostics";
 import {
   SYNC_MAX_PAYLOAD_BYTES,
@@ -52,6 +53,7 @@ export interface StoredEvent {
   inbox_preview?: boolean;
   truncated?: boolean;
   event_id?: string | null;
+  client_message_id?: string;
   sequence: number;
   event_type: string;
   timestamp: string;
@@ -96,6 +98,7 @@ export function isPartialTurn(data: { partial?: unknown; completion_evidence?: u
 }
 
 export interface StreamEvent {
+  spine?: boolean;
   eventId?: string;
   sequence?: number;
   storedId?: number;
@@ -108,6 +111,15 @@ export interface StreamEvent {
 function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex: boolean): StreamEvent {
   const sequence = typeof data.sequence === "number" ? data.sequence : undefined;
   const inbox = type === "inbox_answer_push";
+  const fallback = multiplex && sequence !== undefined && data.id === `seq-${sequence}` &&
+    (data.id_synthetic === true || data.id_synthetic === undefined);
+  if (type === "user_message") {
+    const meta = data.metadata as Record<string, unknown> | undefined;
+    for (const key of ["presentation", "origin", "delay_seconds", "source"]) {
+      if (meta?.[key] != null) data[key] = meta[key];
+    }
+    data.id = data.client_message_id ?? meta?.client_message_id ?? (fallback ? undefined : data.id) ?? data.event_id;
+  }
   if (
     type === "text_delta" &&
     data.mode === "delta" &&
@@ -133,8 +145,6 @@ function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex:
   }
   data.canonical = canonical;
   if (typeof data.at !== "string") data.at = new Date().toISOString();
-  const fallback = multiplex && sequence !== undefined && data.id === `seq-${sequence}` &&
-    (data.id_synthetic === true || data.id_synthetic === undefined);
   const eventId = typeof data.id === "string" && !fallback ? data.id : data.event_id;
   return { type: "assistant_message", data, sequence, eventId: typeof eventId === "string" ? eventId : undefined };
 }
@@ -201,7 +211,7 @@ async function apiRaw(
 
 export interface EventPage { activity?: string; events: StoredEvent[]; nextCursor?: number; pageMax?: number; reset?:boolean; hasMore: boolean }
 /** Tool payloads larger than this arrive shortened from event pages. */
-export const MAX_EVENT_PAYLOAD=4096;
+export const MAX_EVENT_PAYLOAD=256;
 /** The whole call and result of one tool row, for a row Core shortened. */
 export async function fullToolCall(missionId:string,callId:string):Promise<{args?:unknown;result?:unknown}>{
  const rows=await api<StoredEvent[]>(`/api/control/missions/${encodeURIComponent(missionId)}/tool-calls/${encodeURIComponent(callId)}`);
@@ -269,6 +279,12 @@ export async function getMissionEventPage(
  return {events,reset:cursor.since!==undefined&&max!==undefined&&cursor.since>max,nextCursor,pageMax,hasMore:more==='true'};
 }
 export type MissionOpenBundle = {
+  unchanged?: boolean;
+  state_revision?: number;
+  gap?: import("./transcriptLattice").Gap;
+  gap_spine?: StoredEvent[];
+  context?: import("./transcriptLattice").ContextUsage;
+  active_btw?: import("./transcriptLattice").ActiveBtw | null;
   recovery?: Record<string, unknown> | null;
   protocol: 1;
   mission?: import("./api").Mission;
@@ -306,6 +322,7 @@ export async function getMissionOpenBundle(
   id: string,
   opts?: {
     since?: number;
+    knownRevision?: number;
     limit?: number;
     maxPayload?: number;
     spineLimit?: number;
@@ -320,8 +337,11 @@ export async function getMissionOpenBundle(
   params.set("recovery", "1");
   if (opts?.since !== undefined) {
     params.set("since_seq", String(opts.since));
-    params.set("include_history", "false");
+    if (opts.knownRevision != null) params.set("known_revision", String(opts.knownRevision));
   }
+  params.set("include_history", "false");
+  params.set("tail_on_lag", "1");
+  if (opts?.since === undefined) params.set("tail_turns", "8");
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
   params.set("max_payload", String(opts?.maxPayload ?? MAX_EVENT_PAYLOAD));
   params.set("spine_limit", String(opts?.spineLimit ?? 400));
@@ -333,7 +353,7 @@ export async function getMissionOpenBundle(
       undefined,
       opts?.priority,
     );
-    if (!bundle || typeof bundle !== "object" || bundle.protocol !== 1 || !Array.isArray(bundle.events)) {
+    if (!bundle || typeof bundle !== "object" || bundle.protocol !== 1 || (bundle.unchanged !== true && !Array.isArray(bundle.events))) {
       unsupportedMissionOpenOrigins.add(originKey);
       return null;
     }
@@ -356,25 +376,6 @@ export function onInboxAnswerPush(cb: (missionId: string, ev: StreamEvent) => vo
   };
 }
 
-/** First paint needs the newest message, not hundreds of activity payloads. */
-export function getMissionEventPreview(
- id:string,
- opts?:{priority?:import("./transportScheduler").RequestPriority;signal?:AbortSignal},
-):Promise<EventPage>{
- return api<{profile?:string;activity?:string;events:StoredEvent[]}>(
-  `/api/control/missions/${id}/snapshot?profile=presentation`,
-  opts?.signal ? { signal: opts.signal } : undefined,
-  undefined,
-  opts?.priority,
- )
-  .then(snapshot => {
-   if(snapshot.profile!=="presentation" || !Array.isArray(snapshot.events)) throw Error("Presentation profile unavailable");
-   return {events:snapshot.events,activity:snapshot.activity,hasMore:true} as EventPage;
-  }).catch(err => {
-   if (opts?.signal?.aborted) throw err;
-   return getMissionEventPage(id,{view:'transcript',limit:2,priority:opts?.priority,signal:opts?.signal});
-  });
-}
 /** The mission's stored events, oldest first, newest last. The endpoint pages
  * 200 rows from the tail, so a single page silently drops older turns of a
  * long thread (a /btw thread easily exceeds it with tool rows). This walks
@@ -410,16 +411,23 @@ export async function getMissionEvents(id:string,options:{view?:'transcript'|'tr
 }
 
 /** Map a stored (replayed) event row onto the live-stream event shape. */
+/** Core stores a status event without prose as its raw payload. That is never a message. */
+function isLifecycleJson(content?: string | null): boolean {
+  if (!content?.startsWith("{")) return false;
+  try { return typeof JSON.parse(content)?.status === "string"; } catch { return false; }
+}
+
 export function storedToStream(ev: StoredEvent): StreamEvent | null {
   const d = (obj: Record<string, unknown>): StreamEvent => ({ type: ev.event_type, data: obj, eventId: ev.event_id ?? undefined, sequence: ev.sequence, storedId: ev.id });
   switch (ev.event_type) {
     case "text_delta":
       return d({ content: ev.content, at: ev.timestamp });
     case "thinking":
-      return d({ content: ev.content, done: ev.metadata?.done === true });
+      // A stored thought without `done` is whole. Only a piece, or a thought still growing, is open.
+      return d({ ...ev.metadata, content: ev.content, done: ev.metadata?.done ?? !ev.metadata?.fragment });
     case "user_message": {
       const metaId = typeof ev.metadata?.id === "string" && ev.metadata.id ? ev.metadata.id : undefined;
-      return d({ id: ev.event_id ?? metaId, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
+      return d({ id: ev.client_message_id ?? ev.metadata?.client_message_id ?? ev.event_id ?? metaId, presentation: ev.metadata?.presentation, origin: ev.metadata?.origin, delay_seconds: ev.metadata?.delay_seconds, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
     }
     case "assistant_message":
     case "assistant_message_canonical":
@@ -453,7 +461,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         args = ev.content;
       }
-      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name ?? "tool", args, ...(ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name, args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "tool_result": {
       let result: unknown = ev.content;
@@ -462,7 +470,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         /* plain string */
       }
-      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name ?? "tool", result, ...(ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name, result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;
@@ -471,12 +479,14 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       const hasMetaError = typeof ev.metadata?.error === "string" && !!ev.metadata.error.trim();
       const failedAnswerOutcome = ev.metadata?.answer_outcome === "failed" && !hasMetaError;
       return d({
+        ...(ev.metadata?.run_generation != null ? { run_generation: ev.metadata.run_generation } : {}),
+        ...(ev.metadata?.state_revision != null ? { state_revision: ev.metadata.state_revision } : {}),
         status: ev.metadata?.status,
         reason: ev.metadata?.reason,
         ...(ev.metadata?.answer_outcome ? { answer_outcome: ev.metadata.answer_outcome } : {}),
         summary: failedAnswerOutcome
           ? undefined
-          : statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }),
+          : statusSummary({ status: ev.metadata?.status, summary: isLifecycleJson(ev.content) ? undefined : ev.content || undefined, metadata: ev.metadata }),
       });
     }
     case "goal_status":
@@ -590,6 +600,7 @@ function endpointClassByte(url = getApiUrl()): number {
 }
 
 export function isMultiplexSyncActive(): boolean {
+  if (isDemoMode()) return false;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return false;
   if (typeof WebSocket === "undefined") return false;
   return Boolean(getJwt() || forceMultiplexSyncForTest);
@@ -607,7 +618,12 @@ type SyncListener = {
   stopFallback: () => void;
 };
 
+export function livePresentationSocket() {
+  return activeSyncHub?.connVer === connectionVersion() && activeSyncHub?.presentationLive();
+}
+
 type MultiplexSyncHub = {
+  presentationLive: () => boolean;
   connVer: number;
   listeners: Set<SyncListener>;
   destroy: () => void;
@@ -626,6 +642,7 @@ function toWsUrl(httpBase: string, path: string): string {
 }
 
 function getOrCreateSyncHub(): MultiplexSyncHub | null {
+  if (isDemoMode()) return null;
   if (!forceMultiplexSyncForTest && !nativeInvoke()) return null;
   if (typeof WebSocket === "undefined") return null;
   const jwt = getJwt();
@@ -1046,6 +1063,7 @@ function getOrCreateSyncHub(): MultiplexSyncHub | null {
 
   const hub: MultiplexSyncHub = {
     connVer: ver,
+    presentationLive: () => ready && !closed && presentationSent === true,
     listeners,
     notifyHttpStatus(status: number) {
       if (closed) return;
@@ -1155,10 +1173,15 @@ export function streamMission(
       highestSeq = Number(stepped.state.seq);
     }
   };
-  let fragments: StreamEvent[] = [], paint: ReturnType<typeof setTimeout> | undefined;
+  let fragments: StreamEvent[] = [], paint: number | undefined;
+  let backgroundPaint: ReturnType<typeof setTimeout> | undefined;
+  const cancelPaint = () => {
+    if (paint !== undefined) cancelAnimationFrame(paint);
+    if (backgroundPaint !== undefined) clearTimeout(backgroundPaint);
+    paint = backgroundPaint = undefined;
+  };
   const flush = () => {
-    clearTimeout(paint);
-    paint = undefined;
+    cancelPaint();
     const pending = fragments;
     fragments = [];
     if (!pending.length) return;
@@ -1167,16 +1190,29 @@ export function streamMission(
       else for (const event of pending) onEvent(event);
     }));
   };
+  const schedulePaint = () => {
+    if (!fragments.length || backgroundPaint !== undefined) return;
+    if (typeof requestAnimationFrame !== "function" ||
+        (typeof document !== "undefined" && document.visibilityState === "hidden")) {
+      cancelPaint();
+      backgroundPaint = setTimeout(flush, 16);
+    } else if (paint === undefined) {
+      paint = requestAnimationFrame(flush);
+    }
+  };
+  // A tab can be hidden after requesting a frame and receive no more events.
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedulePaint);
   const deliver = (event: StreamEvent) => {
-    if (typeof event.sequence === "number") advanceCursor(event.sequence);
+    if (typeof event.sequence === "number" &&
+        (highestSeq == null || event.sequence === highestSeq + 1)) advanceCursor(event.sequence);
     const presentation = profile === "presentation" && onBatch && event.type === "mission_presentation" &&
       event.data.kind !== "mission_deleted";
     const delta = profile !== "presentation" && (event.type === "text_delta" || event.type === "text_op" ||
       event.type === "tool_call" || event.type === "tool_result" || (event.type === "thinking" && event.data.done !== true));
     if (presentation || delta) {
       fragments.push(event);
-      if (presentation && fragments.length >= 256) flush();
-      else paint ??= setTimeout(flush, 16);
+      if (fragments.length >= 256) flush();
+      else schedulePaint();
     } else {
       flush();
       timed(`stream ${event.type}`, () => onEvent(event));
@@ -1184,9 +1220,6 @@ export function streamMission(
   };
   const handleCaughtUp = (cursor: number | null, replayed: number) => {
     flush();
-    if (typeof cursor === "number") {
-      advanceCursor(cursor);
-    }
     onCaughtUp?.(cursor, replayed);
   };
   let retry = 0;
@@ -1361,13 +1394,19 @@ export function streamMission(
     stopSseFallback();
     detachSyncListener?.();
     detachSyncListener = undefined;
-    clearTimeout(paint);fragments=[];
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedulePaint);
+    cancelPaint();
+    fragments = [];
   };
 }
 
 /** Trim only overlap proven by event identity/sequence or a tool boundary.
  * Text contents are deliberately never an identity: two real replies may match. */
 export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): StreamEvent[] {
+  const messageId = (event: StreamEvent) => {
+    const client = event.data.client_message_id;
+    return typeof client === "string" && client.length ? client : event.data.id ?? event.eventId;
+  };
   const identity = (event: StreamEvent): string | undefined => {
     // Mutable snapshots reuse a row ID; only the same revision overlaps.
     if (event.sequence != null) return `sequence:${event.sequence}:${event.type}`;
@@ -1393,36 +1432,39 @@ export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): S
   // before one of them belongs to an earlier turn, which the history now owns:
   // replaying it after the snapshot would append that turn's text a second time
   // below the newer message (the doubled "step N done" after a Send now).
-  const delivered = new Set<string>();
-  for (const event of history) {
-    const id = event.eventId ?? event.data.id;
-    if (event.type === 'user_message' && event.data.queued !== true && id != null) delivered.add(String(id));
-  }
+  // A scheduler wake has no client ID. Its sequence still proves delivery.
+  const delivered = new Set<string | number>();
+  const confirmed = (event: StreamEvent) => {
+    const id = messageId(event);
+    return (event.sequence != null && delivered.has(event.sequence)) || (id != null && delivered.has(String(id)));
+  };
+  let lastHistoryUser = -1;
+  history.forEach((event, index) => {
+    if (event.type !== 'user_message' || event.data.queued === true) return;
+    lastHistoryUser = index;
+    const id = messageId(event);
+    if (id != null) delivered.add(String(id));
+    if (event.sequence != null) delivered.add(event.sequence);
+  });
   // The stored text_delta row is the current turn's text. When history
   // already holds it, held live text of that same turn (everything before
   // the first message history has not delivered yet) is a second copy: the
   // replay after a Send now interrupt rendered "step 1…5 done" twice.
   const latestText = (event: StreamEvent) => event.type === 'text_delta' || (event.type === 'text_op' && String(event.data.bubble_id ?? 'text_delta_latest') === 'text_delta_latest');
-  let lastHistoryUser = -1;
-  history.forEach((event, index) => { if (event.type === 'user_message' && event.data.queued !== true) lastHistoryUser = index; });
   const turnText = history.slice(lastHistoryUser + 1).filter(latestText);
   const historyHasTurnText = turnText.length > 0;
   // A sequenced revision newer than the stored row is newer text, not a copy.
   const storedThrough = Math.max(-1, ...turnText.map(event => event.sequence ?? -1));
-  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !delivered.has(String(event.data.id ?? event.eventId)));
+  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !confirmed(event));
   if (newTurn < 0) newTurn = held.length;
   let finalizedThrough = -1;
   held.forEach((event,index) => {
     const key=identity(event);
     if(event.type === 'assistant_message' && event.data.canonical !== true && key && known.has(key)) finalizedThrough=index;
-    if(event.type === 'user_message' && event.data.queued !== true && delivered.has(String(event.data.id ?? event.eventId))) finalizedThrough=index;
+    if(event.type === 'user_message' && event.data.queued !== true && confirmed(event)) finalizedThrough=index;
   });
   return held.filter((event,index) => {
-    if (event.type === 'user_message') {
-      const id = event.eventId ?? event.data.id;
-      if (id != null && delivered.has(String(id))) return false;
-      return true;
-    }
+    if (event.type === 'user_message') return !confirmed(event);
     const key=identity(event);
     if(key && known.has(key)) return false;
     const bubble=String(event.data.bubble_id ?? 'text_delta_latest');

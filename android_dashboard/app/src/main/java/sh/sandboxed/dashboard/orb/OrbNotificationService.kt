@@ -123,7 +123,7 @@ class OrbNotificationService : Service() {
             if (!core.isConfigured) { delay(30_000L); continue }
             val trigger = Channel<Unit>(Channel.CONFLATED)
             val closed = Channel<Unit>(Channel.CONFLATED)
-            val source = core.openSSE(
+            val source = core.openSync(
                 path = "/api/control/stream?profile=presentation&kinds=mission_presentation",
                 onEvent = { type, data ->
                     attempt = 0

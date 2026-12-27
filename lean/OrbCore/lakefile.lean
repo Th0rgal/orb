@@ -147,6 +147,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.SettingsDocumentTests,
     .one `OrbCore.SettingsTransferTests,
     .one `OrbCore.Spec.SyncDelta,
+    .one `OrbCore.Spec.TranscriptLattice,
     .one `OrbCore.StreamableMcpTests,
     .one `OrbCore.TenantIsolationTests,
     .one `OrbCore.TurnOutcomeTests,

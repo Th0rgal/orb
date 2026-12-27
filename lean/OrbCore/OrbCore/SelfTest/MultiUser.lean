@@ -387,7 +387,8 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
   let agyDefaultOpts := OrbBin.ClaudeControl.antigravityCliOptions "gemini-4-neon" none none
   let agyPlanOpts := OrbBin.ClaudeControl.antigravityCliOptions "gemini-4-neon" none none (skipPermissions := false)
   if custAddSt != 201 || chainAddSt != 201 || custDelSt != 200 || alDisableCustSt != 200 ||
-     bmSt != 200 || alBmSt != 200 || firstCcVal != "claude-opus-5-5" ||
+     bmSt != 200 || alBmSt != 200 || firstCcVal != "claude-opus-5-6" ||
+     !ccModels.any (fun m => m.fieldStr? "value" == some "claude-sonnet-5-6") ||
      (bmBody.splitOn "claude-fable-5-2").length < 2 ||
      (bmBody.splitOn "claude-mythos-5-2").length < 2 ||
      (bmBody.splitOn "claude-fable-5-1").length != 1 ||
@@ -1622,8 +1623,9 @@ def runZeroWaitPerfAndSyncTests (prodValid : CoreConfig) : IO UInt32 := do
     "UPDATE missions SET history_json='[{\"content\":\"history-sentinel\"}]' WHERE id='m-zw-fast-new';" #[]
   for suffix in #["", "/open?since_seq=2"] do
     let path := "/api/control/missions/m-zw-fast-new" ++ suffix
-    let (fullStatus, fullBytes, _) ← sendReqHdr "GET" path adminTok ""
-    let lightPath := path ++ (if suffix.isEmpty then "?" else "&") ++ "include_history=false"
+    let fullPath := if suffix.isEmpty then path else path ++ "&include_history=true"
+    let (fullStatus, fullBytes, _) ← sendReqHdr "GET" fullPath adminTok ""
+    let lightPath := if suffix.isEmpty then path ++ "?include_history=false" else path
     let (lightStatus, lightBytes, _) ← sendReqHdr "GET" lightPath adminTok ""
     let full := (String.fromUTF8? fullBytes).getD ""
     let light := (String.fromUTF8? lightBytes).getD ""

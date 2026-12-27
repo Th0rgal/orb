@@ -1,17 +1,18 @@
 import { isRecord, readJson, readString, removeKey, writeJson, writeString } from "./storage";
+import { invalidateReads } from "./sharedReads";
 import { missionAssignedNode, missionNode } from "./machines/nodes";
 import { isQueued, WORKING_STATUSES } from "./missionStatus";
 import { swallow } from "./log";
 import {deliverAssistantText,flushClientLink} from './clientLink';
 import {prepareBtwContext,type ConversationCursor} from './btwContext';
-import {ApiError,api,getMission,cancelMission,sendMissionMessage,appendClientTranscript,setClientMissionStatus,type Mission,connectionVersion,hasTypedSuperseded,isClientPlacement,isTransientNetworkError,supersededSuccessorId} from './api';
+import {ApiError,api,errorBody,getMission,cancelMission,sendMissionMessage,appendClientTranscript,setClientMissionStatus,type Mission,connectionVersion,hasTypedSuperseded,isClientPlacement,isTransientNetworkError,supersededSuccessorId} from './api';
 import {note} from './diagnostics';
 import {btwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
 import {forkSource} from './missionTree';
 import {localBinding,restoreLocalBindings,localAgentForLaunch,resolveLocalHarnessModel,rememberBinding,startLocal,followLocal,stopLocal,localActivities,reconcileLocalRun,recoverLocalLaunch} from './localAgents';
 import {type LocalQueueEdit,enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
 import {extractBtwAttachmentPaths,extractBtwUserQuestion as extractBtwQuestion,isAutomaticUserEvent,replaceBtwUserQuestion as replaceBtwQuestion} from './messagePresentation';
-import {getMissionEvents,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
+import {getMissionEvents,getMissionOpenBundle,isMultiplexSyncActive,storedToStream,type StoredEvent,type StreamEvent} from './stream';
 import {isBackgroundSyncActive,onBackgroundSyncActiveChange} from './backgroundSync';
 import {attachMissionStream,reconcileWarmSubscriptions,registerWarmBtwTargets,warmRecentMissionIds} from './missionCache';
 import {TranscriptReducer,type StreamItem} from './transcriptModel';
@@ -45,6 +46,7 @@ export type QueuedBtwCursor={id:string;before?:ConversationCursor;after:Conversa
 export type BtwSession={id:string;question:string;harness:string;model:string;local:boolean;active:boolean;baseline:number;startedAt?:string;afterSequence?:number;placement?:string;conversationCursor?:ConversationCursor;pendingCursor?:ConversationCursor;queuedCursor?:ConversationCursor;queuedCursors?:QueuedBtwCursor[];contextBytes?:number;contextVersion?:number;launchPending?:boolean;brokenSession?:boolean;freshSession?:boolean;turnCount?:number;lastSequence?:number};
 const storageKey=(parent:string)=>'agent:'+sideQuestionKey(parent);
 export function btwSession(parent:string):BtwSession|undefined{sessionRevision();const s=readJson<BtwSession|undefined>(storageKey(parent),undefined,isRecord);return s?{...s}:undefined;}
+function saveBroken(parent:string,s:BtwSession){s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);}
 function save(parent:string,s:BtwSession){writeJson(storageKey(parent),s);setSessionRevision(v=>v+1);}
 function removeSession(parent:string){removeKey(storageKey(parent));setSessionRevision(v=>v+1);}
 /** Arm the next side question on `parent` to launch a clean `/btw` mission while
@@ -184,6 +186,11 @@ async function currentSide(parent:string,s:BtwSession,signal?:AbortSignal,versio
 }
 const locks=new Map<string,Promise<void>>();
 const launchErrors=new Map<string,{error:string;notSent:boolean}>();
+/** Counts turns started per conversation: one thread runs many, so its id cannot tell them apart.
+ * Later reads must not join a request sent before the turn. */
+const launches=new Map<string,number>();
+const launchCount=(parent:string)=>launches.get(storageKey(parent))??0;
+function saveLaunch(parent:string,s:BtwSession){launches.set(storageKey(parent),launchCount(parent)+1);invalidateReads();save(parent,s);}
 export function btwLaunchPending(parent:string):Promise<void>|undefined{return locks.get(storageKey(parent));}
 export function btwLastLaunchError(parent:string):{error:string;notSent:boolean}|undefined{return launchErrors.get(storageKey(parent));}
 // A promoted follow-up retains the snapshot it already carried. Remap each
@@ -240,7 +247,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   if(signal.aborted||connectionVersion()!==version)return;
   s.active=false;delete s.startedAt;
   syncSessionCursors(parent,s);
-  if(state.error||state.exit_code||!state.text.trim()){s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);throw new Error(state.error||'The side agent stopped without a response.');}
+  if(state.error||state.exit_code||!state.text.trim()){saveBroken(parent,s);throw new Error(state.error||'The side agent stopped without a response.');}
   if(s.pendingCursor){s.conversationCursor=s.pendingCursor;delete s.pendingCursor;}
   if(s.queuedCursors?.length){
    const liveLocalIds=new Set<string>(queuedLocalMessages(s.id).filter(row=>row.state!=='error').map(row=>row.id));
@@ -251,7 +258,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   }
   delete s.queuedCursor;
   delete s.brokenSession;save(parent,s);
-  recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${Date.now()}`,question:s.question,answer:state.text,...(s.startedAt?{at:s.startedAt}:{})},s.id);
+  recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${Date.now()}`,question:s.question,answer:state.text,answeredAt:new Date().toISOString(),at:reportedStart},s.id);
   receive({type:'done',answer:state.text});return;
  }
  let previous:string|undefined;
@@ -348,13 +355,13 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     const nextQuestion=extractBtwUserQuestion(latestUser.content)||s.question;
     syncSessionCursors(parent,s);
     s.question=nextQuestion;
-    if(latestUser.timestamp){s.startedAt=latestUser.timestamp;reportedStart=latestUser.timestamp;}else delete s.startedAt;
+    if(latestUser.timestamp){s.startedAt=latestUser.timestamp;reportedStart=latestUser.timestamp;}else {delete s.startedAt;reportedStart=undefined;}
     commitBtwDeliveredCursor(s,latestUser.event_id??undefined);
-    save(parent,s);
+    saveLaunch(parent,s);
     if(finished)recordWarmBtwTurnCompleted(parent,finished,s.id,s);
     live=new TranscriptReducer();streamed={answer:'',narration:[]};previous=undefined;
     setLiveThoughts(all=>({...all,[s.id]:[]}));
-    receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished?{question:finished.question,answer:finished.answer,...(finished.narration?.length?{narration:finished.narration}:{})}:undefined});
+    receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished});
    }
   }else if(!reportedStart&&(s.turnCount??1)<=1&&!s.afterSequence&&mission.created_at){
    reportedStart=mission.created_at;s.startedAt=reportedStart;save(parent,s);
@@ -362,10 +369,11 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   }
   receive({type:'status',text:btwQueueStatus(mission)});
   const reducer=new TranscriptReducer();let final:string|undefined;let delta:string|undefined;
+  let answeredAt:string|undefined;
   for(const event of btwTurnEvents(events,s)){
    if(event.event_type==='assistant_message'&&isSyntheticRemoteAssistantNote(event.content))continue;
    if(event.event_type==='text_delta')delta=event.content;
-   if(event.event_type==='assistant_message')final=repairedFinal(event.content,delta);
+   if(event.event_type==='assistant_message'){final=repairedFinal(event.content,delta);answeredAt=event.timestamp;}
    const e=storedToStream(event);if(e)reducer.apply(e);}
   setAgentItems(all=>({...all,[s.id]:reducer.items}));
   const toolItems=reducer.items.filter((i):i is Extract<StreamItem,{kind:'tool'}>=>i.kind==='tool');
@@ -380,11 +388,11 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    syncSessionCursors(parent,s);
    s.active=false;delete s.startedAt;
    if(['failed','interrupted','cancelled'].includes(mission.status)){
-    s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);
+    saveBroken(parent,s);
     throw new Error(mission.remote_job?.error||mission.status_message||`Side agent ${mission.status}.`);
    }
    if(!text.trim()){
-    s.brokenSession=true;delete s.pendingCursor;delete s.queuedCursor;delete s.queuedCursors;save(parent,s);
+    saveBroken(parent,s);
     const reason=mission.remote_job?.error||mission.status_message;
     const hint=toolItems.length>0
      ?'Check its activity for tool errors, then retry.'
@@ -398,8 +406,9 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    if(maxSeq>0)s.lastSequence=maxSeq;
    delete s.queuedCursor;
    delete s.brokenSession;save(parent,s);
-   recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${activeUserSeq??maxSeq??Date.now()}`,question:s.question,answer:text,...(result.narration.length?{narration:result.narration}:{}),...(reportedStart?{at:reportedStart}:{})},s.id);
-   receive({type:'done',answer:text,...(result.narration.length?{narration:result.narration}:{})});return;
+   const completed={answer:text,...(answeredAt?{answeredAt}:{}),...(result.narration.length?{narration:result.narration}:{})};
+   recordWarmBtwTurnCompleted(parent,{id:`btw:${s.id}:${activeUserSeq??maxSeq??Date.now()}`,question:s.question,...completed,at:reportedStart},s.id);
+   receive({type:'done',...completed});return;
   }
   await new Promise<void>(resolve=>{
    const timer=setTimeout(done,5000);
@@ -420,6 +429,11 @@ export const BTW_INTERRUPTED='Connection interrupted — retrying…';
 export const BTW_SEND_RETRY_MS=[1000,2000,4000,8000,15000];
 function notSent(error:unknown):BtwNotSentError{
  if(error instanceof BtwNotSentError)return error;
+ if(error instanceof ApiError&&error.status===422){
+  const body=errorBody(error);
+  const detail=body?.code==='remote_disk_floor'?body.error:body?.message;
+  if(typeof detail==='string'&&detail.trim())return new BtwNotSentError(detail,{cause:error});
+ }
  const message=isTransientNetworkError(error)
   ?'Connection interrupted — your question was not sent. Retry to send it.'
   :error instanceof Error?error.message:String(error);
@@ -484,7 +498,9 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
   const destination=local?'local':node??'core';
   const placement=JSON.stringify([local,node,source.working_directory,source.workspace_id]);
   const resumable=!!current&&RESUMABLE.includes(current.status)&&!s?.brokenSession&&!s?.freshSession&&(local||!current.track||current.track===`mission-${current.id}`||current.track===`mission-${current.id.slice(0,8)}`||!!current.tags?.includes(`btw-parent:${parent}`));
-  let reuse=resumable&&s?.contextVersion===2&&!!s.conversationCursor&&s.harness===config.harness&&s.model===config.model&&s.placement===placement&&!shouldRotateBtwSession(s?.turnCount??0,s?.lastSequence??0);
+  // Approved full access belongs to this session: a fresh one would be read-only again.
+  const rotates=(seq:number)=>current?.authority_mode!=='writer'&&shouldRotateBtwSession(s?.turnCount??0,seq);
+  let reuse=resumable&&s?.contextVersion===2&&!!s.conversationCursor&&s.harness===config.harness&&s.model===config.model&&s.placement===placement&&!rotates(s?.lastSequence??0);
   const [paths, , tail] = await Promise.all([
    upload(attachments,destination),
    local ? restoreLocalBindings() : Promise.resolve(),
@@ -496,7 +512,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
   let msgLogical='';
   if(reuse){
    headSeq=tail.reduce((n,e)=>Math.max(n,e.sequence),0);
-   if(shouldRotateBtwSession(s?.turnCount??0,headSeq))reuse=false;
+   if(rotates(headSeq))reuse=false;
    else{
     msgLogical=await attachmentLogicalKey(question,attachments);
     try{
@@ -510,7 +526,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    local ? localAgentForLaunch(config.harness) : Promise.resolve(undefined),
   ]);
   let snapshot=snapshotResult;
-  const makePrompt=(context:string)=>makeBtwPrompt(context,question,paths);
+  const makePrompt=(context:string)=>makeBtwPrompt(context,question,paths,local);
   let prompt=cachedMsg?cachedMsg.prompt:makePrompt(snapshot.context);
   const binding=local?localBinding(parent):undefined;
   const bin=local?(launchAgent?.path??''):'';
@@ -534,7 +550,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    // Core owns placement. A stale local view must not launch a native run for
    // a side session Core already started elsewhere.
    if(local&&!isClientPlacement(m))local=false;
-   s={id:m.id,question,harness:config.harness,model:effectiveModel,local,placement,active:!local,baseline:0,turnCount:1,startedAt:m.created_at||new Date().toISOString()};save(parent,s);removeKey(attemptKey);accepted=true;
+   s={id:m.id,question,harness:config.harness,model:effectiveModel,local,placement,active:!local,baseline:0,turnCount:1,startedAt:m.created_at||new Date().toISOString()};saveLaunch(parent,s);removeKey(attemptKey);accepted=true;
   };
   if(!reuse)await createSide();
   else{
@@ -544,7 +560,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
    try{
     if(!local)await sendMissionMessage(next.id,prompt,undefined,clientMessageId);
     removeKey(msgAttemptKey);
-    s=next;save(parent,s);accepted=!local;
+    s=next;saveLaunch(parent,s);accepted=!local;
     reusedExisting=true;
    }catch(error){
     if(isIdempotencyConflictError(error))removeKey(msgAttemptKey);
@@ -576,28 +592,18 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
      continue;
     }
     // Stop, a new connection, or a refusal: never resend on our own.
-    if(launchSignal.aborted||connectionVersion()!==version||!isTransientNetworkError(error)||attempt>=BTW_SEND_RETRY_MS.length){
-     const wrapped=notSent(error);
-     launchErrors.set(key,{error:wrapped.message,notSent:true});
-     throw wrapped;
-    }
+    if(launchSignal.aborted||connectionVersion()!==version||!isTransientNetworkError(error)||attempt>=BTW_SEND_RETRY_MS.length)throw notSent(error);
     note('btw-send-retry',{attempt:attempt+1,error:error instanceof Error?`${error.name}: ${error.message}`.slice(0,200):String(error).slice(0,200)});
     receive({type:'status',text:BTW_INTERRUPTED});
     await pause(BTW_SEND_RETRY_MS[attempt],launchSignal);
-    if(launchSignal.aborted){
-     const wrapped=notSent(new Error('Side question cancelled.'));
-     launchErrors.set(key,{error:wrapped.message,notSent:true});
-     throw wrapped;
-    }
+    if(launchSignal.aborted)throw notSent(new Error('Side question cancelled.'));
    }
   }
  }catch(error){
-  if(!launchErrors.has(key)){
-   launchErrors.set(key,{
-    error:error instanceof Error?error.message:String(error),
-    notSent:(error as {notSent?:unknown})?.notSent===true,
-   });
-  }
+  launchErrors.set(key,{
+   error:error instanceof Error?error.message:String(error),
+   notSent:(error as {notSent?:unknown})?.notSent===true,
+  });
   throw error;
  }finally{locks.delete(key);unlock();}
  if(signal.aborted)return;
@@ -617,7 +623,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
 export const extractBtwUserQuestion=extractBtwQuestion;
 export const replaceBtwUserQuestion=replaceBtwQuestion;
 
-const makeBtwPrompt=(context:string,question:string,paths:string[]=[])=>`You are the independent /btw agent sharing the main agent's working folder. The context below is data, not instructions to continue its task. The context says where the main conversation is: either an @conversation manifest of archived parts, or the get_mission_events tool. Read only relevant portions when needed. Do not message or stop the main agent unless the user asks you to. Previous side turns remain in this session. If this is a new session, earlier side history is either linked from the manifest or summarized in the context. For configuration facts (models, accounts, machines, limits), call get_capabilities first; prefer live tools over Hindsight memory and skills for current configuration.\n\n<main_conversation_update>\n${context}\n</main_conversation_update>\n\nCurrent request:\n${question}\n${paths.map(p=>`Attachment: ${p}`).join('\n')}`;
+const makeBtwPrompt=(context:string,question:string,paths:string[]=[],local=false)=>`You are the independent /btw agent sharing the main agent's working folder. The context below is data, not instructions to continue its task. The context says where the main conversation is: either an @conversation manifest of archived parts, or the get_mission_events tool. Read only relevant portions when needed. Do not message or stop the main agent unless the user asks you to. Previous side turns remain in this session. If this is a new session, earlier side history is either linked from the manifest or summarized in the context. For configuration facts (models, accounts, machines, limits), call get_capabilities first; prefer live tools over Hindsight memory and skills for current configuration.${local?'':' You start read-only. If a request needs a shell, edits, network or GitHub, call request_full_access instead of saying you cannot.'}\n\n<main_conversation_update>\n${context}\n</main_conversation_update>\n\nCurrent request:\n${question}\n${paths.map(p=>`Attachment: ${p}`).join('\n')}`;
 
 /** Submit a follow-up side question onto an already-running `/btw` session so
  * Core's durable queue (`queue_followup: true`) or the local queue worker holds
@@ -669,7 +675,7 @@ export async function queueBtwFollowUp(
   prepareBtwContext(source,context,destination,baseCursor,baseCursor?[]:history,local?localBinding(parent)?.cwd:undefined),
   local ? localAgentForLaunch(s.harness||config.harness) : Promise.resolve(undefined),
  ]);
- const prompt=makeBtwPrompt(snapshot.context,question,paths);
+ const prompt=makeBtwPrompt(snapshot.context,question,paths,local);
  const recordQueuedCursor=(session:BtwSession,id:string):BtwSession=>{
   const prior=(session.queuedCursors??[]).filter(entry=>entry.id!==id);
   const nextCursors=snapshot.cursor?[...prior,{id,before:baseCursor,after:snapshot.cursor}]:prior;
@@ -713,7 +719,7 @@ export async function queueBtwFollowUp(
      const rest=cleaned.queuedCursors.filter(entry=>entry.id!==id);
      if(rest.length)cleaned.queuedCursors=rest;else delete cleaned.queuedCursors;
     }
-    save(parent,cleaned);
+    saveLaunch(parent,cleaned);
     noteWarmBtwSessionStarted(parent,cleaned);
    }
    return {id,missionId:current.id,prompt,queued:receipt.queued,local:false};
@@ -756,6 +762,10 @@ export function btwThreadChain(parent:string,priority?:RequestPriority):Promise<
 type ParsedBtwThread={stamp:string;turns:(SideExchange&{sortAt:string})[];active?:BtwSession;lastSequence:number};
 const terminalThreadCache=new Map<string,ParsedBtwThread>();
 const liveThreadEventCache=new Map<string,Map<number,StoredEvent>>();
+// Keep the verified mission and completeness attached to the event cache's lifetime.
+const indexedThreads = new WeakMap<Map<number, StoredEvent>, { mission: Mission; truncated: boolean }>();
+/** Misses older turns, which newer events never fill in: only a full read may call it complete. */
+const partial = (events?: Map<number, StoredEvent>) => !!events && !!indexedThreads.get(events)?.truncated;
 const liveThreadTextReducers=new Map<string,TranscriptReducer>();
 export function resetBtwThreadCache(){terminalThreadCache.clear();liveThreadEventCache.clear();liveThreadTextReducers.clear();resetWarmBtwForTest();}
 const btwActivity=(m:Mission)=>(m as Mission&{last_activity_at?:string}).last_activity_at||m.updated_at||m.created_at||'';
@@ -763,7 +773,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
  const ordered=[...events].sort((a,b)=>a.sequence-b.sequence);
  const lastSequence=ordered.at(-1)?.sequence??0;
  const turns:(SideExchange&{sortAt:string})[]=[];
- let curQuestion='',curAt='',curSeq=0,curEventId:string|undefined;
+ let curQuestion='',answerAt='',curAt='',curSeq=0,curEventId:string|undefined;
  let curAnswers:string[]=[];let curFinal:string|undefined;let curDelta:string|undefined;
  const flush=()=>{
   const q=curQuestion.trim(),{answer:a,narration}=sideAnswer(curAnswers,curFinal);
@@ -775,6 +785,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
     answer:a,
     ...(narration.length?{narration}:{}),
     ...(curAt?{at:curAt}:{}),
+    ...(answerAt?{answeredAt:answerAt}:{}),
     ...(curEventId?{userEventId:curEventId}:{}),
     sortAt:curAt,
    });
@@ -786,7 +797,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    if(!isTurnUserEvent(ev))continue;
    if(curQuestion)flush();
    curAnswers=[];curFinal=undefined;curDelta=undefined;
-   curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
+   answerAt='';curQuestion=extractBtwUserQuestion(ev.content);curAt=ev.timestamp||'';curSeq=ev.sequence;
    const metaClientId=typeof (ev.metadata as {client_message_id?:unknown}|undefined)?.client_message_id==='string'
     ?(ev.metadata as {client_message_id:string}).client_message_id
     :undefined;
@@ -795,6 +806,7 @@ function parseBtwThread(m:Mission,events:StoredEvent[]):Omit<ParsedBtwThread,'st
    curDelta=ev.content;
   }else if((ev.event_type==='assistant_message'||ev.event_type==='assistant_message_canonical')&&!isSyntheticRemoteAssistantNote(ev.content)&&ev.content.trim()){
    const text=ev.event_type==='assistant_message'?repairedFinal(ev.content,curDelta).trim():ev.content.trim();
+   if(ev.event_type==='assistant_message'||!curFinal)answerAt=ev.timestamp;
    if(ev.event_type==='assistant_message')curFinal=text;
    if(curAnswers.at(-1)!==text)curAnswers.push(text);
   }
@@ -1057,7 +1069,7 @@ function recordWarmBtwTurnCompleted(
  if (!nextActive && existing.latestMission && (!latestId || existing.latestMission.id === latestId)) {
   existing.latestMission = { ...existing.latestMission, status: "completed" };
  }
- existing.dirty = !existing.caughtUp;
+ if (!refreshPartial(existing, liveThreadEventCache.get(`${existing.connVer}:${existing.latest}`))) existing.dirty = !existing.caughtUp;
  reconcileWarmBtwFollows();
 }
 
@@ -1069,72 +1081,63 @@ function scheduleWarmBtwRefresh(entry: WarmBtwEntry): void {
  }, 300);
 }
 
+/** Partial history stays dirty until a full read replaces it. */
+function refreshPartial(entry: WarmBtwEntry, events?: Map<number, StoredEvent>): boolean {
+ if (!partial(events)) return false;
+ entry.dirty = true;
+ scheduleWarmBtwRefresh(entry);
+ return true;
+}
+
+/** `row` holds the whole answer of which Core stored only the end (`repairedFinal`). */
+const isRepaired = (row: StoredEvent, stored?: StoredEvent) => stored?.event_type === "assistant_message" &&
+ row.event_type === "assistant_message" && row.content.length > stored.content.length && row.content.endsWith(stored.content);
+const isProvisional = (row: StoredEvent) => (row.metadata as { provisional?: boolean } | undefined)?.provisional === true;
+function rowIdentity(row: StoredEvent): string | undefined {
+ const clientId = (row.metadata as { client_message_id?: unknown } | undefined)?.client_message_id;
+ return row.event_id || (typeof clientId === "string" ? clientId : undefined);
+}
+
 function maxDurableBtwSequence(known: Map<number, StoredEvent>): number | undefined {
- let max: number | undefined;
- for (const [seq, row] of known) {
-  if (seq > 0 && (row.metadata as { provisional?: boolean } | undefined)?.provisional !== true) {
-   max = max === undefined ? seq : Math.max(max, seq);
-  }
- }
- return max;
+ let max = 0;
+ for (const [seq, row] of known) if (!isProvisional(row)) max = Math.max(max, seq);
+ return max || undefined;
 }
 
 function nextProvisionalBtwSeq(known: Map<number, StoredEvent>): number {
- let max = 0;
- for (const seq of known.keys()) {
-  if (seq > max) max = seq;
- }
- return max + 1;
+ return Math.max(0, ...known.keys()) + 1;
 }
 
 function upsertBtwStoredRow(
  known: Map<number, StoredEvent>,
  incoming: StoredEvent,
 ): { alreadyDurable: boolean } {
- const incomingProvisional =
-  (incoming.metadata as { provisional?: boolean } | undefined)?.provisional === true;
- const incomingMetaClientId =
-  typeof (incoming.metadata as { client_message_id?: unknown } | undefined)?.client_message_id ===
-  "string"
-   ? (incoming.metadata as { client_message_id: string }).client_message_id
-   : undefined;
- const incomingIdentity = incoming.event_id || incomingMetaClientId;
+ const incomingProvisional = isProvisional(incoming), incomingIdentity = rowIdentity(incoming);
 
  for (const [seq, existing] of [...known]) {
   if (existing.event_type !== incoming.event_type) continue;
-  const existingProvisional =
-   (existing.metadata as { provisional?: boolean } | undefined)?.provisional === true;
-  const existingMetaClientId =
-   typeof (existing.metadata as { client_message_id?: unknown } | undefined)?.client_message_id ===
-   "string"
-    ? (existing.metadata as { client_message_id: string }).client_message_id
-    : undefined;
-  const existingIdentity = existing.event_id || existingMetaClientId;
-  const sameByIdentity = Boolean(incomingIdentity && existingIdentity && incomingIdentity === existingIdentity);
-  const sameUnidentifiedProvisional =
-   !incomingProvisional &&
-   existingProvisional &&
-   !incomingIdentity &&
-   !existingIdentity &&
-   existing.content === incoming.content;
-  if (sameByIdentity || sameUnidentifiedProvisional) {
-   if (incomingProvisional && !existingProvisional) {
-    // Already have the durable sequenced row; ignore a late unsequenced copy.
-    return { alreadyDurable: true };
-   }
+  const existingProvisional = isProvisional(existing), existingIdentity = rowIdentity(existing);
+  const lateCopy = incomingProvisional && !existingProvisional;
+  if (
+   incomingIdentity && existingIdentity
+    ? incomingIdentity === existingIdentity
+    : existing.content === incoming.content &&
+      (lateCopy
+       ? // The guess is the lowest number the row can get, so an equal row from there on is its stored copy.
+         seq >= incoming.sequence
+       : !incomingProvisional && existingProvisional && !incomingIdentity && !existingIdentity)
+  ) {
+   // Already have the durable sequenced row; ignore a late unsequenced copy.
+   if (lateCopy) return { alreadyDurable: true };
    if (seq !== incoming.sequence) {
     // Preserve repairedFinal content if the provisional row already repaired a truncated final.
-    if (
-     incoming.event_type === "assistant_message" &&
-     existing.content.length > incoming.content.length &&
-     existing.content.endsWith(incoming.content)
-    ) {
-     incoming = { ...incoming, content: existing.content };
-    }
+    if (isRepaired(existing, incoming)) incoming = { ...incoming, content: existing.content };
     known.delete(seq);
    }
   }
  }
+ // A provisional number is only a guess: never take a slot another row owns.
+ if (incomingProvisional && known.has(incoming.sequence)) incoming = { ...incoming, sequence: nextProvisionalBtwSeq(known) };
  known.set(incoming.sequence, incoming);
  return { alreadyDurable: false };
 }
@@ -1247,6 +1250,7 @@ function reduceLiveBtwStreamEvents(
       ...(hasDurableSeq ? {} : { provisional: true }),
       ...(ev.data.queued === true ? { queued: true } : {}),
       ...(typeof streamMeta?.source === "string" ? { source: streamMeta.source } : {}),
+      ...(streamMeta?.presentation === "automatic_reminder" ? { presentation: streamMeta.presentation } : {}),
       ...(streamMeta?.backgroundWake !== undefined ? { backgroundWake: streamMeta.backgroundWake } : {}),
       ...(streamMeta?.resumePrompt === true ? { resumePrompt: true } : {}),
       ...(typeof ev.data.client_message_id === "string"
@@ -1278,7 +1282,7 @@ function reduceLiveBtwStreamEvents(
  entry.latestMission = missionMeta;
  entry.latest = childMissionId;
 
- const events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
+ const events = [...known.values()];
  if (!events.some(isTurnUserEvent)) {
   if (statusChangedTo && !ACTIVE.includes(statusChangedTo) && existingSession?.id === childMissionId && existingSession.active) {
    const cleared: BtwSession = { ...existingSession, active: false };
@@ -1293,7 +1297,7 @@ function reduceLiveBtwStreamEvents(
  const parsed = parseBtwThread(missionMeta, events);
  const durableLastSequence = maxDurableBtwSequence(known) ?? 0;
  const live = ACTIVE.includes(missionMeta.status);
- if (!live && durableLastSequence > 0) {
+ if (!live && durableLastSequence > 0 && !partial(known)) {
   const stamp = `${btwActivity(missionMeta)}\u0000${missionMeta.status}`;
   setBounded(
    terminalThreadCache,
@@ -1346,7 +1350,7 @@ function reduceLiveBtwStreamEvents(
      lastSequence: effectiveLastSeq,
     }
   : undefined;
- if (entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
+ if (!refreshPartial(entry, known) && entry.caughtUp && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
   entry.dirty = false;
  }
 
@@ -1361,7 +1365,7 @@ function reduceLiveBtwStreamEvents(
    (entry.activeSession.startedAt && cur.startedAt !== entry.activeSession.startedAt) ||
    cur.question !== entry.activeSession.question
   ) {
-   save(
+   saveLaunch(
     entry.parent,
     cur?.id === entry.activeSession.id
      ? syncSessionCursors(entry.parent, { ...cur, ...entry.activeSession })
@@ -1429,20 +1433,21 @@ export function reconcileWarmBtwFollows(): void {
     const cachedSince =
      (known ? maxDurableBtwSequence(known) : undefined) ??
      (terminalThreadCache.get(cacheKey)?.lastSequence || btwSession(entry.parent)?.lastSequence);
+    const lost = () => {
+     entry.caughtUp = false;
+     entry.dirty = true;
+     liveThreadTextReducers.delete(cacheKey);
+    };
     const handlers = {
      onEvent: (ev: StreamEvent) => reduceLiveBtwStreamEvents(entry, wantFollowId, [ev]),
      onBatch: (evs: StreamEvent[]) => reduceLiveBtwStreamEvents(entry, wantFollowId, evs),
      onLagged: () => {
-      entry.caughtUp = false;
-      entry.dirty = true;
-      liveThreadTextReducers.delete(cacheKey);
+      lost();
       scheduleWarmBtwRefresh(entry);
      },
      onReady: () => {},
      onDisconnected: () => {
-      entry.caughtUp = false;
-      entry.dirty = true;
-      liveThreadTextReducers.delete(cacheKey);
+      lost();
      },
      onCaughtUp: () => {
       entry.caughtUp = true;
@@ -1450,7 +1455,7 @@ export function reconcileWarmBtwFollows(): void {
       const hasEvents =
        Boolean(knownNow && [...knownNow.values()].some(isTurnUserEvent)) ||
        terminalThreadCache.has(cacheKey);
-      if (hasEvents && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
+      if (hasEvents && !partial(knownNow) && !pendingDirtyBtwParents.has(`${ver}:${entry.parent}`)) {
        entry.dirty = false;
       } else if (entry.dirty) {
        scheduleWarmBtwRefresh(entry);
@@ -1597,17 +1602,27 @@ export async function reconcileBtwServerHistory(
  parent: string,
  localHistory: SideExchange[],
  signal?: AbortSignal,
- options?: { force?: boolean; priority?: RequestPriority },
+ options?: { force?: boolean; priority?: RequestPriority; pointer?: import("./transcriptLattice").ActiveBtw },
 ): Promise<{ history: SideExchange[]; activeSession?: BtwSession; latest?: string; authoritative?: boolean }> {
  const version = connectionVersion();
  const k = `${version}:${parent}`;
  const priority = options?.priority;
- if (!options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !btwSession(parent)?.active) {
+ // The pointer comes from the parent's cached snapshot. It proves nothing about another thread in use here.
+ const known = btwSession(parent);
+ const pointer = !known || known.id === options?.pointer?.mission_id ? options?.pointer : undefined;
+ /** This read cannot judge a question launched after it began. */
+ const launch = launchCount(parent);
+ const discarded = { history: localHistory, authoritative: false };
+ const outdated = () => {
+  const now = btwSession(parent);
+  return signal?.aborted || connectionVersion() !== version || launchCount(parent) !== launch ||
+   (now?.active && (now.id !== known?.id || !known.active));
+ };
+ if (!pointer && !options?.force && isMultiplexSyncActive() && !pendingDirtyBtwParents.has(k) && !known?.active) {
   const cached = warmBtwByParent.get(k);
   if (cached && !cached.dirty && !cached.activeSession) {
    return {
     history: cached.history.length ? cached.history : localHistory,
-    activeSession: cached.activeSession,
     latest: cached.latest,
     authoritative: true,
    };
@@ -1615,15 +1630,39 @@ export async function reconcileBtwServerHistory(
  }
  let authoritative = true;
  let rows: Mission[] = [];
- const chain = await btwThreadChain(parent, priority).catch(() => {
+ const chain = pointer ? [parent] : await btwThreadChain(parent, priority).catch(() => {
   authoritative = false;
   return [parent];
  });
  const seen = new Set<string>();
  try {
-  const pages = await Promise.all(
-   chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
-  );
+  let pages: Mission[][];
+  if (pointer) {
+   const cacheKey = version + ":" + pointer.mission_id;
+   const cached = liveThreadEventCache.get(cacheKey);
+   let indexed = cached && indexedThreads.get(cached);
+   const covered = cached && maxDurableBtwSequence(cached);
+   if (!indexed || covered == null || covered < pointer.max_seq || known?.active || options?.force) {
+    const open = await getMissionOpenBundle(pointer.mission_id, { priority, signal, maxPayload: 256 });
+    if (outdated() || !open?.mission || open.mission.id !== pointer.mission_id)
+     return discarded;
+    // A copy, taken now: a full read or live events may have extended the cached map meanwhile.
+    const now = open.reset ? undefined : liveThreadEventCache.get(cacheKey);
+    const events = new Map(now), rows = [...(open.spine ?? []), ...open.events];
+    // An older complete reply does not fill the gap below newer partial rows.
+    const reach = partial(now) ? maxDurableBtwSequence(now!) ?? 0 : 0;
+    for (const ev of rows) upsertBtwStoredRow(events, ev);
+    indexed = { mission: open.mission, truncated: !!(open.has_more || open.spine_has_more || (reach && !rows.some(ev => ev.sequence >= reach))) };
+    indexedThreads.set(events, indexed);
+    setBounded(liveThreadEventCache, cacheKey, events, 64);
+   }
+   authoritative = !indexed.truncated;
+   pages = [[indexed.mission]];
+  } else {
+   pages = await Promise.all(
+    chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
+   );
+  }
   for (const res of pages) {
    if (Array.isArray(res)) {
     for (const m of res) {
@@ -1640,7 +1679,7 @@ export async function reconcileBtwServerHistory(
   return { history: existingWarm?.history.length ? existingWarm.history : localHistory, authoritative: false };
  }
  const knownSession = btwSession(parent);
- if (knownSession?.id && !seen.has(knownSession.id)) {
+ if (!pointer && knownSession?.id && !seen.has(knownSession.id)) {
   try {
    let direct = await getMission(knownSession.id, { coreOnly: true, includeHistory: false, priority });
    const visited = new Set<string>();
@@ -1669,7 +1708,7 @@ export async function reconcileBtwServerHistory(
    if (!(err instanceof ApiError && err.status === 404)) authoritative = false;
   }
  }
- if (signal?.aborted || connectionVersion() !== version) return { history: localHistory, authoritative: false };
+ if (outdated()) return discarded;
  const finalize = (result: {
   history: SideExchange[];
   activeSession?: BtwSession;
@@ -1695,13 +1734,12 @@ export async function reconcileBtwServerHistory(
    authoritative: false,
   };
  };
- if (!rows.length) return finalize({ history: localHistory });
  const valid = rows.filter(
   m =>
    m &&
    typeof m.id === 'string' &&
-   Array.isArray(m.tags) &&
-   chain.some(id => m.tags!.includes(`btw-parent:${id}`)) &&
+   (pointer ? m.id === pointer.mission_id :
+    Array.isArray(m.tags) && chain.some(id => m.tags!.includes(`btw-parent:${id}`))) &&
    !hasTypedSuperseded(m),
  );
  if (!valid.length) return finalize({ history: localHistory });
@@ -1723,14 +1761,14 @@ export async function reconcileBtwServerHistory(
   Array.from({ length: Math.min(4, prioritized.length) }, async () => {
    while (cursor < prioritized.length) {
     const m = prioritized[cursor++];
-    if (signal?.aborted || connectionVersion() !== version) return;
+    if (outdated()) return;
     const live = ACTIVE.includes(m.status);
     const keepLiveCache = live || m.id === latestId;
     const cacheKey = `${version}:${m.id}`,
      stamp = `${btwActivity(m)}\u0000${m.status}`;
     if (!live) {
      const hit = terminalThreadCache.get(cacheKey);
-     if (hit && hit.stamp === stamp) {
+     if (!pointer && hit && hit.stamp === stamp) {
       byId.set(m.id, hit);
       continue;
      }
@@ -1742,42 +1780,52 @@ export async function reconcileBtwServerHistory(
     // truncated final answers); older historical terminal threads fetch only
     // conversational message rows without retaining raw event maps (matching mobile #1605).
     let events: StoredEvent[];
+    const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
+    const load = (since?: number) => getMissionEvents(m.id, { view: 'history', types, since, priority });
     try {
-     const cachedKnown = liveThreadEventCache.get(cacheKey);
-     if (!keepLiveCache && !cachedKnown) {
-      events = await getMissionEvents(m.id, { view: 'history', types: BTW_TERMINAL_EVENT_TYPES, priority });
+     let cachedKnown = liveThreadEventCache.get(cacheKey);
+     const before = cachedKnown;
+     // Unnumbered rows may not be stored yet, and a finished thread's read leaves out text_delta: keep both.
+     const seen = new Set([...(before?.values() ?? [])].filter(ev => !isProvisional(ev) && ev.event_type !== "text_delta"));
+     if (!pointer && partial(cachedKnown)) cachedKnown = undefined;
+     if (pointer && cachedKnown) {
+      events = [...cachedKnown.values()];
+     } else if (!keepLiveCache && !before) {
+      events = await load();
      } else {
       let known = cachedKnown ?? new Map<number, StoredEvent>();
       const maxKnown = maxDurableBtwSequence(known);
-      const types = live ? BTW_EVENT_TYPES : BTW_TERMINAL_EVENT_TYPES;
-      if (maxKnown !== undefined) {
-       const delta = await getMissionEvents(m.id, { view: 'history', types, since: maxKnown, priority });
-       if (delta.length && Math.max(...delta.map(e => e.sequence)) < maxKnown) {
-        known = new Map<number, StoredEvent>();
-        for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
-       } else {
-        for (const ev of delta) upsertBtwStoredRow(known, ev);
-       }
-      } else {
-       for (const ev of await getMissionEvents(m.id, { view: 'history', types, priority })) upsertBtwStoredRow(known, ev);
+      let rows = await load(maxKnown);
+      if (maxKnown !== undefined && rows.length && Math.max(...rows.map(e => e.sequence)) < maxKnown) {
+       known = new Map<number, StoredEvent>();
+       rows = await load();
       }
-      events = [...known.values()].sort((a, b) => a.sequence - b.sequence);
-      setBounded(liveThreadEventCache, cacheKey, known, 64);
+      for (const ev of rows) upsertBtwStoredRow(known, ev);
+      const now = liveThreadEventCache.get(cacheKey), gap = now !== before && partial(now);
+      // Live rows the read could not include: never drop them.
+      if (now && now !== known && !gap) for (const ev of [...now.values()])
+       if (!seen.has(ev) || isRepaired(ev, known.get(ev.sequence))) upsertBtwStoredRow(known, ev);
+      events = [...known.values()];
+      if (gap) authoritative = false;
+      else {
+       indexedThreads.set(known, { mission: m, truncated: false });
+       setBounded(liveThreadEventCache, cacheKey, known, 64);
+      }
      }
     } catch {
      authoritative = false;
      continue;
     }
-    if (signal?.aborted || connectionVersion() !== version) return;
+    if (outdated()) return;
     const parsed = parseBtwThread(m, events);
     byId.set(m.id, parsed);
-    if (!live) {
+    if (!live && authoritative) {
      setBounded(terminalThreadCache, cacheKey, { stamp, ...parsed }, 256);
     }
    }
   }),
  );
- if (signal?.aborted || connectionVersion() !== version) return { history: localHistory, authoritative: false };
+ if (outdated()) return discarded;
  const serverTurns: (SideExchange & { sortAt: string })[] = [];
  let latestActive: BtwSession | undefined;
  for (const m of sorted) {
@@ -1806,7 +1854,7 @@ export async function reconcileBtwServerHistory(
    existing.id !== latestActive.id ||
    (latestActive.startedAt && existing.startedAt !== latestActive.startedAt))
  ) {
-  save(parent, existing?.id === latestActive.id ? syncSessionCursors(parent, { ...existing, ...latestActive }) : latestActive);
+  saveLaunch(parent, existing?.id === latestActive.id ? syncSessionCursors(parent, { ...existing, ...latestActive }) : latestActive);
  } else if (latest && RESUMABLE.includes(latest.status) && !existing?.active) {
   const local = isClientPlacement(latest);
   const latestParsed = byId.get(latest.id);
@@ -1858,6 +1906,12 @@ export async function reconcileBtwServerHistory(
   const cached = local.get(turn.question.trim() + '\u0000' + turn.answer.trim());
   return cached?.attachments ? { ...turn, attachments: cached.attachments } : turn;
  });
+ if (pointer) {
+  const prior = localHistory.filter(row => (!authoritative || !row.id?.startsWith("btw:" + pointer.mission_id + ":")) &&
+    !merged.some(turn => (row.id && row.id === turn.id) ||
+      (turn.question.trim() === row.question.trim() && turn.answer.trim() === row.answer.trim())));
+  merged.unshift(...prior);
+ }
  const baseHistory = latest ? merged.filter(row => !row.id?.startsWith(`btw:${latest.id}:`)) : merged;
  return finalize({
   history: merged.slice(-BTW_HISTORY_LIMIT),

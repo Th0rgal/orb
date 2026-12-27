@@ -947,6 +947,7 @@ structure ForkMissionRequest where
   replacement?      : Option String := none
   ownerUserId       : String        := ""
   nowAt             : String
+  archive?          : Option ForkArchiveIntent := none
   deriving Repr, DecidableEq
 
 structure ForkMissionOutcome where
@@ -1103,6 +1104,9 @@ def forkOrHandoffMission
       if tb.isEmpty then (if srcIsCloud then "codex" else srcBackend) else tb
     | none => if srcIsCloud then "codex" else srcBackend
   let targetIsNative := isNativeWorkspaceBackendName targetBackend
+  if req.archive?.isSome && (srcIsCloud || srcPlacement == "client" || req.sideQuestion ||
+      req.sidePrompt?.isSome || req.replaceMessageId?.isSome || req.replacement?.isSome) then
+    return .error (400, "invalid_transfer_fence")
 
   let turns ← loadCanonicalMissionTurns st req.sourceMissionId srcIsCloud req.replaceMessageId? req.replacement?
   let hasHistoryTurns := !turns.isEmpty
@@ -1187,7 +1191,8 @@ def forkOrHandoffMission
   if let some rn := remoteNodeClean? then
     customTags := customTags.push s!"remote-node:{rn}"
 
-  let nextAuthMode := if req.sideQuestion then "readonly" else srcAuthMode
+  -- An approval belongs to one side agent: a copy of it starts read-only and asks for itself.
+  let nextAuthMode := if req.sideQuestion || srcExtraTags.contains "side-question" then "readonly" else srcAuthMode
   let nextFolder := if req.sideQuestion then "" else srcFolder
   let nextTitle :=
     match req.title? with
@@ -1241,7 +1246,8 @@ def forkOrHandoffMission
       ("mission_id", .str req.newMissionId)
     ])
     (evType, evPayload)
-  match ← insertForkWithHistory st mRec histJson events with
+  match ← insertForkWithHistory st mRec histJson events req.archive? with
+  | .error "transfer_source_changed" => return .error (409, "transfer_source_changed")
   | .error "mission_already_exists" =>
     return .error (409, "mission_already_exists")
   | .error e =>

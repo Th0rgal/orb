@@ -158,13 +158,7 @@ invalid requests. No deployment or live provider invocation is part of these tes
 
 ACP wire format reference: https://agentclientprotocol.com/protocol/v1/session-setup
 
-Opt-in native checks in `orb/src-tauri/src/live_mcp_tests.rs` use a private
-`ORB_MCP_LIVE_CONNECTION_FILE` and dedicated `local-runs` directory. Set
-`ORB_MCP_LIVE_WAKEUP=1` for `live_native_mcp_roundtrip` to exercise the real CLI's
-wake-up MCP, synchronize its receipt and cancel the timer. The separate
-`live_native_wakeup_transport` check reuses that dedicated test mission to verify
-the Python helper → native sync → Core → cancellation path without a provider.
-Both tests are ignored by default and require an explicitly configured test Core.
+Native checks now live in `lean/OrbLocald/OrbLocald/SelfTest.lean` (the earlier Rust `live_mcp_tests.rs` suite was retired with `orb/src-tauri/`).
 
 Hosted and local turn completion uses the delivered message/occurrence ID, including crash and forced-stop paths. A predecessor cannot settle a later durable occurrence. Local connection recovery closes its process receipt without settling the occurrence until recovery finishes or its retry budget is exhausted.
 

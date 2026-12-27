@@ -56,6 +56,7 @@ open OrbCore.TelemetryAndVoice
 
 structure RemoteJobSupervisor where
   mu                : Std.Mutex (Array String)
+  diskWaits         : Std.Mutex (Array (String × String × UInt64))
   boundPortRef      : IO.Ref UInt16
   jwtSecret         : String
   devMode           : Bool
@@ -69,7 +70,37 @@ structure RemoteJobSupervisor where
 def newRemoteJobSupervisor (jwtSecret : String := "") (devMode : Bool := false) (telemetrySink? : Option TelemetrySink := none) : IO RemoteJobSupervisor := do
   let mu ← Std.Mutex.new (#[] : Array String)
   let portRef ← IO.mkRef (0 : UInt16)
-  return { mu := mu, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+  let diskWaits ← Std.Mutex.new (#[] : Array (String × String × UInt64))
+  return { mu := mu, diskWaits := diskWaits, boundPortRef := portRef, jwtSecret := jwtSecret, devMode := devMode, telemetrySink? := telemetrySink? }
+
+-- OrbNode rejects this reservation before inserting a job. A 5xx here would
+-- make clients retry a definite refusal and report a lost connection.
+def diskFloorRefusal : String :=
+  "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+
+/-- The node refused before inserting a job. Keep the durable row waiting.
+    This short-lived hint only throttles dispatch on its original destination. -/
+def queueNotice? (sup : RemoteJobSupervisor) (mid node reason : String) (now : UInt64) : IO (Option String) := do
+  if reason == "google_ai_plan_login_in_use" then return none
+  unless reason == diskFloorRefusal do
+    return some s!"Queued follow-up dispatch will be retried: {reason}"
+  sup.diskWaits.atomically do
+    let recent := (← get).filter fun w => w.2.2 + 120 > now
+    let same := fun (w : String × String × UInt64) => w.1 == mid && w.2.1 == node
+    set ((recent.filter fun w => !same w).push (mid, node, now + 60))
+    if recent.any same then return none
+    return some "Follow-up queued. The worker needs more free disk space. Orb will retry automatically."
+
+def waitingForDisk (sup : RemoteJobSupervisor) (mid node : String) (now : UInt64) : IO Bool :=
+  sup.diskWaits.atomically do
+    return (← get).any fun w => w.1 == mid && w.2.1 == node && now < w.2.2
+
+def clearDiskWait (sup : RemoteJobSupervisor) (mid node : String) : IO Unit :=
+  sup.diskWaits.atomically do
+    modify fun waits => waits.filter fun w => w.1 != mid || w.2.1 != node
+
+private def diskClock : IO UInt64 := do
+  return ((← IO.monoMsNow) / 1000).toUInt64
 
 private def claimPolledJob (sup : RemoteJobSupervisor) (jobId : String) : IO Bool :=
   sup.mu.atomically do
@@ -321,14 +352,12 @@ def resolveConcreteRemoteTargetNode
   if cleanLow == "auto" || cleanLow.startsWith "auto:" then
     if let some (store, missionId) := scope? then
       if !staticNodes.isEmpty then
-        let effPlanHarness? ← match planHarness? with
-          | some h => pure (some h)
-          | none =>
-            match ← getMission? store missionId with
-            | some m => pure (OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride)
-            | none => pure none
+        let owner? ← getMission? store missionId
+        let effPlanHarness? := planHarness?.orElse fun _ =>
+          owner?.bind fun m => OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride
+        let requested := (owner?.map (·.reservedDiskGib)).getD 0
         let excluded ← OrbCore.AutoPlacement.lineageExclusions store missionId
-        let cands ← OrbCore.AutoPlacement.candidates store staticNodes
+        let cands ← OrbCore.AutoPlacement.candidates store staticNodes requested
         if let some chosen := OrbCore.AutoPlacement.choose cands excluded effPlanHarness? then
           return .ok chosen
         if cands.any (!·.reserved) then
@@ -1928,6 +1957,19 @@ private structure RemoteStreamAcc where
   inputTokens?     : Option UInt64 := none
   outputTokens?    : Option UInt64 := none
   cacheReadTokens? : Option UInt64 := none
+  /-- Background jobs Claude Code last reported, and whether its turn has ended since. `claude -p`
+      sends `result`, stays open while they run, then starts a new turn itself. -/
+  backgroundTasks  : Nat := 0
+  turnEnded        : Bool := false
+  /-- The thought being streamed. It is one `thinking` event, rewritten as it grows. -/
+  thought          : String := ""
+  thoughtId        : String := ""
+  thoughtUnsaved   : Bool := false
+  thoughtSavedMs   : Nat := 0
+
+/-- The harness finished its turn and is only waiting for jobs it left running. -/
+private def awaitingBackground (acc : RemoteStreamAcc) : Bool :=
+  acc.turnEnded && acc.backgroundTasks > 0
 
 /-- Retry only the idempotent database work, never the harness or a queue effect. -/
 def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
@@ -2158,13 +2200,14 @@ def emitMissionEventAndBroadcastSeq
     if !msg.isEmpty then
       if let .ok rows ← execParamQuery store.missionsDb latestEventSql #[missionId] then
         if repeatsError rows msg then return 0
+  let payloadJson := stampPresentation evType payloadJson
   match ← appendMissionEvent store missionId evType payloadJson nowIso with
   | .ok seq =>
     if !(← isBroadcastHubBridged broadcastHub?) then
-      publishControlEvent broadcastHub? evType payloadJson (some missionId) (some seq)
+      publishControlEvent broadcastHub? evType (stampContextVersion evType payloadJson seq) (some missionId) (some seq)
     return seq
   | .error _ =>
-    publishControlEvent broadcastHub? evType payloadJson (some missionId)
+    if evType != "context" then publishControlEvent broadcastHub? evType payloadJson (some missionId)
     return 0
 
 def emitMissionEventAndBroadcast
@@ -2184,6 +2227,32 @@ def upsertMissionTextDeltaAndBroadcast
       publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId) (some seq)
   | .error _ =>
     publishControlEvent broadcastHub? "text_delta" fullPayloadJson (some missionId)
+
+/-- Store the thought streamed so far. `done` closes it: the next piece starts another event.
+    Installed Android versions show a thought only once it is done. -/
+private def saveThought (store : CoreStore) (broadcastHub? : Option BroadcastHub) (missionId : String)
+    (acc : RemoteStreamAcc) (done : Bool) : IO RemoteStreamAcc := do
+  if acc.thoughtId.isEmpty || (!done && !acc.thoughtUnsaved) then return acc
+  let closed := { acc with thought := "", thoughtId := "", thoughtUnsaved := false }
+  if acc.thought.trimAscii.isEmpty then
+    return (if done then closed else acc)
+  let payload := renderCompact (.obj #[("content", .str acc.thought), ("thought_id", .str acc.thoughtId),
+    ("done", .bool done)])
+  let nowIso := formatEpochIso8601Utc (← nowEpoch)
+  match ← upsertMissionThought store missionId acc.thoughtId payload nowIso with
+  | .ok seq =>
+    if !(← isBroadcastHubBridged broadcastHub?) then
+      publishControlEvent broadcastHub? "thinking" payload (some missionId) (some seq)
+  | .error _ => publishControlEvent broadcastHub? "thinking" payload (some missionId)
+  if done then return closed
+  let now ← IO.monoMsNow
+  return { acc with thoughtUnsaved := false, thoughtSavedMs := now }
+
+private def growThought (acc : RemoteStreamAcc) (piece : String) (id? : Option String) : IO RemoteStreamAcc := do
+  if piece.isEmpty then return acc
+  let fresh := s!"{← nowEpoch}-{← IO.monoNanosNow}"
+  let id := if acc.thoughtId.isEmpty then (id?.filter (!·.isEmpty)).getD fresh else acc.thoughtId
+  return { acc with thought := acc.thought ++ piece, thoughtId := id, thoughtUnsaved := true }
 
 private def resumableGoalSession (backend sid : String) : Bool :=
   match RemoteGoal.normalizeHarness backend with
@@ -2483,7 +2552,7 @@ def settleRemoteAnswer (store : CoreStore) (hub : Option BroadcastHub)
     let payload := renderCompact (.obj #[("status", .str nextStatus), ("content", .str eventContent),
       ("reason", .str nextReason), ("metadata", .obj metadata)])
     return .ok (some payload, (nextStatus, nextReason, iteration))
-  match ← appendPreparedMissionEvent store mid "mission_status_changed" ts prepare with
+  match ← appendPreparedMissionStatus store mid ts prepare with
   | .error e => return .error e
   | .ok (seq, payload, decision) =>
     if !(← isBroadcastHubBridged hub) then
@@ -2593,6 +2662,24 @@ def transientTurnFailureReasonCode : TransientTurnFailureReason → UInt8
   | .providerUnavailable => 3
   | .harnessExited       => 4
 
+/-- What a recovered turn is told, and how the recovery reads in the transcript. A harness that
+    died mid-command may have left effects behind, and one killed for memory would be killed again
+    by the same command. -/
+def transientRetryText (reason : TransientTurnFailureReason) (errText : String) : String × String :=
+  if (OrbCore.ErrorClass.taggedCodes errText).head? == some "harness_out_of_memory" then
+    ("Your previous turn was killed because it reached this machine's memory limit for one turn. " ++
+      "Do not run the last command again unchanged. First check what it completed and which processes or files it left. " ++
+      "Then continue with less memory. Send large output to a file and read only parts of it, because tool output " ++
+      "also counts towards the limit. Use fewer parallel jobs, smaller targets, or a remote build or CI.",
+     "The turn ran out of memory")
+  else if reason == .harnessExited then
+    ("Your previous turn stopped because the agent process exited unexpectedly. " ++
+      "Check what the last command completed before repeating it, then continue the task from where you left off.",
+     "The agent process exited unexpectedly")
+  else
+    (s!"Your previous turn was interrupted by a transient upstream failure ({reason.reasonString}). Continue the task from where you left off.",
+     s!"Transient upstream failure ({reason.reasonString})")
+
 /-- Settle a failed turn when `classifyTransientTurnFailureText?` calls its failure transient.
     Consults `verifyTransientTurnRecovery` (`OrbCore.Spec`):
     - At most `maxTransientTurnRetries` (`2`) times per user instruction, emits a visible `recovered` event,
@@ -2634,12 +2721,12 @@ def settleTransientTurnFailure
   if verifyTransientTurnRecovery reasonCode priorU8 retryFlag == 1 then
     let cid ← newUuidV4
     let backoffSec := 20 * (prior.toUInt64 + 1)
+    let (prompt, notice) := transientRetryText reason (errText?.getD "")
     let retry : TurnRetry := ⟨cid, "transient-turn-retry",
-      s!"transient_turn_retry:{prior + 1}:{reasonStr}",
-      s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", (nowSec + backoffSec)⟩
+      s!"transient_turn_retry:{prior + 1}:{reasonStr}", prompt, (nowSec + backoffSec)⟩
     let armed ← recordRetryEvent store broadcastHub? missionId turn (some retry) "recovered"
         (renderCompact (.obj #[
-          ("message", .str s!"Transient upstream failure ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
+          ("message", .str s!"{notice}; recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
           ("reason", .str reasonStr),
           ("code", .str reasonStr),
           ("attempt", .num s!"{prior + 1}"),
@@ -2808,6 +2895,35 @@ private def persistDiscoveredSessionId (store : CoreStore) (missionId sid : Stri
       "UPDATE missions SET session_id=?2, resumable=1 WHERE id=?1 AND COALESCE(session_id,'')<>?2;"
       #[missionId, clean]
 
+private def emitContextReading (store : CoreStore) (hub? : Option BroadcastHub)
+    (mid nowIso model : String) (used : Nat) : IO Unit := do
+  let capacity := (OrbBin.HarnessProxy.defaultModelLimits model).context
+  emitMissionEventAndBroadcast store hub? mid "context"
+    (renderCompact (.obj #[("used_tokens", .nat used), ("limit_tokens", .nat capacity)])) nowIso
+
+def claudeParentContext? (frame : JVal) : Option Nat := do
+  let parent := frame.fieldOrNull "parent_tool_use_id"
+  guard (parent == .null || parent == .str "")
+  let usage := (frame.fieldOrNull "message").fieldOrNull "usage"
+  let input ← usage.fieldNat? "input_tokens"
+  return input + (usage.fieldNat? "cache_creation_input_tokens").getD 0 +
+    (usage.fieldNat? "cache_read_input_tokens").getD 0
+
+def waitingForBackground : String := "Waiting for background jobs"
+
+/-- `(background jobs, turn ended)` after one Claude Code stream record. A subagent's records do
+    not reopen its parent's turn. -/
+def claudeBackground (state : Nat × Bool) (record : JVal) : Nat × Bool :=
+  match (record.fieldStr? "type").getD "" with
+  | "system" =>
+    if record.fieldStr? "subtype" == some "background_tasks_changed" then
+      (((record.fieldArr? "tasks").map (·.size)).getD state.1, state.2)
+    else state
+  | "result" => (state.1, true)
+  | "stream_event" | "assistant" =>
+    if (record.fieldStr? "parent_tool_use_id").all String.isEmpty then (state.1, false) else state
+  | _ => state
+
 private def ingestClaudeStreamLine
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
@@ -2823,6 +2939,16 @@ private def ingestClaudeStreamLine
       next := { next with sessionId? := some sid }
       persistDiscoveredSessionId store missionId sid
   let ty := (jv.fieldStr? "type").getD ""
+  let (tasks, ended) := claudeBackground (next.backgroundTasks, next.turnEnded) jv
+  next := { next with backgroundTasks := tasks, turnEnded := ended }
+  if ty == "result" && awaitingBackground next then
+    emitMissionPresentationNotice store missionId "mission_activity" (activity? := some waitingForBackground)
+  -- Close the thought before anything that follows it is stored.
+  let event := jv.fieldOrNull "event"
+  let thinks := (event.fieldStr? "type") == some "ping" ||
+    #["thinking_delta", "signature_delta"].contains (((event.fieldOrNull "delta").fieldStr? "type").getD "")
+  if #["assistant", "user", "result"].contains ty || (ty == "stream_event" && !thinks) then
+    next ← saveThought store broadcastHub? missionId next true
   if ty == "stream_event" then
     let ev := jv.fieldOrNull "event"
     if (ev.fieldStr? "type") == some "content_block_delta" then
@@ -2838,12 +2964,12 @@ private def ingestClaudeStreamLine
             (renderCompact (.obj #[("content", .str full), ("delta", .str piece)]))
             nowIso none
       else if dty == "thinking_delta" then
-        let th := (delta.fieldStr? "thinking").getD ""
-        if !th.isEmpty then
-          emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
-            (renderCompact (.obj #[("content", .str th)])) nowIso
+        next ← growThought next ((delta.fieldStr? "thinking").getD "") (jv.fieldStr? "uuid")
   else if ty == "assistant" then
     let msg := jv.fieldOrNull "message"
+    if let some used := claudeParentContext? jv then
+      let model := (msg.fieldStr? "model").getD ""
+      emitContextReading store broadcastHub? missionId nowIso ("anthropic/" ++ model) used
     let blocks := (msg.fieldArr? "content").getD #[]
     for blk in blocks do
       let bty := (blk.fieldStr? "type").getD ""
@@ -2920,6 +3046,10 @@ private def ingestRemoteHarnessLine
   else
     let parsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent harness rawLine
     let mut next := acc
+    if let some input := parsed.inputTokens? then
+      let model := (parsed.model?.orElse fun _ => acc.model?).getD (if harness == "codex" then "gpt-" else "")
+      emitContextReading store broadcastHub? missionId nowIso model
+        (input.toNat + (parsed.cacheReadTokens?.getD 0).toNat)
     if let some sid := parsed.sessionId?.filter (!·.isEmpty) then
       if next.sessionId? != some sid then
         next := { next with sessionId? := some sid }
@@ -2936,9 +3066,13 @@ private def ingestRemoteHarnessLine
       next := { next with lastError? := some em }
     if parsed.thinking?.isSome || parsed.activity?.isSome || !parsed.textDelta.isEmpty then
       next := { next with sawActivity := true }
-    if let some th := parsed.thinking? then
+    if parsed.thinkingChunk then
+      next ← growThought next (parsed.thinking?.getD "") none
+    else
+      next ← saveThought store broadcastHub? missionId next true
+    if let some th := parsed.thinking?.filter (fun _ => !parsed.thinkingChunk) then
       emitMissionEventAndBroadcast store broadcastHub? missionId "thinking"
-        (renderCompact (.obj #[("content", .str th)])) nowIso
+        (renderCompact (.obj #[("content", .str th), ("done", .bool true)])) nowIso
     if let some act := parsed.activity? then
       let lookups := if harness == "opencode" && planLookup act.toJVal then
         next.planLookups?.map (· + 1) else none
@@ -3033,6 +3167,11 @@ def parseNodeExitError? (err : String) : Option (Int × String) := do
   let code ← (((codeTok.replace "Some(" "").replace ")" "").replace "code " "").trimAscii.toString.toInt?
   pure (code, detail.trimAscii.toString)
 
+/-- Only the worker's terminal restart receipt qualifies. A log message or
+    an unreachable worker cannot authorize another execution. -/
+def workerRestartReceipt (state : String) (receipt : JVal) : Bool :=
+  state == "lost" && receipt.fieldStr? "error" == some "node restarted while the job was in flight"
+
 /-- Trust the process receipt, never a tool status inside the log. Old nodes can
     supply only the bare exit error. An explicit code wins over an older error. -/
 def codexCrashReceipt (backend state : String) (receipt : JVal) : Bool :=
@@ -3042,7 +3181,9 @@ def codexCrashReceipt (backend state : String) (receipt : JVal) : Bool :=
 
 /-- The error a failed node job shows: a node's bare exit error becomes "pi exited with code 1"
     with what the harness last printed (`logErrorTail` of the job's log tail, scrubbed), or the
-    node's own detail (scrubbed); any other node error is kept as it is. -/
+    node's own detail (scrubbed); any other node error is kept as it is. A harness killed by
+    SIGKILL never ended its turn, so 137 carries a typed code that turn settlement can retry.
+    Codex process deaths keep their own review policy. -/
 def remoteExitError (backend nodeErr logTail : String) : String :=
   match parseNodeExitError? nodeErr with
   | none => nodeErr
@@ -3051,7 +3192,11 @@ def remoteExitError (backend nodeErr logTail : String) : String :=
     else
       let tail := if detail.isEmpty then OrbBin.ClaudeControl.logErrorTail logTail
         else OrbBin.Redact.stderrTail detail 400
-      OrbBin.ClaudeControl.exitErrorText backend code tail
+      let text := OrbBin.ClaudeControl.exitErrorText backend code tail
+      if code != 137 || backend == "codex" then text
+      else if detail == Orb.ErrorCode.cgroupOomDetail then
+        s!"{Orb.ErrorCode.tag "harness_out_of_memory"} {text}"
+      else s!"{Orb.ErrorCode.tag "harness_exited"} {text}"
 
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
@@ -3085,7 +3230,9 @@ private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
     ("error", (acc.lastError?.map JVal.str).getD .null), ("model", (acc.model?.map JVal.str).getD .null),
     ("input", (acc.inputTokens?.map fun n => JVal.nat n.toNat).getD .null),
     ("output", (acc.outputTokens?.map fun n => JVal.nat n.toNat).getD .null),
-    ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null)])
+    ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null),
+    ("background", .nat acc.backgroundTasks), ("turn_ended", .bool acc.turnEnded),
+    ("thought", .str acc.thought), ("thought_id", .str acc.thoughtId)])
 
 private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset : Nat)
     (raw : String) : Option RemoteStreamAcc := do
@@ -3103,6 +3250,10 @@ private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset :
            model? := receipt.fieldStr? "model", inputTokens? := (receipt.fieldNat? "input").map Nat.toUInt64,
            outputTokens? := (receipt.fieldNat? "output").map Nat.toUInt64,
            cacheReadTokens? := (receipt.fieldNat? "cached").map Nat.toUInt64,
+           backgroundTasks := (receipt.fieldNat? "background").getD 0,
+           turnEnded := (receipt.fieldBool? "turn_ended").getD false,
+           thought := (receipt.fieldStr? "thought").getD "", thoughtId := (receipt.fieldStr? "thought_id").getD "",
+           thoughtUnsaved := (receipt.fieldStr? "thought").any (!·.isEmpty),
            lastMessageId? := if lastId.isEmpty then none else some lastId }
 
 /-- Checkpoint only complete records, so recovery rereads any unfinished record.
@@ -3111,13 +3262,17 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
     (backend missionId jobId : String) (goalJobId? : Option String) (acc : RemoteStreamAcc)
     (remainder chunk : String) (nextOffset : Nat) (terminalEof : Bool)
     (generation : UInt64) (intact : Bool) : IO (RemoteStreamAcc × String) := do
-  if chunk.isEmpty && (!terminalEof || remainder.isEmpty) then return (acc, remainder)
+  -- The read that confirms the end of the log is usually empty. It still closes an open thought.
+  if chunk.isEmpty && (!terminalEof || (remainder.isEmpty && acc.thoughtId.isEmpty)) then return (acc, remainder)
   let (lines, tail) := splitCompleteLines (remainder ++ chunk)
   let mut next := acc
   for line in lines do
     next ← ingestRemoteHarnessLine store broadcastHub? backend missionId line goalJobId? next
   if terminalEof && !tail.trimAscii.toString.isEmpty then
     next ← ingestRemoteHarnessLine store broadcastHub? backend missionId tail goalJobId? next
+  -- Streaming reads arrive ten times a second. Twice is enough for a thought that is still growing.
+  if terminalEof || next.thoughtSavedMs + 500 ≤ (← IO.monoMsNow) then
+    next ← saveThought store broadcastHub? missionId next terminalEof
   let tail := if terminalEof then "" else tail
   if !lines.isEmpty || terminalEof then
     let published := nextOffset - tail.utf8ByteSize
@@ -3131,6 +3286,30 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
         if backend == "pi" && next.lastError? == some OrbBin.ClaudeControl.piOutputLimitError then "pi_output_limit" else "",
         checkpoint]
   return (next, tail)
+
+/-- Run harness output through the parser one log page at a time, as a remote turn does. `restart`
+    restores the parser from its stored checkpoint before each page, as a Core restart does.
+    Returns whether the turn ended with background jobs still running. -/
+def replayHarnessPages (store : CoreStore) (backend missionId jobId : String) (pages : Array String)
+    (restart : Bool := false) (closed : Bool := true) : IO Bool := do
+  let mut acc : RemoteStreamAcc := {}
+  let mut rest := ""
+  let mut offset := 0
+  for page in pages do
+    offset := offset + page.utf8ByteSize
+    let (next, tail) ← consumeRemoteLogPage store none backend missionId jobId none acc rest page offset false 1 true
+    acc := next
+    rest := tail
+    if restart && rest.isEmpty then
+      let .ok rows ← execParamQuery store.missionsDb
+          "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id=?1;" #[jobId]
+        | throw (IO.userError "checkpoint read failed")
+      let some restored := restoreAnswerCheckpoint? missionId jobId 1 offset (cell (rows[1]?.getD #[]) 0)
+        | throw (IO.userError "checkpoint did not restore")
+      acc := restored
+  if closed then
+    acc := (← consumeRemoteLogPage store none backend missionId jobId none acc rest "" offset true 1 true).1
+  return awaitingBackground acc
 
 private def validRemoteLogWindow (offset next len : Nat) (chunk : String) : Bool :=
   offset ≤ next && next ≤ len && ((offset == next) == chunk.isEmpty)
@@ -3285,7 +3464,7 @@ def applyLateRemoteCancelFence
     let fields : Array (String × JVal) := #[("status", .str nextStatus), ("reason", .str reason), ("metadata", metadata)]
     let fields := if finalText.isEmpty then fields else fields.push ("content", .str finalText)
     return .ok (some (renderCompact (.obj fields)), some reason)
-  match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
+  match ← appendPreparedMissionStatus store missionId nowIso prepare with
   | .error e => return .error e
   | .ok (_, _, none) =>
     if !cancelJobId.isEmpty then
@@ -3335,16 +3514,18 @@ def remoteArchiveFenceBlockersUnlocked
     "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
     "UNION ALL SELECT m.id, COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
     archiveTreeForkFilterSql skipForks ++ ") "
+  -- Keep tree outermost. Otherwise SQLite may scan every mission/run/job/queue
+  -- index in GROUP BY order under the writer lock even for a single leaf.
   -- Each query yields `(mission_id, count...)` per member; a failed read counts as blocking.
   let perMember (rows : Array (Array String)) (col : Nat) : Array (String × Nat) :=
     (rows.extract 1 rows.size).map (fun r => (cell r 0, cellNat r col))
   let .ok runRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
+      (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM tree t CROSS JOIN mission_runs r ON r.mission_id=t.id " ++
        "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted') GROUP BY r.mission_id;")
       #[missionId]
     | return self
   let .ok childRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT m.id, COUNT(*) FROM missions m JOIN tree t ON m.id=t.id " ++
+      (treeCte ++ "SELECT m.id, COUNT(*) FROM tree t CROSS JOIN missions m ON m.id=t.id " ++
        "WHERE m.id<>?1 AND m.status IN ('active','pending','waiting_background') GROUP BY m.id;")
       #[missionId]
     | return self
@@ -3354,12 +3535,12 @@ def remoteArchiveFenceBlockersUnlocked
        "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
-       "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id GROUP BY j.mission_id;")
+       "FROM tree t CROSS JOIN remote_node_jobs j ON j.mission_id=t.id GROUP BY j.mission_id;")
       #[missionId] with
     | .ok rows => pure rows
     | .error e => if isMissingSchemaErr e then pure #[] else return self
   let queueRows ← match ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT q.mission_id, COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id " ++
+      (treeCte ++ "SELECT q.mission_id, COUNT(*) FROM tree t CROSS JOIN remote_message_queue q ON q.mission_id=t.id " ++
        "WHERE COALESCE(q.phase,0)=1 GROUP BY q.mission_id;")
       #[missionId] with
     | .ok rows => pure rows
@@ -3988,6 +4169,34 @@ def sampledWork (before after : JobActivitySample) : Option String := Id.run do
       return some "Background job using CPU"
   return none
 
+/-- Seconds between activity samples. Ten is for watching CPU use while the transcript is quiet.
+    Output that never reaches the transcript (progress records, stderr) must not stop sampling,
+    since the hung-turn check only counts transcript events. Without a CPU counter, or while the
+    turn waits for its own jobs, a minute is enough and spares the database. -/
+def samplePause (recentOutput waiting : Bool) (last : JobActivitySample) : UInt64 :=
+  if recentOutput || waiting || last.cpuUsec?.isNone then 60 else 10
+
+/-- Record what one poll says about a quiet job and return the label to show, if any.
+    - Queued for a slot: the harness has not started, so its silence budget has not either.
+    - Measured work: CPU or subagent progress.
+    - No CPU reading: an older node, or a job it cannot measure. That is unknown, not idle, so it
+      buys time only up to the CPU-only cap, exactly like CPU use.
+    - Waiting for its own background jobs: same bound. A job can sleep or wait on the network. -/
+def noteQuietPoll (store : CoreStore) (mid jid state : String) (before after : JobActivitySample)
+    (waiting : Bool := false) : IO (Option String) := do
+  let now := after.observed
+  if state == "queued" then
+    discard <| noteRemoteJobWork store mid jid now
+    return none
+  if state != "running" then return none
+  let work? := sampledWork before after
+  let label? := if waiting then some waitingForBackground else work?
+  if work?.isSome && after.transcript > before.transcript then
+    return if ← noteRemoteJobWork store mid jid now then label? else none
+  if work?.isSome || waiting || after.cpuUsec?.isNone then
+    return if ← noteRemoteJobWork store mid jid now (cpuOnly := true) then label? else none
+  return none
+
 def hasQuotaWait (store : CoreStore) (mid : String) : IO Bool := do
   let .ok rows ← execParamQuery store.missionsDb
     ("SELECT 1 FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
@@ -4164,7 +4373,9 @@ partial def spawnRemoteJobPoller
     let mut nextProxyObservation : UInt64 := 0
     let mut previousWork : JobActivitySample := {}
     let mut lastOutput ← nowEpoch
+    let pollStart := lastOutput
     let mut lastHint : UInt64 := 0
+    let mut nextInferenceHint : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -4250,7 +4461,8 @@ partial def spawnRemoteJobPoller
         -- Poll even after a stop to retain provider details and trailing logs.
         let pollTime ← nowEpoch
         if streamingTick then lastOutput := pollTime
-        let sampleNow := ownsGen && !cancelSent && pollTime ≥ lastOutput + 60 && pollTime ≥ previousWork.observed + 10
+        let pause := samplePause (pollTime < lastOutput + 60) (awaitingBackground acc) previousWork
+        let sampleNow := ownsGen && !cancelSent && pollTime ≥ pollStart + 60 && pollTime ≥ previousWork.observed + pause
         let suffix := if !sampleNow then "" else if backend == "antigravity" then "?activity=agy" else "?activity=cpu"
         let jobStatus ← callRemoteNodeHttpOpt relayHub? mc? effNodeId "GET" s!"/jobs/{jobId}{suffix}" none #[] 12000
         let nowSec ← nowEpoch
@@ -4274,6 +4486,7 @@ partial def spawnRemoteJobPoller
               pure (if ← verifiedManagedWorkerLoss mc? effNodeId then some "managed_worker_lost" else none)
             else pure none
         if let some reason := lostReason? then
+          acc ← saveThought store broadcastHub? missionId acc true
           let .ok changed ← settleLostRemoteJob store missionId jobId reason nowIso capturedGen | do
             IO.sleep 2000
             continue
@@ -4374,6 +4587,8 @@ partial def spawnRemoteJobPoller
                   terminalReadFailures < 3 then
                 terminalReadFailures := terminalReadFailures + 1
                 continue
+              -- The last read can fail, for example after a cancel. Keep what was streamed.
+              acc ← saveThought store broadcastHub? missionId acc true
             discard <| execParamQuery store.missionsDb
               "UPDATE mission_runs SET updated_at=?2 WHERE mission_id=?1 AND remote_job_id=?3 AND generation=CAST(?4 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
               #[missionId, nowIso, jobId, s!"{capturedGen}"]
@@ -4389,6 +4604,10 @@ partial def spawnRemoteJobPoller
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            if jState == "queued" && ownsNow && nowSec ≥ previousWork.observed + 60 then
+              let sample : JobActivitySample := { observed := nowSec }
+              discard <| noteQuietPoll store missionId jobId jState previousWork sample
+              previousWork := sample
             if confirmedRunning && ownsNow then
               let (route?, next) ← observePolledProxy store missionId jobId capturedGen nowSec jv proxyRoute? nextProxyObservation
               proxyRoute? := route?
@@ -4399,20 +4618,27 @@ partial def spawnRemoteJobPoller
                   cpuUsec? := jv.fieldNat? "cpu_usage_usec"
                   transcript := (jv.fieldNat? "subagent_transcript_epoch").getD 0
                 }
-                if let some label := sampledWork previousWork sample then
-                  let cpuOnly := sample.transcript ≤ previousWork.transcript
-                  let accepted ← noteRemoteJobWork store missionId jobId nowSec cpuOnly
-                  if accepted && nowSec ≥ lastHint + 60 then
+                if let some label ← noteQuietPoll store missionId jobId jState previousWork sample (awaitingBackground acc) then
+                  if nowSec ≥ lastHint + 60 then
                     emitMissionPresentationNotice store missionId "mission_activity" (activity? := some label)
                     lastHint := nowSec
                 previousWork := sample
+            -- Presentation only. Never count HTTP headers, retries or worker heartbeats as output.
+            if confirmedRunning && ownsNow && initialOffset == 0 && !acc.sawActivity &&
+                !cancelSent && nowSec ≥ nextInferenceHint then
+              nextInferenceHint := nowSec + 10
+              let hint ← readInferenceLabel store missionId capturedGen.toNat
+              if !hint.isEmpty then
+                emitMissionPresentationNotice store missionId "mission_activity" (activity? := some hint)
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
               -- the node confirms cancellation or reports its actual terminal state.
               if let .ok _ ← claimOwnedRemoteStop store missionId jobId capturedGen.toNat nowIso true then
+                let hint ← readInferenceLabel store missionId capturedGen.toNat
+                let cause := if hint.startsWith "Provider returned HTTP" then hint ++ ". " else ""
                 recordTurnDiagnostic store broadcastHub? missionId retryTurn
-                  (renderCompact (.obj #[("message", .str s!"{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
+                  (renderCompact (.obj #[("message", .str s!"{cause}{backend} produced no output for {firstEventSecs / 60} min. Stop requested.")])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
@@ -4423,7 +4649,8 @@ partial def spawnRemoteJobPoller
               let turnState := if jState == "succeeded" && piLimit then "failed" else jState
               let codexCrash := codexCrashReceipt backend turnState jv
               let termReason :=
-                if codexCrash then OrbBin.ClaudeControl.codexCrashVerdict.2
+                if workerRestartReceipt turnState jv then "remote_node_restarted"
+                else if codexCrash then OrbBin.ClaudeControl.codexCrashVerdict.2
                 else if turnState == "succeeded" then "completed"
                 else if turnState == "cancelled" then "cancelled"
                 else if turnState == "failed" && piLimit then "pi_output_limit"
@@ -4491,7 +4718,8 @@ partial def spawnRemoteJobPoller
                   break
               -- The log may start mid-JSON. Never let a stale protocol error or a
               -- fragment of a tool result override the process receipt.
-              if codexCrash then acc := { acc with lastError? := some OrbBin.ClaudeControl.codexCrashMessage }
+              if termReason == "remote_node_restarted" then acc := { acc with lastError? := jv.fieldStr? "error" }
+              else if codexCrash then acc := { acc with lastError? := some OrbBin.ClaudeControl.codexCrashMessage }
               let logTail := if codexCrash then "" else missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 let msg := remoteExitError backend msg logTail
@@ -4604,6 +4832,7 @@ partial def spawnRemoteJobPoller
               let nextQueued? ←
                 if codexCrash || hold?.isSome || (backend == "antigravity" && (planErr?.bind antigravityFailureParkSecs?).isSome) ||
                     !(← pollerOwnsGeneration) || (turnState == "succeeded" && !finalDrained) then pure none
+                else if ← waitingForDisk sup missionId effNodeId (← diskClock) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
@@ -4646,6 +4875,7 @@ partial def spawnRemoteJobPoller
                 }
                 match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir followSpec nowSec with
                 | .ok _ =>
+                  clearDiskWait sup missionId effNodeId
                   if let some cleanObj := goalActivatedObj? then
                     emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
                       (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
@@ -4667,6 +4897,7 @@ partial def spawnRemoteJobPoller
                   | .error e =>
                     IO.eprintln s!"[orb-core] queue confirmDelivered failed for {missionId}/{nextMsgId}: {e}"
                 | .error dispErr =>
+                  let notice? ← queueNotice? sup missionId effNodeId dispErr (← diskClock)
                   if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
                     if let some cleanObj := goalActivatedObj? then
                       emitMissionEventAndBroadcast store broadcastHub? missionId "goal_status"
@@ -4687,10 +4918,10 @@ partial def spawnRemoteJobPoller
                         "UPDATE missions SET status='awaiting_user', terminal_reason='queue_dispatch_retry', state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER) AND status IN ('active','pending');"
                         #[missionId, nowIso, s!"{effGen}"]
                     discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-                  -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-                  unless dispErr == "google_ai_plan_login_in_use" do
+                  -- Known capacity refusals leave the message queued.
+                  if let some notice := notice? then
                     emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                      (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch deferred: {dispErr}")])) nowIso
+                      (renderCompact (.obj #[("message", .str notice)])) nowIso
                 if backend == "antigravity" then clearAntigravityTurn sup.providerHub? missionId jobId
                 return ()
               | _, _ =>
@@ -4753,7 +4984,11 @@ partial def spawnRemoteJobPoller
                     pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
                   else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
-                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn transientErrHint?
+                    -- The kill receipt outranks an earlier harness error that carries no known code.
+                    let killed? := nodeErr?.filter (classifyTransientTurnFailureText? · == some .harnessExited)
+                    let known := (acc.lastError?.bind OrbCore.ErrorClass.classifyText?).isSome
+                    settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec retryTurn
+                      (if known then transientErrHint? else killed?.orElse fun _ => transientErrHint?)
                   else pure none
                 let incomplete := turnState == "succeeded" &&
                   (!finalDrained || (finalText.isEmpty && !acc.sawTool && emptyVerdict?.isNone && !decisionArmed))
@@ -4868,7 +5103,7 @@ partial def submitRemoteMissionTurn
     ("mission_id", .str spec.missionId),
     ("authority_mode", .str (if spec.authorityMode == "readonly" then "readonly" else "writer")),
     ("placement_kind", .str placeWire),
-    ("reserved_disk_gib", JVal.uint64 spec.reservedDiskGib),
+    ("reserved_disk_gib", JVal.uint64 (OrbCore.NodeLiveness.missionDiskGiB spec.reservedDiskGib)),
     ("lease_token", .str leaseTok),
     ("payload", .obj #[
       ("kind", .str "raw_command"),
@@ -4892,6 +5127,7 @@ partial def submitRemoteMissionTurn
   let proxyTokSha := missionProxyTokenSha256 prep.proxyToken
   let preMeta := renderCompact (.obj #[
     ("backend", .str spec.backend),
+    ("authority_mode", .str spec.authorityMode),
     ("side_question", .bool spec.sideQuestion),
     ("submit_lease_expires", JVal.uint64 leaseExpires),
     ("goal_generation", spec.goalDispatch?.map (fun g => JVal.uint64 g.2) |>.getD .null),
@@ -4908,6 +5144,7 @@ partial def submitRemoteMissionTurn
   let intentRes ← match spec.goalDispatch? with
     | some (cid, gen) => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       let .ok owners ← query ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1) FROM missions m WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
         #[spec.missionId, s!"{gen}", if cid.isEmpty then "1" else "0"]
         | return .error "remote_goal_owner_read_failed"
@@ -4932,6 +5169,7 @@ partial def submitRemoteMissionTurn
         #[jobId, spec.missionId, effTarget, preMeta, submitNowIso]
     | none => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some claim := spec.wakeupClaim? then
         let .ok mRows ← query
           "SELECT COALESCE(status,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;"
@@ -4983,7 +5221,8 @@ partial def submitRemoteMissionTurn
     if !cid.isEmpty then
       emitMissionEventAndBroadcast store broadcastHub? spec.missionId "user_message"
         (renderCompact (.obj #[("type", .str "user_message"), ("content", .str spec.prompt),
-          ("source", .str "wakeup"), ("continuation_id", .str cid)])) submitNowIso
+          ("source", .str "wakeup"), ("metadata", wakeupMetadata "remote_goal" none),
+          ("continuation_id", .str cid)])) submitNowIso
   match ← callRemoteNodeHttpOpt relayHub? mc? effTarget "POST" "/jobs" (some submitBody) #[] 20000 with
   | .error e =>
     -- The request may have been accepted before the transport failed. Keep the
@@ -5018,6 +5257,7 @@ partial def submitRemoteMissionTurn
     let nowIso := formatEpochIso8601Utc nowSec
     let runId ← newUuidV4
     let txRes ← withImmediateTx store.missionsDb do
+      if ← launchRevokedUnlocked store spec.missionId spec.authorityMode jobId then return .error "remote_authority_revoked"
       if let some (cid, expected) := spec.goalDispatch? then
         match ← remoteGoalDispatchOwned store spec.missionId jobId expected cid.isEmpty with
         | .error e => return .error e
@@ -5042,7 +5282,7 @@ partial def submitRemoteMissionTurn
         s!"remote-job:{jobId}" s!"remote-node:{effTarget}" then return .error e
       if let .error e ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jobId, nowIso] then return .error e
-      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso
+      carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso spec.authorityMode
       let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso nowSec none
       if let .error e := result then return .error e
       if let some claim := spec.wakeupClaim? then
@@ -5051,7 +5291,7 @@ partial def submitRemoteMissionTurn
     let committedGen ← match txRes with
     | .ok g => pure g
     | .error dbErr =>
-      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" then
+      if dbErr == "remote_goal_dispatch_fenced" || dbErr == "remote_wakeup_dispatch_fenced" || dbErr == "remote_authority_revoked" then
         cancelFencedSubmission store mc? relayHub? spec.missionId jobId effTarget proxyTokSha nowIso nowSec spec.wakeupClaim? sup.providerHub?
         return .error dbErr
       -- The node accepted the work but Core could not activate its owner row.
@@ -5237,6 +5477,8 @@ def reconcileUncertainRemoteSubmissions
           "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
           | return .error "remote_dispatch_pending_read_failed"
         if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
+        let launchedAs := (metaJv.fieldStr? "authority_mode").getD ""
+        if ← launchRevokedUnlocked store mid launchedAs jid then return .error "remote_authority_revoked"
         let .ok gRows ← execParamQueryUnlocked store.missionsDb
           "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
           #[mid] | return .error "remote_dispatch_generation_read_failed"
@@ -5259,7 +5501,7 @@ def reconcileUncertainRemoteSubmissions
           | .error e => return .error e
           | .ok false => return .error "remote_goal_dispatch_fenced"
           | .ok true => pure ()
-        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso
+        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso launchedAs
         if let .error e ← insertMissionRunUnlocked
           store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
           s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
@@ -5272,7 +5514,7 @@ def reconcileUncertainRemoteSubmissions
         return .ok nextGen.toUInt64
       match txRes with
       | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
-      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" =>
+      | .error "remote_wakeup_dispatch_fenced" | .error "remote_goal_dispatch_fenced" | .error "remote_authority_revoked" =>
         cancelFencedSubmission store mc? relayHub? mid jid node proxyTokSha nowIso nowSec wakeup?
       | .error _ =>
         -- The accepted job is still owned by Core; keep it probeable rather
@@ -5470,6 +5712,7 @@ def tickRemoteFollowupPump
     -- Do not claim or emit repeated retry errors every 2s while the destination node is confirmed hung.
     let nodeHung ← try (pure (← nodeApiHangCause? store effNode).isSome) catch _ => pure false
     if nodeHung then continue
+    if ← waitingForDisk sup mid effNode (← diskClock) then continue
     let some (qUid, nextMsgId, nextPrompt) ← claimNextQueuedFollowup? store mid gen nowIso | continue
     let mut sid? : Option String := none
     if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
@@ -5503,6 +5746,7 @@ def tickRemoteFollowupPump
     }
     match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir spec nowSec with
     | .ok _ =>
+      clearDiskWait sup mid effNode
       if let some cleanObj := goalActivatedObj? then
         emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
           (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
@@ -5527,6 +5771,7 @@ def tickRemoteFollowupPump
         IO.eprintln s!"[orb-core] pump queue confirmDelivered failed for {mid}/{nextMsgId}: {e}"
       pumped := pumped + 1
     | .error e =>
+      let notice? ← queueNotice? sup mid effNode e (← diskClock)
       if e.startsWith "remote_dispatch_uncertain:" || e.startsWith "remote_accept_persist_failed:" then
         if let some cleanObj := goalActivatedObj? then
           emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
@@ -5543,10 +5788,10 @@ def tickRemoteFollowupPump
              "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER);")
             #[mid, if prevGoalMode then "1" else "0", prevGoalObjective, nowIso, s!"{effGen}"]
         discard <| releaseClaimedQueueItem store qUid nextMsgId nowIso
-      -- An occupied grant is queue backpressure. Keep the retry, without a false failure.
-      unless e == "google_ai_plan_login_in_use" do
+      -- Known capacity refusals leave the message queued.
+      if let some notice := notice? then
         emitMissionEventAndBroadcast store broadcastHub? mid "error"
-          (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
+          (renderCompact (.obj #[("message", .str notice)])) nowIso
   return pumped
 
 /-- How far back a restart looks for follow-ups it left unanswered (a stop drains for at most a minute). -/
@@ -5897,7 +6142,8 @@ def remoteTurnSilent (nowSec silence cpuCap lastWork lastCpu : UInt64) : Bool :=
   lastWork != 0 && nowSec ≥ lastWork && nowSec - lastWork ≥ silence &&
     ((nowSec ≥ lastCpu && nowSec - lastCpu ≥ silence) || nowSec - lastWork ≥ max silence cpuCap)
 
-/-- Two indexed seeks cover both current seq and the legacy sequence column.
+/-- Only a running job can be hung. One queued for a slot has not started.
+    Two indexed seeks cover both current seq and the legacy sequence column.
     A coalesced delta's ID can predate the tool that just returned. -/
 private def hungTurnSnapshotSql : String :=
   "SELECT m.id, COALESCE(m.run_generation,1), j.created_at, " ++
@@ -5912,7 +6158,7 @@ private def hungTurnSnapshotSql : String :=
     "(SELECT a.id FROM mission_events a WHERE a.mission_id=m.id AND a.seq>0 ORDER BY a.seq DESC,a.id DESC LIMIT 1)," ++
     "(SELECT b.id FROM mission_events b WHERE b.mission_id=m.id ORDER BY b.sequence DESC,b.id DESC LIMIT 1)) " ++
     "ORDER BY COALESCE(NULLIF(x.created_at,''),x.timestamp) DESC,x.id DESC LIMIT 1) " ++
-  "WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' AND j.state IN ('queued','running') "
+  "WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' AND j.state='running' "
 
 /-- A turn stuck in a tool call (e.g. a shell on a broken node) keeps its mission
     `active` and reported `healthy`, and an active mission never takes a wake-up.
@@ -5987,7 +6233,7 @@ def interruptHungRemoteTurns
         ("message", .str s!"The running turn produced no output for {silentMin} min and was stopped.{lastNote} Resume to continue."),
         ("reason", .str "hung_run")])) nowIso
     emitMissionEventAndBroadcast store broadcastHub? mid "mission_status_changed"
-      (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
+      (renderCompact (.obj #[("status", .str "interrupted"), ("reason", .str "hung_run"), ("content", .str "")])) nowIso
   return interrupted
 
 /-- The global due page and the lookup of previously recorded children must
@@ -5995,7 +6241,7 @@ def interruptHungRemoteTurns
 private def schedulerColumnsSql : String :=
   "SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
   "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
-  schedulerSavedPromptSql ++ " AS saved_prompt "
+  schedulerSavedPromptSql ++ " AS saved_prompt, CASE WHEN c.trigger_kind='time' THEN max(0,c.due_epoch-unixepoch(c.created_at)) END "
 
 private def dueChildSql : String :=
   "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
@@ -6284,6 +6530,7 @@ def tickContinuationScheduler
                   ("type", .str "user_message"),
                   ("content", .str effPrompt),
                   ("source", .str "wakeup"),
+                  ("metadata", wakeupMetadata (if reason == "remote_goal" then reason else trigKind) (cell r 12).toNat?),
                   ("continuation_id", .str cid), ("wakeup_request_id", .str requestId),
                   ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1)),
                   ("coalesced_request_ids", .arr (companions.map fun c => JVal.str c.2.1))
@@ -6399,6 +6646,7 @@ def tickContinuationScheduler
                 let fencedRemote :=
                   dispErr == "remote_wakeup_dispatch_fenced" ||
                   dispErr == "remote_launch_intent_failed:wakeup_claim_fenced" ||
+                  dispErr.endsWith "remote_authority_revoked" ||
                   dispErr == "remote_goal_dispatch_fenced"
                 if !fencedRemote then
                   -- A transient failure of a re-armable wake-up is retried quietly (checked after
@@ -6421,7 +6669,7 @@ def tickContinuationScheduler
                     if sRows.size > 1 then
                       let curSt := (cell sRows[1]! 0).trimAscii.toString
                       let curTr := (cell sRows[1]! 1).trimAscii.toString
-                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curSt == "acknowledged" || curSt == "cancelled"
+                      stoppedOrArchived := curTr == "hosted_stop" || curTr == "remote_goal_stopped" || curTr == "full_access_revoked" || curSt == "acknowledged" || curSt == "cancelled"
                   if !stoppedOrArchived && !claim.companions.isEmpty then
                     let companionOk ← withImmediateTx store.missionsDb do
                       verifyWakeupCompanionsOwnedUnlocked store.missionsDb mid claim.generation claim.companions

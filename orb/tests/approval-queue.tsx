@@ -16,10 +16,10 @@ const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,header
 w.failApprove=false;
 window.fetch=(async(input:any,init?:any)=>{const url=String(input);if(url.includes('/api/')){w.calls.push({url,method:init?.method??'GET',body:init?.body});const path=new URL(url,location.origin).pathname;
  if(w.failApprove&&path==='/api/approvals/approve-all')return new Response('Core requires an enrolled device for this. Enroll this Mac in Settings → Security → Approval devices.',{status:403});
- if(w.legacyCore&&path==='/api/approvals/queue')return new Response('Not Found',{status:404});
+ if(w.legacyCore&&path.startsWith('/api/approvals/queue'))return new Response('Not Found',{status:404});
  if(w.legacyCore&&path==='/api/privilege-access')return json({bunker_state:0,requests:[legacyPrivilege],audit:[],command_audit:[]});
  if(w.legacyCore&&path==='/api/bitwarden/broker')return json({requests:[],grants:[],audit:[]});
- if(w.legacyCore&&path==='/api/mission-access')return json({requests:[],audit:[]});
+ if(w.legacyCore&&path.startsWith('/api/mission-access'))return json({requests:[],audit:[]});
  return json({});}return realFetch(input,init);}) as any;
 w.loadFromLegacyCore=async()=>{localStorage.setItem('orb.apiUrl',location.origin);localStorage.setItem('orb.jwt','test');w.legacyCore=true;const {items}=await getApprovalQueue();syncApprovalQueue(items,()=>{w.opened=true;});};
 // deploy, root, secret read, secret write, mission access

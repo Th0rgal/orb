@@ -1012,6 +1012,17 @@ private def proxyHealthClientShapeContract (app : CoreAppState) (store : CoreSto
   let mut failures : Array String := #[]
   let wallNow ← nowEpoch
   let tsRecent := formatEpochIso8601Utc (wallNow - 60)
+  noteInference store "fixture" 2 "req:1" true false false
+  noteInference store "fixture" 2 "req:2" true false false
+  noteInference store "fixture" 2 "req:1" false false true 500
+  unless (← readInferenceLabel store "fixture" 2).startsWith "Provider returned HTTP 500" do
+    failures := failures.push "delayed 500 missing from concurrent inference"
+  noteInference store "fixture" 2 "req:2" false true false
+  unless (← readInferenceLabel store "fixture" 2) == "Streaming" do
+    failures := failures.push "provider recovery did not supersede failure"
+  noteInference store "fixture" 2 "req:2" false true true 200
+  unless (← readInferenceLabel store "fixture" 2).isEmpty do
+    failures := failures.push "finished response still shown as streaming"
   discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
   discard <| execParamQuery store.missionsDb
     ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,status,http_status,retries,ttft_ms,total_ms,fallback_depth,stream,superseded) VALUES" ++
@@ -1081,6 +1092,20 @@ private def proxyHealthClientShapeContract (app : CoreAppState) (store : CoreSto
          (c.field? "fell_back").isSome ||
          (c.fieldOrNull "errors").fieldNat? "server_error:502" != some 1 then
         failures := failures.push s!"proxy/health: chain row missing client ChainReliability fields or wrong retried/errors, got {renderCompact c}"
+    let stalled := fun (body : JVal) =>
+      ((body.fieldArr? "groups").getD #[]).any fun g =>
+        ((g.fieldArr? "flags").getD #[]).contains (.str "stalls")
+    if stalled h24 then failures := failures.push "quick 502 was marked as a stall"
+    discard <| execParamQuery store.missionsDb
+      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,model,status,http_status,total_ms) VALUES" ++
+       "(?1,'fixture','fixture','slow','error',500,408000),(?1,'fixture','fixture','slow','error',500,407000);")
+      #[tsRecent]
+    let slow ← getJson app jwt "/api/ai/proxy/health?window=24h" now
+    if !stalled slow then failures := failures.push "missing slow provider failure flag"
+    discard <| execParamQuery store.missionsDb
+      "UPDATE proxy_outcomes SET timestamp=?1 WHERE model='slow';" #[formatEpochIso8601Utc (wallNow - 1200)]
+    let aged ← getJson app jwt "/api/ai/proxy/health?window=24h" now
+    if stalled aged then failures := failures.push "expired provider failure flag"
   finally
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
   return failures

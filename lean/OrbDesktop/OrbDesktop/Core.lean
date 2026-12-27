@@ -11,11 +11,12 @@ golden paths never call this module and remain deterministic fixtures. -/
 
 -- Lake does not track `include_str` inputs, so a cached `.olean` can keep an old transport.
 -- This digest changes the module source with the transport (checked by scripts/test_leanui_local_core_u5.py).
--- live_transport.py sha256: aa9031a258ad6ead
+-- live_transport.py sha256: 1ad870dec41689c6
 /-- Embed the connection-bound HTTP reader, including the GTK Inbox source projection. -/
 private def transport : String := include_str "live_transport.py"
 
 private def projectHistoryRules : String := include_str "../../../orb/src/projectHistoryRules.json"
+-- modelSuccessors.json sha256: eedebe98d5bed4da
 private def modelCatalogRules : String := include_str "../../../orb/src/modelSuccessors.json"
 
 private def splitTab (line : String) : List String :=

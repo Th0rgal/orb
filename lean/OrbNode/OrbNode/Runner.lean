@@ -3,6 +3,8 @@
   Bounded Log Byte-Range Slicing (`<= 256 KiB` newline-cut), and Process-Group (`-pgid`)
   Zero-Orphan Execution for `/execute`, `raw_command`, and `lean_build`.
 -/
+import Orb.ErrorCode
+import OrbNode.DevelopmentIdentity
 import OrbNode.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Posix
@@ -528,7 +530,7 @@ def formatJobExitError (codeInt : Int) (logPath? : Option String) (oomKilled : B
     return none
   let base := s!"command exited with code {codeInt}"
   if oomKilled then
-    return some s!"{base}: killed by cgroup OOM limit"
+    return some s!"{base}: {Orb.ErrorCode.cgroupOomDetail}"
   if codeInt == 126 || codeInt == 127 then
     if let some raw ← readJobLogTailBounded logPath? 4096 then
       let lines := (raw.splitOn "\n").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -1198,25 +1200,62 @@ private def wrapWithSystemdScope
     (if shared then some slice else none)
   return ("systemd-run", sArgs, sEnv, some scope)
 
-/-- Query whether `systemd` recorded `Result=oom-kill` on `scope?` before teardown resets it. -/
-def isSystemdScopeOomKilled (scope? : Option SystemdScope) : IO Bool := do
-  let some sc := scope? | return false
-  let mut baseArgs : Array String := #[]
-  let mut envMods : Array (String × Option String) := #[]
-  if sc.mode == .user then
-    baseArgs := baseArgs.push "--user"
-    if let some rtDir := sc.userRuntimeDir then
-      envMods := #[
-        ("XDG_RUNTIME_DIR", some rtDir),
-        ("DBUS_SESSION_BUS_ADDRESS", some s!"unix:path={rtDir}/bus")
-      ]
-  match ← (IO.Process.output {
-    cmd := "systemctl"
-    args := baseArgs ++ #["show", "--property=Result", "--value", sc.unit]
-    env := envMods
-  }).toBaseIO with
-  | .ok out => return out.exitCode == 0 && out.stdout.trimAscii.toString == "oom-kill"
-  | .error _ => return false
+/-- Processes the kernel OOM killer has killed in a cgroup (`memory.events`). -/
+def cgroupOomKills? (raw : String) : Option Nat := do
+  let row ← (raw.splitOn "\n").find? (·.startsWith "oom_kill ")
+  (row.drop 9).trimAscii.toString.toNat?
+
+/-- The cgroup v2 directory of `unit`, only while `pid` really is in that scope. -/
+def scopeCgroupDir? (pid : UInt64) (unit : String) : IO (Option String) := do
+  let .ok group ← (IO.FS.readFile s!"/proc/{pid}/cgroup").toBaseIO | return none
+  for row in group.splitOn "\n" do
+    if row.startsWith "0::/" && row.endsWith ("/" ++ unit) && !row.contains "/../" then
+      return some ("/sys/fs/cgroup" ++ (row.drop 3).toString)
+  return none
+
+private def readProcEntry? (pid : UInt32) : IO (Option ProcStatEntry) := do
+  let .ok raw ← (IO.FS.readFile s!"/proc/{pid}/stat").toBaseIO | return none
+  let parts := ("(".intercalate ((raw.splitOn "(").drop 1)).splitOn ") "
+  let fields := ((parts.getLast?.getD "").splitOn " ").filter (!·.isEmpty)
+  let some ppid := fields[1]?.bind String.toNat? | return none
+  let cmdline ← match ← (IO.FS.readBinFile s!"/proc/{pid}/cmdline").toBaseIO with
+    | .ok b =>
+      let spaced := b.foldl (fun acc x => acc.push (if x == 0 then 32 else x)) ByteArray.empty
+      pure ((String.fromUTF8? spaced).getD "").trimAscii.toString
+    | .error _ => pure ""
+  return some { ppid := ppid.toUInt32, comm := ") ".intercalate parts.dropLast, cmdline }
+
+/-- `oom_score_adj` of a harness's tools: the job's whole memory limit on top of what they use, so
+    any tool outranks the harness. Less is not enough: in mission `0709299d` the harness held
+    6.8 of 8 GiB of buffered tool output and the build that printed it 0.9 GiB. -/
+def toolOomScoreAdj : Int := 1000
+
+/-- Make the kernel prefer a harness's tools (builds, tests) over the harness when their shared
+    cgroup hits `MemoryMax`. `OOMPolicy=continue` keeps the scope alive after a kill, but the turn
+    only survives if the victim is a tool. Raising the value needs no privilege and children
+    inherit it. The harness, its MCP helpers and the wrappers above it are left alone; a job
+    without a recognized harness is not touched. -/
+def preferToolsForOom (cgroupDir : String) : IO Unit := do
+  let .ok raw ← (IO.FS.readFile s!"{cgroupDir}/cgroup.procs").toBaseIO | return
+  let mut table : Std.HashMap UInt32 ProcStatEntry := {}
+  for pid in ((raw.splitOn "\n").filterMap String.toNat?).take 512 do
+    if let some entry ← readProcEntry? pid.toUInt32 then
+      table := table.insert pid.toUInt32 entry
+  let mut spared : Std.HashMap UInt32 Unit := {}
+  for (pid, info) in table.toList do
+    if isHarnessProc info then
+      let mut cur := pid
+      for _ in [0:64] do
+        let some entry := table.get? cur | break
+        spared := spared.insert cur ()
+        cur := entry.ppid
+  if spared.isEmpty then return
+  for (pid, info) in table.toList do
+    if spared.contains pid || isAuxHarnessHelper info then continue
+    let path := s!"/proc/{pid}/oom_score_adj"
+    if let .ok cur ← (IO.FS.readFile path).toBaseIO then
+      if (cur.trimAscii.toString.toInt?.getD toolOomScoreAdj) < toolOomScoreAdj then
+        discard <| (IO.FS.writeFile path s!"{toolOomScoreAdj}").toBaseIO
 
 /-- Immediately send `SIGKILL` to every process in `SystemdScope` (`systemctl kill --kill-who=all --signal=SIGKILL`),
     then `systemctl stop` and `systemctl reset-failed` so even `SIGTERM`-ignoring or `setsid()`-detached
@@ -1285,28 +1324,40 @@ def stopSystemdScopeVerified (sc : SystemdScope) : IO Bool := do
       return true
   return false
 
+private def scopeKey (sc : SystemdScope) : String :=
+  (if sc.mode == .system then "system" else "user:" ++ sc.userRuntimeDir.getD "") ++ ":" ++ sc.unit
+
 /-- Stop a post-restart `.lost` job's transient systemd scope outside `Std.Mutex NodeRuntime`.
-    On non-systemd hosts (`detectSystemdScopeMode == none`), returns `true`. -/
-def stopLostJobScopeOutsideLock (nodeId workDir jid : String) : IO Bool := do
+    The non-systemd fallback allows cancellation but cannot attest scratch retirement. -/
+def stopLostJobScopeOutsideLock (nodeId workDir jid : String) : IO (Bool × Option String) := do
   let some (mode, userRt?) ← detectSystemdScopeMode
-    | return true
+    | return (true, none)
   let cleanHex := (jid.splitOn "-").foldl (· ++ ·) ""
   let unit := s!"{nodeScopePrefix nodeId workDir}-job-{cleanHex}.scope"
-  stopSystemdScopeVerified { unit := unit, mode := mode, userRuntimeDir := userRt? }
+  let sc : SystemdScope := { unit := unit, mode := mode, userRuntimeDir := userRt? }
+  let stopped ← stopSystemdScopeVerified sc
+  return (stopped, if stopped then some (scopeKey sc) else none)
 
 /-- Detach `stopSystemdScope` and `cleanupIsolatedCheckout` onto a background worker so callers holding
     `Std.Mutex NodeRuntime` never block on `systemctl` D-Bus / `rm -rf` subprocess I/O! -/
 def teardownJobResourcesAsync
     (scope? : Option SystemdScope) (iso? : Option String)
-    (scratchFinalize? : Option (String × SqliteBackend × String × String × UInt64 × UInt64) := none) : IO Unit := do
+    (scratchFinalize? : Option (String × SqliteBackend × String × String × UInt64 × UInt64) := none)
+    (unused : Bool := false) (verifiedLostKey? : Option String := none) : IO Unit := do
   if scope?.isNone && iso?.isNone && scratchFinalize?.isNone then return
   discard <| IO.asTask (prio := Task.Priority.dedicated) do
-    stopSystemdScope scope?
+    let verified ← match scope? with
+      | some sc => stopSystemdScopeVerified sc
+      | none => pure false
     if let some dir := iso? then
       if !dir.isEmpty then
         discard <| (IO.Process.output { cmd := "rm", args := #["-rf", dir] }).toBaseIO
     if let some (workDir, backend, scratchId, scratchDir, bootEp, claimSeq) := scratchFinalize? then
-      discard <| retireScratchOutsideLedger workDir backend scratchId scratchDir bootEp claimSeq
+      let recovered ← match verifiedLostKey? with
+        | some key => scratchScopeMatches workDir backend scratchId key bootEp claimSeq
+        | none => pure false
+      if verified || unused || recovered then
+        discard <| retireScratchOutsideLedger workDir backend scratchId scratchDir bootEp claimSeq
 
 /-- Reap any leftover `sandboxed-node-<prefix>-{sync,job}-*.scope` units from a previous daemon start. -/
 def reapPreviousScopesOnStart (cfg : NodeConfig) : IO Unit := do
@@ -1364,7 +1415,48 @@ structure LiveProc where
   execUnixUser     : String := ""
   execUid          : UInt32 := 0
   stdinFd          : Int32 := -1
+  cgroupDir?       : Option String := none
+  oomKills         : Nat := 0
+  parentOomKills?  : Option Nat := none
+  oomScoredEp      : UInt64 := 0
   deriving Repr, Inhabited
+
+private def readOomKills? (dir : String) : IO (Option Nat) := do
+  match ← (IO.FS.readFile s!"{dir}/memory.events").toBaseIO with
+  | .ok raw => return cgroupOomKills? raw
+  | .error _ => return none
+
+private def parentCgroup (dir : String) : String :=
+  "/".intercalate (dir.splitOn "/").dropLast
+
+/-- Whether an OOM kill explains this job's SIGKILL: its scope counted one, or the scope is gone
+    and its parent's hierarchical counter rose since the last tick, which outlives the scope. -/
+def jobOomKilled (lp : LiveProc) : IO Bool := do
+  let some dir := lp.cgroupDir? | return false
+  if let some kills ← readOomKills? dir then return max kills lp.oomKills > 0
+  if lp.oomKills > 0 then return true
+  let some before := lp.parentOomKills? | return false
+  return (← readOomKills? (parentCgroup dir)).any (· > before)
+
+/-- Record a running job's OOM kills and keep its harness out of the OOM killer's way. Sampled
+    on every tick because systemd removes a transient scope, with its counters, as soon as its
+    last process exits; `systemctl show` then answers `Result=success` for the missing unit. -/
+def observeJobMemory (lp : LiveProc) (nowEp : UInt64) : IO LiveProc := do
+  let some scope := lp.systemdScope? | return lp
+  let dir? ← match lp.cgroupDir? with
+    | some dir => pure (some dir)
+    | none => scopeCgroupDir? lp.pid scope.unit
+  let some dir := dir? | return lp
+  -- A scope that vanished keeps its last sample: `jobOomKilled` compares against it.
+  let some kills ← readOomKills? dir | return { lp with cgroupDir? := some dir }
+  let parentKills? ← readOomKills? (parentCgroup dir)
+  let due := nowEp > lp.oomScoredEp
+  if due then preferToolsForOom dir
+  return { lp with
+    cgroupDir? := some dir
+    oomKills := max lp.oomKills kills
+    parentOomKills? := parentKills?
+    oomScoredEp := if due then nowEp else lp.oomScoredEp }
 
 structure PreparedJobSpec where
   jid              : String
@@ -1394,7 +1486,52 @@ structure PreparedJobSpec where
   pipeStdin        : Bool := false
   deriving Repr, Inhabited
 
+structure ScratchTelemetry where
+  reclaimable : UInt64 := 0
+  reclaimed : UInt64 := 0
+  lastEpoch : UInt64 := 0
+  cursor : UInt64 := 0
+  refused : UInt64 := 0
+  deriving Inhabited
+
+/-- Keep the existing verified kernel's age tiers. Start treating free space
+    below 25% as pressure even when the hard admission floor is much lower. -/
+def scratchGraceHours (available total admissionFloor aged fresh : UInt64) (pendingAged : Bool := false) : UInt64 :=
+  let floorBytes := max admissionFloor (total / 4)
+  let emergency := min (admissionFloor / 2) (10 * 1024 * 1024 * 1024)
+  let grace := (Orb.Kernel.nodeGcStep available floorBytes emergency aged fresh 0 0) >>> 32
+  -- Partial inventory cannot prove aged scratch has been exhausted on other pages.
+  if pendingAged && available >= emergency then max grace 6 else grace
+
+def scratchPass (workDir : String) (now cursor : UInt64) (grace : Int) : IO JVal := do
+  let out ← IO.Process.output {
+    cmd := "timeout"
+    args := #["-k", "2", "30", "python3", "-I", "-c", include_str "scratch_gc.py",
+              workDir, toString now, toString grace, toString cursor] }
+  let .ok result := OrbBin.Json.parse out.stdout | throw (IO.userError "scratch adapter unavailable")
+  if out.exitCode != 0 then throw (IO.userError "scratch sweep interrupted")
+  return result
+
+def sweepNodeScratch (cfg : NodeConfig) (cursor : UInt64) : IO ScratchTelemetry := do
+  let now ← OrbNode.Posix.nowEpoch
+  let st ← OrbNode.Posix.hostStats cfg.workDir
+  if st.diskTotalBytes == 0 then throw (IO.userError "storage metrics unavailable")
+  let inventory ← scratchPass cfg.workDir now cursor (-1)
+  let aged := (inventory.fieldUInt64? "aged").getD 0
+  let fresh := (inventory.fieldUInt64? "fresh").getD 0
+  let grace := scratchGraceHours st.diskAvailBytes st.diskTotalBytes cfg.minFreeDiskBytes aged fresh
+    ((inventory.fieldBool? "pending_aged").getD true)
+  let receipt ← scratchPass cfg.workDir now cursor (Int.ofNat grace.toNat)
+  return {
+    reclaimable := (receipt.fieldUInt64? "remaining").getD 0
+    reclaimed := (receipt.fieldUInt64? "reclaimed").getD 0
+    refused := (receipt.fieldUInt64? "refused").getD 0
+    lastEpoch := now
+    cursor := (receipt.fieldUInt64? "cursor").getD 0
+  }
+
 structure NodeRuntime where
+  scratchTelemetry : ScratchTelemetry := {}
   cfg            : NodeConfig
   shrinkDebt     : UInt32 := 0
   activeExecMain : UInt32 := 0
@@ -1671,8 +1808,9 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     if rt.cfg.capacityTotal > activeReg + rt.shrinkDebt then
       rt.cfg.capacityTotal - (activeReg + rt.shrinkDebt)
     else 0
+  let reserved := rt.ledger.reservedBytes 0
   let diskWord := Orb.Kernel.nodeDiskAdmissionStep
-    st.diskAvailBytes 0 rt.cfg.minFreeDiskBytes rt.cfg.minFreeDiskBytes (20 * 1024 * 1024 * 1024) 0
+    st.diskAvailBytes reserved rt.cfg.minFreeDiskBytes rt.cfg.minFreeDiskBytes (20 * 1024 * 1024 * 1024) 0
   let diskPinned := ((diskWord &&& 0xFFFFFFFF).toUInt32 &&& 256) == 0
   let toolchains ← listCachedToolchains rt.cfg.workDir
   let advAuth ← advertisedManagedAuth rt.cfg.managedAuth
@@ -1696,11 +1834,13 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ("cli_versions", OrbNode.AutoUpdate.cliVersionsToJson cliVers),
     ("auto_update", autoUpdateSt.toJson),
     ("protocol_version", JVal.nat 5),
+    ("feature_level", JVal.nat OrbNode.Spec.nodeFeatureLevel),
     ("labels", .arr (labels.map .str)),
     ("cpu_total", JVal.nat st.cpuTotal.toNat),
     ("mem_total_bytes", JVal.uint64 st.memTotalBytes),
     ("mem_available_bytes", JVal.uint64 st.memAvailBytes),
     ("disk_total_bytes", JVal.uint64 st.diskTotalBytes),
+    ("disk_reserved_bytes", JVal.uint64 reserved),
     ("disk_available_bytes", JVal.uint64 st.diskAvailBytes),
     ("active_jobs", JVal.nat activeAsync.toNat),
     ("queued_jobs", JVal.nat rt.queueOrder.size),
@@ -1710,12 +1850,17 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ("coordinator_capacity", JVal.nat rt.cfg.coordinatorCapacity.toNat),
     ("cached_toolchains", .arr (toolchains.map .str)),
     ("lean_runtime_ready", .bool leanReady),
+    ("coding_identity", ← OrbNode.DevelopmentIdentity.health (← OrbNode.Posix.nowEpoch)),
     ("source_bundle_capacity", .obj #[
       ("overlay_bytes", JVal.uint64 defaultMaxSourceBundleBytes),
       ("complete_bytes", JVal.uint64 defaultMaxCompleteBundleBytes)
     ]),
     ("min_free_disk_bytes", JVal.uint64 rt.cfg.minFreeDiskBytes),
     ("disk_pressure_pinned", .bool diskPinned),
+    ("disk_reclaimable_bytes", JVal.uint64 rt.scratchTelemetry.reclaimable),
+    ("disk_reclaimed_bytes", JVal.uint64 rt.scratchTelemetry.reclaimed),
+    ("last_cleanup_epoch", JVal.uint64 rt.scratchTelemetry.lastEpoch),
+    ("scratch_refused_count", JVal.uint64 rt.scratchTelemetry.refused),
     ("admin_only", .bool rt.cfg.adminOnly),
     ("managed_auth", .arr (advAuth.map .str))
   ]
@@ -1729,16 +1874,62 @@ private def flattenEnvKv (pairs : Array (String × String)) : Array String := Id
 private def mergeEnvPair (pairs : Array (String × String)) (k v : String) : Array (String × String) :=
   (pairs.filter (fun (ek, _) => ek != k)).push (k, v)
 
+/-- Install these last, including after payload overrides. Never share a writable
+    service-user directory with the privileged per-user executor. -/
+def bindExecutionScratch (pairs : Array (String × String)) (dir : String)
+    (hasArtifacts : Bool := false) : IO (Array (String × String)) := do
+  let root := System.FilePath.mk dir
+  let some _ ← readPathIdentity? dir | throw (IO.userError "unsafe execution scratch")
+  let tmp := (root / "tmp").toString
+  let opencode := (root / "opencode").toString
+  IO.FS.createDirAll tmp
+  IO.FS.createDirAll opencode
+  let mut result := pairs
+  for key in #["TMPDIR", "TMP", "TEMP"] do
+    result := mergeEnvPair result key tmp
+  result := mergeEnvPair result "OPENCODE_TMPDIR" opencode
+  -- Explicit build locations and relative output manifests are persistent contracts.
+  if !hasArtifacts && !(result.any (fun kv => kv.1 == "CARGO_TARGET_DIR")) then
+    result := result.push ("CARGO_TARGET_DIR", (root / "cargo-target").toString)
+  for kv in #[("PIP_CACHE_DIR", "pip"), ("npm_config_cache", "npm")] do
+    if !(result.any (fun p => p.1 == kv.1)) then
+      result := result.push (kv.1, (root / kv.2).toString)
+  return result
+
 private def cleanupIsolatedCheckout (iso? : Option String) : IO Unit := do
   if let some dir := iso? then
     if !dir.isEmpty then
       let _ ← IO.Process.output { cmd := "rm", args := #["-rf", dir] }
 
+/-- The payload identifies a Core harness, never the account or its authority.
+    Members on managed VMs can have an empty Unix user too. -/
+def allowCodingActivation (cfg : NodeConfig) (callerRole execUnixUser : String)
+    (writer : Bool) (missionId : String) (payload : JVal) : Bool :=
+  writer && callerRole == "admin" && execUnixUser.isEmpty && !cfg.managedSandbox &&
+    cfg.dedicatedOwner?.isNone && !missionId.isEmpty &&
+    payload.fieldStr? "kind" == some "raw_command" &&
+    payload.fieldBool? "long_running" == some true &&
+    ((payload.field? "env").bind (·.fieldStr? "SANDBOXED_SH_MISSION_ID")) == some missionId
+
+/-- Run inside the final cleared shell, after login startup and before the harness.
+    Avoid duplicate Git include entries when the host login hook already ran.
+    The profile path comes solely from the worker account, never HOME or job env. -/
+def bindCodingActivation (root : System.FilePath) (command : String) : String :=
+  let managed := shellSingleQuote root.toString
+  let hook := shellSingleQuote (root / "activate.sh").toString
+  "if [ \"${SANDBOXED_DEVELOPMENT_IDENTITY-}\" != " ++ managed ++
+    " ] || [ -z \"${GH_TOKEN:+set}\" ] || [ -z \"${GNUPGHOME:+set}\" ]; then\n" ++
+    "  set +x\n" ++
+    "  PATH=/usr/bin:/bin:/run/current-system/sw/bin . " ++ hook ++ " || exit 78\n" ++
+    "  [ -n \"${GH_TOKEN:+set}\" ] && [ -n \"${GNUPGHOME:+set}\" ] || " ++
+    "{ echo 'Orb development identity unavailable' >&2; exit 78; }\n" ++
+    "fi\n" ++ command
+
 private def prepareJobOutsideLockInner
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
     (execUnixUser : String := "") (callerRole : String := "admin")
-    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
+    (codexOpt : System.FilePath := "/opt") (writer : Bool := false) : IO (Except String PreparedJobSpec) := do
   if cfg.dedicatedOwner?.isSome then return .error "native_owner_executor_unavailable"
   let kind := (payload.fieldStr? "kind").getD "raw_command"
   let isUserConfined := !execUnixUser.isEmpty
@@ -1826,7 +2017,11 @@ private def prepareJobOutsideLockInner
     match ← OrbNode.AutoUpdate.bindCodexLauncher cfg.autoUpdateStateDir cmdStr
         ((payload.fieldBool? "managed_codex").getD false) isUserConfined codexOpt with
     | .error e => return .error e
-    | .ok bound => args := #["-lc", bound]
+    | .ok bound =>
+      args := #["-lc", bound]
+      if allowCodingActivation cfg callerRole execUnixUser writer missionId payload then
+        if let some root ← OrbNode.DevelopmentIdentity.codingRoot? then
+          args := #["-lc", bindCodingActivation root bound]
     if isUserConfined then
       envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
       envPairs := mergeEnvPair envPairs "SANDBOXED_JOB_ID" jid
@@ -1902,6 +2097,7 @@ private def prepareJobOutsideLockInner
       cpuQuota? := cpuQ?
       pipeStdin := pipeStdin
     }
+  envPairs ← bindExecutionScratch envPairs scratchCand (!artifacts.isEmpty)
   let (wrappedProg, wrappedArgs, wrappedEnvPairs, scope?) ←
     wrapWithSystemdScope cfg false jid timeoutSecs? prog args envPairs
   return .ok {
@@ -1943,9 +2139,9 @@ def prepareJobOutsideLock
     (cfg : NodeConfig) (jid missionId : String) (payload : JVal) (logPath : String)
     (forced sideLane coordLane : Bool)
     (execUnixUser : String := "") (callerRole : String := "admin")
-    (codexOpt : System.FilePath := "/opt") : IO (Except String PreparedJobSpec) := do
+    (codexOpt : System.FilePath := "/opt") (writer : Bool := false) : IO (Except String PreparedJobSpec) := do
   match ← (prepareJobOutsideLockInner cfg jid missionId payload logPath forced sideLane coordLane
-      execUnixUser callerRole codexOpt).toBaseIO with
+      execUnixUser callerRole codexOpt writer).toBaseIO with
   | .ok (.ok spec) => return .ok spec
   | .ok (.error msg) =>
     cleanupPartialJobCheckout cfg.workDir jid payload
@@ -2043,7 +2239,7 @@ def commitPreparedJob
   if cur.state != .queued then
     if let .ok spec := prepRes then
       teardownJobResourcesAsync spec.systemdScope? spec.isolatedCheckout
-        (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+        (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) (cur.state == .cancelled)
     return releaseDebt rt
   let nowTs ← nowRfc3339
   match prepRes with
@@ -2070,7 +2266,7 @@ def commitPreparedJob
           parentIdentity := pId
           directoryIdentity := dId
           retiredAt? := none
-        } ++ " "
+        } (spec.systemdScope?.map scopeKey) ++ " "
     let nowEp ← OrbNode.Posix.nowEpoch
     if !spec.execUnixUser.isEmpty then
       let argv := #[spec.prog] ++ spec.args
@@ -2079,7 +2275,7 @@ def commitPreparedJob
           spec.memMax? spec.memHigh? spec.cpuWeight? spec.cpuQuota? with
       | .error spawnErr =>
         teardownJobResourcesAsync none spec.isolatedCheckout
-          (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+          (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) true
         if let .ok (l', _) ← rt.ledger.updateJob jid (fun r => .ok {
           r with
           state := .failed
@@ -2133,7 +2329,7 @@ def commitPreparedJob
         | .error updErr =>
           discard <| controlUserJob rt.cfg.privdSocket "kill" jid spec.execUnixUser
           teardownJobResourcesAsync none spec.isolatedCheckout
-            (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?)
+            (scratchFinOf cur.nodeBootEpoch curClaimSeq spec.scratchDir?) true
           let recErr := s!"post_spawn_ledger_update_failed: {updErr}"
           if let .ok (lErr, _) ← rt.ledger.updateJob jid (fun r => .ok {
             r with
@@ -2303,6 +2499,11 @@ structure PendingAsyncLaunch where
   coordLane    : Bool
   execUnixUser : String := ""
   callerRole   : String := "admin"
+  writer       : Bool := false
+
+def PendingAsyncLaunch.prepare (item : PendingAsyncLaunch) : IO (Except String PreparedJobSpec) :=
+  prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
+    item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole (writer := item.writer)
 
 /-- Reap exited/timed-out/steered process groups (`-pgid` + detached `SIGKILL` systemd scope teardown)
     and reserve lane slots for eligible queued jobs, returning `(updatedRuntime, jobsToLaunchOutsideLock)`. -/
@@ -2317,7 +2518,12 @@ def tickRuntimeReserve
   if !rt.previews.isEmpty then
     let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
     rt := { rt with previews := reaped }
-  for (jid, lp) in rt.liveProcs.toList do
+  for (jid, seen) in rt.liveProcs.toList do
+    -- Before `pollPid`: reaping the leader can take the scope and its counters away.
+    let lp ← observeJobMemory seen nowEp
+    if lp.cgroupDir? != seen.cgroupDir? || lp.oomKills != seen.oomKills ||
+        lp.parentOomKills? != seen.parentOomKills? || lp.oomScoredEp != seen.oomScoredEp then
+      rt := { rt with liveProcs := rt.liveProcs.insert jid lp }
     let recJob? := rt.ledger.jobs.get? jid
     let recBootEp := (recJob?.map (·.nodeBootEpoch)).getD rt.ledger.nodeBootEpoch
     let recClaimSeq := operationIdToken ((recJob?.map (fun r => if r.operationId.isEmpty then jid else r.operationId)).getD jid)
@@ -2360,8 +2566,9 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           collectArtifactsConfined lp.cwd lp.artifacts
-      let oomKilled ← if codeInt != 0 then isSystemdScopeOomKilled lp.systemdScope? else pure false
-      teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+      -- An earlier OOM kill the harness survived does not explain a later ordinary failure.
+      let oomKilled ← if codeInt == 137 then jobOomKilled lp else pure false
+      teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
       let nowTs ← nowRfc3339
       let nextState : JobState := if codeInt == 0 then .succeeded else .failed
       let failErr? ← formatJobExitError codeInt (recJob?.bind (·.logPath?)) oomKilled
@@ -2387,7 +2594,7 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           discard <| OrbNode.Posix.pollPid lp.pid
-        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
         let nowTs ← nowRfc3339
         if let .ok (l', _) ← rt.ledger.updateJob jid (fun r => .ok {
           r with
@@ -2413,7 +2620,7 @@ def tickRuntimeReserve
             if lp.startTicks != 0 then
               discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
             discard <| OrbNode.Posix.pollPid lp.pid
-          teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+          teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
           let nowTs ← nowRfc3339
           let cInfo : JobCancellation := {
             actor := "core", reason := "Steered immediately after tool call completed", requestedAt := nowTs
@@ -2438,7 +2645,7 @@ def tickRuntimeReserve
           if lp.startTicks != 0 then
             discard <| terminateVerifiedPgrp lp.procPhase lp.pid lp.startTicks none lp.bootId
           discard <| OrbNode.Posix.pollPid lp.pid
-        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+        teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
         let nowTs ← nowRfc3339
         let cInfo : JobCancellation := {
           actor := "core", reason := "Steered immediately after tool call completed", requestedAt := nowTs
@@ -2495,6 +2702,7 @@ def tickRuntimeReserve
               sideLane := sideLane
               coordLane := coordLane
               execUnixUser := rec.execUnixUser
+              writer := rec.authorityMode == "writer"
               callerRole := effectiveRole
             }
           | none =>
@@ -2507,14 +2715,13 @@ def tickRuntime
   let (rtReserved, launches) ← tickRuntimeReserve rt0 payloadHints
   let mut rt := rtReserved
   for item in launches do
-    let prepRes ← prepareJobOutsideLock item.cfg item.jid item.missionId item.payload item.logPath
-      item.forced item.sideLane item.coordLane item.execUnixUser item.callerRole
+    let prepRes ← item.prepare
     rt ← commitPreparedJob rt item.jid prepRes
   return rt
 
 def cancelJob
     (rt : NodeRuntime) (jid actor reason : String)
-    (lostScopeVerified? : Option Bool := none) : IO (Except String (NodeRuntime × JobRecord × Bool)) := do
+    (lostScopeVerified? : Option Bool := none) (verifiedKey? : Option String := none) : IO (Except String (NodeRuntime × JobRecord × Bool)) := do
   let some cur := rt.ledger.jobs.get? jid
     | return .error "not_found"
   if cur.state.isTerminal then
@@ -2526,13 +2733,13 @@ def cancelJob
     else "unknown"
   let cInfo : JobCancellation := { actor := cleanActor, reason := cleanReason, requestedAt := nowTs }
   if cur.state == .lost then
-    let scopeStopped ← match lostScopeVerified? with
-      | some ok => pure ok
+    let (scopeStopped, lostKey?) ← match lostScopeVerified? with
+      | some ok => pure (ok, verifiedKey?)
       | none =>
         if !cur.execUnixUser.isEmpty then
           match ← controlUserJob rt.cfg.privdSocket "kill" jid cur.execUnixUser with
-          | .ok _ => pure true
-          | .error _ => pure false
+          | .ok _ => pure (true, none)
+          | .error _ => pure (false, none)
         else
           stopLostJobScopeOutsideLock rt.cfg.nodeId rt.cfg.workDir jid
     if !scopeStopped then
@@ -2548,6 +2755,7 @@ def cancelJob
     let lostScratch := (System.FilePath.mk rt.cfg.workDir / ".scratch" / s!"job-{jid}").toString
     teardownJobResourcesAsync none none
       (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, lostScratch, cur.nodeBootEpoch, operationIdToken lostOpStr))
+      (!cur.execUnixUser.isEmpty) lostKey?
   let curCancelOp := if cur.operationId.isEmpty then jid else cur.operationId
   let curCancelSeq := operationIdToken curCancelOp
   let mut releasedRegular := false
@@ -2562,7 +2770,7 @@ def cancelJob
       discard <| OrbNode.Posix.pollPid lp.pid
     let scratchFin : Option (String × SqliteBackend × String × String × UInt64 × UInt64) :=
       lp.scratchDir?.map (fun sd => (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, sd, cur.nodeBootEpoch, curCancelSeq))
-    teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin
+    teardownJobResourcesAsync lp.systemdScope? lp.isolatedCheckout scratchFin (!lp.execUnixUser.isEmpty)
     if let some mName := lp.machineName? then
       if lp.startTicks != 0 && lp.pid ≤ 0xFFFFFFFF then
         cancelLeaderSql := containerLeaderUpsertSql {
@@ -2580,7 +2788,7 @@ def cancelJob
   else if cur.state == .queued then
     let qScratch := (System.FilePath.mk rt.cfg.workDir / ".scratch" / s!"job-{jid}").toString
     teardownJobResourcesAsync none none
-      (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, qScratch, cur.nodeBootEpoch, curCancelSeq))
+      (some (rt.cfg.workDir, rt.ledger.sqliteBackend, jid, qScratch, cur.nodeBootEpoch, curCancelSeq)) (!rt.launching.contains jid)
   if let some sl := rt.launching.get? jid then
     if !sl.forced && !sl.sideLane && !sl.coordLane then
       releasedRegular := true
@@ -2654,6 +2862,7 @@ def reserveForceJob (rt : NodeRuntime) (jid : String) :
     sideLane := false
     coordLane := false
     execUnixUser := cur.execUnixUser
+    writer := cur.authorityMode == "writer"
     callerRole := effectiveRole
   }
   return (rt', launch, cur)
@@ -2662,8 +2871,7 @@ def forceJob (rt : NodeRuntime) (jid : String) : IO (Except String (NodeRuntime 
   match reserveForceJob rt jid with
   | .error e => return .error e
   | .ok (rtReserved, launch, cur) =>
-    let prepRes ← prepareJobOutsideLock launch.cfg launch.jid launch.missionId launch.payload launch.logPath
-      launch.forced launch.sideLane launch.coordLane launch.execUnixUser launch.callerRole
+    let prepRes ← launch.prepare
     let rt' ← commitPreparedJob rtReserved jid prepRes
     let updated := (rt'.ledger.jobs.get? jid).getD cur
     return .ok (rt', updated)
@@ -2882,6 +3090,7 @@ def execClearedLeaseCommand
     let missionDir := (System.FilePath.mk cfg.workDir / missionId).toString
     IO.FS.createDirAll missionDir
     let mut envPairs ← prepareSharedMissionEnv cfg.workDir missionDir
+    envPairs ← bindExecutionScratch envPairs scratchDir
     envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
     let hasTimeout ← do
       let r ← (IO.Process.output { cmd := "timeout", args := #["--version"] }).toBaseIO
@@ -2904,7 +3113,6 @@ def execClearedLeaseCommand
           cwd := some missionDir
           env := wrappedEnv.map (fun (k, v) => (k, some v))
         } scope? false
-        activeScopeRef.set none
         pure r
       else
         let mut envArgs : Array String := #["-i"]
@@ -2926,8 +3134,10 @@ def execClearedLeaseCommand
       ("stderr", .str out.stderr)
     ])
   finally
-    stopSystemdScope (← activeScopeRef.get)
-    releaseExecFenceReceipt cfg.workDir sqliteBackend execId missionId scratchDir nodeBootEpoch
+    let verified ← match ← activeScopeRef.get with
+      | some sc => stopSystemdScopeVerified sc
+      | none => pure false
+    releaseExecFenceReceipt cfg.workDir sqliteBackend execId missionId scratchDir nodeBootEpoch verified
 
 /-- Single-threaded synchronous `POST /execute` helper (used by direct `handleRequest` tests). -/
 def runSyncExecute

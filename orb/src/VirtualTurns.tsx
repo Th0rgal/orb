@@ -194,6 +194,14 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
  }));
  const lastKey=createMemo(()=>{const list=p.items;return list.length?list[list.length-1]?.key:undefined;});
  const isLast=createSelector(lastKey);
+ // Keep the overscan window painted during a fast drag. Only retained rows
+ // beyond it (selection, search, or the live tail) may skip layout.
+ const visibility = (key: string) => {
+  if (!pinned().has(key) && !isLast(key)) return "visible";
+  const row = rowByKey().get(key), v = viewport();
+  return row && sizes.has(key) && (row.top > v.top + 4*v.height || row.top + row.height < v.top - 3*v.height)
+    ? "auto" : "visible";
+ };
  function Row(props:{segment:Segment}){
   let element!:HTMLDivElement;
   onMount(()=>{
@@ -209,7 +217,11 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    resizes.observe(element);
    onCleanup(()=>{resizes.unobserve(element);nodes.delete(key);measureQueue.delete(key);});
   });
-  return props.segment.item?<div ref={element} data-turn-key={props.segment.key} data-turn-gap={isLast(props.segment.key)?undefined:''} style={{display:'flow-root'}}>{p.children(props.segment.item)}</div>:<div aria-hidden="true" style={{height:`${spacerHeights().get(props.segment.key)??props.segment.height}px`}}/>;
+  return props.segment.item?<div ref={element} data-turn-key={props.segment.key} data-turn-gap={isLast(props.segment.key)?undefined:''} style={{
+    display: "flow-root",
+    "content-visibility": visibility(props.segment.key),
+    "contain-intrinsic-height": "auto " + known(props.segment.key) + "px",
+  }}>{p.children(props.segment.item)}</div>:<div aria-hidden="true" style={{height:`${spacerHeights().get(props.segment.key)??props.segment.height}px`}}/>;
  }
  createEffect(()=>{p.items.length;queueMicrotask(schedule);});
  onMount(()=>{

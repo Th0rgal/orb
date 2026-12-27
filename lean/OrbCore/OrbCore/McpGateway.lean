@@ -893,7 +893,7 @@ def dispatchMcpToolCall
     unless !callerMid.isEmpty && (← checkTenantMission callerMid false) do
       return mcpErr "not_found" "Mission not found"
   if !userIsAdmin && !legacyOwner && !ownsDevMission && (toolName.startsWith "secret_" ||
-      #["list_privileged_access", "request_privileged_access", "revoke_privileged_access",
+      #["request_full_access", "list_privileged_access", "request_privileged_access", "revoke_privileged_access",
         "execute_privileged_command", "get_dev_access", "deploy_dev", "read_dev_logs",
         "get_fleet_sweep", "reconcile_action", "list_cloud_accounts"].contains toolName) then
     return mcpErr "forbidden" "Administrator required"
@@ -1397,7 +1397,11 @@ def dispatchMcpToolCall
     | .ok (some raw) =>
       let detail := (OrbBin.Json.parse raw).toOption.getD (.obj #[])
       if toolName == "get_mission_health" then
+        let inference ← if detail.fieldStr? "status" == some "active" then
+          readInferenceLabel store mid ((detail.fieldNat? "run_generation").getD 0)
+        else pure ""
         return mcpOk (.obj #[
+          ("inference_activity", .str inference),
           ("mission_id", .str mid),
           ("status", detail.fieldOrNull "status"),
           ("health_verdict", detail.fieldOrNull "health_verdict"),
@@ -1620,6 +1624,9 @@ def dispatchMcpToolCall
           (((← getBootstrapAdmin? store).map (·.id)).getD "") checkedProj
           | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments" "Invalid project" nowIso
         pure scopedSlug
+    let some diskEstimate := OrbCore.NodeLiveness.estimateGiB? args OrbCore.Store.maxReservedDiskGib
+      | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_arguments"
+          "estimated_disk_gib must be an integer from 1 to 512" nowIso
     let controller := toolName == "start_mission" && (args.fieldBool? "controller").getD false
     if controller then
       if effProj.isEmpty then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "no_project" "Controller requires a project" nowIso
@@ -1775,9 +1782,10 @@ def dispatchMcpToolCall
     let wantsAuto := match inheritedRn? with
       | none => true
       | some rn => rn.toLower == "auto" || rn.toLower.startsWith "auto:"
+    let requestedTags := (args.fieldArr? "tags").getD #[] |>.filterMap JVal.asStr?
     let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOv
     let inheritedRn? ← if !wantsAuto then pure inheritedRn? else
-      match ← AutoPlacement.decide store excluded planHarness? with
+      match ← AutoPlacement.decide store excluded planHarness? diskEstimate requestedTags with
       | .node id => pure (some id)
       | .noFleet => pure (some "auto")
       | .noneEligible =>
@@ -1818,7 +1826,6 @@ def dispatchMcpToolCall
     let tagsJson := renderCompact (.arr (tagsArr.map JVal.str))
     let requestedWriter? :=
       (args.fieldBool? "writer").orElse (fun _ => if isConsult then (args.fieldBool? "read_only").map (!·) else none)
-    let requestedTags := (args.fieldArr? "tags").getD #[] |>.filterMap JVal.asStr?
     let requestedIntent := (args.fieldStr? "intent").getD ""
     let .ok authMode := classifyAuthorityMode requestedWriter? requestedTags
         (toolName == "consult_model" || requestedIntent == "review_only" || requestedIntent == "readonly")
@@ -1887,10 +1894,10 @@ def dispatchMcpToolCall
     let initRev : UInt64 := if effProj.isEmpty && folder.isEmpty then 0 else 1
     let initStatus := if !prompt.isEmpty then "active" else "awaiting_user"
     let insSql :=
-      "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,workspace_id,project,folder,placement_revision,parent_mission_id,authority_mode,tags,created_at,updated_at,metadata_updated_at,node_boot_epoch,owner_user_id) " ++
-      "VALUES(?1,?2,?3,?4,?5,?6,?7,'00000000-0000-0000-0000-000000000000',?8,?9,CAST(?10 AS INTEGER),NULLIF(?11,''),?12,?13,?14,?14,?14,CAST(?15 AS INTEGER),?16);"
+      "INSERT INTO missions(id,title,status,backend,model_override,model_effort,working_directory,workspace_id,project,folder,placement_revision,parent_mission_id,authority_mode,tags,created_at,updated_at,metadata_updated_at,node_boot_epoch,owner_user_id,reserved_disk_gib) " ++
+      "VALUES(?1,?2,?3,?4,?5,?6,?7,'00000000-0000-0000-0000-000000000000',?8,?9,CAST(?10 AS INTEGER),NULLIF(?11,''),?12,?13,?14,?14,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER));"
     if let .error e ← execParamQuery store.missionsDb insSql
-        #[mid, title, initStatus, backend, modelOv, effort, effWorkDir, effProj, folder, s!"{initRev}", parentMid, authMode, tagsJson, nowIso, s!"{store.bootEpoch}", callerUserId] then
+        #[mid, title, initStatus, backend, modelOv, effort, effWorkDir, effProj, folder, s!"{initRev}", parentMid, authMode, tagsJson, nowIso, s!"{store.bootEpoch}", callerUserId, toString diskEstimate] then
       releaseRented
       return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" e nowIso
     if tenantScoped && !effProj.isEmpty then
@@ -1916,6 +1923,7 @@ def dispatchMcpToolCall
           authorityMode    := authMode
           tagsJson         := tagsJson
           prompt           := prompt
+          reservedDiskGib  := diskEstimate
           sideQuestion     := toolName == "consult_model"
           companionOf?     := if toolName == "consult_model" && !parentMid.isEmpty then some parentMid else none
           allowFreshInitialLaunch := true
@@ -2307,7 +2315,7 @@ def dispatchMcpToolCall
                 #[mid, nowIso, toString preGen] then return .error e
             let payload := renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])
             return .ok (some payload, true)
-          let .ok (_, _, applied) ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare
+          let .ok (_, _, applied) ← appendPreparedMissionStatus store mid nowIso prepare
             | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
           if applied then
             pure "cancelled"
@@ -2865,6 +2873,8 @@ def dispatchMcpToolCall
     let some (machine, slice) ← getManagedMachine? mc canonicalId
       | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
     if !(← canManageMachine machine) then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
+    if machine.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots machine.size then
+      return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_provider_snapshots_unsupported" nowIso
     let project ← snapshotProject
     if project.isEmpty then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_snapshot_requires_project" nowIso
     if slice.phaseCode != 1 then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "snapshot_failed" "managed_machine_not_running" nowIso true
@@ -2919,6 +2929,8 @@ def dispatchMcpToolCall
     let some (source, slice) ← getManagedMachine? mc canonicalId
       | return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
     if !(← canManageMachine source) then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "not_found" "Managed machine not found" nowIso
+    if source.provider == "leanci" && !ManagedProvider.leanciProfileSupportsSnapshots source.size then
+      return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "fork_rejected" "managed_provider_fork_unsupported" nowIso
     if slice.phaseCode != 1 then return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "fork_rejected" "managed_machine_not_running" nowIso true
     let spawnArgs := JVal.obj #[
       ("provider", .str source.provider), ("size", .str source.size),
@@ -3147,6 +3159,11 @@ def dispatchMcpToolCall
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
       else if !callerMid.isEmpty then "mission:" ++ callerMid else ""
     return mcpOk (← mcpRequestMissionAccess store.rootDir callerMid targetMid reason ttlHrs nowEpochSec callerSubject)
+
+  | "request_full_access" =>
+    if claims.isExternal || callerMid.isEmpty then
+      return mcpErr "side_agent_required" "Only a /btw side agent running on an Orb machine can ask for full access"
+    return mcpOk (← mcpRequestFullAccess store callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId

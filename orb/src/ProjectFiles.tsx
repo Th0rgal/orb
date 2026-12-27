@@ -75,7 +75,7 @@ import {
   retireClipboardReference,
   writeClipboardReference,
 } from "./clipboard";
-import { loadTranscript, prefetchTranscript, selectLivePrefetchIds } from "./missionCache";
+import { loadTranscript, prefetchTranscript, prewarmTranscript, selectLivePrefetchIds } from "./missionCache";
 import { cacheCanPrefetch, cachePeek, cachePrefetch, cachePut, cacheRemember } from "./pageCache";
 import { currentLinkBudget, onLinkBudgetChange } from "./networkHealth";
 import * as streamModule from "./stream";
@@ -2705,7 +2705,7 @@ export function LiveProjectsSection(p: {
     return <><button aria-current={isSelectedRow(row.id) ? "page" : undefined} aria-expanded={d.launched || d.versions ? row.expanded : undefined}
       onKeyDown={e => { if ((d.launched || d.versions) && ((e.key === "ArrowRight" && !row.expanded) || (e.key === "ArrowLeft" && row.expanded))) { e.preventDefault(); e.stopPropagation(); setExpanded(row.id, !row.expanded); } }}
       aria-description={statusLabel()} class={`row ${d.kind === "mission" ? "agent" : "file"} ${d.mission && pendingPlaceMoves().has(missionMoveKey(d.mission.id)) ? "mission-arriving" : ""} ${d.kind === "file" && ((cutFile()?.slug === d.slug && cutFile()?.path === d.path) || isItemCut(row.id)) ? "mission-cut" : ""} ${d.mission && isSettledStatus(effectiveMissionStatus()) ? "done" : ""} ${isMissionCut() ? "mission-cut" : ""} ${rowDrag.isLifted(row.id) ? "drag-source" : ""} ${isRowActive(row.id) ? "active" : ""}`} {...tip}
-      onPointerDown={e => { if (e.button === 0) { if (d.mission) { cancelHoverTranscript(); prefetchTranscript(d.mission.id); } else { cachePrefetch(row.id, () => readProjectFile(d.slug, d.path!).then(text => cachePut(row.id, text))); } } }}
+      onPointerDown={e => { if (e.button === 0) { if (d.mission) { cancelHoverTranscript(); prewarmTranscript(d.mission.id); } else { cachePrefetch(row.id, () => readProjectFile(d.slug, d.path!).then(text => cachePut(row.id, text))); } } }}
       onPointerEnter={e => { if (rowDrag.phase() === 0) rowTip.bind(tipDetail()).onPointerEnter(e); if (d.mission) scheduleHoverTranscript(d.mission.id); else cachePrefetch(row.id, () => readProjectFile(d.slug, d.path!).then(text => cachePut(row.id, text))); }}
       onPointerLeave={() => { tip.onPointerLeave(); if (d.mission) cancelHoverTranscript(); }}
       onFocus={e => { rowTip.bind(tipDetail()).onFocus(e); if (d.mission) prefetchTranscript(d.mission.id); }}
@@ -2744,7 +2744,7 @@ export function LiveProjectsSection(p: {
                 aria-current={isSelectedRow(`m:${m.id}`) ? "page" : undefined}
                 onPointerEnter={() => scheduleHoverTranscript(m.id)}
                 onPointerLeave={cancelHoverTranscript}
-                onPointerDown={() => prefetchTranscript(m.id)}
+                onPointerDown={() => prewarmTranscript(m.id)}
                 onFocus={() => prefetchTranscript(m.id)}
                 onClick={() => p.open(`m:${m.id}`)}
                 onContextMenu={e => onMissionContext(e, m, `m:${m.id}`, "", "")}

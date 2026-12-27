@@ -605,9 +605,9 @@ def registerContinuation
     let status := cell (mrs[1]!) 0
     let runGen := cellNat (mrs[1]!) 1 |>.toUInt64
     let effTrigger := if d.triggerKind == "job" then "durable_job_terminal" else d.triggerKind
-    -- Only internal run-owned writers may arm retries. Automation payloads
+    -- Only internal run-owned writers may arm retries, and only the user's answer arms `full-access`. Automation payloads
     -- supply their own source and must never overwrite a timer as a retry.
-    if status == "acknowledged" || runRetrySources.contains d.source then
+    if status == "acknowledged" || runRetrySources.contains d.source || d.source == "full-access" then
       return .error "continuation_arm_rejected"
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
@@ -928,7 +928,8 @@ def parseStopFence (body : ByteArray) : Except String (Option (Nat × Nat)) := d
 /-- Hosted Stop: interrupt + run-generation fence + continuation/outbox/queue revocation inside ONE `BEGIN IMMEDIATE` transaction. -/
 def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
     (terminalReason : String) (onlyWhenRunning : Bool)
-    (expected? : Option (Nat × Nat)) (nowSec : UInt64) : IO (Except String (UInt64 × UInt32)) :=
+    (expected? : Option (Nat × Nat)) (nowSec : UInt64) (allowSubmitting : Bool := false) :
+    IO (Except String (UInt64 × UInt32)) :=
   withImmediateTx st.missionsDb do
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT status,superseded_by_mission_id,COALESCE(owner_epoch,1),COALESCE(state_revision,0),COALESCE(not_before,0),COALESCE(resume_intent,0),COALESCE(run_generation,1) FROM missions WHERE id=?1;"
@@ -977,7 +978,7 @@ def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
       let .ok pending ← execParamQueryUnlocked st.missionsDb
           "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
         | return .error "interrupt_jobs_failed"
-      if pending.size > 1 then return .error "transfer_source_changed"
+      if pending.size > 1 && !allowSubmitting then return .error "transfer_source_changed"
       -- FLT-06 pollers deliver each intent by job ID. Never look up the
       -- latest job after committing the stop. FLT-05 owns uncertain rows.
       let jobs ← execParamQueryUnlocked st.missionsDb
@@ -1018,16 +1019,18 @@ structure WakeupClaim where
 /-- A new turn is starting at `nextGen`. "An ordinary follow-up does not cancel the next
     wake-up" (docs/SCHEDULED_CONTINUATIONS.md): wake-ups armed at the mission's current
     generation move to the new one. Wake-ups from an older generation stay fenced and are
-    superseded, as is a pending empty-turn retry, which the new turn replaces.
+    superseded, as is a pending empty-turn retry, which the new turn replaces. So is the wake-up of a
+    full-access answer, unless the turn was prepared (`launchedAs`) before that answer.
     `query` is the locked or in-transaction query function of the caller. -/
 def carryArmedWakeupsForward
     (query : String → Array String → IO (Except String (Array (Array String))))
-    (missionId : String) (nextGen : Nat) (nowIso : String) : IO Unit := do
+    (missionId : String) (nextGen : Nat) (nowIso : String) (launchedAs : String := "") : IO Unit := do
   discard <| query
     ("UPDATE mission_continuations SET run_generation=CAST(?2 AS INTEGER), updated_at=?3 WHERE mission_id=?1 AND phase=1 " ++
-     "AND COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
+     "AND (COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision','full-access') OR (source='full-access' " ++
+     "AND ?4<>'' AND ?4<>(SELECT COALESCE(authority_mode,'') FROM missions WHERE id=?1))) AND run_generation<CAST(?2 AS INTEGER) " ++
      "AND run_generation=(SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1);")
-    #[missionId, s!"{nextGen}", nowIso]
+    #[missionId, s!"{nextGen}", nowIso, launchedAs]
   discard <| query
     "UPDATE mission_continuations SET phase=3, error='stale_run_generation', updated_at=?3 WHERE mission_id=?1 AND phase=1 AND run_generation<CAST(?2 AS INTEGER);"
     #[missionId, s!"{nextGen}", nowIso]

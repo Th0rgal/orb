@@ -6,9 +6,9 @@ import type { DraftImage } from "./imageAttachments";
 import { isQuotaWait } from "./continuations";
 import { remoteContinuation } from "./remoteContinuation";
 import { missionClientLabel } from "./thisDevice";
-import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
-import { Show, Suspense, lazy, type JSX } from "solid-js";
-import { ApiError, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
+import { ErrorNotice, isNonResumableError, isWorkerRestart, WORKER_RESTART } from "./ErrorNotice";
+import { Show, Suspense, createMemo, lazy, type JSX } from "solid-js";
+import { ApiError, errorBody, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
 import { isAntigravityVerificationText, LOCAL_ANTIGRAVITY_VERIFY_URL } from "./accountAction";
 import { goalObjective, GoalTag, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import type { StreamItem } from "./Transcript";
@@ -194,19 +194,6 @@ export type LaunchRefusal =
   | { kind: "project_blocked"; status: string; message: string }
   | { kind: "other"; message: string };
 
-/** Best-effort parse of a structured core error body. */
-function errorBody(error: unknown): Record<string, unknown> | null {
-  if (!(error instanceof ApiError)) return null;
-  const text = error.detail.trim();
-  if (!text.startsWith("{")) return null;
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
 const numberOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 
 /**
@@ -324,6 +311,7 @@ export function missionPhase(mission: Mission | null, activity: boolean): {label
     const classified: Record<string, {label: string; detail: string}> = {
       provider_budget_exhausted: {label: "Budget exhausted", detail: "Review the spending limit before resuming."},
       codex_exit_101: {label: "Interrupted", detail: "Codex stopped unexpectedly. Review the last actions before resuming."},
+      remote_node_restarted: {label: "Interrupted", detail: WORKER_RESTART},
       remote_grok_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_auth_required: {label: "Reconnect required", detail: "Reconnect the provider account or repair the node's Core credentials, then resume."},
       remote_provider_policy: {label: "Blocked by provider", detail: "The provider blocked this response. Review the request before resuming."},
@@ -444,9 +432,9 @@ export function LaunchStatus(p: { destination: string; mission?: Mission | null;
 /** Failures belong after the prompt/output, using the shared red notice. */
 export function MissionFailure(p: { recoveryActions?: (text: string) => JSX.Element; mission?: Mission | null; error?: string; active?: boolean; failureInTranscript?: boolean; localLogin?: boolean; onResume?: () => void; onOpenSource?: () => void }) {
   const phase = () => missionPhase(p.mission ?? null, false);
-  const message = () => p.error || (phase().detail === "client runner"
+  const message = createMemo(() => p.error || (phase().detail === "client runner"
     ? "The local run could not be completed. Retry on the computer that started it."
-    : phase().detail || "The mission stopped before completion.");
+    : phase().detail || "The mission stopped before completion."));
   const resumable = () => !!p.onResume && phase().label !== "Cancelled" && !isNonResumableError(message(), p.mission?.backend);
   const localVerify = () => !!p.localLogin && p.mission?.backend === "antigravity" && isAntigravityVerificationText(message());
   return <Show when={!p.active && !p.failureInTranscript && (p.error || phase().failed)}><ErrorNotice backend={p.mission?.backend} title={phase().failed && !["Failed", "Interrupted", "Cancelled"].includes(phase().label) ? phase().label : phase().label === "Cancelled" ? "Mission cancelled" : phase().label === "Interrupted" && !p.error ? "Mission interrupted" : "Mission failed"} error={message()}>
@@ -456,7 +444,7 @@ export function MissionFailure(p: { recoveryActions?: (text: string) => JSX.Elem
       <button type="button" class="error-notice-link primary" title="Open Google's verification in your browser" onClick={() => void openExternalUrl(LOCAL_ANTIGRAVITY_VERIFY_URL)}>Verify with Google</button>
     </Show>
     <Show when={resumable()}><button type="button" class={localVerify() ? "error-notice-link" : "error-notice-link primary"} title="Continue from where the work stopped" onClick={() => p.onResume?.()}>{localVerify() ? "Retry" : "Resume"}</button></Show>
-    <Show when={p.onOpenSource}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
+    <Show when={!isWorkerRestart(message()) && p.onOpenSource}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
   </ErrorNotice></Show>;
 }
 

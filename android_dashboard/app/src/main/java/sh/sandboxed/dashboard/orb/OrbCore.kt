@@ -40,9 +40,11 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.sse.EventSource
@@ -1340,6 +1342,35 @@ object OrbMissionTree {
 
     private val nativeAdmission = SnapshotAdmission()
 
+    /** Equal versions prefer the first snapshot. Reuse the JNI ordering
+     * in both directions because missing observations cannot break ties. */
+    internal fun newestMission(snapshot: OrbRow?, candidate: OrbRow?): OrbRow? {
+        if (snapshot == null) return candidate
+        if (candidate == null || candidate.id != snapshot.id || candidate === snapshot) return snapshot
+        return if (nativeAdmission.admitted(snapshot, candidate) == true &&
+            nativeAdmission.admitted(candidate, snapshot) == false) candidate else snapshot
+    }
+
+    internal fun statusUpdate(current: OrbRow, event: OrbDict): OrbRow? {
+        val status = OrbJSON.str(event, "status")?.takeIf { it.isNotBlank() } ?: return null
+        if (OrbJSON.str(event, "mission_id")?.let { it != current.id } == true) return null
+        val patch = mutableMapOf<String, Any?>("status" to status)
+        for (field in listOf("run_generation", "state_revision")) {
+            if (event.containsKey(field)) patch[field] = versionNumber(event[field]) ?: return null
+        }
+        OrbJSON.str(event, "at", "updated_at")?.takeIf { OrbJSON.dateEpochMs(it) != null }?.let { patch["updated_at"] = it }
+        // Match desktop statusAdmission. A fresh delivery time cannot revive
+        // a duplicate or compensate for a missing server revision.
+        if (nativeAdmission.admitted(current, OrbRow(current.id, patch)) != true) return null
+        val advancedRun = observation(versionNumber(current.raw["run_generation"]), versionNumber(patch["run_generation"])) == 2
+        val revision = versionNumber(current.raw["state_revision"])
+        if (!advancedRun && revision != null && observation(revision, versionNumber(patch["state_revision"])) != 2) return null
+        if ("reason" in event || "terminal_reason" in event || current.str("status") != status) {
+            patch["terminal_reason"] = OrbJSON.str(event, "reason", "terminal_reason")
+        }
+        return OrbRow(current.id, current.raw + patch)
+    }
+
     internal fun snapshotIndex(
         rows: List<OrbRow>, known: List<OrbRow> = rows, admission: SnapshotAdmission = nativeAdmission
     ): Map<String, OrbRow>? {
@@ -1779,6 +1810,7 @@ object OrbDisk {
     }.getOrDefault(false)
 
     fun read(key: String): Any? {
+        if (OrbDemoMode.isActive) return null
         return try {
             val f = file(key)
             if (!f.exists()) return null
@@ -1811,6 +1843,7 @@ object OrbDisk {
 
     /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
+        if (OrbDemoMode.isActive) return
         writeScoped(key, value, currentScope()) { rename -> rename() }
     }
 
@@ -1819,6 +1852,7 @@ object OrbDisk {
     internal fun writeScoped(
         key: String, value: Any?, account: String, install: (() -> Boolean) -> Boolean
     ): Boolean {
+        if (OrbDemoMode.isActive) return false
         return try {
             val f = file(key, account)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
@@ -2065,6 +2099,12 @@ object OrbReadCache {
                 write.flush?.let { withTimeoutOrNull(debounceMs) { it.await() } }
                 if (account != OrbDisk.currentScope()) return@launch
                 synchronized(writeLocks.getOrPut(key) { Any() }) {
+                    if (key.startsWith("mission_msgs_")) {
+                        val tailKey = "mission_tail_${key.removePrefix("mission_msgs_")}"
+                        OrbDisk.writeScoped(tailKey, OrbTranscriptLattice.tail(kept), account) { rename ->
+                            synchronized(rowsByKey) { rowWrites[key] === write && rename() }
+                        }
+                    }
                     OrbDisk.writeScoped(key, kept.map { it.raw }, account) { rename ->
                         synchronized(rowsByKey) { rowWrites[key] === write && rename() }
                     }
@@ -2127,7 +2167,8 @@ object OrbReadCache {
         return reconcileRows(key, expectedAccount, expectedClearEpoch,
             prepare = { OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming) }
         ) { existing, page ->
-            bounded(key, if (existing.isEmpty()) page else OrbLiveEventReducer.mergeMissionEvents(page, existing))
+            val fresh = OrbTranscriptLattice.prefetchUpdates(existing, page)
+            bounded(key, OrbLiveEventReducer.mergeMissionEvents(existing, fresh))
         }
     }
 
@@ -2146,9 +2187,25 @@ object OrbReadCache {
             when {
                 existing.isEmpty() -> incomingHist
                 existing.all { it.int("sequence") != null } && incomingHist.all { it.int("sequence") != null } ->
-                    (incomingHist + existing).associateBy { it.int("sequence") }.values.sortedBy { it.int("sequence") }
+                    OrbTranscriptLattice.merge(existing, OrbTranscriptLattice.prefetchUpdates(existing, incomingHist))
                 else -> OrbConversationHistory.merge(existing, incomingEvents)
             }
+        }
+    }
+
+    fun replaceResetTranscript(id: String, expected: List<OrbRow>, incoming: List<OrbRow>, account: String, epoch: Long, generation: Long): Boolean {
+        val eventKey = "mission_events_$id"
+        val messageKey = "mission_msgs_$id"
+        val events = OrbLiveEventReducer.mergeMissionEvents(emptyList(), incoming)
+        val messages = OrbConversationHistory.merge(emptyList(), events)
+        synchronized(rowsByKey) {
+            if (account != OrbDisk.currentScope() || epoch != clearEpoch() || generation != missionMutationGeneration(id)) return false
+            if ((rowsByKey[eventKey] ?: rowWrites[eventKey]?.rows) !== expected) return false
+            rowsByKey[eventKey] = events
+            rowsByKey[messageKey] = messages
+            scheduleRowDiskWrite(eventKey, events, account)
+            scheduleRowDiskWrite(messageKey, messages, account)
+            return true
         }
     }
 
@@ -2321,6 +2378,7 @@ object OrbKeychain {
     }
 
     fun write(service: String, account: String, value: String?) {
+        if (OrbDemoMode.isActive) return
         val p = prefs ?: return
         val key = "$service|$account"
         if (value.isNullOrEmpty()) {
@@ -2410,6 +2468,13 @@ class OrbCore private constructor(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    private val _demoPreset = MutableStateFlow<OrbDemoPreset?>(null)
+    val demoPresetFlow: StateFlow<OrbDemoPreset?> = _demoPreset.asStateFlow()
+    val isDemoMode: Boolean
+        get() = _demoPreset.value != null || OrbDemoMode.isActive
+    @Volatile
+    private var demoBundle: OrbDemoBundle? = null
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -2417,6 +2482,37 @@ class OrbCore private constructor(context: Context) {
         .writeTimeout(45, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .addInterceptor { chain ->
+            val bundle = demoBundle
+            if (bundle == null && !OrbDemoMode.isActive) {
+                chain.proceed(chain.request())
+            } else {
+                val activeBundle = bundle ?: OrbDemoFixtures.create(OrbDemoMode.activePreset ?: OrbDemoPreset.SHOWCASE)
+                val req = chain.request()
+                val pathWithQuery = buildString {
+                    append(req.url.encodedPath)
+                    req.url.encodedQuery?.let { append('?').append(it) }
+                }
+                val bodyObj = req.body?.let { rb ->
+                    try {
+                        val buf = okio.Buffer()
+                        rb.writeTo(buf)
+                        val text = buf.readUtf8()
+                        if (text.isBlank()) null else OrbJSON.parse(text)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                val json = OrbJSON.stringify(activeBundle.route(req.method, pathWithQuery, bodyObj))
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK (demo)")
+                    .body(json.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            }
+        }
         .build()
 
     val sseHttpClient: OkHttpClient = httpClient.newBuilder()
@@ -2699,11 +2795,107 @@ class OrbCore private constructor(context: Context) {
 
     /** Early renewal (less than half the access token's lifetime left); a no-op otherwise. */
     fun renewSessionIfDue() {
-        if (!isConfigured || _token.value.isNullOrBlank()) return
+        if (isDemoMode || !isConfigured || _token.value.isNullOrBlank()) return
         scope.launch(Dispatchers.IO) { runCatching { sessionRefresher.renewIfDue() } }
     }
 
+    /**
+     * Boots Orb into an isolated offline demo session backed by [OrbDemoFixtures].
+     * Never writes to SharedPreferences, OrbKeychain, or OrbDisk, and never makes network calls.
+     */
+    fun enterDemoMode(preset: OrbDemoPreset) {
+        val bundle = OrbDemoFixtures.create(preset)
+        OrbDemoMode.activePreset = preset
+        demoBundle = bundle
+        _demoPreset.value = preset
+        closeSyncHub()
+        resetInMemoryAccountState()
+        OrbDisk.setAccountScope(OrbDemoFixtures.DEMO_BASE_URL, OrbDemoFixtures.DEMO_TOKEN)
+        OrbReadCache.clearMemory()
+        _baseURL.value = OrbDemoFixtures.DEMO_BASE_URL
+        _token.value = OrbDemoFixtures.DEMO_TOKEN
+        _sessionExpired.value = false
+
+        val projectRows = bundle.projects.map { OrbRow(it) }
+        val missionRows = OrbMissionTree.filterMobile(bundle.missions.map { OrbRow(it) })
+        val workspaceRows = bundle.workspaces.map { OrbRow(it) }
+        val backendRows = bundle.backends.map { OrbRow(it) }
+        val providerRows = bundle.providers.map { OrbRow(it) }
+        val nodeRows = OrbJSON.dictList(bundle.remoteNodes["nodes"]).map { OrbRow(it) }
+
+        _projects.value = projectRows
+        _missions.value = missionRows
+        _workspaces.value = workspaceRows
+        _backends.value = backendRows
+        _backendModels.value = bundle.backendModels
+        _providers.value = providerRows
+        _providerPortfolio.value = mapOf("entries" to bundle.providerUsage)
+        _nodes.value = nodeRows
+        _fleetSummary.value = OrbJSON.dict(bundle.remoteNodes["summary"]) ?: emptyMap()
+        _assistantStatus.value = bundle.assistantStatus
+        applyAuthMe(bundle.authMe)
+
+        seedMissionAndProjectCaches(missionRows, fresh = true)
+        for ((mid, events) in bundle.eventsByMission) {
+            val evRows = events.map { OrbRow(it) }
+            OrbReadCache.saveRowsMemoryOnly("mission_events_$mid", evRows)
+            val msgRows = evRows.filter {
+                (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes
+            }
+            if (msgRows.isNotEmpty()) {
+                OrbReadCache.saveRowsMemoryOnly("mission_msgs_$mid", msgRows)
+            }
+        }
+
+        _lastRefreshAtMs.value = OrbDemoFixtures.DEMO_NOW_MS
+        _hasLoadedSuccessfully.value = true
+        _isLoading.value = false
+        _lastError.value = null
+        _lastErrorLog.value = null
+        _connectionIssue.value = null
+    }
+
+    private fun applyAuthMe(res: OrbDict) {
+        OrbJSON.str(res, "auth_mode")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            _authModeFlow.value = it
+        }
+        val u = OrbJSON.dict(res["user"])
+        if (u != null) {
+            val id = OrbJSON.str(u, "id")?.trim().orEmpty()
+            val username = OrbJSON.str(u, "username")?.trim().orEmpty()
+            if (id.isNotEmpty() && username.isNotEmpty()) {
+                val role = if (OrbJSON.str(u, "role") == "admin") "admin" else "member"
+                val unix = OrbJSON.str(u, "unix_username")?.trim()?.takeIf { it.isNotEmpty() }
+                val cap = OrbJSON.double(u, "daily_spend_cap_cents")?.let { kotlin.math.round(it).toInt() }
+                val spent = OrbJSON.double(u, "spent_today_cents")?.let { maxOf(0, kotlin.math.round(it).toInt()) } ?: 0
+                _currentUserFlow.value = CurrentUser(
+                    id = id,
+                    username = username,
+                    role = role,
+                    unixUsername = unix,
+                    dailySpendCapCents = cap,
+                    spentTodayCents = spent,
+                )
+            } else {
+                _currentUserFlow.value = null
+            }
+        } else {
+            _currentUserFlow.value = null
+        }
+        val caps = OrbJSON.dict(res["capabilities"])
+        _authCapabilitiesFlow.value = if (caps != null) {
+            AuthCapabilities(
+                canManageUsers = OrbJSON.bool(caps, "can_manage_users") == true,
+                canUseCoreTarget = OrbJSON.bool(caps, "can_use_core_target") == true,
+                canManageGlobalProviders = OrbJSON.bool(caps, "can_manage_global_providers") == true,
+            )
+        } else {
+            null
+        }
+    }
+
     fun configureSession(baseURL: String, token: String?, password: String? = null, username: String? = null) {
+        if (isDemoMode) return
         val cleanBase = baseURL.trim().trimEnd('/')
         val cleanToken = token?.trim()?.takeIf { it.isNotEmpty() }
         val previousBase = _baseURL.value.trim().trimEnd('/')
@@ -2721,7 +2913,6 @@ class OrbCore private constructor(context: Context) {
         }
         if (previousBase != cleanBase) {
             transportEpoch.applyEndpoint(cleanBase, System.currentTimeMillis())
-            transportBuildEpoch.incrementAndGet()
         }
         _baseURL.value = cleanBase
         _token.value = cleanToken
@@ -2745,6 +2936,7 @@ class OrbCore private constructor(context: Context) {
 
     /** Explicit sign-out: revokes this device's session on Core (best effort), then [clearSession]. */
     suspend fun signOut() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         val credential = readRefreshCredential(cleanBase, _token.value)
         clearSession()
@@ -2756,6 +2948,7 @@ class OrbCore private constructor(context: Context) {
 
     /** Drops the credentials and the account cache. Keeps the URL and the username (spec rule 5). */
     fun clearSession() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         if (cleanBase.isNotEmpty()) {
             writeRefreshCredential(cleanBase, _token.value, null)
@@ -2831,6 +3024,9 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun resetInMemoryAccountState() {
+        presentationHeads.clear()
+        revisions.clear()
+        latestBtw.clear()
         OrbMissionTree.resetHierarchy()
         _projects.value = emptyList()
         _missions.value = emptyList()
@@ -2877,6 +3073,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun loadCachedSnapshots() {
+        if (isDemoMode) return
         val p = OrbJSON.dictList(OrbDisk.read("projects")).map { OrbRow(it) }
         val m = OrbMissionTree.filterMobile(OrbJSON.dictList(OrbDisk.read("missions")).map { OrbRow(it) })
         val h = OrbJSON.dictList(OrbDisk.read("hermes_sessions")).map { OrbRow(it) }
@@ -2886,6 +3083,7 @@ class OrbCore private constructor(context: Context) {
         val r = OrbJSON.dictList(OrbDisk.read("repositories")).map { OrbRow(it) }
         val pr = OrbJSON.dictList(OrbDisk.read("providers")).map { OrbRow(it) }
         val n = OrbJSON.dictList(OrbDisk.read("nodes")).map { OrbRow(it) }
+        if (isDemoMode) return
         seedMissionAndProjectCaches(m)
         _projects.value = p
         _missions.value = m
@@ -2914,16 +3112,20 @@ class OrbCore private constructor(context: Context) {
     }
 
     /** GET /api/health on the default server without credentials; true when it answers. */
-    private fun probeDefaultServer(): Boolean = try {
-        val req = okhttp3.Request.Builder().url("${OrbConnection.DEFAULT_BASE_URL}/api/health").get().build()
-        httpClient.newCall(req).execute().use { it.code in 200..499 }
-    } catch (t: Throwable) {
-        OrbLog.w(OrbLog.Category.Network, "default server probe failed", t)
-        false
+    private fun probeDefaultServer(): Boolean {
+        if (isDemoMode) return false
+        return try {
+            val req = okhttp3.Request.Builder().url("${OrbConnection.DEFAULT_BASE_URL}/api/health").get().build()
+            httpClient.newCall(req).execute().use { it.code in 200..499 }
+        } catch (t: Throwable) {
+            OrbLog.w(OrbLog.Category.Network, "default server probe failed", t)
+            false
+        }
     }
 
     /** Switch to [OrbConnection.DEFAULT_BASE_URL], reusing a token saved for it, then refresh. */
     suspend fun useDefaultServer() {
+        if (isDemoMode) return
         val base = OrbConnection.DEFAULT_BASE_URL
         val saved = OrbKeychain.read(KEYCHAIN_SERVICE, base) ?: prefs.getString("$TOKEN_FALLBACK_KEY.$base", null)
         configureSession(base, saved, null)
@@ -2931,6 +3133,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun persistSession() {
+        if (isDemoMode) return
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         val cleanToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
         OrbDisk.setAccountScope(cleanBase, cleanToken)
@@ -3029,6 +3232,7 @@ class OrbCore private constructor(context: Context) {
     fun onForeground() {
         val wasBackground = !_isForeground.value
         _isForeground.value = true
+        if (isDemoMode) return
         if (wasBackground) renewSessionIfDue()
         if (wasBackground && isConfigured && !_isLoading.value) {
             scope.launch { refreshMissionsQuietly() }
@@ -3063,6 +3267,7 @@ class OrbCore private constructor(context: Context) {
 
     fun onBackground() {
         _isForeground.value = false
+        if (isDemoMode) return
         val snapshot = dirtyMissionsSnapshot
         if (snapshot != null) {
             dirtyMissionsSnapshot = null
@@ -3082,7 +3287,7 @@ class OrbCore private constructor(context: Context) {
             while (isActive) {
                 val intervalMs = if (OrbPresentation.isConnected) 30_000L else 8_000L
                 delay(intervalMs)
-                if (!_isForeground.value || !isConfigured || _isLoading.value || _sessionExpired.value) continue
+                if (isDemoMode || !_isForeground.value || !isConfigured || _isLoading.value || _sessionExpired.value) continue
                 runCatching { sessionRefresher.renewIfDue() }
                 refreshMissionsQuietly()
             }
@@ -3090,9 +3295,9 @@ class OrbCore private constructor(context: Context) {
     }
 
     suspend fun refreshMissionsQuietly(forceDiskFlush: Boolean = false, forceFull: Boolean = false) {
+        if (isDemoMode) return
         if (!quietRefreshMutex.tryLock()) return
         var liveRows: List<OrbRow> = emptyList()
-        var prefetchTargets: List<OrbRow> = emptyList()
         try {
             coroutineScope {
                 val mDeferred = async { syncRecentMissions(limit = 100, forceFull = forceFull) }
@@ -3118,7 +3323,7 @@ class OrbCore private constructor(context: Context) {
                     }
                 }
                 liveRows = m.filter { OrbMissionTree.isLive(it) && it.str("backend")?.startsWith("cloud_") != true }.take(8)
-                prefetchTargets = (liveRows + m.take(5)).distinctBy { it.id }.filter { it.id.isNotEmpty() && it.str("backend")?.startsWith("cloud_") != true }
+
             }
         } catch (t: Throwable) {
             if (t !is CancellationException) OrbLog.w(OrbLog.Category.Network, "quiet missions refresh failed", t)
@@ -3127,43 +3332,16 @@ class OrbCore private constructor(context: Context) {
             quietRefreshMutex.unlock()
         }
 
-        // Run background warm sync & P2-bounded event prefetches outside `quietRefreshMutex`
-        // so foreground/periodic mission refreshes never stall behind speculative event downloads.
-        withContext(Dispatchers.IO) {
-            OrbWarmSyncCoordinator.noteLiveMissionIds(this@OrbCore, liveRows.map { it.id })
-            val p2Cap = OrbBackgroundSyncMonitor.linkBudget.p2Cap
-            if (p2Cap > 0 && prefetchTargets.isNotEmpty()) {
-                val prefetchSem = kotlinx.coroutines.sync.Semaphore(minOf(3, p2Cap))
-                coroutineScope {
-                    prefetchTargets.map { row ->
-                        async {
-                            if (OrbBackgroundSyncMonitor.linkBudget.p2Cap <= 0) return@async
-                                val evKey = "mission_events_${row.id}"
-                                val prefetchAccount = OrbDisk.currentScope()
-                                val prefetchEpoch = OrbReadCache.clearEpoch()
-                                if (OrbReadCache.loadRows(evKey).isEmpty()) {
-                                    prefetchSem.acquire()
-                                    val evs = try {
-                                        if (OrbBackgroundSyncMonitor.linkBudget.p2Cap <= 0) emptyList()
-                                        else orbTry(OrbLog.Category.Network, "/api/control/missions") {
-                                            fetchRows("/api/control/missions/${encodeComponent(row.id)}/events?limit=150&max_payload=${OrbReadCache.RESULT_KEEP_CHARS}", "events")
-                                        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
-                                    } finally {
-                                        prefetchSem.release()
-                                    }
-                                    if (evs.isNotEmpty()) {
-                                        OrbReadCache.reconcilePrefetchedEvents(evKey, evs, prefetchAccount, prefetchEpoch)
-                                    }
-                                }
-                        }
-                    }.awaitAll()
-                }
-            }
-        }
+        OrbWarmSyncCoordinator.noteLiveMissionIds(this, liveRows.map { it.id })
     }
 
     suspend fun refreshAll() {
         if (!isConfigured) return
+        if (isDemoMode) {
+            _isLoading.value = false
+            _hasLoadedSuccessfully.value = true
+            return
+        }
         _isLoading.value = true
         _lastError.value = null
         _lastErrorLog.value = null
@@ -3197,24 +3375,6 @@ class OrbCore private constructor(context: Context) {
                     seedMissionAndProjectCaches(m, fresh = true)
                     OrbDisk.write("missions", m.map { it.raw })
                     val liveRows = m.filter { OrbMissionTree.isLive(it) && it.str("backend")?.startsWith("cloud_") != true }.take(8)
-                    val prefetchTargets = (liveRows + m.take(5)).distinctBy { it.id }.filter { it.id.isNotEmpty() && it.str("backend")?.startsWith("cloud_") != true }
-                    coroutineScope {
-                        prefetchTargets.map { row ->
-                            async {
-                                val evKey = "mission_events_${row.id}"
-                                val prefetchAccount = OrbDisk.currentScope()
-                                val prefetchEpoch = OrbReadCache.clearEpoch()
-                                if (OrbReadCache.loadRows(evKey).isEmpty()) {
-                                    val evs = orbTry(OrbLog.Category.Network, "/api/control/missions") {
-                                        fetchRows("/api/control/missions/${encodeComponent(row.id)}/events?limit=150&max_payload=${OrbReadCache.RESULT_KEEP_CHARS}", "events")
-                                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
-                                    if (evs.isNotEmpty()) {
-                                        OrbReadCache.reconcilePrefetchedEvents(evKey, evs, prefetchAccount, prefetchEpoch)
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }
                     OrbWarmSyncCoordinator.noteLiveMissionIds(this@OrbCore, liveRows.map { it.id })
                 }
             }
@@ -3283,19 +3443,38 @@ class OrbCore private constructor(context: Context) {
     private val inFlightSinglePrefetches = ConcurrentHashMap.newKeySet<String>()
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val latestBtw = ConcurrentHashMap<String, OrbDict>()
+    private val revisions = ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val prefetchGate = kotlinx.coroutines.sync.Semaphore(2)
+    private val presentationHeads = ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    fun validatedHead(id: String): Boolean {
+        val key = "${OrbDisk.currentScope()}|$id"
+        val head = presentationHeads[key] ?: return false
+        if (!isMultiplexSyncHealthy || head != revisions[key] || OrbWarmSyncCoordinator.isDirty(this, id)) return false
+        val rows = OrbReadCache.readMemoryRows("mission_events_$id")
+        return rows.lastOrNull()?.sequenceLong() == head.first && OrbTranscriptLattice.coversThrough(rows, head.first)
+    }
+
+    fun activeBtw(parent: String): OrbDict? = latestBtw["${OrbDisk.currentScope()}|$parent"]
+        ?: _missions.value.firstOrNull { it.id == parent }?.dict("active_btw")
+
     suspend fun fetchMissionOpenBundle(
         id: String,
         sinceSeq: Long? = null,
         limit: Int = 150,
-        maxPayload: Int = OrbReadCache.RESULT_KEEP_CHARS,
+        maxPayload: Int = 256,
         spineLimit: Int = 400
     ): OrbDict? {
         val base = _baseURL.value.trim().trimEnd('/')
         if (base.isEmpty()) return null
         val scopeKey = "$base|${transportEpoch.serverBuild.orEmpty()}"
         if (openBundleUnsupportedScopes.contains(scopeKey)) return null
-        val sinceParam = if (sinceSeq != null && sinceSeq >= 0L) "&since_seq=$sinceSeq&include_history=false" else ""
-        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit&recovery=1$sinceParam"
+        val cacheKey = "${OrbDisk.currentScope()}|$id"
+        val revision = revisions[cacheKey]?.takeIf { it.first == sinceSeq }?.second
+        val sinceParam = sinceSeq?.takeIf { it >= 0L }?.let { "&since_seq=$it" }.orEmpty() +
+            revision?.let { "&known_revision=$it" }.orEmpty()
+        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit&recovery=1&include_history=false&tail_on_lag=1&tail_turns=8$sinceParam"
         return try {
             val raw = request(path)
             val dict = OrbJSON.dict(raw) ?: return null
@@ -3304,6 +3483,10 @@ class OrbCore private constructor(context: Context) {
                 openBundleUnsupportedScopes.add(scopeKey)
                 null
             } else {
+                val head = (dict["max_seq"] as? Number)?.toLong()
+                val version = (dict["state_revision"] as? Number)?.toLong()
+                if (head != null && version != null) revisions[cacheKey] = head to version
+                if (dict.containsKey("active_btw")) latestBtw[cacheKey] = OrbJSON.dict(dict["active_btw"]) ?: emptyMap()
                 dict
             }
         } catch (err: OrbError) {
@@ -3318,28 +3501,49 @@ class OrbCore private constructor(context: Context) {
         }
     }
 
-    fun prefetchMissionSingle(missionId: String, isCloud: Boolean = false) {
+    fun prefetchMissionSingle(missionId: String, isCloud: Boolean = false, speculative: Boolean = false) {
         if (missionId.isEmpty() || isCloud) return
-        if (OrbBackgroundSyncMonitor.linkBudget.p2Cap <= 0) return
-        if (OrbReadCache.hasRowsInMemory("mission_events_$missionId")) return
+        if (validatedHead(missionId)) return
+        fun speculativeAllowed() = OrbBackgroundSyncMonitor.active && !OrbBackgroundSyncMonitor.state.dataSaver &&
+            OrbBackgroundSyncMonitor.linkBudget.p2Cap > 0
+        if (speculative && !speculativeAllowed()) return
         val account = OrbDisk.currentScope()
         val inflightKey = "$account|$missionId"
         if (!inFlightSinglePrefetches.add(inflightKey)) return
         prefetchScope.launch {
+            var acquired = false
             try {
+                if (speculative) {
+                    prefetchGate.acquire()
+                    acquired = true
+                    val budget = OrbBackgroundSyncMonitor.linkBudget.p2Cap
+                    if (!speculativeAllowed() || (budget == 1 && prefetchGate.availablePermits == 0)) return@launch
+                }
                 val clearEp = OrbReadCache.clearEpoch()
                 val missionGenBefore = OrbReadCache.missionMutationGeneration(missionId)
                 if (account != OrbDisk.currentScope()) return@launch
-                if (OrbReadCache.loadRows("mission_events_$missionId").isNotEmpty()) return@launch
-                val bundle = fetchMissionOpenBundle(missionId) ?: return@launch
+                val cached = OrbReadCache.loadRows("mission_events_$missionId")
+                val response = fetchMissionOpenBundle(missionId, cached.lastOrNull()?.sequenceLong()) ?: return@launch
+                val reset = response["reset"] == true
+                val bundle = if (reset) {
+                    revisions.remove(inflightKey)
+                    presentationHeads.remove(inflightKey)
+                    if (account != OrbDisk.currentScope() || clearEp != OrbReadCache.clearEpoch()) return@launch
+                    fetchMissionOpenBundle(missionId)?.takeUnless { it["reset"] == true } ?: return@launch
+                } else response
+                if (bundle["unchanged"] == true) return@launch
                 if (account != OrbDisk.currentScope() || clearEp != OrbReadCache.clearEpoch()) return@launch
-                val spineRows = OrbJSON.dictList(bundle["spine"]).map { OrbRow(it) }
+                val spineRows = OrbTranscriptLattice.spine(bundle)
                 val tailRows = OrbJSON.dictList(bundle["events"]).map { OrbRow(it) }
                 val spineHasMore = bundle["spine_has_more"] as? Boolean
                 val isColdSpineTruncated =
                     OrbJSON.bool(bundle, "has_more") == true &&
                         (spineHasMore == true || (spineHasMore == null && spineRows.size >= 80))
-                val combined = OrbReadCache.reconcilePrefetchedEvents(
+                val combined = if (reset) {
+                    if (!OrbReadCache.replaceResetTranscript(missionId, cached, spineRows + tailRows, account, clearEp, missionGenBefore)) return@launch
+                    OrbWarmSyncCoordinator.resetCursor(this@OrbCore, missionId)
+                    OrbReadCache.readMemoryRows("mission_events_$missionId")
+                } else OrbReadCache.reconcilePrefetchedEvents(
                     "mission_events_$missionId",
                     spineRows + tailRows,
                     account,
@@ -3349,7 +3553,10 @@ class OrbCore private constructor(context: Context) {
                 val histCandidates = histSource.filter {
                     (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes
                 }
-                if (!isColdSpineTruncated && histCandidates.isNotEmpty()) {
+                histCandidates.takeLast(4).forEach { row ->
+                    row.str("content")?.let { OrbMdCache.parse(cleanRichText(it)) }
+                }
+                if (!reset && !isColdSpineTruncated && histCandidates.isNotEmpty()) {
                     OrbReadCache.reconcilePrefetchedHistory(
                         "mission_msgs_$missionId",
                         histCandidates,
@@ -3374,6 +3581,7 @@ class OrbCore private constructor(context: Context) {
                     }
                 }
             } finally {
+                if (acquired) prefetchGate.release()
                 inFlightSinglePrefetches.remove(inflightKey)
             }
         }
@@ -3419,6 +3627,11 @@ class OrbCore private constructor(context: Context) {
             if (stillCurrent != null && (!isActive || !stillCurrent())) throw OrbRequestSuperseded()
         }
         checkOwner()
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            val parsedBody = body ?: rawBody?.let { OrbJSON.parse(it) }
+            return@withContext activeDemo.route(method, path, parsedBody)
+        }
         val upperMethod = method.uppercase()
         val effectiveHeaders = LinkedHashMap<String, String>(headers)
         if (effectiveHeaders.keys.none { it.equals("Idempotency-Key", ignoreCase = true) } &&
@@ -3562,12 +3775,7 @@ class OrbCore private constructor(context: Context) {
         }
         if (path.substringBefore('?') == "/api/health") {
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
-            val prevMode = transportEpoch.mode
-            val prevSticky = transportEpoch.stickyUnsupported
             transportEpoch.noteServerBuild(OrbJSON.str(parsed, "version"), System.currentTimeMillis())
-            if (transportEpoch.mode != prevMode || transportEpoch.stickyUnsupported != prevSticky) {
-                transportBuildEpoch.incrementAndGet()
-            }
         }
         if (bytes.isEmpty()) return@withContext emptyMap<String, Any?>()
         OrbJSON.parse(bytes) ?: emptyMap<String, Any?>()
@@ -3601,6 +3809,10 @@ class OrbCore private constructor(context: Context) {
         body: Map<String, Any?>?,
         bearer: String?,
     ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            return@withContext 200 to OrbJSON.stringify(activeDemo.route(method, path, body)).toByteArray(Charsets.UTF_8)
+        }
         val builder = Request.Builder().url(makeURL(path, explicitBase = baseURL)).header("Accept", "application/json")
         if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
         val requestBody = if (method.uppercase() == "GET") null
@@ -3622,6 +3834,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private fun adoptGrant(baseURL: String, grant: OrbAuthGrant): Boolean {
+        if (isDemoMode) return false
         val cleanBase = baseURL.trim().trimEnd('/')
         if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return false
         writeRefreshCredential(cleanBase, grant.token, grant.refreshToken)
@@ -3636,6 +3849,7 @@ class OrbCore private constructor(context: Context) {
      * username for the sign-in form, and show "Session expired — sign in again".
      */
     private fun expireSession(baseURL: String) {
+        if (isDemoMode) return
         val cleanBase = baseURL.trim().trimEnd('/')
         if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return
         OrbLog.w(OrbLog.Category.Auth, "session expired: Core refused renewal")
@@ -3687,6 +3901,10 @@ class OrbCore private constructor(context: Context) {
         explicitToken: String? = null,
         recordError: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
+        val activeDemo = demoBundle
+        if (activeDemo != null) {
+            return@withContext OrbJSON.stringify(activeDemo.route(method, path, null)).toByteArray(Charsets.UTF_8)
+        }
         val upperMethod = method.uppercase()
         val targetBase = (explicitBaseURL ?: _baseURL.value).trim().trimEnd('/')
         val url = makeURL(path, explicitBase = targetBase)
@@ -3956,6 +4174,17 @@ class OrbCore private constructor(context: Context) {
             private set
         var cooldownUntilMs: Long = 0L
             private set
+        private var retryAtMs = 0L
+        private var retryDelayMs = 2_000L
+
+        private fun resetRetry() {
+            retryAtMs = 0L
+            retryDelayMs = 2_000L
+        }
+
+        fun reconnectDelayMs(nowMs: Long = System.currentTimeMillis()): Long = synchronized(lock) {
+            maxOf(0L, retryAtMs - nowMs, reprobeDelayMs(nowMs) ?: 0L)
+        }
 
         fun applyEndpoint(url: String, nowMs: Long, sinceSeq: Long? = null): Long? = synchronized(lock) {
             val clean = OrbConnection.normalize(url)
@@ -3966,6 +4195,7 @@ class OrbCore private constructor(context: Context) {
                 return sinceSeq
             }
             if (clean == normalizedBaseURL) return sinceSeq
+            resetRetry()
             val prevClass = endpointClass
             normalizedBaseURL = clean
             endpointClass = newClass
@@ -4000,6 +4230,7 @@ class OrbCore private constructor(context: Context) {
                 return sinceSeq
             }
             if (serverBuild == clean) return sinceSeq
+            resetRetry()
             serverBuild = clean
             val (hasSeq, seq32) = packSinceSeq(sinceSeq)
             val verdict = OrbKernel.transportEpochStep(
@@ -4023,6 +4254,7 @@ class OrbCore private constructor(context: Context) {
         }
 
         fun noteWsReady(nowMs: Long) = synchronized(lock) {
+            resetRetry()
             val verdict = OrbKernel.transportEpochStep(
                 mode = mode,
                 eventKind = EVENT_WS_READY,
@@ -4045,6 +4277,8 @@ class OrbCore private constructor(context: Context) {
 
         fun noteWsFailure(httpStatus: Int?, nowMs: Long, sinceSeq: Long? = null): FailureEval = synchronized(lock) {
             val safeNow = nowMs.coerceAtLeast(0L)
+            retryAtMs = safeNow + retryDelayMs
+            retryDelayMs = minOf(30_000L, retryDelayMs * 2)
             val (hasSeq, seq32) = packSinceSeq(sinceSeq)
             val event = if (httpStatus != null) EVENT_HTTP_STATUS_FAILURE else EVENT_TRANSIENT_WS_FAILURE
             val normalizedStatus = if (isPermanentUnsupportedHttpStatus(httpStatus)) 404 else (httpStatus ?: 0).coerceAtLeast(0)
@@ -4191,6 +4425,7 @@ class OrbCore private constructor(context: Context) {
                 .build()
             val req = Request.Builder()
                 .url(toWsUrl(base))
+                .header("Sec-WebSocket-Protocol", "orb-sync.v1")
                 .header("Authorization", "Bearer $token")
                 .build()
             synchronized(lock) {
@@ -4204,6 +4439,7 @@ class OrbCore private constructor(context: Context) {
                         webSocket.close(1000, null)
                         return
                     }
+                    presentationHeads.clear()
                     opened = true
                     transportEpoch.noteWsReady(System.currentTimeMillis())
                     val readySnapshot = synchronized(lock) { subs.values.toList() }
@@ -4257,6 +4493,15 @@ class OrbCore private constructor(context: Context) {
                     }
                     val snapshot = synchronized(lock) { subs.values.toList() }
                     if (eventType == "mission_presentation") {
+                        val id = OrbJSON.str(parsed, "mission_id")
+                        val head = (parsed["max_seq"] as? Number)?.toLong()
+                        val revision = (parsed["state_revision"] as? Number)?.toLong()
+                        if (id != null && activeSyncHub === this@ControlSyncHub) {
+                            val key = "${OrbDisk.currentScope()}|$id"
+                            if (head != null && revision != null) presentationHeads[key] = head to revision
+                            else presentationHeads.remove(key)
+                            if (parsed.containsKey("active_btw")) latestBtw[key] = OrbJSON.dict(parsed["active_btw"]) ?: emptyMap()
+                        }
                         for (sub in snapshot) {
                             if (sub.kindFilter == "presentation") sub.onEvent(eventType, text)
                         }
@@ -4282,22 +4527,12 @@ class OrbCore private constructor(context: Context) {
                         return
                     }
                     val targetMid = OrbJSON.str(parsed, "mission_id")
-                    val obsSeq = ((parsed["sequence"] as? Number)?.toLong()?.takeIf { it >= 0L })
-                        ?: ((parsed["cursor"] as? Number)?.toLong()?.takeIf { it > 0L })
                     for (sub in snapshot) {
                         if (sub.missionId != null) {
                             if (targetMid == null || targetMid == sub.missionId) {
-                                if (obsSeq != null) {
-                                    val curSeq = sub.sinceSeq
-                                    if (curSeq == null || obsSeq > curSeq) sub.sinceSeq = obsSeq
-                                }
                                 sub.onEvent(eventType, text)
                             }
                         } else if (sub.kindFilter == null) {
-                            if (obsSeq != null) {
-                                val curSeq = sub.sinceSeq
-                                if (curSeq == null || obsSeq > curSeq) sub.sinceSeq = obsSeq
-                            }
                             sub.onEvent(eventType, text)
                         }
                     }
@@ -4402,7 +4637,8 @@ class OrbCore private constructor(context: Context) {
                         val cmd = LinkedHashMap<String, Any?>()
                         cmd["op"] = "subscribe"
                         cmd["mission_id"] = mid
-                        cmd["max_payload"] = OrbReadCache.RESULT_KEEP_CHARS
+                        cmd["max_payload"] = 256
+                        cmd["delta_mode"] = "incremental"
                         if (seq != null) cmd["since_seq"] = seq
                         commands.add(cmd)
                     }
@@ -4469,7 +4705,6 @@ class OrbCore private constructor(context: Context) {
 
     @Volatile private var activeSyncHub: ControlSyncHub? = null
     internal val transportEpoch = TransportEpochState()
-    private val transportBuildEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     val canUseMultiplexSync: Boolean
         get() {
@@ -4534,11 +4769,19 @@ class OrbCore private constructor(context: Context) {
         return "$base?${kept.joinToString("&")}"
     }
 
-    fun openSSE(
+    fun openSync(
         path: String,
         onEvent: (eventType: String?, data: String) -> Unit,
-        onClosed: (Throwable?) -> Unit = {}
+        onClosed: (Throwable?) -> Unit = {},
+        allowSse: Boolean = false
     ): EventSource {
+        if (isDemoMode || (!allowSse && (_token.value.isNullOrBlank() || _baseURL.value.isBlank()))) {
+            val dummyReq = Request.Builder().url("${OrbDemoFixtures.DEMO_BASE_URL}/api/control/stream").build()
+            return object : EventSource {
+                override fun request(): Request = dummyReq
+                override fun cancel() = Unit
+            }
+        }
         val cleanToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
         val primaryBase = _baseURL.value.trim().trimEnd('/')
         val queryInfo = if (cleanToken != null && primaryBase.isNotEmpty()) {
@@ -4576,10 +4819,10 @@ class OrbCore private constructor(context: Context) {
                     val parsed = OrbJSON.dict(OrbJSON.parse(data))
                     if (parsed != null) {
                         val obsSeq = ((parsed["sequence"] as? Number)?.toLong()?.takeIf { it >= 0L })
-                            ?: ((parsed["cursor"] as? Number)?.toLong()?.takeIf { it > 0L })
+
                         if (obsSeq != null) {
                             val curSeq = sub.sinceSeq
-                            if (curSeq == null || obsSeq > curSeq) sub.sinceSeq = obsSeq
+                            if (obsSeq > (curSeq ?: 0L)) sub.sinceSeq = obsSeq
                         }
                     }
                     onEvent(type, data)
@@ -4590,20 +4833,15 @@ class OrbCore private constructor(context: Context) {
                 sub.reprobeJob?.cancel()
                 sub.reprobeJob = null
                 if (sub.cancelled) return
-                val startBuildEpoch = transportBuildEpoch.get()
                 sub.reprobeJob = scope.launch(Dispatchers.IO) {
                     while (isActive && !sub.cancelled) {
                         val curToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
                         val curBase = _baseURL.value.trim().trimEnd('/')
                         if (curToken == null || curBase.isEmpty() || "$curBase|$curToken" != scopeKey) return@launch
-                        val delayMs = transportEpoch.reprobeDelayMs(System.currentTimeMillis())
-                        if (delayMs != null) {
-                            if (delayMs > 0L) delay(delayMs)
-                        } else {
-                            delay(500L)
-                            if (transportBuildEpoch.get() == startBuildEpoch || transportEpoch.stickyUnsupported) {
-                                continue
-                            }
+                        val delayMs = transportEpoch.reconnectDelayMs()
+                        if (delayMs > 0L || transportEpoch.stickyUnsupported) {
+                            delay(if (delayMs > 0L) delayMs else 2_000L)
+                            continue
                         }
                         if (!isActive || sub.cancelled) return@launch
                         val curSeq = sub.sinceSeq
@@ -4657,7 +4895,7 @@ class OrbCore private constructor(context: Context) {
                 onEvent = observedOnEvent,
                 onClosed = onClosed,
                 fallbackFactory = { preservedSeq ->
-                    attachSseFallback(preservedSeq)
+                    if (allowSse) attachSseFallback(preservedSeq) else onClosed(IOException("Sync disconnected"))
                 },
                 onWsReady = {
                     sub.reprobeJob?.cancel()
@@ -4668,10 +4906,12 @@ class OrbCore private constructor(context: Context) {
                 }
             )
 
-            if (connectEval.allowWebSocket) {
+            if (connectEval.allowWebSocket && transportEpoch.reconnectDelayMs() == 0L) {
                 getOrCreateSyncHub().register(sub)
-            } else {
+            } else if (allowSse) {
                 attachSseFallback(effectiveSinceSeq)
+            } else {
+                scheduleSubReprobe()
             }
 
             return object : EventSource {
@@ -4688,6 +4928,7 @@ class OrbCore private constructor(context: Context) {
                 }
             }
         }
+        require(allowSse) { "Expected a multiplex subscription" }
         val ssePath = if (connectEval != null) rewriteControlStreamSinceSeq(path, connectEval.sinceSeq) else path
         return openRawSSE(ssePath, onEvent, onClosed)
     }
@@ -4770,7 +5011,7 @@ object OrbPresentation {
     }
     @Synchronized private fun batch(): List<String> = pending.take(3).also { pending.removeAll(it.toSet()) }
     fun history(snapshot: Map<String, Any?>): List<OrbRow> {
-        return OrbJSON.dictList(snapshot["events"]).mapNotNull { event ->
+        return (OrbJSON.dictList(snapshot["spine"]) + OrbJSON.dictList(snapshot["events"])).mapNotNull { event ->
             val type = OrbJSON.str(event, "event_type")
             if ((OrbJSON.dict(event["metadata"])?.get("queued") as? Boolean) == true || (type != "assistant_message" && type != "assistant_message_canonical" && type != "user_message")) null
             else OrbRow("presentation:${event["sequence"] ?: event["id"]}", mapOf("role" to if (type == "user_message") "user" else "assistant", "content" to event["content"]))
@@ -4778,28 +5019,28 @@ object OrbPresentation {
     }
     suspend fun load(id: String, core: OrbCore): List<OrbRow> {
         val account = OrbDisk.currentScope()
-        val snapshot = core.fetchDict("/api/control/missions/${core.encodeComponent(id)}/snapshot?profile=presentation")
-        if (account != OrbDisk.currentScope() || OrbJSON.str(snapshot, "profile") != "presentation") return emptyList()
+        val snapshot = core.fetchDict("/api/control/missions/${core.encodeComponent(id)}/open?limit=1&spine_limit=2&max_payload=256&include_history=false")
+        if (account != OrbDisk.currentScope()) return emptyList()
         val rows = history(snapshot)
         synchronized(this) {
             if (account != OrbDisk.currentScope()) return emptyList()
             val key = "$account|$id"
-            val revision = (snapshot["revision"] as? Number)?.toLong() ?: 0
+            val revision = (snapshot["max_seq"] as? Number)?.toLong() ?: 0
             if ((revisions[key] ?: -1) >= revision) return OrbReadCache.readMemoryRows("presentation_$id")
             if (revisions.size >= 256) { revisions.clear(); labels.clear() }
             revisions[key] = revision
-            labels[key] = OrbJSON.str(snapshot, "activity") ?: ""
+            labels[key] = ""
             OrbReadCache.saveRows("presentation_$id", rows)
         }
         return rows
     }
     suspend fun monitor(core: OrbCore) {
-        if (!core.isConfigured) return
+        if (!core.isConfigured || core.isDemoMode) return
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             ensureScope()
             val account = OrbDisk.currentScope()
             val closed = java.util.concurrent.atomic.AtomicBoolean(false)
-            val stream = core.openSSE("/api/control/stream?profile=presentation&kinds=mission_presentation", onEvent = { type, data ->
+            val stream = core.openSync("/api/control/stream?profile=presentation&kinds=mission_presentation", onEvent = { type, data ->
                 isConnected = true
                 if (type == "status" || type == "stream_lagged") {
                     changed(null)
@@ -4807,7 +5048,7 @@ object OrbPresentation {
                 }
                 if (type == "mission_placement_changed") {
                     listChanged = true
-                    return@openSSE
+                    return@openSync
                 }
                 if (type == "mission_presentation") {
                     val hint = OrbJSON.dict(OrbJSON.parse(data))
@@ -4851,7 +5092,7 @@ object OrbPresentation {
                 isConnected = false
                 stream.cancel()
             }
-            delay(2000)
+            delay(core.transportEpoch.reconnectDelayMs().coerceAtLeast(2_000L))
         }
     }
 }

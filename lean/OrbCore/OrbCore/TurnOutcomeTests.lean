@@ -6,6 +6,7 @@
 import OrbCore.Control
 import OrbCore.CloudHttpAndWorkerTests
 import OrbCore.Spec.SyncDelta
+import OrbCore.Spec.TranscriptLattice
 
 namespace OrbCore.TurnOutcomeTests
 open OrbBin.Json OrbBin.Sqlite OrbBin.PosixExt
@@ -955,6 +956,25 @@ private def verifyRemoteGoalResume (store : CoreStore) (mid : String) : IO Unit 
     "a failed wake-up turn inside a Goal resumes once despite a pending notify-parent continuation"
   discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
 
+  -- A lost job alone is ambiguous. Only a confirmed worker restart with
+  -- the current terminal wake-up receipt may arm a replacement.
+  let receipt := OrbBin.Json.JVal.obj #[("error", .str "node restarted while the job was in flight")]
+  check (OrbCore.RemoteDispatch.workerRestartReceipt "lost" receipt &&
+    !OrbCore.RemoteDispatch.workerRestartReceipt "failed" receipt &&
+    !OrbCore.RemoteDispatch.workerRestartReceipt "lost" (.obj #[]))
+    "restart classification requires a lost worker receipt"
+  discard <| execParamQuery db "UPDATE remote_node_jobs SET state='lost' WHERE job_id=?1;" #[jid]
+  discard <| execParamQuery db "UPDATE missions SET status='failed',terminal_reason='remote_node_restarted' WHERE id=?1;" #[mid]
+  let ambiguous ← resumeRemoteGoal store mid 8 20
+  discard <| execParamQuery db "UPDATE mission_runs SET terminal_reason='remote_node_restarted' WHERE remote_job_id=?1;" #[jid]
+  let staleRestart ← resumeRemoteGoal store mid 7 20
+  let restart ← resumeRemoteGoal store mid 8 20
+  let duplicate ← resumeRemoteGoal store mid 8 20
+  check (ambiguous.toOption == some false && staleRestart.toOption == some false &&
+    restart.toOption == some true && duplicate.toOption == some false)
+    "only a confirmed restart of the current wake-up allows one explicit resume"
+  discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+
 private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys.Posix.Fd)
     (root mid : String) (replaced stopped : Bool) : IO Unit := do
   let db := store.missionsDb
@@ -1000,6 +1020,83 @@ private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys
     check (attached == 0 && state == s!"{status}:1:successor-goal" && runs == "0") "a stale receipt preserves the successor"
   else
     check (attached == 1 && state == s!"active:0:{jid}" && runs == "1") "recover the ordinary run without its old Goal"
+
+/-- docs/specs/btw-full-access.md: a revoke or an approval that overlaps a launch, on the real launch paths. -/
+private def verifyFullAccessLaunches (store : CoreStore) (fd : LeanSys.Posix.Fd)
+    (root : String) (newMission : String → String → IO Unit) : IO Unit := do
+  let db := store.missionsDb
+  let now : UInt64 := 1795800000
+  let sup ← newRemoteJobSupervisor "full-access-launches"
+  let exec := fun (sql : String) (params : Array String) => do
+    if let .error e ← execParamQuery db sql params then throw (IO.userError s!"full access launch fixture: {e}")
+  -- An idle side agent the user just upgraded.
+  let upgraded := fun (mid : String) => do
+    newMission mid "[\"remote-node:mockgoalchecks\",\"side-question\",\"btw-parent:p\"]"
+    exec "UPDATE missions SET status='completed',authority_mode='readonly' WHERE id=?1;" #[mid]
+    let asked ← OrbCore.SecretAndApproval.mcpRequestFullAccess store mid "Push a branch" now
+    let id := (asked.fieldStr? "request_id").getD ""
+    check (← (OrbCore.SecretAndApproval.decideFullAccess store id true now).map Except.isOk) "fixture approval"
+    return id
+  let revoke := fun (id : String) => do
+    check (match ← OrbCore.SecretAndApproval.revokeFullAccess? store id (now + 1) with | some (.ok _) => true | _ => false) "fixture revoke"
+  let spec := fun (mid : String) (goal : Bool) => ({
+    missionId := mid, targetNodeId := "mockgoalchecks", backend := "codex", prompt := "Push it", authorityMode := "writer",
+    goalDispatch? := if goal then some ("", 1) else none } : RemoteTurnSpec)
+  let cancelled := fun (jid : String) => withMockNodeRequest fd fun conn req => do
+    check (req.method == "POST" && req.path == s!"/jobs/{jid}/cancel") "the revoked job is cancelled on its machine"
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "cancelled")]))
+  let runs := fun (jid : String) => cellOf db "SELECT COUNT(*) FROM mission_runs WHERE remote_job_id=?1;" #[jid]
+  -- Prepared with write tools, revoked before it was sent: nothing reaches the machine.
+  for goal in #[false, true] do
+    let mid := s!"m-full-access-unsent-{goal}"
+    revoke (← upgraded mid)
+    let refused ← submitRemoteMissionTurn store none none none sup root (spec mid goal) 24
+    check (match refused with | .error e => e.contains "remote_authority_revoked" | _ => false)
+      s!"a launch prepared before the revoke is refused (goal={goal})"
+    check ((← cellOf db "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id=?1;" #[mid]) == "0") "and leaves no job"
+  -- Revoked while the machine is accepting it: the job is cancelled and never becomes the mission's turn.
+  let id ← upgraded "m-full-access-sending"
+  let submit ← IO.asTask (submitRemoteMissionTurn store none none none sup root (spec "m-full-access-sending" false) 24)
+  let job ← IO.mkRef ""
+  withMockNodeRequest fd fun conn req => do
+    let .ok body := OrbBin.Json.parseBytes req.bodySlice.toByteArray | throw (IO.userError "full access launch body")
+    job.set ((body.fieldStr? "job_id").getD "")
+    revoke id
+    mockNodeReply conn "200 OK" "{\"accepted\":true}"
+  cancelled (← job.get)
+  check (match ← IO.ofExcept submit.get with | .error "remote_authority_revoked" => true | _ => false) "a launch in flight is refused"
+  check ((← runs (← job.get)) == "0") "and never runs as this mission's turn"
+  -- The machine's answer was lost, so the job is found again later.
+  let uncertain := fun (mid authority : String) => do
+    let jid := s!"job-{mid}"
+    exec ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
+      "VALUES(?1,?2,'mockgoalchecks','uncertain',?3,'t0','t0');")
+      #[jid, mid, "{\"backend\":\"codex\",\"authority_mode\":\"" ++ authority ++ "\"}"]
+    exec "INSERT INTO mission_runs(id,mission_id,generation,execution_state) VALUES(?1,?2,1,'terminal');" #[s!"run-{mid}", mid]
+    sup.mu.atomically do modify (·.push jid)
+    return jid
+  let found := fun (jid : String) => withMockNodeRequest fd fun conn req => do
+    check (req.method == "GET" && req.path == s!"/jobs/{jid}") "the lost job is probed"
+    mockNodeReply conn "200 OK" (renderCompact (.obj #[("job_id", .str jid), ("state", .str "running")]))
+  revoke (← upgraded "m-full-access-lost-writer")
+  let writerJob ← uncertain "m-full-access-lost-writer" "writer"
+  let writerNode ← IO.asTask do
+    found writerJob
+    cancelled writerJob
+  let attached ← reconcileUncertainRemoteSubmissions store none none none sup root false
+  IO.ofExcept writerNode.get
+  check (attached == 0 && (← runs writerJob) == "0") "a lost job with revoked tools is cancelled, not adopted"
+  -- A read-only turn that overlapped the approval must not swallow the turn the approval starts.
+  discard <| upgraded "m-full-access-lost-reader"
+  let readerJob ← uncertain "m-full-access-lost-reader" "readonly"
+  let readerNode ← IO.asTask (found readerJob)
+  let adopted ← reconcileUncertainRemoteSubmissions store none none none sup root false
+  IO.ofExcept readerNode.get
+  let wake ← cellOf db
+    "SELECT phase||':'||run_generation FROM mission_continuations WHERE mission_id='m-full-access-lost-reader' AND source='full-access';"
+  let generation ← cellOf db "SELECT run_generation FROM missions WHERE id='m-full-access-lost-reader';"
+  check (adopted == 1 && generation == "2" && wake == "1:2") s!"the approved turn still follows it (wake={wake} generation={generation})"
+  exec "DELETE FROM mission_continuations WHERE mission_id='m-full-access-lost-reader';" #[]
 
 private def verifyGoalStartupRetry (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) (stop : Bool) : IO Unit := do
@@ -2437,9 +2534,281 @@ private def verifyHostUsageFence (app : CoreAppState) : IO Unit := do
   check ((← state) == "awaiting_user:sid:terminal:1:1") "retry did not settle host usage with status"
   finish
   check ((← state) == "awaiting_user:sid:terminal:1:1") "duplicate host callback committed twice"
+  let payload ← cellOf db
+    "SELECT payload FROM mission_events WHERE mission_id='host-receipt' AND event_type='mission_status_changed';"
+  let revision ← cellOf db "SELECT state_revision FROM missions WHERE id='host-receipt';"
+  let kind := "mission_status_changed"
+  let replay := renderSyncWsEventJson "host-receipt" 1 kind payload "t1"
+  let history := renderStoredMissionEventJson 1 "host-receipt" 1 kind payload "t1"
+  let metadata := ((OrbBin.Json.parse history).toOption.getD .null).fieldOrNull "metadata"
+  for doc in #[(OrbBin.Json.parse payload).toOption.getD .null,
+      (OrbBin.Json.parse replay).toOption.getD .null, metadata] do
+    check (doc.fieldNat? "run_generation" == some 1 && revision.toNat?.isSome &&
+      doc.fieldNat? "state_revision" == revision.toNat?) "status version lost between commit and replay"
   check ((← cellOf db
     ("SELECT COUNT(*) FROM proxy_usage WHERE mission_id='host-receipt' AND owner_user_id='alice' " ++
      "AND input_tokens=7 AND output_tokens=3 AND cache_read_tokens=2;")) == "1") "incorrect host usage"
+
+private def replayTranscriptFixture : IO Unit := do
+  let .ok fixture := OrbBin.Json.parse (include_str "../../../shared/orb-spec/fixtures/transcript-lattice.json")
+    | throw (IO.userError "invalid lattice fixture")
+  let frames := (fixture.fieldArr? "frames").getD #[]
+  let expected := (fixture.fieldArr? "expectedUsed").getD #[]
+  check (frames.size == 6 && expected.size == frames.size) "missing lattice frames"
+  let mut context : TranscriptLattice.Context := ⟨0,0,0,0⟩
+  let mut content : TranscriptLattice.Content := fun _ => 0
+  for frame in frames, value in expected do
+    let #[epoch, revision, used, capacity] := ((frame.fieldArr? "context").getD #[]).filterMap JVal.asNat?
+      | throw (IO.userError "invalid context fixture")
+    if epoch > context.epoch then
+      if context.epoch > 0 then
+        check (some (content (.row "tool:1")) == fixture.fieldNat? "expectedDetailBeforeReset") "detail shrank"
+      content := fun _ => 0
+    if epoch ≥ context.epoch then
+      content := TranscriptLattice.join content (fun key => match key with
+        | .row "tool:1" => (frame.fieldNat? "detail").getD 0
+        | _ => 0)
+    context := TranscriptLattice.update context ⟨epoch, revision, used, capacity⟩
+    check (some context.used == value.asNat?) "context ordering or compaction"
+
+private def verifyContextFrames (store : CoreStore) (mid : String) : IO Unit := do
+  let usage := JVal.obj #[("input_tokens", .nat 20), ("cache_read_input_tokens", .nat 3),
+    ("cache_creation_input_tokens", .nat 4)]
+  let frame := JVal.obj #[("message", .obj #[("usage", usage)])]
+  check (claudeParentContext? frame == some 27 &&
+    claudeParentContext? (frame.setField "parent_tool_use_id" .null) == some 27 &&
+    claudeParentContext? (frame.setField "parent_tool_use_id" (.str "")) == some 27 &&
+    (claudeParentContext? (frame.setField "parent_tool_use_id" (.str "tool-parent"))).isNone)
+    "subagent context escaped into parent or parent cache was omitted"
+  let payload := "{\"used_tokens\":27,\"limit_tokens\":1000}"
+  let seq ← emitMissionEventAndBroadcastSeq store none mid "context" payload "2026-01-02"
+  let .ok (frames, _, false) ← queryMissionSyncReplayFrames store mid (some (seq - 1))
+    | throw (IO.userError "context replay failed")
+  let persisted ← cellOf store.missionsDb "SELECT payload FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 1" #[mid]
+  check (seq > 0 && frames.size == 1) "context not committed"
+  for raw in #[persisted, frames[0]!, renderSyncWsEventJson mid seq "context" payload "2026-01-02"] do
+    let reading := (OrbBin.Json.parse raw).toOption.getD .null
+    check (reading.fieldNat? "epoch" == some 0 && reading.fieldNat? "revision" == some seq.toNat &&
+      reading.fieldNat? "used_tokens" == some 27 && reading.fieldNat? "limit_tokens" == some 1000)
+      "context version differed between append, live and replay"
+
+private def verifyLegacyPresentation (store : CoreStore) (mid : String) : IO Unit := do
+  let mut lastHuman := 0
+  for (body, human) in #[("{\"metadata\":{\"backgroundWake\":null}}", true),
+      ("{\"backgroundWake\":{}}", false), ("{\"resumePrompt\":true}", false),
+      ("{\"metadata\":{\"resumePrompt\":false},\"resumePrompt\":true}", true),
+      ("{\"metadata\":{\"backgroundWake\":null},\"backgroundWake\":true}", false)], pos in [1:6] do
+    let .ok _ ← execParamQuery store.missionsDb
+      "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) VALUES(?1,?2,?2,'user_message',?3);"
+      #[mid, toString pos, body] | throw (IO.userError "legacy fixture insert failed")
+    if human then lastHuman := pos
+    let event := renderStoredMissionEventJson 1 mid pos.toUInt64 "user_message" body ""
+    let metadata := ((OrbBin.Json.parse event).toOption.getD .null).fieldOrNull "metadata"
+    check (metadata.fieldStr? "presentation" == some (if human then "user" else "background_wake") &&
+      (← queryTailTurnsMinSeq? store mid 1) == some lastHuman.toUInt64) s!"legacy classification mismatch: {pos}"
+
+private def verifyTranscriptOpen (store : CoreStore) (mid : String) (request : String → IO JVal) : IO Unit := do
+  replayTranscriptFixture
+  check ((← queryTailTurnsMinSeq? store mid 2) == some 5) "queued turn counted"
+  check ((← queryTailTurnsMinSeq? store mid 4) == some 1) "exact human boundary"
+  check ((← queryTailTurnsMinSeq? store mid 5).isNone) "header counted as data"
+  let first ← request ""
+  check (((first.fieldOrNull "mission").field? "history").isNone && first.field? "active_btw" == some .null)
+    "default history or phantom side thread"
+  let revision := (first.fieldNat? "state_revision").getD 0
+  let idle ← request s!"since_seq=9&known_revision={revision}"
+  check (idle.fieldBool? "unchanged" == some true && (idle.field? "mission").isNone &&
+    (idle.field? "events").isNone && (renderCompact idle).utf8ByteSize < 150) "idle response"
+  let stale ← request "since_seq=9&known_revision=0&include_history=true"
+  check (((stale.fieldOrNull "mission").field? "history").isSome) "revision mismatch or history opt-in"
+  let append := fun (kind body : String) => do
+    let .ok _ ← appendMissionEvent store mid kind body "2026-12-17T01:00:00Z"
+      | throw (IO.userError "fixture append failed")
+    pure ()
+  let huge := String.ofList (List.replicate 400 'λ')
+  append "tool_result" (renderCompact (.obj #[("result", .str huge)]))
+  append "assistant_message" (renderCompact (.obj #[("content", .str huge)]))
+  let lag ← request "since_seq=2&tail_on_lag=1&limit=2"
+  let gap := lag.fieldOrNull "gap"
+  let events := (lag.fieldArr? "events").getD #[]
+  check (gap.fieldNat? "from_seq" == some 3 && gap.fieldNat? "to_seq" == some 9 &&
+    ((lag.fieldArr? "gap_spine").getD #[]).filterMap (·.fieldNat? "sequence") == #[3,4,5,6,7,8,9] &&
+    events.filterMap (·.fieldNat? "sequence") == #[10,11]) "gap boundaries or order"
+  check (((events[0]!.fieldStr? "content").getD "").utf8ByteSize == 256 &&
+    events[1]!.fieldStr? "content" == some huge) "tool byte cap affected prose"
+  let exact ← request "since_seq=9&tail_on_lag=1&limit=2"
+  check ((exact.field? "gap").isNone) "lag at exact limit"
+  for (source, expected) in #[("scheduler","automatic_reminder"), ("child_mission_terminal","child_settled"),
+      ("background-task","background_wake")] do
+    append "user_message" (renderCompact (.obj #[("source",.str source),("delay_seconds",.nat 42)]))
+    let payload ← cellOf store.missionsDb "SELECT payload FROM mission_events WHERE mission_id=?1 ORDER BY seq DESC LIMIT 1" #[mid]
+    let metadata := ((OrbBin.Json.parse payload).toOption.getD .null).fieldOrNull "metadata"
+    check (metadata.fieldStr? "presentation" == some expected && metadata.fieldStr? "origin" == some source &&
+      metadata.fieldNat? "delay_seconds" == some 42) "presentation not persisted"
+  discard <| execParamQuery store.missionsDb
+    "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) VALUES(?1,15,15,'user_message','{\"source\":\"wakeup\"}');" #[mid]
+  check ((← queryTailTurnsMinSeq? store mid 1) == some 8) "automatic turn counted"
+  let legacy ← request "since_seq=14"
+  check (((legacy.fieldArr? "events").getD #[]).any (fun event =>
+    (event.fieldOrNull "metadata").fieldStr? "presentation" == some "automatic_reminder")) "legacy fallback"
+  append "context" "{\"epoch\":1,\"used_tokens\":400,\"limit_tokens\":1000}"
+  let before := (← request "limit=1").fieldOrNull "context"
+  append "context" "{\"epoch\":1,\"used_tokens\":100,\"limit_tokens\":1000}"
+  let after := (← request "since_seq=1&limit=1").fieldOrNull "context"
+  check (before.fieldNat? "revision" == some 16 && after.fieldNat? "revision" == some 17 &&
+    after.fieldNat? "used_tokens" == some 100 && after.fieldNat? "limit_tokens" == some 1000 &&
+    after.fieldNat? "epoch" == some 1) "context depended on page"
+  discard <| execParamQuery store.missionsDb
+    ("INSERT INTO missions(id,status,owner_user_id,tags,updated_at) VALUES " ++
+     "('side-live','active','goal-test-admin',?1,'2026-01-01'),('side-old','archived','goal-test-admin',?1,'2026-01-02')," ++
+     "('side-other','active','other',?1,'2026-01-03');") #[s!"[\"extra\",\"btw-parent:{mid}\"]"]
+  discard <| appendMissionEvent store "side-live" "assistant_message" "{\"content\":\"answer\"}" "2026-01-01"
+  discard <| appendMissionEvent store "side-live" "assistant_message_canonical" "{\"content\":\"canonical\"}" "2026-01-02"
+  let side := (← request "").fieldOrNull "active_btw"
+  check (side.fieldStr? "mission_id" == some "side-live" && side.fieldNat? "max_seq" == some 2 &&
+    side.fieldStr? "preview" == some "canonical" && side.fieldNat? "unread_count" == some 2) "side thread selection"
+  verifyContextFrames store "side-live"
+  verifyLegacyPresentation store "side-old"
+  append "user_message" (renderCompact (.obj #[("content", .str huge)]))
+  for cap in #[512, 900] do
+    let newest ← request s!"tail_turns=8&max_tail_bytes={cap}"
+    let tailEvents := (newest.fieldArr? "events").getD #[]
+    check (tailEvents.size == 1 && tailEvents[0]!.fieldStr? "content" == some huge &&
+      newest.fieldNat? "next_cursor" == some 18 && newest.fieldBool? "has_more" == some true)
+      "oversized newest message dropped or truncated"
+  append "assistant_message" "{\"content\":\"small\"}"
+  let bounded ← request "tail_turns=8&max_tail_bytes=512"
+  check (((bounded.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[19] &&
+    bounded.fieldBool? "has_more" == some true) "byte cap lost continuation"
+  append "context" "{\"epoch\":2,\"revision\":1,\"used_tokens\":9,\"limit_tokens\":2000}"
+  append "context" "{\"epoch\":1,\"revision\":100,\"used_tokens\":99,\"limit_tokens\":1000}"
+  append "context" "{\"epoch\":2,\"revision\":1,\"used_tokens\":12,\"limit_tokens\":2000}"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET tags='[]' WHERE id='side-live';" #[]
+  let refreshed ← request "since_seq=19"
+  check ((refreshed.fieldOrNull "context").fieldNat? "used_tokens" == some 9 &&
+    refreshed.field? "active_btw" == some .null) "stale/equal context or stale side index"
+  discard <| execParamQuery store.missionsDb
+    ("WITH RECURSIVE numbers(pos) AS (VALUES(23) UNION ALL SELECT pos+1 FROM numbers WHERE pos<527) " ++
+     "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) SELECT ?1,pos,pos," ++
+     "CASE WHEN pos=25 THEN 'tool_call' ELSE 'assistant_message' END,'{}' FROM numbers;") #[mid]
+  let wide ← request "since_seq=22&tail_on_lag=1&limit=2"
+  let spine := ((wide.fieldArr? "gap_spine").getD #[]).filterMap (·.fieldNat? "sequence")
+  check (spine == ((Array.range 503).map (· + 23)).filter (· != 25)) "gap page lost rows or included tools"
+  discard <| execParamQuery store.missionsDb
+    ("WITH RECURSIVE numbers(pos) AS (VALUES(528) UNION ALL SELECT pos+1 FROM numbers WHERE pos<2531) " ++
+     "INSERT INTO mission_events(mission_id,seq,sequence,event_type,payload) SELECT ?1,pos,pos,'assistant_message','{}' FROM numbers;") #[mid]
+  let capped ← request "since_seq=527&tail_on_lag=1&limit=2"
+  check (((capped.fieldArr? "gap_spine").getD #[]).size == 2000 &&
+    capped.fieldBool? "gap_spine_has_more" == some true && capped.fieldNat? "gap_spine_next_cursor" == some 2527 &&
+    ((capped.fieldArr? "events").getD #[]).filterMap (·.fieldNat? "sequence") == #[2530,2531])
+    "capped gap failed to preserve the newest tail and continuation"
+
+private def insertThoughtMission (store : CoreStore) (mid backend : String) : IO Unit := do
+  let .ok _ ← execParamQuery store.missionsDb
+      ("INSERT OR REPLACE INTO missions(id,title,status,backend,created_at,updated_at,owner_user_id) " ++
+       "VALUES(?1,'Thoughts','active',?2,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z','goal-test-admin');") #[mid, backend]
+    | throw (IO.userError "thought mission insert failed")
+  discard <| appendMissionEvent store mid "user_message" "{\"content\":\"go\"}" "2026-12-22T00:00:01Z"
+
+/-- One streamed thought is one event, in its place among the tool calls. -/
+private def verifyThoughtIngest (store : CoreStore) : IO Unit := do
+  let mission := insertThoughtMission store
+  let rows := fun (mid kind : String) => cellOf store.missionsDb
+    ("SELECT COUNT(*)||':'||COALESCE(group_concat(json_extract(payload,'$.content'),'|'),'') FROM " ++
+     "(SELECT payload FROM mission_events WHERE mission_id=?1 AND event_type=?2 ORDER BY seq);") #[mid, kind]
+  let stream := fun (event : JVal) => renderCompact (.obj #[("type", .str "stream_event"), ("event", event)]) ++ "\n"
+  let thinks := fun (text : String) => stream (.obj #[("type", .str "content_block_delta"),
+    ("delta", .obj #[("type", .str "thinking_delta"), ("thinking", .str text)])])
+  let stop := stream (.obj #[("type", .str "content_block_stop")])
+  let tool := "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Bash\",\"input\":{}}]}}\n"
+  for (mid, restart) in #[("thought-live", false), ("thought-restart", true)] do
+    mission mid "claudecode"
+    discard <| replayHarnessPages store "claudecode" mid (mid ++ "-job")
+      #[thinks "Read ", thinks "the " ++ thinks "log", stop ++ tool, thinks "Now ", thinks "fix it"] restart
+    check ((← rows mid "thinking") == "2:Read the log|Now fix it") s!"thoughts: {← rows mid "thinking"}"
+    let order ← cellOf store.missionsDb
+      "SELECT group_concat(event_type) FROM (SELECT event_type FROM mission_events WHERE mission_id=?1 ORDER BY seq);" #[mid]
+    check (order == "user_message,thinking,tool_call,thinking") s!"thought order: {order}"
+    let open_ ← cellOf store.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='thinking' AND " ++
+       "(json_extract(payload,'$.done') IS NOT 1 OR COALESCE(json_extract(payload,'$.thought_id'),'')='');") #[mid]
+    check (open_ == "0") "a finished thought stayed open or has no identity"
+  -- A callback from a stopped turn writes nothing.
+  mission "thought-fenced" "opencode"
+  let late := fun (generation : UInt64) => upsertMissionThought store "thought-fenced" "t1"
+    "{\"content\":\"late\",\"thought_id\":\"t1\"}" "2026-12-22T00:00:02Z" (some generation)
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET run_generation=3 WHERE id='thought-fenced';" #[]
+  check ((← late 2).toOption.isNone && (← late 3).toOption.isSome) "the thought fence ignores the generation"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET status='interrupted' WHERE id='thought-fenced';" #[]
+  check ((← late 3).toOption.isNone && (← rows "thought-fenced" "thinking") == "1:late") "a stopped turn wrote a thought"
+  -- A turn killed mid-thought keeps every word, although its last log read is empty.
+  mission "thought-cut" "claudecode"
+  discard <| replayHarnessPages store "claudecode" "thought-cut" "thought-cut-job" #[thinks "Half ", thinks "a thought"]
+  check ((← rows "thought-cut" "thinking") == "1:Half a thought") s!"cut thought: {← rows "thought-cut" "thinking"}"
+  check ((← cellOf store.missionsDb "SELECT json_extract(payload,'$.done') FROM mission_events WHERE mission_id='thought-cut' AND event_type='thinking';") == "1")
+    "a cut thought stayed open"
+  -- Pi and OpenCode over ACP stream pieces too. Codex reports whole thoughts.
+  check (OrbBin.ClaudeControl.parseOpenCodeAcpUpdate (.obj #[("sessionUpdate", .str "agent_thought_chunk"),
+    ("content", .obj #[("text", .str "Look")])])).thinkingChunk "an OpenCode thought chunk is not a whole thought"
+  mission "thought-pi" "pi"
+  let piThinks := fun (text : String) => renderCompact (.obj #[("type", .str "message_update"),
+    ("assistantMessageEvent", .obj #[("type", .str "thinking_delta"), ("delta", .str text)])]) ++ "\n"
+  discard <| replayHarnessPages store "pi" "thought-pi" "thought-pi-job" #[piThinks "Check ", piThinks "it"]
+  check ((← rows "thought-pi" "thinking") == "1:Check it") s!"pi thoughts: {← rows "thought-pi" "thinking"}"
+
+/-- `/open` keeps the tool calls that thoughts used to crowd out. -/
+private def verifyThoughtTail (store : CoreStore) (request : String → String → IO JVal) : IO Unit := do
+  let mission := insertThoughtMission store
+  -- Rows as older Core stored them: three tool calls, each behind a run of pieces.
+  let old := fun (mid backend : String) => do
+    mission mid backend
+    for call in [0:3] do
+      for piece in [0:30] do
+        discard <| appendMissionEvent store mid "thinking" s!"\{\"content\":\"{call}.{piece} \"}" "2026-12-22T00:00:02Z"
+      discard <| appendMissionEvent store mid "tool_call"
+        s!"\{\"tool_call_id\":\"c{call}\",\"tool_name\":\"Bash\",\"args\":\{}}" "2026-12-22T00:00:03Z"
+  let events := fun (page : JVal) => (page.fieldArr? "events").getD #[]
+  let kinds := fun (page : JVal) => (events page).filterMap (·.fieldStr? "event_type")
+  old "thought-old" "claudecode"
+  for query in #["tail_turns=8&limit=4", "since_seq=1&tail_on_lag=1&limit=4"] do
+    let page ← request "thought-old" query
+    check ((kinds page).filter (· == "tool_call") == #["tool_call", "tool_call", "tool_call"])
+      s!"thoughts crowded out tool calls ({query}): {kinds page}"
+    let thoughts := (events page).filter (·.fieldStr? "event_type" == some "thinking")
+    check (thoughts.size == 3 && thoughts.all (fun t => ((t.fieldStr? "content").getD "").endsWith ".29 "))
+      s!"stored pieces were not joined ({query}): {thoughts.size}"
+    check ((page.field? "gap").isNone && page.fieldNat? "page_max_seq" == some 94 &&
+      (query.startsWith "tail" || page.fieldNat? "next_cursor" == some 94)) s!"a complete page reports a gap ({query})"
+    let last := thoughts[2]!
+    let meta_ := last.fieldOrNull "metadata"
+    check (meta_.fieldBool? "fragment" == some true && meta_.fieldNat? "from_sequence" == some 64 &&
+      last.fieldNat? "sequence" == some 93) "a joined thought lost its range"
+  -- A smaller window keeps the gap contract: the page starts right after the gap.
+  let lag ← request "thought-old" "since_seq=1&tail_on_lag=1&limit=1"
+  let first := ((events lag)[0]?.bind (·.fieldNat? "sequence")).getD 0
+  check ((lag.fieldOrNull "gap").fieldNat? "from_seq" == some 2 &&
+    (lag.fieldOrNull "gap").fieldNat? "to_seq" == some (first - 1)) "gap no longer ends where the page starts"
+  let some frames := (← queryMissionSyncReplayFrames store "thought-old" (some 90)).toOption
+    | throw (IO.userError "thought replay failed")
+  check (frames.1.any (·.contains "\"fragment\":true")) "a replayed piece carries no mark"
+  -- Whole thoughts of other harnesses stay separate and still leave room for tool calls.
+  old "thought-codex" "codex"
+  let whole ← request "thought-codex" "tail_turns=8&limit=4"
+  check ((kinds whole).size == 94 && ((kinds whole).filter (· == "tool_call")).size == 3)
+    s!"whole thoughts were joined or dropped: {(kinds whole).size}"
+  -- Long thoughts are shortened before they cost a tool call. The page stays under its cap.
+  mission "thought-long" "codex"
+  discard <| appendMissionEvent store "thought-long" "tool_call"
+    "{\"tool_call_id\":\"early\",\"tool_name\":\"Bash\",\"args\":{}}" "2026-12-22T00:00:02Z"
+  let long := renderCompact (.obj #[("content", .str (String.ofList (List.replicate 30000 'x')))])
+  for _ in [0:8] do
+    discard <| appendMissionEvent store "thought-long" "thinking" long "2026-12-22T00:00:03Z"
+  let page ← request "thought-long" "tail_turns=8"
+  check ((kinds page).contains "tool_call" && (renderCompact (.arr (events page))).utf8ByteSize ≤ 131072)
+    "long thoughts pushed a tool call out of the page"
+  check ((((events page).back?.bind (·.fieldStr? "content")).getD "").length == 30000) "the newest thought was shortened"
+  let small ← request "thought-long" "tail_turns=8&max_tail_bytes=40000"
+  check ((((events small).back?.bind (·.fieldStr? "content")).getD "").length == 20000) "the newest thought gets what fits"
 
 private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg : CoreConfig) : IO Unit := do
   -- Incremental text_delta in-place upsert, cleanup on assistant_message, codexGoalFinalText,
@@ -2657,6 +3026,16 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
   check (openJv.fieldBool? "has_more" == some true && evArr.size == 5 &&
          (evArr[0]?.bind (·.fieldStr? "content")) == some "turn-3")
     s!"/open?tail_turns=2 slices at 2nd newest non-queued user_message with has_more=true: {openBodyStr}"
+  verifyThoughtIngest store
+  verifyThoughtTail store fun mid query => do
+    let response ← sendCtrl "GET" s!"/api/control/missions/{mid}/open?{query}" ""
+    check (response.status == 200) s!"open {query}: {response.status}"
+    return (OrbBin.Json.parse ((String.fromUTF8? response.body).getD "")).toOption.getD .null
+  verifyTranscriptOpen store midTail fun query => do
+    let response ← sendCtrl "GET" s!"/api/control/missions/{midTail}/open?{query}" ""
+    let body := (String.fromUTF8? response.body).getD ""
+    check (response.status == 200) s!"open failed: {body}"
+    return (OrbBin.Json.parse body).toOption.getD .null
   let ackResp ← sendCtrl "POST" s!"/api/control/missions/{midTail}/ack-read" "{}"
   check (ackResp.status == 200) s!"/ack-read status={ackResp.status}"
   let ackBodyStr := (String.fromUTF8? ackResp.body).getD ""
@@ -2755,6 +3134,21 @@ private def verifySyncDeltaAndRbac (store : CoreStore) (app : CoreAppState) (cfg
 
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
+  let pending : InferenceSample := { mission := "a", generation := 1, request := "first", started := 0 }
+  let later := { pending with request := "second", started := 302000 }
+  let failed := { pending with finished := true, http := 500 }
+  check (inferenceLabel #[pending] "a" 1 9999 == "" &&
+    inferenceLabel #[pending] "a" 1 10000 == "Waiting for provider · 10s without output" &&
+    inferenceLabel #[pending] "a" 1 60000 == "Provider slow · 60s without output")
+    "first-output wait thresholds"
+  check ((inferenceLabel #[pending, later] "a" 1 303000).endsWith "2 requests pending" &&
+    (inferenceLabel #[failed, later] "a" 1 408000).startsWith "Provider returned HTTP 500" &&
+    inferenceLabel #[failed, { later with output := true }] "a" 1 409000 == "Streaming")
+    "overlapping requests and delayed provider failure"
+  check (inferenceLabel #[failed] "b" 1 409000 == "" &&
+    inferenceLabel #[failed] "a" 2 409000 == "" &&
+    inferenceLabel #[failed] "a" 1 3600000 == "")
+    "no cross-mission, cross-generation or expired hints"
   -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
   let queued := firstOutputDeadline none false 1680 900
   let started := firstOutputDeadline queued true 1681 900
@@ -3123,6 +3517,7 @@ def run : IO Unit := do
            let mid := s!"m-terminal-goal-followup-{replaced}-{stopped}"
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyTerminalGoalFollowupRecovery store checksFd root mid replaced stopped
+         verifyFullAccessLaunches store checksFd root newMission
          newMission "m-explicit-goal-resume" "[\"remote-node:mockgoalchecks\"]"
          verifyRemoteGoalResume store "m-explicit-goal-resume"
          newMission "m-usage-restart" "[\"remote-node:mockgoalchecks\"]"
@@ -3165,6 +3560,27 @@ def run : IO Unit := do
            (← cellOf db "SELECT status || ':' || terminal_reason FROM missions WHERE id='m-initial-goal-stop';" #[]) == "interrupted:remote_goal_stopped" &&
            (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-initial-goal-stop';" #[]) == "0")
            "late initial acceptance cannot undo Stop or erase the mission"
+         newMission "m-btw-disk" "[\"remote-node:mockgoalchecks\"]"
+         -- The side route requires ownership even for the fixture admin.
+         let .ok _ ← execParamQuery db
+           "UPDATE missions SET owner_user_id='goal-test-admin' WHERE id='m-btw-disk';" #[]
+           | throw (IO.userError "side question fixture owner")
+         let diskBody := "{\"id\":\"m-btw-disk-child\",\"backend\":\"pi\",\"side_context_mode\":\"incremental\",\"side_question\":\"Progress?\",\"idempotency_key\":\"btw-disk-key\"}"
+         -- Manual Retry must be able to submit the same key after cleanup.
+         for _ in [:2] do
+           let asking ← IO.asTask do
+             let response ← send "/api/control/missions/m-btw-disk/btw/agent" diskBody
+             if response.status != 422 then
+               IO.eprintln s!"Unexpected disk refusal status {response.status}"
+             return response
+           withMockNodeRequest checksFd fun conn req => do
+             check (req.method == "POST" && req.path == "/jobs") "side question reaches the parent node"
+             mockNodeReply conn "422 Unprocessable Entity" "insufficient free disk space below min_free_disk_bytes floor"
+           let response ← IO.ofExcept asking.get
+           let body := (String.fromUTF8? response.body).getD ""
+           check (response.status == 422 && body.contains "remote_disk_floor" && body.contains "Free up space" &&
+             (← cellOf db "SELECT COUNT(*) FROM missions WHERE id='m-btw-disk-child';" #[]) == "0")
+             "disk refusal preserves the cause and removes the unstarted side mission"
          -- Production order of 30 Nov 2026: a launch is refused after its mission row was written
          -- and its first event streamed, and the transport repeats the request with the same key.
          let unbornNotices ← IO.mkRef (#[] : Array String)

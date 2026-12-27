@@ -42,9 +42,7 @@ import { cancelMission, getMission, isClientPlacement, type HarnessChoice, type 
 import { machineIdentity, nativeInvoke } from "./clientRuns";
 import { missionClientLabel, runsOnThisDevice } from "./thisDevice";
 import { clientPlacementDevice } from "./missionTree";
-import { localBinding, localRunActive, pollLocal, refreshLocalAgents, stopLocal } from "./localAgents";
-import { setClientMissionStatus } from "./api";
-import { deliverAssistantText } from "./clientLink";
+import { localBinding, localRunActive, pollLocal, recoverLocalLaunch, refreshLocalAgents, stopLocal } from "./localAgents";
 import { MachineLoadBadge, byLeastLoaded, machineLoadTitle } from "./machineLoad";
 import { lastMissionNode, recalledLaunch, rememberMissionNode } from "./missionLaunch";
 import { TransferInventory, formatBytes } from "./TransferInventory";
@@ -252,15 +250,12 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
         throw error;
       });
       if (!result.done) throw new Error("The local agent has not stopped yet.");
-      // A normal completion handler may already have saved/settled this run.
-      const latest = await getMission(p.mission.id, { includeHistory: false });
-      if (["active", "pending"].includes(latest.status)) {
-        try {
-          await deliverAssistantText(p.mission.id, result.text);
-          await setClientMissionStatus(p.mission.id, "interrupted");
-        } catch (error) {
-          if (["active", "pending"].includes((await getMission(p.mission.id, { includeHistory: false })).status)) throw error;
-        }
+      // Only locald can match a reattached process to its launch receipt.
+      await recoverLocalLaunch(p.mission.id);
+      const latest = await getMission(p.mission.id, { fresh: true, coreOnly: true, includeHistory: false });
+      if (["active", "pending", "running", "starting"].includes(latest.status) ||
+          (latest.execution?.state && latest.execution.state !== "terminal")) {
+        throw new Error("The source has not confirmed termination. Wait, then retry.");
       }
     } else {
       await cancelMission(p.mission.id);

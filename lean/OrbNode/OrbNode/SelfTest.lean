@@ -78,6 +78,38 @@ private def testManagedCodexPreparation (cfg : NodeConfig) (user missionId root 
     assertTrue "Codex resolves managed launcher after login in shared and confined preparation"
       (job.execUnixUser == unixUser && job.args.contains "-lc" && actual == expected.toString)
 
+private def testCodingActivation (root : String) : IO Unit := do
+  let payload := JVal.obj #[("kind", .str "raw_command"), ("long_running", .bool true),
+    ("env", .obj #[("SANDBOXED_SH_MISSION_ID", .str "m"), ("HOME", .str "/workspace")])]
+  let cfg : NodeConfig := {}
+  assertTrue "Core writer harness can use an enrolled worker"
+    (allowCodingActivation cfg "admin" "" true "m" payload)
+  assertTrue "admin writer metadata cannot be substituted by a job"
+    (!allowCodingActivation cfg "member" "" true "m" payload &&
+     !allowCodingActivation cfg "admin" "orb-user" true "m" payload &&
+     !allowCodingActivation cfg "admin" "" false "m" payload &&
+     !allowCodingActivation {cfg with managedSandbox := true} "admin" "" true "m" payload &&
+     !allowCodingActivation cfg "admin" "" true "other" payload &&
+     !allowCodingActivation cfg "admin" "" true "m" (payload.setField "long_running" (.bool false)) &&
+     !allowCodingActivation cfg "admin" "" true "m" (payload.setField "kind" (.str "lean_build")))
+  let profile := System.FilePath.mk root / "worker's profile"
+  IO.FS.createDirAll profile
+  let hook := profile / "activate.sh"
+  IO.FS.writeFile hook ("export GH_TOKEN=synthetic-test-value GNUPGHOME=/synthetic/signing\n" ++
+    "export SANDBOXED_DEVELOPMENT_IDENTITY=" ++ OrbBin.PosixExt.shellSingleQuote profile.toString ++ "\n" ++
+    "export ORB_TEST_HOOK_COUNT=$((${ORB_TEST_HOOK_COUNT:-0} + 1))\n")
+  let command := bindCodingActivation profile (bindCodingActivation profile
+    "test \"$HOME\" = /workspace && test \"$ORB_TEST_HOOK_COUNT\" = 1 && bash -c 'test -n \"$GH_TOKEN\" && test \"$GNUPGHOME\" = /synthetic/signing'")
+  let path := (← IO.getEnv "PATH").getD "/usr/bin:/bin"
+  let runShell := IO.Process.output {cmd := "env", args := #["-i", "HOME=/workspace", "PATH=" ++ path,
+    "SANDBOXED_DEVELOPMENT_IDENTITY=/workspace/fake", "bash", "--noprofile", "--norc", "-xc", command]}
+  let ok ← runShell
+  assertTrue "cleared non-login harness inherits profile exactly once without logging values"
+    (ok.exitCode == 0 && !ok.stderr.contains "synthetic-test-value" && !command.contains "synthetic-test-value")
+  IO.FS.writeFile hook "false\n"
+  let bad ← runShell
+  assertTrue "failed enrolled activation stops before starting the harness" (bad.exitCode == 78)
+
 private def testNativeFileAdmission : IO Unit := do
   let grant := "orb-agy-v1_private-fixture"
   let job : JobRecord := {
@@ -2112,6 +2144,52 @@ private def runO12CapacityConfigTests (check : String → Bool → IO Unit) (tmp
   let _ ← child.wait.toBaseIO
   check "OPS-03: changed env file reloads a running node without a signal" (sawInitial && sawReload)
 
+/-- OOM evidence and victim choice. Separate from `runTests`, which is at the compiler's size limit. -/
+private def jobMemoryTests (tmpRoot : String) (check : String → Bool → IO Unit) : IO Unit := do
+  check "cgroup OOM kills are read from memory.events, not from group kills"
+    (cgroupOomKills? "low 0\nhigh 0\nmax 38\noom 1\noom_kill 2\noom_group_kill 0\n" == some 2 &&
+     (cgroupOomKills? "oom_group_kill 3\n").isNone)
+  -- The scope is removed with its last process; its parent's hierarchical counter is not.
+  let oomParent := System.FilePath.mk tmpRoot / "oom-parent"
+  let oomScope := oomParent / "job.scope"
+  IO.FS.createDirAll oomScope
+  IO.FS.writeFile (oomParent / "memory.events") "oom_kill 2\n"
+  IO.FS.writeFile (oomScope / "memory.events") "oom_kill 0\n"
+  let oomProc : LiveProc := {
+    pid := 0, startedEp := 1, timeoutSecs? := none, forced := false, sideLane := false
+    coordLane := false, artifacts := #[], cwd := tmpRoot
+    systemdScope? := some { unit := "job.scope", mode := .user }, cgroupDir? := some oomScope.toString }
+  let sampled ← observeJobMemory oomProc 1
+  let quiet ← jobOomKilled sampled
+  IO.FS.writeFile (oomScope / "memory.events") "oom_kill 1\n"
+  let counted ← jobOomKilled sampled
+  IO.FS.removeDirAll oomScope
+  let gone ← observeJobMemory sampled 2
+  let unexplained ← jobOomKilled gone
+  IO.FS.writeFile (oomParent / "memory.events") "oom_kill 3\n"
+  check "an OOM kill is attributed while the scope lives and after systemd removed it"
+    (sampled.parentOomKills? == some 2 && !quiet && counted && !unexplained && (← jobOomKilled gone) &&
+     !(← jobOomKilled { gone with cgroupDir? := none }))
+  -- A real tree: a harness named `agy` running a tool. Only the tool becomes the preferred victim.
+  let oomDir := System.FilePath.mk tmpRoot / "oom-cgroup"
+  IO.FS.createDirAll oomDir
+  let oomTree ← IO.Process.output { cmd := "bash", args := #["-c",
+    "set -e; cd \"$1\"; ln -sf \"$(command -v bash)\" agy; " ++
+    "./agy -c 'sleep 30 & echo $! > tool; wait' >/dev/null 2>&1 & echo $! > harness; " ++
+    "for _ in $(seq 100); do [ -s tool ] && break; sleep 0.05; done; sleep 0.1; " ++
+    "cat harness tool > cgroup.procs; cat /proc/$(cat harness)/oom_score_adj", "_", oomDir.toString] }
+  let pidOf (name : String) : IO String := do return (← IO.FS.readFile (oomDir / name)).trimAscii.toString
+  let scoreOf (pid : String) : IO String := do return (← IO.FS.readFile s!"/proc/{pid}/oom_score_adj").trimAscii.toString
+  let harnessPid ← pidOf "harness"
+  let toolPid ← pidOf "tool"
+  try
+    preferToolsForOom oomDir.toString
+    check "a harness's tools are killed before the harness when the job runs out of memory"
+      ((← scoreOf toolPid) == toString toolOomScoreAdj &&
+       (← scoreOf harnessPid) == oomTree.stdout.trimAscii.toString)
+  finally
+    discard <| IO.Process.output { cmd := "kill", args := #["-9", toolPid, harnessPid] }
+
 set_option maxRecDepth 2048 in
 set_option maxHeartbeats 400000 in
 def runTests : IO UInt32 := do
@@ -2176,6 +2254,7 @@ def runTests : IO UInt32 := do
   let randN ← IO.rand 100000 999999
   let tmpRoot := s!"/tmp/orb-node-selftest-{randN}-{nowEp}"
   IO.FS.createDirAll tmpRoot
+  testCodingActivation tmpRoot
   testCodexCrashPages tmpRoot
   do
     let accelRoot := s!"{tmpRoot}/accel-env"
@@ -3306,6 +3385,26 @@ def runTests : IO UInt32 := do
      reopenedJob?.map (·.supersededById) == some "m-super-post" &&
      reopenedJob?.map (·.reservedDiskGib) == some 0 &&
      reopenedJob?.map (·.stateRevision) == some 4)
+  let gib : UInt64 := 1073741824
+  let reservedFixture := { l3 with jobs := l3.jobs.insert "job-r2b-1" { jTerm with state := .queued } }
+  check "disk admission charges pending jobs, includes exact floor and releases terminal rows"
+    (reservedFixture.reservedBytes 0 == 8 * gib && l3.reservedBytes 0 == 0 &&
+     jobFitsDisk reservedFixture (30 * gib) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture (30 * gib - 1) (20 * gib) 2 &&
+     !jobFitsDisk reservedFixture gib 0 1 && jobFitsDisk l3 (22 * gib) (20 * gib) 2)
+  check "byte estimates round up and cannot be undercut by an envelope reservation"
+    (jobReservationGiB? (.obj #[("reserved_disk_gib", .int 1)])
+      (.obj #[("estimated_disk_bytes", JVal.uint64 (gib + 1))]) == some 2 &&
+     jobReservationGiB? .null (.obj #[("kind", .str "lean_build")]) == some 15 &&
+     (jobReservationGiB? .null (.obj #[("estimated_disk_bytes", .num "1.6e10")])).isNone &&
+     (jobReservationGiB? (.obj #[("reserved_disk_gib", .str "1")]) .null).isNone)
+  let lost := { jTerm with state := JobState.lost, nodeBootEpoch := l3.nodeBootEpoch }
+  let uncertain := { l3 with jobs := l3.jobs.insert lost.jobId lost }
+  let rebooted := { uncertain with nodeBootEpoch := uncertain.nodeBootEpoch + 1 }
+  check "same-boot uncertain claims retain budgets, prior-boot lost claims never leak reservations"
+    (Ledger.reservedBytes uncertain (0 : UInt64) == 8 * gib &&
+     Ledger.reservedBytes rebooted (0 : UInt64) == (0 : UInt64) &&
+     !lost.state.confirmsTermination)
   let httpAuthJobId := "77777777-7777-4777-8777-777777777777"
   let httpAuthBody := renderCompact (.obj #[
     ("job_id", .str httpAuthJobId),
@@ -3426,6 +3525,34 @@ def runTests : IO UInt32 := do
   let .ok (_l20e, recSucc) ← l20unc2.stepJobClaim sm20LiveId 7 "op-sm20-2" epochB "2026-11-07T00:02:00Z"
     | throw (IO.userError "reconcileSucceeded failed")
   let lateCancel ← _l20e.stepJobClaim sm20LiveId 4 "op-sm20-2" epochB "2026-11-07T00:02:30Z"
+  check "storage policy gives 72h healthy, 6h aged pressure, 0h fresh pressure"
+    (scratchGraceHours 50 100 5 0 0 == 72 &&
+     scratchGraceHours 20 100 5 10 0 == 6 &&
+     scratchGraceHours 20 100 5 1 5 == 0 &&
+     scratchGraceHours 20 100 5 1 5 true == 6 &&
+     scratchGraceHours 1 100 5 1 5 true == 0)
+  let scratchEnv ← bindExecutionScratch #[("TMPDIR", "/untrusted"), ("OPENCODE_TMPDIR", "/old")] sm20ScratchDir
+  check "runner owns temporary paths, including after payload overrides"
+    (scratchEnv.contains ("TMPDIR", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("TEMP", sm20ScratchDir ++ "/tmp") &&
+     scratchEnv.contains ("OPENCODE_TMPDIR", sm20ScratchDir ++ "/opencode") &&
+     !scratchEnv.contains ("TMPDIR", "/untrusted") &&
+     scratchEnv.contains ("CARGO_TARGET_DIR", sm20ScratchDir ++ "/cargo-target"))
+  let persistentEnv ← bindExecutionScratch #[("CARGO_TARGET_DIR", "release")] sm20ScratchDir true
+  check "explicit output location survives" (persistentEnv.contains ("CARGO_TARGET_DIR", "release"))
+  let highSeq : UInt64 := 0xFFFFFFFFFFFFFFF1
+  let wideId := "a9999999-9999-4999-8999-999999999991"
+  let .ok (wideDir, wideReceipt) ← createScratchDirAndReceipt sm20Root wideId sm20MissionId (some wideId) epochB highSeq
+    | throw (IO.userError "prepare wide receipt failed")
+  let .ok _ ← l20d.persistScratchReceipt wideReceipt (some "verified.scope") | throw (IO.userError "write wide receipt failed")
+  check "lost scratch requires the original scope, epoch and sequence"
+    ((← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "verified.scope" epochB highSeq) &&
+     !(← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "other.scope" epochB highSeq) &&
+     !(← scratchScopeMatches sm20Root l20d.sqliteBackend wideId "verified.scope" (epochB + 1) highSeq))
+  let wideRead ← l20d.getScratchReceipt? wideId
+  check "SQLite keeps all operation token bits"
+    (wideRead.map (·.claimSeq) == some highSeq &&
+     (← retireScratchOutsideLedger sm20Root l20d.sqliteBackend wideId wideDir epochB highSeq))
   let scratchBefore ← l20d.getScratchReceipt? sm20Receipt.id
   let some parentId ← readPathIdentity? (System.FilePath.mk sm20Root / ".scratch").toString
     | throw (IO.userError "read parent identity failed")
@@ -3460,6 +3587,13 @@ def runTests : IO UInt32 := do
   IO.FS.writeFile cliRecreateMarker "kept"
   let cliSecondRetire ← retireScratchOutsideLedger sm20Root .cli cliScratchId cliScratchDir epochB 77 true
   let cliRecreateKept ← (System.FilePath.mk cliRecreateMarker).pathExists
+  if ← (System.FilePath.mk "/proc/self/fdinfo").isDir then
+    let sweep ← scratchPass sm20Root (← OrbNode.Posix.nowEpoch) 0 0
+    check "production collector honors the claim and preserves recreated paths"
+      (sweep.fieldUInt64? "refused" == some 0 &&
+       (← (System.FilePath.mk recreateMarker).pathExists) &&
+       (← (System.FilePath.mk cliRecreateMarker).pathExists) &&
+       !(← (System.FilePath.mk sm20Root / ".scratch").readDir).any (fun entry => entry.fileName.startsWith ".retire-"))
   let _ ← IO.Process.output { cmd := "rm", args := #["-rf", recreateDir, cliScratchDir] }
   let scratchAfter ← l20d.getScratchReceipt? sm20Receipt.id
   let .ok () ← l20d.upsertContainerLeader {
@@ -3822,6 +3956,7 @@ def runTests : IO UInt32 := do
   let okOomErr? ← formatJobExitError 0 none true
   check "formatJobExitError surfaces cgroup OOM kills on non-zero exit"
     (oomErr? == some "command exited with code 137: killed by cgroup OOM limit" && okOomErr? == none)
+  jobMemoryTests tmpRoot check
 
   let parentWs := System.FilePath.mk tmpRoot / "23bad383-5b27-4b83-9a84-d86d34223509"
   IO.FS.createDirAll parentWs

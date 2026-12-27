@@ -6,6 +6,7 @@ import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
 import OrbDesktop.WpePalette
 import OrbDesktop.PageWatchdog
+import LeanUI.Kit.ShellController
 
 /-!
 # `orb-desktop-native --leanui-wpe` (P3 of docs/ui/leanui-wpe.md)
@@ -291,6 +292,7 @@ structure App where
   canForward : Bool := false
   /-- The page's sidebar listener is installed. -/
   listening : Bool := false
+  systemTheme : Option String := none
   /-- A sidebar row shows a running spinner, so the window animates. -/
   running : Bool := false
   /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
@@ -340,6 +342,101 @@ structure App where
   pendingSelect : Option (String × String × Option String × Nat × Nat) := none
   /-- Pings the page while the window is in use; `hung` shows the Restart notice (`PageWatchdog`). -/
   watchdog : PageWatchdog.Model := {}
+  /-- When `true`, `--demo` / `ORB_DEMO` is active: skip `orb-locald` / native sidebar bridge calls. -/
+  demoMode : Bool := false
+  /-- Wave R2 shell router: monotonic clock plus palette / context-menu / modal focus trap. -/
+  shellCtrl : LeanUI.Kit.ShellController.ShellControllerState := {}
+
+open LeanUI.Kit.ShellController
+
+/-- Live overlay flags, keeping the monotonic clock and `swallowNextPointerUp`. -/
+private def App.routableShell (app : App) (paletteOpen : Bool) : ShellControllerState :=
+  { app.shellCtrl with
+    modalOpen := app.inlineRename.isSome
+    paletteOpen
+    contextMenuOpen := app.contextMenu.isSome
+    activeDividerDrag := app.resizingSidebar }
+
+/-- A press that closes the context menu (outside click or item activation) must swallow the
+matching pointer-up. Project while the menu is still open so `routePointerDown` arms the flag. -/
+private def App.armMenuDismiss (app : App) : App :=
+  let (s, _) := (app.routableShell false).routePointerDown false false
+  { app with shellCtrl := s }
+
+/-- Advance the shell clock. `IO.monoMsNow` may go backwards; the stored clock never does. -/
+private def stepMono (app : App) : IO (App × Nat) := do
+  let raw ← IO.monoMsNow
+  let (s, now) := app.shellCtrl.stepClock raw
+  return ({ app with shellCtrl := s }, now)
+
+private def normalizeDemoPreset (raw : String) : Option String :=
+  match raw.trimAscii.toString.toLower with
+  | "1" | "true" | "showcase" => some "showcase"
+  | "stress" => some "stress"
+  | _ => none
+
+private def isDemoValueToken (raw : String) : Bool :=
+  match raw.trimAscii.toString.toLower with
+  | "1" | "true" | "showcase" | "stress" | "0" | "false" => true
+  | _ => false
+
+/-- Parse `--demo`, `--demo=<preset>`, `--demo <preset>`, and `ORB_DEMO` into a normalized
+    demo preset (`"showcase"` or `"stress"`), or `none` when demo mode is disabled. -/
+def parseDemoPreset (args : List String) (envDemo? : Option String) : Option String :=
+  let rec loop (rem : List String) (cli : Option (Option String)) : Option String :=
+    match rem with
+    | [] =>
+      match cli with
+      | some v => v
+      | none => envDemo?.bind normalizeDemoPreset
+    | ["--demo"] =>
+      loop [] (some (some "showcase"))
+    | "--demo" :: next :: rest' =>
+      if !next.startsWith "-" && isDemoValueToken next then
+        loop rest' (some (normalizeDemoPreset next))
+      else
+        loop (next :: rest') (some (some "showcase"))
+    | arg :: rest =>
+      if arg.startsWith "--demo=" then
+        loop rest (some (normalizeDemoPreset (arg.drop 7).toString))
+      else
+        loop rest cli
+  termination_by rem.length
+  loop args none
+
+/-- Remove `--demo`, `--demo=<preset>`, and `--demo <preset>` from `args` so unknown flags are
+    not passed to `Runtime.parseRuntimeArgs`. -/
+def stripDemoArgs (args : List String) : List String :=
+  let rec loop (rem acc : List String) : List String :=
+    match rem with
+    | [] => acc.reverse
+    | ["--demo"] => acc.reverse
+    | "--demo" :: next :: rest' =>
+      if !next.startsWith "-" && isDemoValueToken next then
+        loop rest' acc
+      else
+        loop (next :: rest') acc
+    | arg :: rest =>
+      if arg.startsWith "--demo=" then
+        loop rest acc
+      else
+        loop rest (arg :: acc)
+  termination_by rem.length
+  loop args []
+
+/-- Append `demo=1&preset=<preset>` to `baseUrl` when `demoPreset?` is `some preset`,
+    preserving existing `?` query parameters (using `&`) and any `#fragment`. -/
+def appendDemoQuery (baseUrl : String) (demoPreset? : Option String) : String :=
+  match demoPreset? with
+  | none => baseUrl
+  | some preset =>
+    let (beforeHash, hashSuffix) :=
+      match baseUrl.splitOn "#" with
+      | [] => (baseUrl, "")
+      | [head] => (head, "")
+      | head :: tail => (head, "#" ++ String.intercalate "#" tail)
+    let sep := if beforeHash.contains '?' then "&" else "?"
+    s!"{beforeHash}{sep}demo=1&preset={preset}{hashSuffix}"
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -610,7 +707,8 @@ private partial def paletteEffect (app : App) : WpePalette.Effect → IO App
         | some (_, _, p, _, _) => p
         | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
-      return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
+      let (app, nowMs) ← stepMono app
+      return { app with pendingSelect := some (kind, target, prevPrimary, nowMs, 0) }
     return { app with pendingSelect := none }
   | .blur on => do runJs app.wv (WpePalette.jsBlur on); return app
   | .copy txt script => do
@@ -741,29 +839,49 @@ def hoverReplayAt? (app : App) (sbWi : Int) (paletteOpen : Bool) : Option (Int �
     some (app.pointer.1 - sbWi, app.pointer.2)
   else none
 
+/-- The host can report the portal scheme before WebKit has a document. -/
+private def publishSystemTheme (app : App) : IO Unit := do
+  let some scheme := app.systemTheme | return ()
+  if app.wv.raw != 0 && !app.demoMode then
+    runJs app.wv ("document.documentElement.dataset.systemTheme=" ++ WpeSidebar.lit scheme ++
+      ";window.dispatchEvent(new Event('orb-system-theme'))")
+
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
   match cmd with
+  | "__leanui_theme" =>
+    let some scheme := args.getStr?.toOption | return (app, false)
+    unless scheme == "dark" || scheme == "light" do return (app, false)
+    let next := { app with systemTheme := some scheme }
+    if app.listening then publishSystemTheme next
+    return (next, false)
   | "__leanui_loaded" =>
+    publishSystemTheme app
     let mut nextPending := app.pendingSelect
     if app.wv.raw != 0 then
-      runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsHoverReplay
-      runJs app.wv WpeSidebar.jsFetchRows
-      if let some (kind, target, prevPrimary, _, tries) := nextPending then
-        runJs app.wv (WpeSidebar.jsAction (.select kind target))
-        nextPending := some (kind, target, prevPrimary, ← IO.monoMsNow, tries + 1)
-    let watchdog := PageWatchdog.pageLoaded app.watchdog (← IO.monoMsNow)
+      if !app.demoMode then
+        runJs app.wv WpeSidebar.jsListen
+        runJs app.wv WpeSidebar.jsFetchRows
+        if let some (kind, target, prevPrimary, _, tries) := nextPending then do
+          runJs app.wv (WpeSidebar.jsAction (.select kind target))
+          let (app', nowMs) ← stepMono app
+          let pending := some (kind, target, prevPrimary, nowMs, tries + 1)
+          let watchdog := PageWatchdog.pageLoaded app'.watchdog nowMs
+          return ({ app' with listening := true, pendingSelect := pending, watchdog }, app.watchdog.hung)
+    let (app, nowMs) ← stepMono app
+    let watchdog := PageWatchdog.pageLoaded app.watchdog nowMs
     return ({ app with listening := true, pendingSelect := nextPending, watchdog }, app.watchdog.hung)
   | "__leanui_pong" =>
-    let nowMs ← IO.monoMsNow
+    let (app, nowMs) ← stepMono app
     if app.watchdog.hung then
       IO.eprintln s!"orb-desktop --leanui-wpe: the web page answers again after {(nowMs - app.watchdog.hungSinceMs) / 1000} s"
     return ({ app with watchdog := PageWatchdog.answered app.watchdog nowMs }, app.watchdog.hung)
   | "native_chrome_sync_state" =>
-    if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
+    if !app.demoMode then
+      if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
     return (app, false)
   | "__leanui_rows" =>
     let rawM := WpeSidebar.applyRows (← app.sidebar.get) args
@@ -783,9 +901,12 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     app.sidebar.set m
     let running := m.rowMeta.any fun r => r.kind == "mission" && liveBadgeKind r.status == "loader"
     return ({ app with running, pendingSelect := nextPending }, true)
-  | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
+  | "__leanui_rows_changed" =>
+    if !app.demoMode then runJs app.wv WpeSidebar.jsFetchRows
+    return (app, false)
   | "__leanui_scrolled" => return ({ app with hoverStale := true }, false)
   | "set_native_sidebar" =>
+    if app.demoMode then return (app, false)
     app.sidebar.modify fun m => { m with visible := if args.isNull then !m.visible else flag "open" }
     return (app, true)
   | "set_window_theme" =>
@@ -838,7 +959,8 @@ private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
         | some (_, _, p, _, _) => p
         | none => curPrimary
       app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
-      return { app with pendingSelect := some (kind, target, prevPrimary, ← IO.monoMsNow, 0) }
+      let (app, nowMs) ← stepMono app
+      return { app with pendingSelect := some (kind, target, prevPrimary, nowMs, 0) }
     return { app with pendingSelect := none }
   | .expand _ =>
     runJs app.wv (WpeSidebar.jsAction a)
@@ -957,15 +1079,20 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
           app.palette.set next
           damage := full rt
       | .pointerButton _ _ 0x110 true =>
+        let inside := pal.hits.any (fun (_, r) => r.contains app.pointer.1 app.pointer.2) ||
+          pal.card.any (·.contains app.pointer.1 app.pointer.2)
+        let (s', tgt) := (app.routableShell true).routePointerDown inside false
         let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
         app.palette.set m
+        app := { app with shellCtrl := if tgt == .swallowed then s' else app.shellCtrl }
         app ← paletteEffect app e
         damage := full rt
       | .scroll _ _ _ dy =>
         app.palette.set (WpePalette.onScroll pal dy)
         damage := full rt
       | .windowFocus f =>
-        if !f then app := { app with mods := 0, buttons := [], grab := none }
+        if !f then
+          app := { app with mods := 0, buttons := [], grab := none, shellCtrl := app.shellCtrl.onBlurOrLeave }
         WebView.sendInput app.wv (.focus f)
       | _ => pure ()
       continue
@@ -1025,7 +1152,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
           damage := full rt
       | .windowFocus false =>
         app ← commitInlineRename app ir
-        app := { app with mods := 0, buttons := [], grab := none }
+        app := { app with mods := 0, buttons := [], grab := none, shellCtrl := app.shellCtrl.onBlurOrLeave }
         WebView.sendInput app.wv (.focus false)
         damage := full rt
       | _ => pure ()
@@ -1071,9 +1198,9 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         if btn == 0x110 then
           if let some s2Idx := sub2MenuHitAt cm winW winH lx ly then
             if let some item := cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.sub2Open.bind (p.submenu[·]?)) |>.bind (·.submenu[s2Idx]?) then
-              app ← activateMenuItem app item
+              app ← activateMenuItem app.armMenuDismiss item
             else
-              app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+              app := { app.armMenuDismiss with contextMenu := none, grab := none, buttons := [], pressedHit := none }
           else if (sub2MenuRect cm winW winH).any (·.contains lx ly) then
             pure ()
           else if let some sIdx := subMenuHitAt cm winW winH lx ly then
@@ -1081,9 +1208,9 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
               if !item.submenu.isEmpty then
                 app := { app with contextMenu := some { cm with hovered := cm.subOpen, subHovered := some sIdx, sub2Open := some sIdx, sub2Hovered := none, inSub := true, inSub2 := false } }
               else
-                app ← activateMenuItem app item
+                app ← activateMenuItem app.armMenuDismiss item
             else
-              app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+              app := { app.armMenuDismiss with contextMenu := none, grab := none, buttons := [], pressedHit := none }
           else if (subMenuRect cm winW winH).any (·.contains lx ly) then
             pure ()
           else if let some idx := menuHitAt cm winW winH lx ly then
@@ -1091,9 +1218,9 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
               if !item.submenu.isEmpty then
                 app := { app with contextMenu := some { cm with hovered := some idx, subOpen := some idx, subHovered := none, sub2Open := none, sub2Hovered := none } }
               else
-                app ← activateMenuItem app item
+                app ← activateMenuItem app.armMenuDismiss item
           else if !(menuRect cm winW winH).contains lx ly then
-            app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+            app := { app.armMenuDismiss with contextMenu := none, grab := none, buttons := [], pressedHit := none }
           damage := full rt
         else if btn == 0x111 then
           -- Single-click right-click re-targeting onto another sidebar row or web pane.
@@ -1105,7 +1232,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
             WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) 0x111 true (wpeMods app.mods))
           damage := full rt
         else
-          app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          app := { app.armMenuDismiss with contextMenu := none, grab := none, buttons := [], pressedHit := none }
           damage := full rt
       | .key sym _ st =>
         if st == .pressed || st == .repeated then
@@ -1114,7 +1241,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
           if let some item := chosen? then app ← activateMenuItem app item
           damage := full rt
       | .windowFocus false =>
-        app := { app with contextMenu := none, mods := 0, buttons := [], grab := none }
+        app := { app with contextMenu := none, mods := 0, buttons := [], grab := none,
+                          shellCtrl := app.shellCtrl.onBlurOrLeave }
         WebView.sendInput app.wv (.focus false)
         damage := full rt
       | _ => pure ()
@@ -1145,7 +1273,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         continue
       let mCur ← app.sidebar.get
       if btn == 0x110 && down && app.grab.isNone && nearSidebarDivider mCur.visible app.sidebarWidth sc dx then
-        let nowMs ← IO.monoMsNow
+        let (app', nowMs) ← stepMono app
+        app := app'
         if app.lastDividerClickMs > 0 && nowMs - app.lastDividerClickMs ≤ 400 then
           sbW := sidebarDevW sc mCur.visible sidebarDefaultW
           app ← syncWebSize { app with sidebarWidth := sidebarDefaultW, resizingSidebar := false,
@@ -1185,12 +1314,22 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
                 damage := full rt
           app := { app with pressedHit := none }
       else if !toSidebar then
-        WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
+        -- A release that belongs to an outside overlay press is swallowed, never delivered as a click.
+        let (sUp, tgtUp) :=
+          if down then (app.shellCtrl, ShellRouteTarget.content)
+          else (app.routableShell false).routePointerUp
+        app := { app with shellCtrl := sUp }
+        if down || tgtUp == .content then
+          WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
     | .scroll _ _ rawDx rawDy =>
       let dx := scaleScroll rawDx
       let dy := scaleScroll rawDy
-      if app.pointer.1 < sbWi then
-        let nowMs ← IO.monoMsNow
+      let wheelRoute := (app.routableShell pal.isOpen).routeWheel
+      if wheelRoute != .content then
+        pure ()
+      else if app.pointer.1 < sbWi then
+        let (app', nowMs) ← stepMono app
+        app := app'
         let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then Float.ofNat (nowMs - app.sbLastMs) else 16.0
         let dyPx : Float := Float.ofInt dy / 64.0
         let mut prevVel := app.sbPrevVel
@@ -1231,7 +1370,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
     | .scrollStop finger =>
       if app.pointer.1 < sbWi then
-        let nowMs ← IO.monoMsNow
+        let (app', nowMs) ← stepMono app
+        app := app'
         let gapMs : Nat := if app.sbLastMs > 0 && nowMs > app.sbLastMs then nowMs - app.sbLastMs else 0
         let rawVel :=
           if app.sbLastMs == 0 || gapMs > 115 then 0.0
@@ -1281,7 +1421,10 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       if st == .released && app.textCommittedSyms.contains sym then
         app := { app with textCommittedSyms := app.textCommittedSyms.erase sym }
         continue
-      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+      let (sKey, tgtKey) := (app.routableShell false).routeKey (st != .released) (sym == 0xff1b) false
+      app := { app with shellCtrl := sKey }
+      if tgtKey == .content then
+        WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
       for b in webButtonsToReleaseOnLeave app do
         WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
@@ -1290,7 +1433,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         damage := full rt
       app := { app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false,
                         sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none,
-                        pointerInside := false, hoverStale := false }
+                        pointerInside := false, hoverStale := false,
+                        shellCtrl := app.shellCtrl.onBlurOrLeave }
     | .text t =>
       -- Non-ASCII UTF-8 from XKB dead-key / Compose / non-US layouts commits directly through OrbIme.
       if t.utf8ByteSize > 1 then WebView.sendInput app.wv (.imeCommit 0 0 t)
@@ -1299,7 +1443,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
         for b in webButtonsToReleaseOnLeave app do
           WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
             b.toUInt32 false (wpeMods app.mods))
-        app := { app with mods := 0, buttons := [], grab := none, resizingSidebar := false, textCommittedSyms := [] }
+        app := { app with mods := 0, buttons := [], grab := none, resizingSidebar := false, textCommittedSyms := [],
+                          shellCtrl := app.shellCtrl.onBlurOrLeave }
       WebView.sendInput app.wv (.focus f)
     | .imeBatch before after commit preedit cb ce =>
       if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
@@ -1310,7 +1455,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   app := { app with pending := #[] }
   -- Advance native sidebar kinetic inertia at display refresh rate (tau = 380 ms).
   if app.sbCoasting then
-    let nowMs ← IO.monoMsNow
+    let (app', nowMs) ← stepMono app
+    app := app'
     let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then min 64.0 (Float.ofNat (nowMs - app.sbLastMs)) else 8.0
     if dtMs > 0.0 then
       let decay := Float.exp (-dtMs / 380.0)
@@ -1336,7 +1482,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     app := a
     if repaint then damage := full rt
   -- A page whose script never returns cannot report itself: ping it while the window is in use.
-  let wdNow ← IO.monoMsNow
+  let (app', wdNow) ← stepMono app
+  app := app'
   if PageWatchdog.shouldPing app.watchdog wdNow app.listening rt.windowFocused && app.wv.raw != 0 then
     runJs app.wv PageWatchdog.pingJs
     app := { app with watchdog := PageWatchdog.sent app.watchdog wdNow }
@@ -1347,12 +1494,13 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   app := { app with watchdog := wd }
   -- Replay an unconfirmed mission selection if the page was still booting or busy on the first send.
   if let some (kind, target, prevPrimary, sentMs, tries) := app.pendingSelect then
-    let nowMs ← IO.monoMsNow
+    let (app', nowMs) ← stepMono app
+    app := app'
     if tries >= 8 then
       app := { app with pendingSelect := none }
       -- Re-fetch canonical rows so any unconfirmed optimistic highlight snaps back to the
       -- webview's real active mission instead of staying stuck on a stale row.
-      if app.wv.raw != 0 then
+      if !app.demoMode && app.wv.raw != 0 then
         runJs app.wv WpeSidebar.jsFetchRows
     else if nowMs >= sentMs + 250 then
       if app.wv.raw != 0 then
@@ -1379,7 +1527,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
     if app.sbCoasting then pure true
     else if app.sbLastMs == 0 then pure false
     else
-      let now ← IO.monoMsNow
+      let (app', now) ← stepMono app
+      app := app'
       pure (now >= app.sbLastMs && now - app.sbLastMs < 120)
   let nextHover : Option Nat :=
     if !palNow.isOpen && app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
@@ -1401,7 +1550,8 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   let runningVisible := WpeSidebar.hasVisibleRunningRow sbNow logicalH
   let mut nextPhase := app.lastSpinnerPhase
   if WpeSidebar.spinnerTimerActive rt.windowFocused visible sbNow logicalH then
-    let now ← IO.monoMsNow
+    let (app', now) ← stepMono app
+    app := app'
     let phase := (now / 83 % 12) * 5
     if phase != app.lastSpinnerPhase then
       nextPhase := phase
@@ -1434,9 +1584,10 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       | .dmabuf id .. => some id
       | _ => none
     if !app.listening then
-      runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsHoverReplay
-      runJs app.wv WpeSidebar.jsFetchRows
+      if !app.demoMode then
+        runJs app.wv WpeSidebar.jsListen
+        runJs app.wv WpeSidebar.jsFetchRows
     return ({ app with image := some img, gen, takenAt := rt.framesRendered, listening := true, imageId, retiring }, full rt)
 
 /-- Build and shape a single context-menu panel (`items` inside logical rect `r`). -/
@@ -1538,7 +1689,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
   let mut atlas := rt.atlas
   if m.visible then
     let aRef ← IO.mkRef atlas
-    let now ← IO.monoMsNow
+    let now := max rt.app.shellCtrl.lastClockMs (← IO.monoMsNow)
     let req := WpeSidebar.request m rt.app.sidebarWidth (h * 120 / max 1 sc) sc now
     let fr ← prepareSidebarFrame req aRef rt.app.sidebarCache shape now
       (gtkParity := false) (canBack := rt.app.canBack) (canForward := rt.app.canForward)
@@ -1684,19 +1835,20 @@ abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontH
   Text.FontHandle → Text.FontHandle → Nat → WidgetNode → IO (Text.GlyphAtlasCache × WidgetNode)
 
 /-- Opens the window and runs it until it is closed. -/
-def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
+def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) (demoPreset? : Option String := none) : IO UInt32 := do
   if (← IO.getEnv "ORB_UI_ROOT").getD "" == "" && (← IO.getEnv "ORB_DIST_DIR").getD "" == "" then
     IO.eprintln "orb-desktop --leanui-wpe: set ORB_UI_ROOT to the built web UI"
     return 2
-  let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
+  let demoMode := demoPreset?.isSome
+  let sidebar ← IO.mkRef ({ visible := !demoMode } : WpeSidebar.Model)
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
   let palette ← IO.mkRef ({} : WpePalette.Model)
-  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
+  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette, sidebarVisible := !demoMode, demoMode }
   let wl ← Wayland.openWindow "Orb" "orb-desktop" cfg.width cfg.height cfg.scale120
   let (bw, bh) := wl.deviceBufferSize
-  let sbW0 := sidebarDevW wl.scale120 true sidebarDefaultW
+  let sbW0 := sidebarDevW wl.scale120 (!demoMode) sidebarDefaultW
   let wantZeroCopy := wl.hasLinuxDmabuf && cfg.gpuMode != .disabled && cfg.gpuMode != .lavapipe && cfg.gpuMode != .present
-  -- Spawn orb-webview-host + orb-locald in parallel while Vulkan and FreeType/Fontconfig initialize.
+  -- Spawn orb-webview-host (+ orb-locald when not in demo mode) in parallel while Vulkan and FreeType/Fontconfig initialize.
   let wvTask ← IO.asTask (prio := .dedicated) do
     WebView.create (max 1 (bw - min bw sbW0)).toUInt32 (max 1 bh).toUInt32 wl.scale120.toUInt32 wantZeroCopy
   let rt0 ← initRuntimeOn { cfg with title := "Orb" } wl placeholder
@@ -1709,14 +1861,16 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     shutdownRuntime rt0
     return 1
   try
-    WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
+    let baseUrl := (← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/"
+    WebView.loadURL wv (appendDemoQuery baseUrl demoPreset?)
     let fd ← WebView.fd wv
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome ||
-            spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible ||
-            PageWatchdog.needsTimer rt.app.watchdog)
+          (animationVisible := fun rt =>
+            let spinner := spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible
+            let tick := needsAnimationTick rt.app.sbCoasting false spinner false
+            needsFrame tick rt.app.pendingSelect.isSome (PageWatchdog.needsTimer rt.app.watchdog))
           (animationPeriodMs := fun rt =>
             if rt.app.sbCoasting then 8
             else if rt.app.pendingSelect.isSome ||
@@ -1781,6 +1935,11 @@ def selfTest : IO Unit := do
   let (aLoaded, _) ← handleMessage { app0 with listening := false } "{\"command\":\"__leanui_loaded\"}"
   unless aLoaded.listening do
     throw (IO.userError "WpeShell: __leanui_loaded did not restore listening state")
+  let (dark, _) ← handleMessage app0 "{\"command\":\"__leanui_theme\",\"args\":\"dark\"}"
+  let (loaded, _) ← handleMessage dark "{\"command\":\"__leanui_loaded\"}"
+  let (light, _) ← handleMessage loaded "{\"command\":\"__leanui_theme\",\"args\":\"light\"}"
+  unless loaded.systemTheme == some "dark" && light.systemTheme == some "light" do
+    throw (IO.userError "WpeShell: lost system theme across page load or live switch")
   -- Sidebar & divider cursor shapes.
   let sb : WpeSidebar.Model :=
     { rowMeta := #[{ rid := "m:1", kind := "mission", target := "m:1", expandable := false }]
@@ -1942,5 +2101,40 @@ def selfTest : IO Unit := do
          !spinnerAnimationActive true false true &&
          !spinnerAnimationActive true true false do
     throw (IO.userError "WpeShell: spinnerAnimationActive gate mismatch")
+  -- Demo CLI/env parsing, argument stripping, and URL query annotation.
+  unless parseDemoPreset [] none == none &&
+         parseDemoPreset [] (some "1") == some "showcase" &&
+         parseDemoPreset [] (some "true") == some "showcase" &&
+         parseDemoPreset [] (some "showcase") == some "showcase" &&
+         parseDemoPreset [] (some "stress") == some "stress" &&
+         parseDemoPreset [] (some "STRESS") == some "stress" &&
+         parseDemoPreset [] (some "0") == none &&
+         parseDemoPreset [] (some "false") == none &&
+         parseDemoPreset ["--demo"] none == some "showcase" &&
+         parseDemoPreset ["--demo=showcase"] none == some "showcase" &&
+         parseDemoPreset ["--demo=stress"] none == some "stress" &&
+         parseDemoPreset ["--demo=1"] none == some "showcase" &&
+         parseDemoPreset ["--demo=true"] none == some "showcase" &&
+         parseDemoPreset ["--demo=0"] (some "1") == none &&
+         parseDemoPreset ["--demo=false"] (some "stress") == none &&
+         parseDemoPreset ["--demo", "stress"] none == some "stress" &&
+         parseDemoPreset ["--demo", "showcase"] none == some "showcase" &&
+         parseDemoPreset ["--demo", "--width", "1280"] none == some "showcase" &&
+         parseDemoPreset ["--width", "1280", "--demo", "stress", "--dark"] (some "showcase") == some "stress" do
+    throw (IO.userError "WpeShell: parseDemoPreset mismatch")
+  unless stripDemoArgs ["--demo"] == [] &&
+         stripDemoArgs ["--demo=stress", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--demo", "stress", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--demo", "--width", "1280"] == ["--width", "1280"] &&
+         stripDemoArgs ["--width", "1280", "--demo=showcase", "--dark"] == ["--width", "1280", "--dark"] &&
+         stripDemoArgs ["--width", "1280"] == ["--width", "1280"] do
+    throw (IO.userError "WpeShell: stripDemoArgs mismatch")
+  unless appendDemoQuery "tauri://localhost/" none == "tauri://localhost/" &&
+         appendDemoQuery "tauri://localhost/" (some "showcase") == "tauri://localhost/?demo=1&preset=showcase" &&
+         appendDemoQuery "http://127.0.0.1:1430/" (some "stress") == "http://127.0.0.1:1430/?demo=1&preset=stress" &&
+         appendDemoQuery "http://127.0.0.1:1430/?foo=bar" (some "stress") == "http://127.0.0.1:1430/?foo=bar&demo=1&preset=stress" &&
+         appendDemoQuery "tauri://localhost/#inbox" (some "showcase") == "tauri://localhost/?demo=1&preset=showcase#inbox" &&
+         appendDemoQuery "tauri://localhost/?a=1#inbox" (some "stress") == "tauri://localhost/?a=1&demo=1&preset=stress#inbox" do
+    throw (IO.userError "WpeShell: appendDemoQuery mismatch")
 
 end OrbDesktop.WpeShell

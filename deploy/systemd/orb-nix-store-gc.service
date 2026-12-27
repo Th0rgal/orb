@@ -1,0 +1,16 @@
+[Unit]
+Description=Reclaim unreferenced Nix store paths when the store filesystem is under pressure
+ConditionFileIsExecutable=/nix/var/nix/profiles/default/bin/nix-store
+ConditionPathIsDirectory=/nix/store
+After=nix-daemon.service
+
+[Service]
+Type=oneshot
+# Use df's available-space denominator, excluding root-only filesystem blocks.
+ExecCondition=/usr/bin/python3 -I -c "import os,sys; s=os.statvfs('/nix/store'); sys.exit(0 if s.f_blocks-s.f_bfree >= 3*s.f_bavail else 1)"
+ExecStart=/nix/var/nix/profiles/default/bin/nix-store --gc --max-freed 68719476736
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+PrivateTmp=yes

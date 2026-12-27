@@ -18,6 +18,7 @@ import { isLive } from "./missionStatus";
 import { messageImages } from "./messageImages";
 import { messagePresentation as parseMessagePresentation } from "./messagePresentation";
 import { remoteLog as parseRemoteLog } from "./remoteLog";
+import { isDemoMode } from "./demo/demoMode";
 import { sideQuestionKey } from "./sideQuestionStorage";
 import type { StreamItem } from "./transcriptModel";
 import { workSummary } from "./workModel";
@@ -100,6 +101,7 @@ function ensureCacheLoaded(): Record<string, InboxDigest> {
 }
 
 function persistCache(cache: Record<string, InboxDigest>): void {
+  if (isDemoMode()) return;
   try {
     const keys = Object.keys(cache);
     if (keys.length > MAX_CACHE_ENTRIES) {

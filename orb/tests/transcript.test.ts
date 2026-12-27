@@ -103,10 +103,10 @@ it("replays native Grok canary without duplicating final assistant_message + tex
   expect(texts(buildTranscript([final("Same","a"),ev("user_message",{content:"Again"}),final("Same","b")]))).toHaveLength(2);
 });
 
-it("does not reattach a distinct later snapshot to lastFinal in the same user turn",()=>{
-  expect(texts(buildTranscript([final("First"),tool,result,snap("Second")]))).toMatchObject([{text:"First",live:false},{text:"Second"}]);
-  expect(texts(buildTranscript([final("First"),snap("Second")]))).toMatchObject([{text:"First",live:false},{text:"Second"}]);
-  expect(texts(buildTranscript([final("First"),ev("text_delta",{content:" more",mode:"delta"})]))).toMatchObject([{text:"First",live:false},{text:" more"}]);
+it("requires a new turn or a newer sequence for text after a finalized answer",()=>{
+  expect(texts(buildTranscript([final("First"),tool,result,snap("Second")]))).toMatchObject([{text:"First",live:false}]);
+  expect(texts(buildTranscript([final("First"),snap("Second")]))).toMatchObject([{text:"First",live:false}]);
+  expect(texts(buildTranscript([final("First"),ev("text_delta",{content:" more",mode:"delta"})]))).toMatchObject([{text:"First",live:false}]);
   expect(texts(buildTranscript([final("Same"),snap("Same")]))).toMatchObject([{text:"Same",live:false}]);
 });
 
@@ -222,6 +222,7 @@ it("strips standalone GOAL_COMPLETE markers from finalized goal answers after fo
   final("Preflight check passed.\n\n<!-- GOAL_COMPLETE -->\n", "a1"),
   ev("user_message", { content: "What is the status?" }),
   final("Already complete.\n```html\n<!-- GOAL_COMPLETE -->\n```", "a2"),
+  ev("user_message", { content: "Continue" }),
   snap("Streaming...\n<!-- GOAL_COMPLETE -->"),
  ];
  const projected = stripGoalCompletionMarkers(buildTranscript(events));
