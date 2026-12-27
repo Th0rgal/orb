@@ -4093,6 +4093,10 @@ private fun OrbRenameConversationDialog(
     )
 }
 
+/** "smart · openai/gpt-6.3-astra · Working": the chosen route, the model that answered, the state. */
+internal fun missionAgentSummary(agent: String, servedModel: String?, status: String): String =
+    listOf(agent, servedModel.orEmpty(), status).filter { it.isNotBlank() }.joinToString(" · ")
+
 @Composable
 private fun OrbConversationHeaderMenu(
     expanded: Boolean,
@@ -4143,14 +4147,27 @@ private fun OrbConversationHeaderMenu(
             }
             val shortModel = selectedModel.substringAfterLast('/')
             val agentText = shortModel.ifEmpty { OrbAgentCatalog.backendLabel(selectedBackend.ifEmpty { "Agent" }, backends) }
-            val summary = listOf(agentText, statusText).filter { it.isNotEmpty() }.joinToString(" · ")
+            // A route such as builtin/smart can move between models, so ask each time the menu opens.
+            var servedModel by remember(missionId, selectedModel) { mutableStateOf<String?>(null) }
+            LaunchedEffect(expanded, missionId, selectedModel) {
+                if (!expanded || isCloudMission) return@LaunchedEffect
+                try {
+                    val detail = core.fetchDict("/api/control/missions/${core.encodeComponent(missionId)}?include_history=false")
+                    servedModel = OrbJSON.str(detail, "served_model")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The menu still works without this detail.
+                }
+            }
+            val summary = missionAgentSummary(agentText, servedModel, statusText)
             if (summary.isNotEmpty()) {
                 Text(
                     text = summary,
                     color = OrbStyle.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )

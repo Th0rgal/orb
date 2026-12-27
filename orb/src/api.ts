@@ -1433,6 +1433,8 @@ export interface Mission {
   scheduling?: { owner: "sandboxed"; durable: boolean; native_schedule_wakeup: boolean; native_cron: boolean; transport: "mcp" | "acp_mcp" | "local_command" | "unavailable" };
   continuation?: import("./continuations").ContinuationSummary | null;
   autonomous_decisions?: { question: string; chosen: string; reason: "timeout" | "afk"; timestamp: string }[];
+  /** "provider/model" that last answered when `model_override` names a route such as builtin/smart. */
+  served_model?: string | null;
   /** Authoritative pending direct children, including those absent from the sidebar. */
   live_children_count?: number;
   /** The mission that launched this one through the MCP, if any. */

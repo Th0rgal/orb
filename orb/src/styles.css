@@ -2332,7 +2332,9 @@ button.fork-trigger:hover { color: var(--fg); }
 .session-preview-row { display: flex; align-items: flex-start; gap: 9px; margin: 8px 0; overflow-wrap: anywhere; }
 .session-preview-row > svg { width: 14px; height: 14px; margin-top: 2px; flex: none; opacity: .7; }
 .session-preview-row > div, .session-preview-row > span { min-width: 0; }
+.session-preview-served { color: var(--fg-3); overflow-wrap: anywhere; }
 .session-preview-secondary { display: block; color: var(--fg-3, var(--fg-2)); font-size: 12px; margin-top: 2px; }
+.session-preview-project + .popover-foot { margin-top: 10px; }
 .session-preview-project { border-top: 1px solid var(--stroke-soft); margin-top: 12px; padding-top: 9px; font-size: 12px; overflow-wrap: anywhere; }
 
 .session-title:has(> .goal-tag) { padding-left: var(--session-inset); }
