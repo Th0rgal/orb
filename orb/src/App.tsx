@@ -2507,7 +2507,7 @@ export default function App() {
           </Switch>
         </div>
         {/* A mission view portals its Chapters navigation here, beside the title-bar icons. */}
-        <Show when={isDemoMode() && !getDemoConfig().freeze}>
+        <Show when={isDemoMode()}>
           <div
             class="demo-pill"
             data-testid="demo-pill"

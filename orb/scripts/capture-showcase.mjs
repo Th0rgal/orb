@@ -355,6 +355,10 @@ async function waitForUiReady(page) {
 async function settle(page) {
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(500);
+  // The preset switch is for people trying the demo, not part of the product. The header is redrawn
+  // as pages load, so hide it last.
+  await page.evaluate(() => document.querySelectorAll(".demo-pill").forEach((pill) => pill.style.setProperty("display", "none", "important")));
+  if (await page.locator(".demo-pill").first().isVisible()) throw new Error("The demo preset switch is in the picture");
   const alerts = await page.locator("[role=alert]:visible").allInnerTexts();
   if (alerts.length) throw new Error(`The page shows an error: ${alerts.join(" | ")}`);
 }
