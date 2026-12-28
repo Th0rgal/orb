@@ -1335,3 +1335,18 @@ it('queues once when a seemingly idle panel discovers a running side agent',asyn
  expect(queueFollowUpMock.fn).not.toHaveBeenCalled();
  expect(screen.queryByText('Question not sent')).toBeNull();
 });
+
+it('does not turn a side Send double click into Stop when the button changes',async()=>{
+ const [busy,setBusy]=createSignal(false);
+ const send=vi.fn(()=>{setBusy(true);return true;}),stop=vi.fn();
+ render(()=><Composer sideQuestion picker={false} placeholder="Ask twice" busy={busy()} onSend={send} onStop={stop}/>);
+ fireEvent.input(screen.getByPlaceholderText('Ask twice'),{target:{value:'Question'}});
+ const pointer={clientX:200,clientY:100,detail:1};
+ fireEvent.click(screen.getByTitle('Send'),pointer);
+ const button=await screen.findByTitle('Stop');
+ fireEvent.click(button,pointer);
+ expect(send).toHaveBeenCalledTimes(1);
+ expect(stop).not.toHaveBeenCalled();
+ fireEvent.click(button,{detail:0});
+ expect(stop).toHaveBeenCalledTimes(1);
+});

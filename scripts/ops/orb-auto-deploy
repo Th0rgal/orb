@@ -1,12 +1,43 @@
 #!/usr/bin/env bash
 # orb-auto-deploy: hourly prod deploy of master when it is green and new.
 # Approved by Thomas on 17 Nov for unattended operation. It only starts the
-# governed `orb-deploy` (build, Core and Node self-tests, dev, health check,
+# governed `orb-deploy` (CI's tested build, dev, health check, canaries,
 # prod with backup and automatic rollback); it never deploys a red or pending
-# commit and never runs while another deploy is active.
+# commit and never runs while another deploy is active. When CI has no build for
+# the commit yet, orb-deploy changes nothing and the next hour tries again.
 set -euo pipefail
 REPO=Th0rgal/orb
-api() { curl -fsS -m 20 -H "User-Agent: orb-auto-deploy" "https://api.github.com/repos/$REPO/$1"; }
+TOKEN_FILE="${ORB_RELEASE_TOKEN_FILE:-/root/.config/sandboxed-sh/development-identity/current/github-token}"
+# Without the token this host shares 60 requests an hour with everything else on its address, and
+# a third of the hourly runs were refused. curl reads it from stdin, never from its arguments.
+api() {
+  local header=""
+  if [[ -s "$TOKEN_FILE" ]]; then header="Authorization: Bearer $(<"$TOKEN_FILE")"; fi
+  curl -fsS -m 20 -H "User-Agent: orb-auto-deploy" -H @- "https://api.github.com/repos/$REPO/$1" <<< "$header"
+}
+# What orb-monitor reads to say that production has fallen behind (check_deploy_lag). `behind_since`
+# survives newer commits, so a busy master cannot keep resetting it.
+LAG_FILE="${ORB_DEPLOY_LAG_FILE:-/var/lib/orb-deploy/lag.json}"
+note_lag() { # live build, newest green commit ("" when production has it)
+  python3 - "$LAG_FILE" "$1" "$2" <<'PY' || echo "orb-auto-deploy: could not write $LAG_FILE" >&2
+import json, os, sys, time
+path, prod, green = sys.argv[1:4]
+try:
+    with open(path) as f:
+        old = json.load(f)
+except (OSError, ValueError):
+    old = {}
+now = int(time.time())
+since = None
+if green:
+    known = old.get("behind_since") if old.get("prod") == prod else None
+    since = known if type(known) is int else now
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path + ".tmp", "w") as f:
+    json.dump({"checked": now, "prod": prod, "green": green or prod, "behind_since": since}, f)
+os.replace(path + ".tmp", path)
+PY
+}
 # A deploy that has run for more than two hours is stuck (on 18 Nov orb-core-test
 # hung for 4.5 hours in self-test and blocked every later deploy). Nothing is
 # installed before the self-tests pass, so stopping it is safe; the master gets
@@ -38,22 +69,24 @@ PY
 fi
 # The newest master commit whose CI passed: merges often land faster than CI,
 # so the head is usually still running and must not block every deploy.
-sha=$(api "actions/runs?branch=master&event=push&per_page=30" | python3 -c '
+sha=$(api "actions/workflows/ci.yml/runs?branch=master&event=push&status=success&per_page=5" | python3 -c '
 import json,sys
-runs=[r for r in json.load(sys.stdin)["workflow_runs"] if r["name"]=="CI"]
-ok=[r for r in runs if r["status"]=="completed" and r["conclusion"]=="success"]
-print(ok[0]["head_sha"] if ok else "")') || { echo "GitHub runs unavailable or not JSON; skip"; exit 0; }
+ok=[r for r in json.load(sys.stdin)["workflow_runs"] if r["status"]=="completed" and r["conclusion"]=="success"]
+print(ok[0]["head_sha"] if ok else "")' 2>/dev/null) || { echo "GitHub runs unavailable or not JSON; skip"; exit 0; }
 if [[ -z "$sha" ]]; then echo "no green master commit among recent runs; skip"; exit 0; fi
 live=$(curl -fsS -m 10 http://127.0.0.1:3000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build",""))') || { echo "prod health unavailable; skip"; exit 0; }
-if [[ "$live" == "$sha" ]]; then echo "prod already on $sha"; exit 0; fi
+if [[ "$live" == "$sha" ]]; then note_lag "$live" ""; echo "prod already on $sha"; exit 0; fi
 # Never move prod backwards. A commit merged before its CI finished can be live
 # while the newest green run is still an older commit: on 29 Nov that put prod
 # back on a build without three fixes for 7.5 hours. Deploy only when the green
 # commit is strictly ahead of the live build; an unreadable comparison skips.
 rel=$(api "compare/$live...$sha" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))') || rel=""
 if [[ "$rel" != "ahead" ]]; then
+  # "behind": production runs something newer than the newest green commit. Nothing is missing.
+  if [[ "$rel" == "behind" ]]; then note_lag "$live" ""; fi
   echo "green $sha is not ahead of prod $live (compare: ${rel:-unavailable}); skip"; exit 0
 fi
+note_lag "$live" "$sha"
 # A commit whose deploy already failed is not retried: the master gets the log
 # tail once and assigns a fix; the next green commit is deployed as usual.
 LOG=/var/log/orb-deploy.log

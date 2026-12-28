@@ -3,6 +3,7 @@
 import io
 import json
 import platform
+import re
 import subprocess
 import struct
 import sys
@@ -297,6 +298,150 @@ class PackageRoundTrip(unittest.TestCase):
                 with self.assertRaisesRegex(r.ReleaseError, f"missing built binary .*{name}"):
                     r.package(self.tmp / "out2", TREE, "c" * 40, root=self.root, arch="x86_64")
                 binary.write_bytes(x86_elf())
+
+
+class CoreRelease(unittest.TestCase):
+    """`fetch --core-rev`: which commit's build a deploy may install, and what each failure means."""
+
+    DOMAINS = ('[[domain]]\nname = "lean"\npaths = ["lean/*"]\njobs = ["test"]\n'
+               '[[domain]]\nname = "ci"\npaths = ["ci/*"]\nfull = true\n'
+               '[[domain]]\nname = "notes"\npaths = ["notes/*"]\njobs = []\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q", "-b", "master")
+        self.commit({"ci/domains.toml": self.DOMAINS, "lean/Core.lean": "1", "notes/a.md": "1"})
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+            cwd=self.root, text=True).strip()
+
+    def commit(self, files: dict) -> str:
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def fetched(self, published: dict, limit: int = 200):
+        """The commit whose build is installed. `published` maps a commit to what its lookup raises."""
+        rev, asked = self.git("rev-parse", "HEAD"), []
+        trees = {r.tree_of(c, cwd=self.root): (c, error) for c, error in published.items()}
+
+        def fetch(gh, tree, dest, arch, gated=False):
+            self.assertTrue(gated)
+            asked.append(tree)
+            commit, error = trees.get(tree, (None, r.NoRelease("none")))
+            if error:
+                raise error
+            return {"commit": commit}
+
+        with patch.object(r, "fetch", fetch), patch("sys.stderr", io.StringIO()):
+            return r.fetch_core(None, rev, self.root / "out", "x86_64", limit, self.root)["commit"], len(asked)
+
+    def test_a_commit_without_lean_changes_uses_the_build_it_was_tested_with(self):
+        built = self.commit({"lean/Core.lean": "2"})
+        for n in range(30):
+            self.commit({"notes/a.md": f"v{n}"})
+        self.assertEqual(self.fetched({built: None}), (built, 31))
+        exact = self.commit({"notes/a.md": "last"})
+        self.assertEqual(self.fetched({built: None, exact: None}), (exact, 1), "its own build comes first")
+
+    def test_a_lean_change_never_reaches_back_past_itself(self):
+        old = self.commit({"notes/a.md": "2"})
+        for change in ({"lean/Core.lean": "2"}, {"lean/New.lean": "1"}, {"lean/Core.lean": None},
+                       {"ci/domains.toml": self.DOMAINS + "\n"}, {"unclaimed.txt": "1"}):
+            with self.subTest(change=change):
+                self.git("reset", "-q", "--hard", old)
+                self.commit(change)
+                self.commit({"notes/a.md": "3"})
+                with self.assertRaises(r.NoRelease):
+                    self.fetched({old: None})
+
+    def test_moving_a_lean_file_away_counts_as_a_lean_change(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("mv", "lean/Core.lean", "notes/Core.lean")
+        self.commit({})
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None})
+
+    def test_a_bad_or_unreachable_release_ends_the_search(self):
+        old = self.commit({"notes/a.md": "2"})
+        new = self.commit({"notes/a.md": "3"})
+        for error in (r.ReleaseError("checksum mismatch"), r.Unreachable("timeout")):
+            with self.subTest(error=error), self.assertRaises(type(error)) as caught:
+                self.fetched({new: error, old: None})
+            self.assertNotIsInstance(caught.exception, r.NoRelease)
+
+    def test_binaries_wait_for_the_other_required_checks(self):
+        class Runs(r.GitHub):
+            def __init__(self, jobs):
+                super().__init__("tok", opener=object())
+                self.jobs = jobs
+
+            def get_json(self, path):
+                return {"jobs": [{"name": n, "conclusion": c} for n, c in self.jobs]}
+
+        run = {"id": 1, "status": "in_progress", "conclusion": None}
+        self.assertTrue(Runs([]).gate_passed({"id": 1, "status": "completed", "conclusion": "success"}))
+        for jobs, passed in ([[("Test", "success")], False], [[("Test", "success"), ("CI OK", None)], False],
+                             [[("CI OK", "failure")], False], [[("Advisory", "failure"), ("CI OK", "success")], True]):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(Runs(jobs).gate_passed(run), passed)
+
+    def test_every_file_compiled_into_the_binaries_makes_ci_build_them_again(self):
+        root = Path(__file__).resolve().parents[1]
+        import ci_plan
+        domains, embedded = ci_plan.load_domains(), set()
+        for package in ("Orb", "LeanMesh", "OrbNetLeaf", "OrbBin", "OrbNode", "OrbCore"):
+            for source in (root / "lean" / package).rglob("*.lean"):
+                if ".lake" in source.parts:
+                    continue
+                embedded.add(source.relative_to(root))
+                for name in re.findall(r'include_(?:str|bytes)\s+"([^"]+)"', source.read_text()):
+                    embedded.add((source.parent / name).resolve().relative_to(root))
+        self.assertIn(Path("orb/src/modelSuccessors.json"), embedded)
+        missed = [str(p) for p in embedded if "test" not in ci_plan.plan([p.as_posix()], domains)["jobs"]]
+        self.assertEqual(missed, [])
+
+
+class ExitCodes(unittest.TestCase):
+    def run_fetch(self, opener) -> int:
+        gh = r.GitHub("secret", repo="o/orb", opener=opener)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r, "GitHub", return_value=gh), \
+                patch.dict("os.environ", {"GH_TOKEN": "secret"}), patch("sys.stderr", io.StringIO()):
+            return r.main(["fetch", "--tree", TREE, "--dest", str(Path(tmp) / "d")])
+
+    def test_only_a_missing_release_or_an_unreachable_github_is_worth_retrying(self):
+        def http(code, headers=()):
+            message = Message()
+            for key, value in headers:
+                message[key] = value
+            return urllib.error.HTTPError("https://api.github.com/x", code, "x", message, io.BytesIO())
+
+        class Broken(io.BytesIO):
+            def read(self, *_):
+                raise TimeoutError("read timed out")
+
+        cases = [(urllib.error.URLError("no route"), 75), (TimeoutError("slow"), 75), (http(502), 75), (http(429), 75),
+                 (http(403, [("X-RateLimit-Remaining", "0")]), 75), (http(403), 1), (http(401), 1), (http(404), 1),
+                 (io.BytesIO(b'{"artifacts": []}'), 75), (Broken(), 75)]
+        for answer, code in cases:
+            class Opener:
+                def open(self, req, timeout=None):
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+            with self.subTest(answer=repr(answer)):
+                self.assertEqual(self.run_fetch(Opener()), code)
 
 
 class TokenHandling(unittest.TestCase):
