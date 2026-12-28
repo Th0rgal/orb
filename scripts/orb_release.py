@@ -13,7 +13,8 @@ Commands:
   check-x86-isa FILE                              check a staged Linux executable
   package  --out DIR [--tree T] [--commit C]      (CI) tar the built binaries
   pack-cas --out DIR [--tree T] [--commit C]      (CI) export the turbo-lean CAS
-  fetch    --tree T --dest DIR                    download, verify, unpack binaries
+  fetch    --core-rev C --dest DIR                the binaries for commit C, see below
+  fetch    --tree T --dest DIR                    download, verify, unpack one exact tree
   cache-pull [--rev REV]                          import the nearest ancestor's CAS pack
 
 Trust: only artifacts uploaded by `.github/workflows/ci.yml` runs of this
@@ -25,11 +26,17 @@ never to the blob storage the download redirects to.
 
 Tree, not commit: a squash merge onto an unchanged master has exactly the tree
 the PR's merge ref was tested with, so its artifact serves the master commit.
+
+A commit that changes no Lean input has no artifact of its own: CI skips the Test
+job. `--core-rev` then takes the nearest ancestor's, by the same rule CI skipped it.
+Exit 75 means "not published yet, or GitHub is unreachable: try again later". Any
+other failure is real, and a bad artifact never falls back to an older one.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -74,7 +81,19 @@ MANIFEST = "manifest.json"
 
 
 class ReleaseError(Exception):
-    pass
+    """A published release that must not be installed, or a local failure."""
+
+
+class NoRelease(ReleaseError):
+    """CI has not published a usable release (yet). Worth asking again later."""
+
+
+class Unreachable(Exception):
+    """GitHub did not answer. Says nothing about whether a release exists."""
+
+
+# EX_TEMPFAIL: nothing is wrong and nothing changed; the same command can succeed later.
+EXIT_RETRY = 75
 
 
 def sha256_file(path: Path) -> str:
@@ -338,6 +357,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
+# The job every required check feeds. Advisory jobs can fail without failing it.
+GATE_JOB = "CI OK"
+
+
 class GitHub:
     def __init__(self, token: str, repo: str = REPO, opener=None):
         self.token, self.repo = token, repo
@@ -350,11 +374,27 @@ class GitHub:
             if urllib.parse.urlsplit(url).netloc != "api.github.com":
                 raise ReleaseError(f"refusing to send the token to {url}")
             headers["Authorization"] = f"Bearer {self.token}"
-        return self.opener.open(urllib.request.Request(url, headers=headers), timeout=60)
+        try:
+            return self.opener.open(urllib.request.Request(url, headers=headers), timeout=60)
+        except urllib.error.HTTPError as e:
+            # 403 is a rate limit only when GitHub says so. Otherwise the token is wrong.
+            limited = e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"
+            if e.code == 429 or e.code >= 500 or limited:
+                raise Unreachable(f"GitHub answered {e.code}") from e
+            raise
+        except NETWORK_ERRORS as e:
+            raise Unreachable(f"GitHub is unreachable: {e}") from e
+
+    @staticmethod
+    def _read(resp, size: int = -1) -> bytes:
+        try:
+            return resp.read(size)
+        except NETWORK_ERRORS as e:
+            raise Unreachable(f"GitHub stopped answering: {e}") from e
 
     def get_json(self, path: str) -> dict:
         with self._request(f"{API}{path}", auth=True) as resp:
-            return json.load(resp)
+            return json.loads(self._read(resp))
 
     def download(self, url: str, dest: Path, limit: int = MAX_ZIP_BYTES) -> None:
         """GitHub answers 302 to a signed blob URL. Follow it without the token."""
@@ -369,7 +409,7 @@ class GitHub:
             resp = self._request(location, auth=False)
         with resp, open(dest, "wb") as f:
             total = 0
-            for chunk in iter(lambda: resp.read(1 << 20), b""):
+            for chunk in iter(lambda: self._read(resp, 1 << 20), b""):
                 total += len(chunk)
                 if total > limit:
                     raise ReleaseError("artifact larger than the download limit")
@@ -382,6 +422,20 @@ class GitHub:
                 and (run.get("repository") or {}).get("full_name") == self.repo):
             return run
         return None
+
+    def gate_passed(self, run: dict) -> bool:
+        """The Test job uploads its binaries before the other required jobs finish."""
+        if run.get("status") == "completed" and run.get("conclusion") == "success":
+            return True
+        for page in range(1, 4):
+            jobs = self.get_json(f"/repos/{self.repo}/actions/runs/{run['id']}/jobs"
+                                 f"?filter=latest&per_page=100&page={page}").get("jobs") or []
+            for job in jobs:
+                if job.get("name") == GATE_JOB:
+                    return job.get("conclusion") == "success"
+            if len(jobs) < 100:
+                break
+        return False
 
     def artifacts(self, name: str | None = None, pages: int = 1) -> list[dict]:
         out = []
@@ -462,18 +516,22 @@ def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
     return manifest
 
 
-def fetch(gh: GitHub, tree: str, dest: Path, arch: str) -> dict:
+def fetch(gh: GitHub, tree: str, dest: Path, arch: str, gated: bool = False) -> dict:
+    """Install the release of one exact tree. `gated` also requires its run's CI OK."""
     name = release_name(tree, arch)
     candidates = newest_first(gh.artifacts(name))
     if not candidates:
-        raise ReleaseError(f"no artifact {name}")
+        raise NoRelease(f"no artifact {name}")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    errors = []
+    errors, skipped = [], []
     for artifact in candidates[:3]:
         run_id = artifact["workflow_run"]["id"]
         run = gh.trusted_run(run_id)
         if run is None:
-            errors.append(f"run {run_id} is not this repository's {WORKFLOW_PATH}")
+            skipped.append(f"run {run_id} is not this repository's {WORKFLOW_PATH}")
+            continue
+        if gated and not gh.gate_passed(run):
+            skipped.append(f"run {run_id} has not passed {GATE_JOB}")
             continue
         with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
             work = Path(tmp)
@@ -486,7 +544,43 @@ def fetch(gh: GitHub, tree: str, dest: Path, arch: str) -> dict:
                 continue
         manifest["source_run"] = run.get("html_url")
         return manifest
-    raise ReleaseError("; ".join(errors) or f"no usable artifact {name}")
+    if errors:
+        raise ReleaseError("; ".join(errors + skipped))
+    raise NoRelease("; ".join(skipped))
+
+
+def same_core_inputs(rev: str, max_ancestors: int, root: Path = ROOT):
+    """`rev`, then each first-parent ancestor CI would build the same Core binaries from.
+
+    The rule is CI's own: the changes since that ancestor do not select the Test job, judged by
+    `rev`'s ci/domains.toml. It stops at the first ancestor that differs.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_plan  # here, because the build script runs this file without its siblings
+
+    with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+        f.write(git("show", f"{rev}:ci/domains.toml", cwd=root))
+        f.flush()
+        domains = ci_plan.load_domains(f.name)
+    commits = git("rev-list", "--first-parent", f"--max-count={max_ancestors}", rev, cwd=root).split()
+    yield commits[0]
+    for commit in commits[1:]:
+        changed = subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", commit, commits[0]], cwd=root)
+        paths = [p for p in changed.decode("utf-8", "surrogateescape").split("\0") if p]
+        if "test" in ci_plan.plan(paths, domains)["jobs"]:
+            return
+        yield commit
+
+
+def fetch_core(gh: GitHub, rev: str, dest: Path, arch: str, max_ancestors: int = 200, root: Path = ROOT) -> dict:
+    """The Core binaries for `rev`. A release that fails verification ends the search."""
+    for commit in same_core_inputs(rev, max_ancestors, root):
+        try:
+            return fetch(gh, tree_of(commit, cwd=root), dest, arch, gated=True)
+        except NoRelease as e:
+            print(f"orb_release: {commit[:12]}: {e}", file=sys.stderr)
+    raise NoRelease(f"CI has no tested {arch} build with the Core sources of {rev}")
 
 
 # What the worker binaries are built from. Core and the desktop shell also live under lean/.
@@ -571,7 +665,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("fetch")
     source = s.add_mutually_exclusive_group(required=True)
     source.add_argument("--tree")
-    source.add_argument("--worker-rev", help="commit whose worker sources match; may resolve to an ancestor's build")
+    source.add_argument("--core-rev", help="commit to deploy; its build, or the nearest ancestor's with the same Core sources")
+    source.add_argument("--worker-rev",help="commit whose worker sources match; may resolve to an ancestor's build")
     s.add_argument("--dest", required=True, type=Path)
     s.add_argument("--arch", default=machine_arch())
     s.add_argument("--token-file")
@@ -606,11 +701,15 @@ def main(argv: list[str] | None = None) -> int:
         gh = GitHub(token)
         if args.cmd == "fetch":
             doc = (fetch_worker(gh, args.worker_rev, args.dest, args.arch) if args.worker_rev
+                   else fetch_core(gh, args.core_rev, args.dest, args.arch) if args.core_rev
                    else fetch(gh, args.tree, args.dest, args.arch))
         else:
             doc = cache_pull(gh, args.rev, args.max_ancestors, cache_dir=args.cache_dir, dry_run=args.dry_run)
         print(json.dumps(doc))
         return 0
+    except (NoRelease, Unreachable) as e:
+        print(f"orb_release: {e}", file=sys.stderr)
+        return EXIT_RETRY
     except (ReleaseError, urllib.error.URLError, subprocess.CalledProcessError, OSError) as e:
         print(f"orb_release: {e}", file=sys.stderr)
         return 1
