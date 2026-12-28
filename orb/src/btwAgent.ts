@@ -214,7 +214,12 @@ export async function stopBtw(parent:string, transferringTo?:string){
  }else{
   await currentSide(parent,s);
   if(transferringTo&&s.id!==transferringTo)throw new Error('Side session changed.');
-  await cancelMission(s.id);
+  try{await cancelMission(s.id);}
+  catch(error){
+   // A late Stop is not a failed send. Keep watching for the final answer.
+   if(!transferringTo&&error instanceof ApiError&&error.status===409&&errorBody(error)?.error==='mission_terminal')return 'terminal';
+   throw error;
+  }
  }
 }
 export function btwActivities(parent:string){const s=btwSession(parent);return s?.local?localActivities(s.id):s?remoteActivities()[s.id]??[]:[];}
