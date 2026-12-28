@@ -42,6 +42,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -357,7 +358,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
+NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
+
+
+def unreachable(what: str, error: Exception) -> Exception:
+    """A connection that failed is worth retrying. A certificate that does not verify is not."""
+    cause = getattr(error, "reason", error)
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return ReleaseError(f"GitHub's certificate does not verify: {cause}")
+    return Unreachable(f"{what}: {error}")
+
+
 # The job every required check feeds. Advisory jobs can fail without failing it.
 GATE_JOB = "CI OK"
 
@@ -378,19 +389,19 @@ class GitHub:
             return self.opener.open(urllib.request.Request(url, headers=headers), timeout=60)
         except urllib.error.HTTPError as e:
             # 403 is a rate limit only when GitHub says so. Otherwise the token is wrong.
-            limited = e.code == 403 and e.headers.get("X-RateLimit-Remaining") == "0"
+            limited = e.code == 403 and (e.headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in e.headers)
             if e.code == 429 or e.code >= 500 or limited:
                 raise Unreachable(f"GitHub answered {e.code}") from e
             raise
         except NETWORK_ERRORS as e:
-            raise Unreachable(f"GitHub is unreachable: {e}") from e
+            raise unreachable("GitHub is unreachable", e) from e
 
     @staticmethod
     def _read(resp, size: int = -1) -> bytes:
         try:
             return resp.read(size)
         except NETWORK_ERRORS as e:
-            raise Unreachable(f"GitHub stopped answering: {e}") from e
+            raise unreachable("GitHub stopped answering", e) from e
 
     def get_json(self, path: str) -> dict:
         with self._request(f"{API}{path}", auth=True) as resp:

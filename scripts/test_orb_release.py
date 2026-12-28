@@ -4,6 +4,7 @@ import io
 import json
 import platform
 import re
+import ssl
 import subprocess
 import struct
 import sys
@@ -452,12 +453,21 @@ class ExitCodes(unittest.TestCase):
             return urllib.error.HTTPError("https://api.github.com/x", code, "x", message, io.BytesIO())
 
         class Broken(io.BytesIO):
+            def __init__(self, error):
+                super().__init__()
+                self.error = error
+
             def read(self, *_):
-                raise TimeoutError("read timed out")
+                raise self.error
+
+        certificate = ssl.SSLCertVerificationError("self-signed certificate")
 
         cases = [(urllib.error.URLError("no route"), 75), (TimeoutError("slow"), 75), (http(502), 75), (http(429), 75),
                  (http(403, [("X-RateLimit-Remaining", "0")]), 75), (http(403), 1), (http(401), 1), (http(404), 1),
-                 (io.BytesIO(b'{"artifacts": []}'), 75), (Broken(), 75)]
+                 (http(403, [("Retry-After", "60"), ("X-RateLimit-Remaining", "4000")]), 75),
+                 (io.BytesIO(b'{"artifacts": []}'), 75), (Broken(TimeoutError("read timed out")), 75),
+                 (Broken(ssl.SSLEOFError("unexpected EOF")), 75), (urllib.error.URLError(ssl.SSLEOFError("EOF")), 75),
+                 (urllib.error.URLError(certificate), 1), (Broken(certificate), 1)]
         for answer, code in cases:
             class Opener:
                 def open(self, req, timeout=None):
