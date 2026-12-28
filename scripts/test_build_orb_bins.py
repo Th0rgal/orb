@@ -28,16 +28,17 @@ echo 'int only_in_lean(void) { return 0; }' > a.c
 echo 'void __libc_csu_init(void); void _start(void) { __libc_csu_init(); }' > crt.c
 echo 'int only_in_lean(void); int main(void) { return only_in_lean(); }' > main.c
 gcc -c a.c crt.c
-ar rcs lean/lib/libgmp.a a.o; ar rcs lean/lib/libssl.a a.o; ar rcs lean/lib/libcrypto.a a.o
+ar rcs lean/lib/libonlyinlean.a a.o; ar rcs lean/lib/libssl.a a.o; ar rcs lean/lib/libcrypto.a a.o
 cp crt.o lean/lib/Scrt1.o; cp crt.o lean/lib/crt1.o''')
             self.assertEqual(setup.returncode, 0, setup.stderr)
-            link = "gcc main.c -o program -lgmp && ./program"
+            # Not a real library name: GCC searches the system's folders before LIBRARY_PATH.
+            link = "gcc main.c -o program -lonlyinlean && ./program"
             before = sh(link, LIBRARY_PATH=f"{tmp}/lean/lib")
             self.assertIn("__libc_csu_init", before.stderr, "the fixture must reproduce the failure")
             source = SCRIPT.read_text()
             function = source[source.index("link_libraries_only() {"):source.index("\nbuild_lean_package()")]
             filtered = sh(function + "\nlink_libraries_only $PWD/lean/lib libs; ls libs")
-            self.assertEqual(filtered.stdout.split(), ["libgmp.a"], filtered.stderr)
+            self.assertEqual(filtered.stdout.split(), ["libonlyinlean.a"], filtered.stderr)
             after = sh(link, LIBRARY_PATH=f"{tmp}/libs")
             self.assertEqual(after.returncode, 0, after.stderr)
 
