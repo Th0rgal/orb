@@ -986,7 +986,17 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
  };
  onMount(()=>window.addEventListener('keydown',escape));
  onCleanup(()=>window.removeEventListener('keydown',escape));
- const cancel=()=>{asking=false;launchAbort?.abort();void stopBtw(p.mission).then(()=>{abort?.abort();abort=undefined;setConfirmedQueued([]);setSideLiveEdits([]);setPendingQueued([]);setBusy(false);setStartedAt(undefined);setRunStatus('');setError('Side agent stopped.');}).catch(e=>setError(String(e)));};
+ const cancel=()=>{
+  const controller=abort,turn=turnId(),parent=p.mission;
+  const current=()=>parent===p.mission&&controller===abort&&turn===turnId()&&busy();
+  launchAbort?.abort();
+  void stopBtw(parent).then(result=>{
+   if(result==='terminal'||!current())return;
+   asking=false;controller?.abort();abort=undefined;
+   setConfirmedQueued([]);setSideLiveEdits([]);setPendingQueued([]);
+   setBusy(false);setStartedAt(undefined);setRunStatus('');setError('Side agent stopped.');
+  }).catch(e=>{if(current())setError(String(e));});
+ };
  const retry=()=>{const asked=question(),files=pendingAttachments();void ask(asked,[],[],files,true);};
  const dismiss=()=>{pendingBaselineHistory=[];setError('');setNotSent(false);setStartedAt(undefined);setQuestion('');setAnswer('');setNarration([]);setPendingAttachments([]);queueMicrotask(sendNext);};
  // Reconcile the same turn through preparation, streaming and persistence,
