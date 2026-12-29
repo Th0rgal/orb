@@ -1,6 +1,10 @@
 package sh.sandboxed.dashboard.orb
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -1627,12 +1631,20 @@ fun OrbSideAgentSheet(
         }
 
         // Full-height /btw Conversation Transcript occupying the entire viewport space
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         val activeQuestion = openTurn?.question ?: pendingQuestion
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("btw.transcript")
+                .pointerInput(focusManager, keyboard) {
+                    detectTapGestures(onDoubleTap = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    })
+                }
         ) {
             if (loading && turns.isEmpty() && activeQuestion == null) {
                 Box(
