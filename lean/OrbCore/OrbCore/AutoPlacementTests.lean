@@ -316,6 +316,24 @@ private def gatewayTests (root : String) : IO Unit := do
     -- Recovery/uncordoning clears the hang incident, restores placement eligibility, and preserves operator cordons.
     observeNodeApi store "babylon" "online" "t3" (pure false)
     check (← nodeApiHangCause? store "babylon").isNone "R19: healthy heartbeat clears the incident"
+    let diskError := "remote_node_rejected_422:insufficient free disk space below min_free_disk_bytes floor"
+    let tick := ((← IO.monoMsNow) / 1000).toUInt64
+    check (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError tick).isSome
+      "disk refusal is pre-accept backpressure"
+    let held ← OrbCore.RemoteDispatch.tickRemoteFollowupPump store none none none dummySup root (now + 2)
+    let waiting ← sql "SELECT message_id FROM remote_message_queue WHERE mission_id='idle-bab' AND phase=0 AND state='waiting';"
+    let afterDisk ← sql "SELECT event_type FROM mission_events WHERE mission_id='idle-bab'"
+    check (held == 0 && waiting.size == 2 && afterDisk.size == idleEvsAfterPump.size)
+      "disk pressure preserves the queue without another dispatch error"
+    check (!(← OrbCore.RemoteDispatch.waitingForDisk dummySup "idle-bab" "babylon" (tick + 60)) &&
+      !(← OrbCore.RemoteDispatch.waitingForDisk dummySup "idle-bab" "ur" tick) &&
+      !(← OrbCore.RemoteDispatch.waitingForDisk dummySup "other" "babylon" tick) &&
+      (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" "remote_dispatch_uncertain:x" tick).isSome &&
+      (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 60)).isNone)
+      "disk delay expires, is scoped to the destination and never absorbs uncertainty"
+    OrbCore.RemoteDispatch.clearDiskWait dummySup "idle-bab" "babylon"
+    check (← OrbCore.RemoteDispatch.queueNotice? dummySup "idle-bab" "babylon" diskError (tick + 61)).isSome
+      "a successful dispatch resets the notice for a subsequent refusal"
     let csRecovered ← candidates store nodes
     check (choose (csRecovered.filter (·.id == "babylon")) #[] == some "babylon") "R19: recovered node eligible again"
     check (choose (csRecovered.filter (·.id == "nippur")) #[] == none) "R19: independent operator cordon preserved on recovery"

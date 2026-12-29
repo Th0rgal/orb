@@ -91,6 +91,14 @@ Once Core accepts a `/btw` turn (`POST /api/control/missions/:id/btw/agent` or
    links while preserving immediate event-driven resyncs (`streamMission` /
    `watchBtw` completion).
 
+### Remote disk refusal
+
+When the parent machine refuses a side job because the reservation would breach
+its free-space floor, Core removes the unstarted child and releases the launch
+key. Return HTTP 422 with an actionable disk-space message. Clients keep the
+question for manual Retry and make no automatic resends. A genuine transport
+failure retains the existing backoff and reconciliation rules.
+
 ## 3. Transient network resilience in `watchBtw` & idempotent `Retry` (P1)
 
 1. **Transient poll retry in `watchBtw`**:
@@ -126,6 +134,11 @@ conversation rather than an isolated browser-only draft array:
      `POST /api/control/message` with `queue_followup: true` and a stable
      `client_message_id` (or `enqueueLocalMessage` when the side session is
      client-placed locally).
+   - If the panel appears idle after a reply but Core still reports a running
+     child (including a permission wait), route the unsubmitted question to
+     that child's queue with the original ID and attachments. Reattach to the
+     running turn unless Core immediately starts the follow-up. A failed
+     enqueue keeps the question available for Retry. Never stop the child.
    - Queued rows render through the shared `RemoteQueue` / `QueuedMessages` (desktop),
      `OrbFollowUpQueue` (iOS), and `OrbFollowUpQueueView` (Android) components,
      supporting **Edit**, **Send now** (`POST /api/control/queue/:id/send-now?interrupt=true`),
@@ -278,6 +291,12 @@ fabricates an interruption or drops completed turns:
      open (without flashing the stale error banner while reconnecting) and on
      `Retry` (adopting Core's completed answer instead of sending a duplicate
      follow-up if Core already finished the turn).
+   A cached parent snapshot names one side thread (`active_btw`). A client uses
+   it only for the thread it already has in use, and never to settle a restored
+   question: a snapshot older than the current thread would end a question that
+   is still running. A read also never judges a question launched after the read
+   began, and a partial read is never reused as a complete one, including by live
+   updates. `Retry` sends again only after a complete check found no answer.
 3. **Partial or failed HTTP reads stay dirty and non-authoritative**:
    - `btwThreadChain` never memoizes a degraded fallback when `getMission` fails
      transiently; any failure in `btwThreadChain`, `?tag=btw-parent:...`, direct
@@ -414,3 +433,12 @@ Two invariants prevent both the orphaned recovery answer and the `409` conflict:
   side-session action, automatic `OrbSideAgent.shouldRotateSession` rotation,
   incremental `since_seq` live polling, queued `user_message` isolation, and
   OpenCode compaction stripping.
+
+### Desktop Send and Stop race
+
+When Send gives way to Stop, a second pointer click in the same spot within
+400 ms belongs to Send. It must neither cancel the child nor submit again.
+Keyboard Stop and a deliberate later Stop remain available. If the child
+finishes before cancellation, its watcher owns the result. A late stop reply
+must never replace a completed answer or affect a subsequent turn. Other
+cancel failures remain visible. Queue transfers still require a confirmed stop.

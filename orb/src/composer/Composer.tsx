@@ -1556,15 +1556,30 @@ export function Composer(p: {
   );
   // Cursor keeps the microphone mounted while a turn is streaming; Stop sits
   // beside it. A draft still sends — the backend queues it for the next turn.
+  // Send and Stop can occupy the same spot on successive clicks. They are
+  // different DOM targets, so the browser may report detail=1 for both.
+  let sideClick: {time: number; x: number; y: number} | undefined;
+  const clickSend = (event: MouseEvent) => {
+    sideClick = p.sideQuestion && !p.busy && event.detail > 0
+      ? {time: event.timeStamp, x: event.clientX, y: event.clientY} : undefined;
+    void send();
+  };
+  const clickStop = (event: MouseEvent) => {
+    const last = sideClick;
+    sideClick = undefined;
+    if (last && event.detail > 0 && event.timeStamp - last.time < 400 &&
+        Math.hypot(event.clientX - last.x, event.clientY - last.y) <= 6) return;
+    p.onStop?.();
+  };
   const sendBtn = (
     <div class="send-slot">
       <Show when={(text().trim() || images().length) && !slash() && !voiceActive()}>
-        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={() => void send()} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
+        <button class="send" disabled={p.disabled || !!sendWarning() || uploading() || sendingLocked() || readingImages()} onClick={clickSend} aria-label={p.sendLabel} title={mode()==="btw" ? "Ask side question" : p.busy ? "Queue for next turn" : p.sendLabel ?? "Send"}>
           <Ic.ArrowUpIcon size={14} />
         </button>
       </Show>
       <Show when={(p.busy || p.keepStopVisible) && p.onStop}>
-        <button class="send stop" disabled={p.disabled} onClick={p.onStop} title="Stop">
+        <button class="send stop" disabled={p.disabled} onClick={clickStop} title="Stop">
           <Ic.StopIcon size={14} />
         </button>
       </Show>

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Core delivers this script and enroll.env through the provider file API. Run as
 # root inside a disposable guest, never on Core. Only the two explicit static
-# Codex modes below are intended for physical x86_64 workers. They exit before
-# enrollment. Heavy tools belong in the image.
+# Codex modes below are intended for physical workers (x86_64 or aarch64). They exit
+# before enrollment. Heavy tools belong in the image.
 # Credentials are read by systemd from a private file, never passed in argv/logs.
 set -euo pipefail
 cd /

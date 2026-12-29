@@ -2145,7 +2145,8 @@ export default function App() {
       }
       return Promise.all([import("./approvalQueue"), import("./approvalQueueNotices")])
         .then(([aq, notices]) =>
-          aq.getApprovalQueue().then(({ items }) => {
+          aq.getApprovalQueue().then(({ items, decisions }) => {
+            notices.syncDecisions(decisions);
             // One queue for every kind: the card shows them all, the badges count each.
             setSecretRequests(items.filter((i) => i.kind === "secret").length);
             setAccessRequests(items.filter((i) => i.kind === "mission_access").length);

@@ -1834,6 +1834,7 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
     ("cli_versions", OrbNode.AutoUpdate.cliVersionsToJson cliVers),
     ("auto_update", autoUpdateSt.toJson),
     ("protocol_version", JVal.nat 5),
+    ("feature_level", JVal.nat OrbNode.Spec.nodeFeatureLevel),
     ("labels", .arr (labels.map .str)),
     ("cpu_total", JVal.nat st.cpuTotal.toNat),
     ("mem_total_bytes", JVal.uint64 st.memTotalBytes),

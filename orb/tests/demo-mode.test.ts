@@ -172,7 +172,7 @@ describe("Orb Demo Mode", () => {
     const usageAllRes = await transportFetch("/api/ai/providers/usage");
     expect(Object.keys((await usageAllRes.json()).entries).length).toBe(5);
     const usageOneRes = await transportFetch("/api/ai/providers/prov-anthropic-opus/usage");
-    expect((await usageOneRes.json()).unified_5h_utilization).toBe(34);
+    expect((await usageOneRes.json()).unified_5h_utilization).toBe(0.34);
     const loginRes = await transportFetch("/api/ai/providers/cli-proxy-login");
     expect((await loginRes.json()).available).toBe(true);
     const modelsRes = await transportFetch("/api/providers/backend-models");

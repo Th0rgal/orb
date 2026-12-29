@@ -41,11 +41,12 @@ need to execute the binaries and their dependencies.
 
 ## orb-deploy installs them
 
-`orb-deploy <sha>` checks out the commit, computes its tree and runs
-`orb_release.py fetch`:
+`orb-deploy <sha>` checks out the commit and runs
+`orb_release.py fetch --core-rev <sha>`:
 
 1. finds the newest unexpired `orb-release-x86_64-<tree>` uploaded by a
-   `.github/workflows/ci.yml` run whose head repository is this repository;
+   `.github/workflows/ci.yml` run whose head repository is this repository and
+   whose `CI OK` job passed (the Test job uploads before the other checks end);
 2. downloads it with the development-identity GitHub token, which is sent only to
    `api.github.com` and not to the blob storage the download redirects to;
 3. checks the manifest's tree and arch, the tar's SHA-256 and every binary's
@@ -56,12 +57,29 @@ Then it continues unchanged: dev, health check on the exact SHA, prod with a
 backup and automatic rollback. CI ran every suite against these exact files, so
 the host self-test is skipped (`ORB_DEPLOY_SELFTEST=1` runs it anyway).
 
-With no release for the tree (CI still running, a docs-only push that skipped
-the Test job, no token) it falls back to the previous path: it builds with
+### Which build a commit gets
+
+A commit that changes no Lean input has no build of its own, because CI skips
+the Test job. Its binaries are the nearest first-parent ancestor's, chosen by the
+rule CI skipped it with: the changes since that ancestor must not select `test`
+in the commit's own `ci/domains.toml`. The search stops at the first ancestor
+that differs, so a Lean change never gets an older build.
+
+| Found | Exit | `orb-deploy` |
+| --- | --- | --- |
+| a verified build | 0 | installs it |
+| none yet, or GitHub unreachable | 75 | logs `waiting for a CI build`, changes nothing |
+| one that fails verification, a refused token, a full disk | 1, 3 | a failed deploy; never an older build |
+
+Waiting is not a failed attempt: the hourly `orb-auto-deploy` tries again, while a
+deploy that failed is still not repeated. It records in
+`/var/lib/orb-deploy/lag.json` since when production has been behind, and
+`orb-monitor` reports a lag of more than a day.
+
+The host never compiles unasked. `ORB_DEPLOY_BUILD=1` builds with
 `build_orb_bins.sh` in its persistent, already-warm tree and runs
-`orb-core-test` and `orb-node-test`. `ORB_DEPLOY_BUILD=1` forces this path. It
-does not import a `lean-cas` pack: on 30 Nov that import took 11 min on
-agent-core for no measured gain over the warm tree.
+`orb-core-test` and `orb-node-test`. It does not import a `lean-cas` pack: on
+30 Nov that import took 11 min on agent-core for no measured gain over the warm tree.
 
 ## Shared Lean cache
 

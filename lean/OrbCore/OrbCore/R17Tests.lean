@@ -418,6 +418,67 @@ private def runFleetProvSecChecks
   check (batchAppSt == 409 && batchAppBody.contains "unsupported_secret_tier" &&
     ((brokerAfterApprove.fieldArr? "grants").getD #[]).isEmpty)
     s!"SEC-06 batch approve refuses legacy pending secret_put and creates zero read grants (st={batchAppSt} body={batchAppBody})"
+  -- docs/specs/btw-full-access.md over the real routes: hidden from old clients, unsigned refused, signed applied, revocable.
+  let .ok () ← insertNewMission store {
+      id := "m-r17-side", title := "R17 side", status := "completed", backend := "pi", modelOverride := "", modelEffort := "",
+      workingDirectory := "/tmp", project := "", folder := "", createdAt := formatEpochIso8601Utc now,
+      updatedAt := formatEpochIso8601Utc now, totalCostCents := 0, authorityMode := "readonly", placementKind := "remote",
+      reservedDiskGib := 0, nodeBootEpoch := store.bootEpoch, tagsJson := "[\"side-question\",\"btw-parent:m-r17-settings\"]", track := "", repo := "", ownerUserId := "admin"
+    } | throw (IO.userError "R17 side mission fixture")
+  let sideMode : IO String := do
+    let .ok rows ← execParamQuery store.missionsDb "SELECT authority_mode FROM missions WHERE id='m-r17-side';" #[]
+      | throw (IO.userError "R17 side mission read")
+    return ((rows[1]?).bind (·[0]?)).getD ""
+  let sideCaller := { operator with role := "executor", missionId := "m-r17-side", isExternal := false }
+  let asked ← (do
+    let raw ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root sideCaller "request_full_access"
+      (.obj #[("reason", .str "Clone a private repository")]) now
+    let .ok value := OrbBin.Json.parse raw | throw (IO.userError "R17 full access MCP JSON")
+    return (value.field? "result").getD value)
+  let fullId := (asked.fieldStr? "request_id").getD ""
+  -- A member cannot approve anything, so their agent must not put a request in the administrator's queue.
+  discard <| execParamQuery store.missionsDb
+    "INSERT OR IGNORE INTO users(id,username,password_hash,role) VALUES('r17-member','r17member','synthetic-hash','member');" #[]
+  discard <| execParamQuery store.missionsDb
+    ("INSERT INTO missions(id,title,status,backend,working_directory,authority_mode,tags,owner_user_id,created_at,updated_at) " ++
+     "SELECT 'm-r17-member-side',title,status,backend,working_directory,authority_mode,tags,'r17-member',created_at,updated_at FROM missions WHERE id='m-r17-side';") #[]
+  let memberAsk ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root
+    { sideCaller with sessionId := "r17-member-session", missionId := "m-r17-member-side" } "request_full_access" (.obj #[("reason", .str "Please")]) now
+  let (_, afterMember) ← rest "GET" "/api/approvals/queue?full_access=1" ""
+  check (memberAsk.contains "Administrator required" && !afterMember.contains "m-r17-member-side")
+    s!"a member's agent cannot ask for full access: {memberAsk}"
+  let (_, oldQueue) ← rest "GET" "/api/approvals/queue" ""
+  let (_, newQueue) ← rest "GET" "/api/approvals/queue?full_access=1" ""
+  check (!fullId.isEmpty && !oldQueue.contains fullId && newQueue.contains fullId && newQueue.contains "\"full_access\"")
+    "full access is offered only to clients that label it"
+  let (unsignedSt, _) ← rest "POST" s!"/api/mission-access/{fullId}/approve" "{}"
+  check (unsignedSt == 403 && (← sideMode) == "readonly") "full access needs a signed approval"
+  let batch (digest : String) := "{\"items\":[{\"kind\":\"mission_access\",\"id\":\"" ++ fullId ++ "\",\"digest\":\"" ++ digest ++ "\"}]}"
+  let (blindSt, _) ← restSigned "/api/approvals/approve-all" (batch "")
+  check (blindSt == 409 && (← sideMode) == "readonly") "full access must be approved as it was shown"
+  let shown := (((OrbBin.Json.parse newQueue).toOption.bind (·.fieldArr? "items")).getD #[]).find? (·.fieldStr? "id" == some fullId)
+  let digest := (shown.bind (·.fieldStr? "digest")).getD ""
+  let (singleSt, _) ← restSigned s!"/api/mission-access/{fullId}/approve" "{\"ttl_hours\":24}"
+  check (singleSt == 409 && (← sideMode) == "readonly") "the single route needs the shown digest too"
+  let subject := JVal.obj #[("kind", .str "mission"), ("mission_id", .str "m-r17-side")]
+  check (digest == OrbCore.SecretAndApproval.computeApprovalDigest "mission_access" fullId subject #["full", "m-r17-side", "0"])
+    "the signed digest covers the scope and the target"
+  let (fullSt, fullBody) ← restSigned "/api/approvals/approve-all" (batch digest)
+  check (fullSt == 200 && fullBody.contains "\"approved\":1" && (← sideMode) == "writer")
+    s!"a signed approval upgrades the side agent (st={fullSt} body={fullBody})"
+  discard <| execParamQuery store.missionsDb "UPDATE missions SET status='active' WHERE id='m-r17-side';" #[]
+  discard <| execParamQuery store.missionsDb
+    ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
+     "VALUES('r17-side-sending','m-r17-side','n1','submitting','{\"authority_mode\":\"writer\"}','t0','t0');") #[]
+  let (revokeSt, _) ← rest "DELETE" s!"/api/mission-access/{fullId}" ""
+  check (revokeSt == 200 && (← sideMode) == "readonly") "revoking makes it read-only again"
+  let .ok stopped ← execParamQuery store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id='m-r17-side';" #[]
+    | throw (IO.userError "R17 side mission stop read")
+  check (((stopped[1]?).bind (·[0]?)).getD "" == "interrupted:full_access_revoked") "and ends the turn that was running with it, without waiting for one on its way"
+  discard <| execParamQuery store.missionsDb "DELETE FROM remote_node_jobs WHERE job_id='r17-side-sending';" #[]
+  let (_, log) ← rest "GET" "/api/mission-access?full_access=1" ""
+  let (_, oldLog) ← rest "GET" "/api/mission-access" ""
+  check (log.contains fullId && log.contains "\"revoked\"" && !oldLog.contains fullId) "the activity log shows it, to clients that label it"
 
 private def serveMockOrbNodeOnce (listenFd : LeanSys.Posix.Fd) (status : Nat) (ctype body : String) : IO (Task (Except IO.Error Unit)) :=
   IO.asTask (prio := .dedicated) do

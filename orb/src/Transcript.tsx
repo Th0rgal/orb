@@ -16,7 +16,7 @@ import { FileReferenceContext } from "./fileReferenceContext";
 import { copyText } from "./clipboard";
 import { currentUser } from "./api";
 import { remoteLog } from "./remoteLog";
-import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
+import { ErrorNotice, isNonResumableError, isWorkerRestart } from "./ErrorNotice";
 // Shown only on a turn Google refused pending verification: loaded with its first such error.
 const VerifyAccountActions = lazy(() => import("./VerifyAccountActions").then(m => ({ default: m.VerifyAccountActions })));
 import { forkContext } from "./forkContext";
@@ -814,9 +814,9 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
     }
     return h + (item.kind === 'error' ? 64 : 34);
   },0);
-  const turnTip = useTooltip<TurnTiming>(TURN_TIP_ID, t => <><div class="row-tip-title">{turnDate(t.completedAt)}</div><Show when={t.workedMs !== undefined}><div class="row-tip-meta">Worked for {workedFor(t.workedMs!)}</div></Show></>, { placement: "top-end", width: 200, class: "turn-tip" });
+
   return (
-    <TurnTipContext.Provider value={turnTip}><FollowUpsContext.Provider value={followUps}>
+    <TurnTimes id="turn-time-tip"><FollowUpsContext.Provider value={followUps}>
       <ToolCallLoaderContext.Provider value={p.loadToolCall}><DisclosureState.Provider value={disclosures}><VirtualTurns items={turnStore} estimate={estimateTurn} text={searchText} prepare={p.prepareSearch} needsPrepare={p.needsPrepareSearch} sizeKey={p.sizeKey} initialBottom={p.initialBottom}>{turn=><For each={turn.items}>
         {(item) => {
           switch (item.kind) {
@@ -854,7 +854,7 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
               return <ErrorNotice backend={p.backend} error={item.text} title={item.title ?? (item.cancelled ? "Mission cancelled" : "Mission failed")}>
                 <Show when={!item.cancelled && item.key === lastErrorKey()}>{p.recoveryActions?.(item.text, item.key)}</Show>
                 <Show when={item.accountAction} fallback={resume()}>{action => <Suspense fallback={resume()}><VerifyAccountActions action={action()} onRetry={!item.cancelled && item.key === lastErrorKey() ? p.onResume : undefined} fallback={resume()} /></Suspense>}</Show>
-                <Show when={p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
+                <Show when={!isWorkerRestart(item.text) && p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
               </ErrorNotice>;
             }
           }
@@ -864,20 +864,22 @@ export function Transcript(p: { recoveryActions?: (text: string, key: string) =>
       <Show when={checklist()?.tasks.length}>
         <MissionTasksCard key={checklist()!.key} tasks={checklist()!.tasks} ended={p.working === false} outcome={turnOutcomeAfter(p.items, checklist()!.key)} />
       </Show>
-      {turnTip.surface}
-    </FollowUpsContext.Provider></TurnTipContext.Provider>
+    </FollowUpsContext.Provider></TurnTimes>
   );
 }
 
-const TURN_TIP_ID = "turn-time-tip";
+export function TurnTimes(p: { id: string; children: JSX.Element }) {
+  const turnTip = useTooltip<TurnTiming>(p.id, t => <><div class="row-tip-title">{turnDate(t.completedAt)}</div><Show when={t.workedMs !== undefined}><div class="row-tip-meta">Worked for {workedFor(t.workedMs!)}</div></Show></>, { placement: "top-end", width: 200, class: "turn-tip" });
+  return <TurnTipContext.Provider value={turnTip}>{p.children}{turnTip.surface}</TurnTipContext.Provider>;
+}
 type TurnTip = { bind: (value: TurnTiming) => Record<string, (event: never) => void> };
 /** One tooltip for every response row, so rows add no window listeners. */
 const TurnTipContext = createContext<TurnTip>();
-function TurnTime(p: { timing: TurnTiming }) {
+export function TurnTime(p: { timing: TurnTiming; sent?: boolean }) {
   const now = useNow(60_000);
   const tip = useContext(TurnTipContext);
   const label = createMemo(() => turnAgo(p.timing.completedAt, now()));
-  return <span class="response-time" tabindex="0" {...(tip?.bind(p.timing) ?? {})}><time datetime={new Date(p.timing.completedAt).toISOString()} aria-label={`Completed ${turnDate(p.timing.completedAt)}`}>{label()}</time></span>;
+  return <span class="response-time" tabindex="0" {...(tip?.bind(p.timing) ?? {})}><time datetime={new Date(p.timing.completedAt).toISOString()} aria-label={`${p.sent ? "Sent" : "Completed"} ${turnDate(p.timing.completedAt)}`}>{label()}</time></span>;
 }
 /** Latest known time in a turn, for an answer that carries none itself (a
  * harness receipt that stamped another bubble, narration-folded text, a

@@ -299,6 +299,19 @@ run_lean_pkg_build() {
   time_native_phase "package-${1##*/}" build_lean_package "$@"
 }
 
+# Lean's own libraries (libgmp, libuv, libc++), without the C startup files it keeps beside them.
+# GCC looks for those in LIBRARY_PATH too. Since Lean 4.37.1 it took Lean's glibc 2.26 Scrt1.o,
+# which needs __libc_csu_init, and no program linked on a newer glibc. Lean's static OpenSSL
+# stays out too: GCC would prefer it to the system's, whose headers the shims are compiled with.
+link_libraries_only() {
+  local from="$1" to="$2" library
+  mkdir -p "$to"
+  for library in "$from"/lib*.a "$from"/lib*.so*; do
+    case "${library##*/}" in libssl.*|libcrypto.*) continue ;; esac
+    if [[ -e "$library" ]]; then ln -sfn "$library" "$to/"; fi
+  done
+}
+
 build_lean_package() {
   local pkg_dir="$1"
   shift
@@ -311,10 +324,14 @@ build_lean_package() {
     # LIBRARY_PATH is a compiler search path here, but Orb's runtime reads it
     # as the Library checkout. Do not leak the linker's value to self-tests.
     if [[ -n "${LEAN_CC:-}" ]] && command -v lean >/dev/null 2>&1; then
-      local lean_prefix
-      lean_prefix="$(lean --print-prefix)"
-      if [[ ":${LIBRARY_PATH:-}:" != *":$lean_prefix/lib:"* ]]; then
-        export LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$lean_prefix/lib"
+      local lean_libs
+      lean_libs="$(lean --print-prefix)/lib"
+      if [[ ":${LIBRARY_PATH:-}:" != *":$lean_libs:"* ]]; then
+        if [[ -n "${compiler_dir:-}" ]]; then
+          link_libraries_only "$lean_libs" "$compiler_dir/lean-lib"
+          lean_libs="$compiler_dir/lean-lib"
+        fi
+        export LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$lean_libs"
       fi
     fi
     if [[ "${ORB_SKIP_TURBO_LEAN:-0}" != "1" ]] && command -v turbo-lean >/dev/null 2>&1; then

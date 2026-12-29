@@ -72,6 +72,15 @@ def cliVersionMatches (reported targetVersion : String) : Bool :=
     let normT := normalizeCliVersionToken t
     normR == normT
 
+/-- Empty means that this host could not run the CLI or read its version. -/
+def probeCliVersion (path : String) : IO String := do
+  let .ok out ← (IO.Process.output {
+    cmd := "timeout", args := #["-k", "2s", "3s", path, "--version"]
+  }).toBaseIO | return ""
+  if out.exitCode != 0 then return ""
+  let firstLine := ((out.stdout.splitOn "\n").find? (fun ln => !ln.trimAscii.isEmpty)).getD ""
+  return normalizeCliVersionToken (firstLine.trimAscii.toString.take 120).toString
+
 /-- Fast SHA-256 hex digest of a file on disk using native `sha256sum` / `shasum -a 256`,
     falling back to pure-Lean `sha256Bytes` when external hash utilities are absent. -/
 def sha256FileFast (path : String) : IO (Option String) := do

@@ -163,6 +163,17 @@ structure MissionEventDispatchState where
   queue    : Array PendingMissionEventNotice := #[]
   draining : Bool := false
 
+/-- Process-local diagnostics only. No prompts, keys, raw errors or routing decisions. -/
+structure InferenceSample where
+  mission : String
+  generation : Nat
+  request : String
+  started : Nat
+  output : Bool := false
+  finished : Bool := false
+  http : Nat := 0
+  deriving Inhabited
+
 /-- Core SQLite database bundle across `missions.db`, `projects.db`, `ask.db`, and `idempotency_keys.db`. -/
 structure CoreStore where
   rootDir             : String
@@ -172,6 +183,7 @@ structure CoreStore where
   askDb               : SqliteDb
   idempotencyDb       : SqliteDb
   closedRef           : IO.Ref Bool
+  inference? : Option (Std.Mutex (Array InferenceSample)) := none
   eventListenersRef?  : Option (IO.Ref (Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))) := none
   eventDispatchState? : Option (Std.Mutex MissionEventDispatchState) := none
 
@@ -443,7 +455,22 @@ private def contextFilterSql :=
   "typeof(COALESCE(json_extract(payload,'$.epoch'),0))='integer' AND COALESCE(json_extract(payload,'$.epoch'),0)>=0 AND " ++
   "typeof(COALESCE(json_extract(payload,'$.revision'),seq))='integer' AND COALESCE(json_extract(payload,'$.revision'),seq)>=0 END"
 
+/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
+    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
+    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
+def deadContinuationOwnerStatusesSql : String :=
+  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
+
 def missionsAdditiveAlters : Array String := #[
+  -- docs/specs/btw-full-access.md. Beside `missions`, so a decision commits with the authority it changes.
+  "CREATE TABLE IF NOT EXISTS full_access_requests(id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, title TEXT NOT NULL, " ++
+    "reason TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '', revoked_at TEXT NOT NULL DEFAULT '');",
+  "CREATE INDEX IF NOT EXISTS idx_full_access_mission ON full_access_requests(mission_id, status);",
+  -- A stopped, cancelled or failed mission can be resumed; its unanswered request must not come back with it.
+  "CREATE TRIGGER IF NOT EXISTS full_access_expires AFTER UPDATE OF status,superseded_by_mission_id ON missions " ++
+    "WHEN NEW.status IN (" ++ deadContinuationOwnerStatusesSql ++ ") OR COALESCE(NEW.superseded_by_mission_id,'')<>'' " ++
+    "OR (NEW.status='interrupted' AND NEW.terminal_reason IN ('hosted_stop','remote_goal_stopped')) BEGIN " ++
+    "UPDATE full_access_requests SET status='expired' WHERE mission_id=NEW.id AND status='pending'; END;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_progress_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_node_jobs ADD COLUMN last_cpu_epoch INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
@@ -1620,7 +1647,8 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
       let closedRef ← IO.mkRef false
       let evListenersRef ← IO.mkRef (#[] : Array (UInt64 × (String → UInt64 → String → String → String → IO Unit)))
       let evDispatchState ← Std.Mutex.new ({} : MissionEventDispatchState)
-      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
+      let inference ← Std.Mutex.new (#[] : Array InferenceSample)
+      return .ok { rootDir := trimmedRoot, bootEpoch := effBoot, missionsDb := mDb, projectsDb := pDb, askDb := aDb, idempotencyDb := iDb, closedRef := closedRef, inference? := some inference, eventListenersRef? := some evListenersRef, eventDispatchState? := some evDispatchState }
 
 /-- Idempotently close all SQLite handles in `CoreStore` (prevents double-close). -/
 def closeCoreStore (st : CoreStore) : IO Unit := do
@@ -1774,6 +1802,47 @@ structure ProxyAttemptRecord where
   totalMs : Nat
   stream : Bool
   keepaliveFrames : Nat := 0
+
+/-- New attempts evict the oldest sample. Late callbacks never resurrect evicted requests. -/
+def noteInference (store : CoreStore) (mid : String) (gen : Nat) (rid : String)
+    (start output finished : Bool) (http : Nat := 0) : IO Unit := do
+  let some cache := store.inference? | return
+  if mid.isEmpty || gen == 0 then return
+  let now ← IO.monoMsNow
+  cache.atomically do
+    let xs ← get
+    if start then
+      let recent := xs.filter fun x => x.request != rid && now - x.started < 3600000
+      let kept := if recent.size < 512 then recent else recent.extract 1 recent.size
+      set (kept.push { mission := mid, generation := gen, request := rid, started := now })
+    else
+      set (xs.map fun x =>
+        if x.request == rid && x.mission == mid && x.generation == gen && !x.finished then
+          { x with output := x.output || output, finished, http }
+        else x)
+
+def inferenceLabel (xs : Array InferenceSample) (mid : String) (gen now : Nat) : String := Id.run do
+  let rows := xs.filter fun x => x.mission == mid && x.generation == gen && now - x.started < 3600000
+  let some latest := rows.back? | return ""
+  if latest.output then return if latest.finished then "" else "Streaming"
+  if latest.finished && latest.http ≥ 200 && latest.http < 300 then return ""
+  let waiting := rows.filter fun x => !x.finished && !x.output
+  let failed := rows.filter fun x => x.finished && !x.output && x.http ≥ 400
+  let error := match failed.back? with
+    | some x => s!"Provider returned HTTP {x.http} before first output"
+    | none => ""
+  let some first := waiting[0]? | return error
+  let secs := (now - first.started) / 1000
+  let overlap := if waiting.size > 1 then s!" · {waiting.size} requests pending" else ""
+  if !error.isEmpty then return error ++ s!" · waiting {secs}s" ++ overlap
+  if secs < 10 then return ""
+  let label := if secs ≥ 60 then "Provider slow" else "Waiting for provider"
+  return s!"{label} · {secs}s without output" ++ overlap
+
+def readInferenceLabel (store : CoreStore) (mid : String) (gen : Nat) : IO String := do
+  let some cache := store.inference? | return ""
+  let rows ← cache.atomically do get
+  return inferenceLabel rows mid gen (← IO.monoMsNow)
 
 def recordProxyAttempt (store : CoreStore) (chainId missionId ownerUserId : String)
     (attempt : ProxyAttemptRecord) : IO Unit := do
@@ -2574,16 +2643,23 @@ def visibleContinuationSql : String :=
   "(c.phase=1 OR (c.phase=2 AND c.run_generation>=COALESCE(m.run_generation,1)) " ++
   "OR (c.phase=3 AND c.error IN ('decision_delivery_uncertain','wakeup_delivery_uncertain') AND c.run_generation=m.run_generation))"
 
-/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
-    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
-    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
-def deadContinuationOwnerStatusesSql : String :=
-  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
-
 /-- `true` when `status` is one of `deadContinuationOwnerStatusesSql` (single source of truth). -/
 def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- A turn that was prepared with write tools must not start once they were revoked
+    (docs/specs/btw-full-access.md). `mode` is the authority the launch was built with; a revoke also
+    marks submissions already on their way. A failed read refuses. Runs in the caller's transaction. -/
+def launchRevokedUnlocked (st : CoreStore) (missionId mode jobId : String) : IO Bool := do
+  match ← execParamQueryUnlocked st.missionsDb
+      ("SELECT 1 WHERE (?2<>'readonly' AND EXISTS(SELECT 1 FROM missions m JOIN full_access_requests f ON f.mission_id=m.id " ++
+       "WHERE m.id=?1 AND m.authority_mode='readonly' AND f.status='revoked')) " ++
+       "OR EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=?3 AND json_valid(j.payload_json) " ++
+       "AND json_extract(j.payload_json,'$.authority_revoked')=1);")
+      #[missionId, mode, jobId] with
+  | .ok rows => return rows.size > 1
+  | .error _ => return true
 
 /-- These one-shot retries use the scheduler clock but belong to a single run.
     Existing rows have an empty job_id just like ordinary timers. -/
@@ -2596,7 +2672,7 @@ def runRetrySourcesSql : String :=
 /-- Only this slot can be replaced, carried between turns or transferred.
     The prefix is a static SQL table alias (including the dot), never user input. -/
 def missionTimerSql (aliasPrefix : String) : String :=
-  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'full-access')"
 
 /-- Shared by restart and launch settlement. A run retry has its own occurrence
     identity, so another armed row cannot replace it. -/
@@ -5546,7 +5622,7 @@ def noteRemoteJobWork (st : CoreStore) (mid jid : String) (now : UInt64)
   let col := if cpuOnly then "last_cpu_epoch" else "last_progress_epoch"
   let .ok rows ← execParamQuery st.missionsDb
     ("UPDATE remote_node_jobs SET " ++ col ++ "=CAST(?3 AS INTEGER) " ++
-     "WHERE job_id=?2 AND mission_id=?1 AND state='running' AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
+     "WHERE job_id=?2 AND mission_id=?1 AND state IN ('queued','running') AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
      "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?1 AND m.status='active' " ++
      "AND m.placement_job_id=?2) RETURNING job_id;")
     #[mid, jid, toString now] | return false
@@ -5871,6 +5947,27 @@ def appendPreparedMissionEvent {α : Type}
     | none, _ => pure ()
     return .ok (committedSeq, payloadJson, result)
 
+/-- Attach the exact version produced by a status transition while its write
+    lock is still held. Never infer a version later from the current mission:
+    an old notice could then appear to belong to a replacement turn. -/
+def appendPreparedMissionStatus {α : Type} (st : CoreStore) (missionId createdAt : String)
+    (prepare : IO (Except String (Option String × α))) :
+    IO (Except String (UInt64 × String × α)) := do
+  let versioned : IO (Except String (Option String × α)) := do
+    let prepared ← prepare
+    let .ok (some raw, result) := prepared | return prepared
+    let .ok doc := OrbBin.Json.parse raw | return .error "invalid_status_payload"
+    let some status := doc.fieldStr? "status" | return .error "missing_status"
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+        "SELECT run_generation,state_revision FROM missions WHERE id=?1 AND status=?2;" #[missionId, status]
+      | return .error "status_version_read_failed"
+    let some row := rows[1]? | return .error "status_version_mismatch"
+    let some generation := row[0]?.bind String.toNat? | return .error "invalid_status_generation"
+    let some revision := row[1]?.bind String.toNat? | return .error "invalid_status_revision"
+    let stamped := (doc.setField "run_generation" (.nat generation)).setField "state_revision" (.nat revision)
+    return .ok (some (renderCompact stamped), result)
+  appendPreparedMissionEvent st missionId "mission_status_changed" createdAt versioned
+
 /-- The final message anchors the batch so all notices follow the child commit. -/
 def insertForkWithHistory (st : CoreStore) (m : MissionRecord) (historyJson : String)
     (events : Array (String × String)) (intent? : Option ForkArchiveIntent := none) :
@@ -5907,15 +6004,12 @@ def appendMissionEvent
     return .ok (some payloadJson, ())
   return (← appendPreparedMissionEvent st missionId eventType createdAt prepare).map Prod.fst
 
-/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
-    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
-    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
-    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
-    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
-    and incremental `"delta"`) to live event listeners in commit order. -/
-def upsertMissionTextDelta
-    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
-    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+/-- Commit one revision of a growing event: update the row `openRow?` finds, or insert one. An
+    error from `openRow?` stops the write.
+    Allocates the next `seq`, and dispatches `livePayloadJson` to listeners in commit order. -/
+private def upsertGrowingEvent
+    (st : CoreStore) (missionId eventType fullPayloadJson livePayloadJson createdAt : String)
+    (openRow? : IO (Except String (Option Nat))) : IO (Except String UInt64) := do
   let enqueueNotice (n : PendingMissionEventNotice) : IO Bool :=
     match st.eventDispatchState? with
     | none => pure false
@@ -5929,7 +6023,6 @@ def upsertMissionTextDelta
         else
           set { s with queue := nextQ, draining := true }
           return true
-  let codexKey := codexItemId?.getD ""
   let txRes : Except String (UInt64 × Bool) ← st.missionsDb.mu.atomically do
     if ← st.missionsDb.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw st.missionsDb.handle "BEGIN IMMEDIATE;" with
@@ -5940,27 +6033,10 @@ def upsertMissionTextDelta
         | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error "mission_events_seq_failed"
       let nextSeq : UInt64 := (((srs[1]?.bind (·[0]?)).bind String.toNat?).getD 1).toUInt64
-      let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
-        "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
-        #[missionId]
-      let lastNonDeltaId : Nat :=
-        match nonDeltaRes with
-        | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
-        | .error _ => 0
-      let openRes ← execParamQueryUnlocked st.missionsDb
-        ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
-         "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
-         "AND id>CAST(?2 AS INTEGER) " ++
-         "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
-        #[missionId, s!"{lastNonDeltaId}"]
-      let existingId? : Option Nat :=
-        match openRes with
-        | .ok rows =>
-          if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
-            (rows[1]![0]?).bind String.toNat?
-          else
-            none
-        | .error _ => none
+      let found ← openRow?
+      let .ok existingId? := found
+        | discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
+          return .error (match found with | .error e => e | .ok _ => "open_row_failed")
       let writeRes : Except String Unit ←
         match existingId? with
         | some rowId =>
@@ -5970,7 +6046,7 @@ def upsertMissionTextDelta
           | .error e => pure (.error e)
           | .ok _ => pure (.ok ())
         | none =>
-          insertPreparedEventUnlocked st.missionsDb missionId nextSeq "text_delta" fullPayloadJson createdAt
+          insertPreparedEventUnlocked st.missionsDb missionId nextSeq eventType fullPayloadJson createdAt
       match writeRes with
       | .error e =>
         discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
@@ -5981,7 +6057,7 @@ def upsertMissionTextDelta
           discard <| sqliteExecRaw st.missionsDb.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
         | .ok () =>
-          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, "text_delta", livePayloadJson, createdAt⟩
+          let shouldSpawn ← enqueueNotice ⟨missionId, nextSeq, eventType, livePayloadJson, createdAt⟩
           return .ok (nextSeq, shouldSpawn)
   match txRes with
   | .error e => return .error e
@@ -5993,9 +6069,82 @@ def upsertMissionTextDelta
     | some ref, none =>
       let listeners ← ref.get
       for (_, cb) in listeners do
-        try cb missionId committedSeq "text_delta" livePayloadJson createdAt catch _ => pure ()
+        try cb missionId committedSeq eventType livePayloadJson createdAt catch _ => pure ()
     | none, _ => pure ()
     return .ok committedSeq
+
+/-- Upsert the active open `text_delta` bubble for `(missionId, codexItemId?.getD "")` in-place
+    so streaming tokens update a single SQLite snapshot row instead of inserting O(N) full-text
+    rows (`O(N^2)` storage). Allocates the next monotonic `seq`/`sequence`, updates the existing
+    open `text_delta` row after the latest non-`text_delta` event (or inserts a new row if none
+    exists for that `codex_item_id`), and dispatches `livePayloadJson` (carrying both `"content"`
+    and incremental `"delta"`) to live event listeners in commit order. -/
+def upsertMissionTextDelta
+    (st : CoreStore) (missionId fullPayloadJson livePayloadJson createdAt : String)
+    (codexItemId? : Option String := none) : IO (Except String UInt64) := do
+  let codexKey := codexItemId?.getD ""
+  upsertGrowingEvent st missionId "text_delta" fullPayloadJson livePayloadJson createdAt do
+    let nonDeltaRes ← execParamQueryUnlocked st.missionsDb
+      "SELECT COALESCE(MAX(id), 0) FROM mission_events WHERE mission_id=?1 AND event_type!='text_delta';"
+      #[missionId]
+    let lastNonDeltaId : Nat :=
+      match nonDeltaRes with
+      | .ok rows => ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+      | .error _ => 0
+    let openRes ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.codex_item_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='text_delta' " ++
+       "AND id>CAST(?2 AS INTEGER) " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId, s!"{lastNonDeltaId}"]
+    return .ok (
+      match openRes with
+      | .ok rows =>
+        if rows.size > 1 && (rows[1]![1]?).getD "" == codexKey then
+          (rows[1]![0]?).bind String.toNat?
+        else
+          none
+      | .error _ => none)
+
+/-- Whether `generation` is still this mission's running turn. For use inside a transaction. -/
+private def fenceGenerationUnlocked (st : CoreStore) (missionId : String) (generation? : Option UInt64) :
+    IO (Except String Unit) := do
+  let some generation := generation? | return .ok ()
+  match ← execParamQueryUnlocked st.missionsDb
+      "SELECT 1 FROM missions WHERE id=?1 AND run_generation=CAST(?2 AS INTEGER) AND status='active';"
+      #[missionId, s!"{generation}"] with
+  | .error e => return .error e
+  | .ok rows => return if rows.size ≤ 1 then .error "event_generation_fenced" else .ok ()
+
+/-- Store a streamed thought as one row that grows, found again by its `thought_id`. -/
+def upsertMissionThought
+    (st : CoreStore) (missionId thoughtId payloadJson createdAt : String)
+    (generation? : Option UInt64 := none) : IO (Except String UInt64) :=
+  upsertGrowingEvent st missionId "thinking" payloadJson payloadJson createdAt do
+    if let .error e ← fenceGenerationUnlocked st missionId generation? then return .error e
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+      ("SELECT id, COALESCE(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.thought_id') END,'') " ++
+       "FROM mission_events WHERE mission_id=?1 AND event_type='thinking' " ++
+       "ORDER BY (CASE WHEN seq>0 THEN seq ELSE COALESCE(sequence,0) END) DESC, id DESC LIMIT 1;")
+      #[missionId] | return .error "thought_lookup_failed"
+    let some row := rows[1]? | return .ok none
+    return .ok (if row[1]? == some thoughtId then row[0]?.bind String.toNat? else none)
+
+/-- Whether this mission's `thinking` rows without a `thought_id` are pieces of a thought. Claude
+    and Pi stream thoughts, and Core stored each piece as a row until 22 December 2026. The other
+    harnesses report whole thoughts, which must stay separate. -/
+def storesThoughtPieces (st : CoreStore) (missionId : String) : IO Bool := do
+  let .ok rows ← execParamQuery st.missionsDb "SELECT LOWER(COALESCE(backend,'')) FROM missions WHERE id=?1;" #[missionId]
+    | return false
+  return #["claudecode", "claude", "pi"].contains ((rows[1]?.bind (·[0]?)).getD "")
+
+/-- Mark a stored piece of a thought, so clients join it to its neighbours. -/
+def stampThoughtPiece (pieces : Bool) (evType payloadJson : String) : String := Id.run do
+  if pieces && evType == "thinking" then
+    if let .ok (.obj pairs) := OrbBin.Json.parse payloadJson then
+      unless pairs.any (fun (k, _) => k == "thought_id") do
+        return renderCompact (.obj (pairs.push ("fragment", .bool true)))
+  return payloadJson
 
 /-- Strip internal `"delta"` field from a `text_delta` payload that already carries full `"content"`,
     keeping legacy SSE and non-incremental subscribers on exact full-snapshot semantics. -/
@@ -6085,6 +6234,9 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("queued", .bool q)
     if let some d := jv.fieldBool? "done" then
       extraMetaPairs := extraMetaPairs.push ("done", .bool d)
+    if evType == "thinking" then
+      for key in #["thought_id", "fragment", "from_sequence", "truncated"] do
+        if let some value := jv.field? key then extraMetaPairs := extraMetaPairs.push (key, value)
     if let some stVal := jv.fieldStr? "status" then
       extraMetaPairs := extraMetaPairs.push ("status", .str stVal)
     if let some srcVal := jv.fieldStr? "source" then
@@ -6107,6 +6259,9 @@ def renderStoredMissionEventJson
     if evType == "mission_status_changed" then
       if let some reason := jv.fieldStr? "reason" then
         extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != "reason")).push ("reason", .str reason)
+      for key in #["run_generation", "state_revision"] do
+        if let some version := jv.fieldNat? key then
+          extraMetaPairs := (extraMetaPairs.filter (fun (k, _) => k != key)).push (key, .nat version)
     if message then
       -- A history read must not turn a preview into a complete answer.
       -- Keep malformed and conflicting copies visible to strict readers.
@@ -6307,7 +6462,7 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
     "ORDER BY eff_seq DESC, id DESC LIMIT CAST(?2 AS INTEGER);"
   let .ok rows ← execParamQuery st.missionsDb sql #[missionId, s!"{clamped + 1}"] | return none
   let human := ((rows[clamped]?.bind (·[0]?)).bind String.toNat?).getD 0
-  let sizes := s!"SELECT {eff} AS pos, CASE WHEN event_type IN ('tool_call','tool_result') THEN 0 ELSE " ++
+  let sizes := s!"SELECT {eff} AS pos, CASE WHEN event_type IN ('tool_call','tool_result','thinking') THEN 0 ELSE " ++
     "length(CAST(COALESCE(NULLIF(NULLIF(payload,'{}'),''),content,'') AS BLOB)) END FROM mission_events " ++
     s!"WHERE mission_id=?1 AND {eff}>=CAST(?2 AS INTEGER) AND NOT (event_type='text_delta' AND {eff}<" ++
     "COALESCE((SELECT MAX(seq) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message' AND seq>0),0)) " ++
@@ -6325,7 +6480,9 @@ def queryTailTurnsMinSeq? (st : CoreStore) (missionId : String) (nTurns : Nat)
 /-- Query a cursor-paginated slice of `mission_events` matching `X-Orb-Events-Protocol: 1` semantics
     across both native `seq`/`payload` rows and legacy `sequence`/`content` rows.
     Pushes `typesFilter` / `view=transcript` into SQL `WHERE` *before* `LIMIT` and projects oversized
-    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set. -/
+    `tool_call`/`tool_result` payloads via SQLite `SUBSTR` when `maxPayload?` is set.
+    `activityTail` (the newest page of `/open`) lets only events other than thoughts count towards
+    `limit`, joins stored thought pieces, and shortens older thoughts past half the byte budget. -/
 def queryMissionEventsPage
     (st : CoreStore) (missionId : String)
     (sinceSeq? beforeSeq? : Option UInt64)
@@ -6334,7 +6491,7 @@ def queryMissionEventsPage
     (maxPayload? : Option Nat := none)
     (view? : Option String := none)
     (minSeq? : Option UInt64 := none) (byteBudget? : Option Nat := none)
-    (rawTail : Bool := false) : IO (Except String MissionEventsPage) := do
+    (rawTail : Bool := false) (activityTail : Bool := false) : IO (Except String MissionEventsPage) := do
   let clampedLim := max 1 (min 500 limit)
   let fetchLim := clampedLim + 1
   let (maxSeq, useIndexedSequence) ←
@@ -6425,14 +6582,28 @@ def queryMissionEventsPage
       params := params.push t
       tPhs := tPhs.push s!"?{params.size}"
     whereSql := whereSql ++ s!" AND event_type IN ({String.intercalate "," tPhs.toList})"
-  params := params.push s!"{fetchLim}"
+  let activityTail := activityTail && !forwardOrder
+  if activityTail then
+    -- The page starts at the `limit`-th newest event that is not a thought.
+    let floorSql := s!"SELECT {effSeqExpr} AS eff_seq FROM mission_events {whereSql} AND event_type<>'thinking' " ++
+      s!"ORDER BY eff_seq DESC, id DESC LIMIT 1 OFFSET CAST(?{params.size + 1} AS INTEGER);"
+    let .ok floorRows ← execParamQuery st.missionsDb floorSql (params.push s!"{clampedLim}")
+      | return .error "mission_events_floor_failed"
+    if let some floor := floorRows[1]?.bind (·[0]?) then
+      params := params.push floor
+      whereSql := whereSql ++ s!" AND {effSeqExpr}>=CAST(?{params.size} AS INTEGER)"
+  let scanCap := 5000
+  let scanLim := if activityTail then scanCap + 1 else fetchLim
+  let pieces ← storesThoughtPieces st missionId
+  params := params.push s!"{scanLim}"
   let orderDir := if forwardOrder then "ASC" else "DESC"
   let coldTail := sinceSeq?.isNone && beforeSeq?.isNone && effTypes.isEmpty
   let (payloadCol, contentCol, overBudget) := match byteBudget? with
     | none => (payloadExpr, contentExpr, "0")
     | some cap =>
       let protectNewest := if coldTail then s!"{effSeqExpr}<>{maxSeq} AND " else ""
-      let oversized := protectNewest ++ s!"event_type NOT IN ('tool_call','tool_result') AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
+      let bounded := if activityTail then "'tool_call','tool_result','thinking'" else "'tool_call','tool_result'"
+      let oversized := protectNewest ++ s!"event_type NOT IN ({bounded}) AND (length(CAST(payload AS BLOB))>{cap} OR length(CAST(content AS BLOB))>{cap})"
       (s!"CASE WHEN {oversized} THEN '' ELSE {payloadExpr} END",
        s!"CASE WHEN {oversized} THEN '' ELSE {contentExpr} END", oversized)
   let cols :=
@@ -6444,24 +6615,57 @@ def queryMissionEventsPage
   let .ok rs := rowsRes | return .error "mission_events_query_failed"
   let mut rawItems : Array (UInt64 × String) := #[]
   let mut used := 2
-  let mut overflow := false
-  for i in [1:rs.size] do
-    if rawItems.size == clampedLim || rs[i]![11]? == some "1" then
+  -- `rs[0]` is the header.
+  let lastRow := if activityTail then min rs.size (scanCap + 1) else rs.size
+  let mut overflow : Bool := rs.size > lastRow
+  let mut counted := 0
+  let mut thoughtBytes := 0
+  let thoughtCap := (byteBudget?.getD 131072) / 2
+  let mut i := 1
+  while i < lastRow do
+    let r := rs[i]!
+    let et := (r[2]?).getD ""
+    let thought := activityTail && et == "thinking"
+    if (!thought && counted == clampedLim) || r[11]? == some "1" then
       overflow := true
       break
-    let r := rs[i]!
     let rid := (((r[0]?).bind String.toNat?).getD 0).toUInt64
     let seq := (((r[1]?).bind String.toNat?).getD 0).toUInt64
-    let et := (r[2]?).getD ""
-    let pl ← hydrateMissionEventPayload st.rootDir
-      ((r[3]?).getD "") ((r[5]?).getD "") ((r[6]?).getD "") ((r[7]?).getD "")
-      ((r[8]?).getD "") ((r[9]?).getD "") ((r[10]?).getD "")
+    let hydrate : Array String → IO String := fun row => do
+      let raw ← hydrateMissionEventPayload st.rootDir
+        ((row[3]?).getD "") ((row[5]?).getD "") ((row[6]?).getD "") ((row[7]?).getD "")
+        ((row[8]?).getD "") ((row[9]?).getD "") ((row[10]?).getD "")
+      return stampThoughtPiece pieces et raw
+    let mut pl ← hydrate r
+    i := i + 1
+    if thought then
+      let parsed := (OrbBin.Json.parse pl).toOption.getD .null
+      let mut text := (parsed.fieldStr? "content").getD ""
+      let mut fields := match parsed with | .obj pairs => pairs | _ => #[]
+      let mut from_ := seq
+      if parsed.fieldBool? "fragment" == some true then
+        -- Rows are newest first: join the pieces right before this one.
+        let mut parts := #[text]
+        while i < lastRow && (rs[i]![2]?) == some "thinking" do
+          let piece := (OrbBin.Json.parse (← hydrate rs[i]!)).toOption.getD .null
+          if piece.fieldBool? "fragment" != some true then break
+          parts := parts.push ((piece.fieldStr? "content").getD "")
+          from_ := ((((rs[i]![1]?).bind String.toNat?)).getD 0).toUInt64
+          i := i + 1
+        text := String.join parts.reverse.toList
+        fields := fields.push ("from_sequence", .nat from_.toNat)
+      if thoughtBytes + text.utf8ByteSize > thoughtCap && text.utf8ByteSize > 256 then
+        text := bytePrefix text (max 256 (thoughtCap - thoughtBytes))
+        fields := fields.push ("truncated", .bool true)
+      thoughtBytes := thoughtBytes + text.utf8ByteSize
+      pl := renderCompact (.obj ((fields.filter (·.1 != "content")).push ("content", .str text)))
     let ts := (r[4]?).getD ""
     let item := renderStoredMissionEventJson rid missionId seq et pl ts maxPayload?
     used := used + item.utf8ByteSize + (if rawItems.isEmpty then 0 else 1)
     if byteBudget?.any (used > ·) && !(coldTail && rawItems.isEmpty) then
       overflow := true
       break
+    unless thought do counted := counted + 1
     rawItems := rawItems.push (seq, item)
   let hasMoreFromLimit := overflow
   let ordered := if forwardOrder then rawItems else rawItems.reverse
@@ -6549,6 +6753,7 @@ def queryMissionSyncReplayFrames
     let cnt := if rs.size > 0 then rs.size - 1 else 0
     if cnt > maxReplay then
       return .ok (#[], maxSeq, true)
+    let pieces ← storesThoughtPieces st missionId
     let mut frames : Array String := Array.mkEmpty cnt
     let mut lastSeq := s
     for i in [1:rs.size] do
@@ -6560,7 +6765,7 @@ def queryMissionSyncReplayFrames
         ((r[7]?).getD "") ((r[8]?).getD "") ((r[9]?).getD "")
       let ts := (r[3]?).getD ""
       lastSeq := seq
-      frames := frames.push (renderSyncWsEventJson missionId seq et pl ts maxPayload? false)
+      frames := frames.push (renderSyncWsEventJson missionId seq et (stampThoughtPiece pieces et pl) ts maxPayload? false)
     return .ok (frames, max maxSeq lastSeq, false)
 
 /-- Fetch full untruncated `tool_call` + `tool_result` event rows for `GET /api/control/missions/:id/tool-calls/:callId`. -/

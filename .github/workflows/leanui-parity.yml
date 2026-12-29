@@ -275,7 +275,7 @@ jobs:
       - name: Run U7 native frame budget and stream damage benchmark
         run: |
           scripts/bench_desktop.sh --bin target/native/orb-desktop-native \
-            --label leanui-u7 --runs 3 --out .ci/leanui/u7-benchmark.json
+            --label leanui-u7 --runs 15 --out .ci/leanui/u7-benchmark.json
 
       - uses: actions/upload-artifact@v4
         if: always()

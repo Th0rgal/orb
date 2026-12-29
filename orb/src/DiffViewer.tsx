@@ -34,6 +34,40 @@ export interface SplitDiffRow {
   right?: ParsedDiffLine;
 }
 
+const GIT_ESCAPES: Record<string, number> = {
+  a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92,
+};
+
+/** The name inside git's quotes. Git quotes a name with a quote, a backslash, a control or a
+ * non-ASCII character, and writes the bytes of the last two in octal (`"b/caf\303\251.txt"`). */
+function unquoteGitName(name: string): string {
+  if (name.length < 2 || !name.startsWith('"') || !name.endsWith('"')) return name;
+  const bytes: number[] = [];
+  for (const m of name.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/g)) {
+    if (m[1]) bytes.push(Number.parseInt(m[1], 8));
+    else if (m[2]) bytes.push(GIT_ESCAPES[m[2]] ?? m[2].charCodeAt(0));
+    else bytes.push(...new TextEncoder().encode(m[3]));
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** The path on a `---` or `+++` line, or undefined for /dev/null. Git ends a name that has a
+ * space with a tab. */
+function patchPath(rest: string, prefix: string): string | undefined {
+  const name = unquoteGitName(rest.replace(/\t$/, ""));
+  return name.startsWith(prefix) ? name.slice(prefix.length) : undefined;
+}
+
+/** Old and new path of a `diff --git` line. When they are the same, comparing its two halves tells
+ * the ` b/` between them from one inside them. */
+function headerPaths(rest: string): [string, string] | null {
+  const half = (rest.length - 1) / 2;
+  const m = /^("(?:[^"\\]|\\.)*"|a\/.+?) ("(?:[^"\\]|\\.)*"|b\/.+)$/.exec(rest);
+  const same = rest.startsWith("a/") && rest.slice(half) === ` b/${rest.slice(2, half)}`;
+  const names = same ? [rest.slice(0, half), rest.slice(half + 1)] : m?.slice(1).map(unquoteGitName);
+  return names ? [names[0].slice(2), names[1].slice(2)] : null;
+}
+
 /** Pure unified-diff parser (`git diff` output). Memoized by callers on raw diff text. */
 export function parseUnifiedDiff(raw: string): ParsedDiffFile[] {
   if (!raw.trim()) return [];
@@ -42,13 +76,17 @@ export function parseUnifiedDiff(raw: string): ParsedDiffFile[] {
   let currentHunk: ParsedDiffHunk | null = null;
   let oldLine = 0;
   let newLine = 0;
+  const setOldPath = (path: string | undefined) => {
+    if (currentFile && path !== undefined && path !== currentFile.path) currentFile.oldPath = path;
+  };
 
   for (const line of raw.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      const rest = line.slice("diff --git ".length);
+      const paths = headerPaths(rest);
       currentFile = {
-        path: m ? m[2] : line.slice("diff --git ".length).trim(),
-        oldPath: m && m[1] !== m[2] ? m[1] : undefined,
+        path: paths ? paths[1] : rest.trim(),
+        oldPath: paths && paths[0] !== paths[1] ? paths[0] : undefined,
         hunks: [],
       };
       files.push(currentFile);
@@ -56,15 +94,6 @@ export function parseUnifiedDiff(raw: string): ParsedDiffFile[] {
       continue;
     }
     if (!currentFile) continue;
-    if (line.startsWith("+++ b/")) {
-      currentFile.path = line.slice("+++ b/".length);
-      continue;
-    }
-    if (line.startsWith("--- a/")) {
-      const prev = line.slice("--- a/".length);
-      if (prev !== currentFile.path) currentFile.oldPath = prev;
-      continue;
-    }
     if (line.startsWith("@@ ")) {
       const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
       oldLine = m ? Number.parseInt(m[1], 10) : 1;
@@ -73,7 +102,19 @@ export function parseUnifiedDiff(raw: string): ParsedDiffFile[] {
       currentFile.hunks.push(currentHunk);
       continue;
     }
-    if (!currentHunk) continue;
+    // Inside a hunk, `--- a/...` is a removed line that starts with `-- a/`, not a header.
+    if (!currentHunk) {
+      if (line.startsWith("rename from ")) {
+        setOldPath(unquoteGitName(line.slice("rename from ".length)));
+      } else if (line.startsWith("rename to ")) {
+        currentFile.path = unquoteGitName(line.slice("rename to ".length));
+      } else if (line.startsWith("--- ")) {
+        setOldPath(patchPath(line.slice(4), "a/"));
+      } else if (line.startsWith("+++ ")) {
+        currentFile.path = patchPath(line.slice(4), "b/") ?? currentFile.path;
+      }
+      continue;
+    }
     if (line.startsWith("+")) {
       currentHunk.lines.push({ kind: "add", newLine: newLine++, text: line.slice(1) });
     } else if (line.startsWith("-")) {

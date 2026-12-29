@@ -98,8 +98,11 @@ def run : IO Unit := do
   let expectQuote (cpu ttl : UInt64) : UInt64 := (cpu * rate * ttl + 59999) / 60000
   check (ovhSizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * rate) &&
     (leanciProfiles.filter (·.arch == "x86_64")).all (fun p => (quote "leanci" p.size.name 720).toOption == some (expectQuote p.size.cpu.toUInt64 720)) &&
-    (quote "leanci" "arm64-large" 60).toOption == some 314 &&
-    (quote "leanci" "arm64-2xlarge" 60).toOption == some 1226 &&
+    (quote "leanci" "arm64-large" 720).toOption == some 0 &&
+    (quote "leanci" "arm64-2xlarge" 720).toOption == some 0 &&
+    !(quote "leanci" "arm64-large" 721).isOk &&
+    -- Free whatever the OVH rate is: the Attack Compute credits are granted.
+    ((leanciProfilesAt 1000).filter (·.arch == "aarch64")).map (·.size.milliCentsPerHour) == #[0, 0] &&
     (quote "leanci" "small" 60).toOption == some (expectQuote 2 60) &&
     (quote "leanci" "medium" 5).toOption == some (expectQuote 4 5) &&
     (rate != 835 || ((quote "leanci" "small" 60).toOption == some 2 && (quote "leanci" "2xlarge" 720).toOption == some 321)) &&
@@ -110,6 +113,10 @@ def run : IO Unit := do
   check (catalogSizes.size == 8 &&
     (rate != 835 || (catalogSizes[0]!.field? "usd_per_hour").map renderCompact == some "0.01670"))
     "the catalog prices lean.ci small at 0.01670 USD per hour by default"
+  let arm64CatalogSizes := catalogSizes.filter (fun s => ((s.fieldStr? "size").getD "").startsWith "arm64-")
+  check (arm64CatalogSizes.size == 2 &&
+    arm64CatalogSizes.all (fun s => (s.field? "usd_per_hour").map renderCompact == some "0.00000"))
+    "the catalog shows both ARM64 sizes as free"
   -- The extend call is ready for the day `supportsExtend` is switched on.
   let extendRequest := leanciExtendRequest "aaaaaaaa-0000-4000-8000-000000000001" 600
   check (extendRequest.method == "POST" && extendRequest.path == "/vms/aaaaaaaa-0000-4000-8000-000000000001/extend" &&

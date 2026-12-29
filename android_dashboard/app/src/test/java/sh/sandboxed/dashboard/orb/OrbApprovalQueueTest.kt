@@ -11,6 +11,15 @@ class OrbApprovalQueueTest {
     private val labels = OrbJSON.dictList(spec["labels"])
     private fun item(n: Int): Map<String, Any?> = (labels[n]["item"] as Map<String, Any?>) + mapOf("id" to "i$n", "digest" to "d$n")
 
+    @Test fun mixedQueueAnswersOnlyTheSelectedChoice() {
+        val decision = mapOf("kind" to "decision", "id" to "q", "options" to listOf("A", "B"), "digest" to "d")
+        val (choices, approvals) = OrbApprovalQueue.splitQueue(listOf(decision, item(0)))
+        assertEquals(listOf(item(0)), OrbApprovalQueue.allBatch(approvals))
+        assertEquals("/api/approvals/decisions/q/answer" to mapOf("choice" to "B", "expected_digest" to "d"),
+            OrbApprovalQueue.answer(choices.single(), "B") { it })
+        assertTrue(runCatching { OrbApprovalQueue.answer(decision, "C") { it } }.isFailure)
+    }
+
     @Test fun labelsMatchSharedFixture() {
         assertTrue(labels.isNotEmpty())
         labels.indices.forEach { n ->

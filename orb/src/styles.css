@@ -2184,7 +2184,7 @@ button.fork-trigger:hover { color: var(--fg); }
 .st-text { position:relative;overflow:visible; }
 .st-text .md { min-width:0; }
 .response-actions { position:absolute;right:6px;bottom:2px;z-index:2;margin:0;min-height:0;opacity:0;transition:opacity .14s ease; }
-.st-text:hover .response-actions, .st-text:focus-within .response-actions, .response-actions:has(.response-copy[aria-label="Response copied"]), .response-actions:has(.response-copy-error) { opacity:1; }
+.btw-thread :is(.btw-question,.btw-answer):is(:hover,:focus-within) .response-actions, .st-text:hover .response-actions, .st-text:focus-within .response-actions, .response-actions:has(.response-copy[aria-label="Response copied"]), .response-actions:has(.response-copy-error) { opacity:1; }
 .response-actions .response-copy { width:24px;height:24px;padding:0;background:var(--bg-elev);border:1px solid var(--stroke-soft);box-shadow:0 1px 4px rgb(0 0 0 / 10%); }
 .response-actions .response-copy:hover { background:var(--bg-active);border-color:var(--stroke); }
 .response-time { display:inline-flex;align-items:center;height:24px;padding:0 2px;color:var(--fg-3);font-size:12px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:default;transition:color .12s ease; }
@@ -2332,7 +2332,9 @@ button.fork-trigger:hover { color: var(--fg); }
 .session-preview-row { display: flex; align-items: flex-start; gap: 9px; margin: 8px 0; overflow-wrap: anywhere; }
 .session-preview-row > svg { width: 14px; height: 14px; margin-top: 2px; flex: none; opacity: .7; }
 .session-preview-row > div, .session-preview-row > span { min-width: 0; }
+.session-preview-served { color: var(--fg-3); overflow-wrap: anywhere; }
 .session-preview-secondary { display: block; color: var(--fg-3, var(--fg-2)); font-size: 12px; margin-top: 2px; }
+.session-preview-project + .popover-foot { margin-top: 10px; }
 .session-preview-project { border-top: 1px solid var(--stroke-soft); margin-top: 12px; padding-top: 9px; font-size: 12px; overflow-wrap: anywhere; }
 
 .session-title:has(> .goal-tag) { padding-left: var(--session-inset); }
@@ -2829,7 +2831,6 @@ select.orb-select-native:disabled { cursor: default; }
 .btw-panel header span { display:block; color:var(--fg-3); font-size:11px; margin-top:3px; }
 .btw-thread { user-select:text; -webkit-user-select:text; cursor:auto; max-height:min(40vh,360px); overflow-x:hidden; overflow-y:auto; overflow-wrap:anywhere; overflow-anchor:none; padding:0 16px; overscroll-behavior:contain; }
 .btw-thread article { min-width:0; padding:12px 0; border-bottom:1px solid var(--stroke-soft); font-size:13px; }
-.btw-question { font-weight:500; margin:0 0 10px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .btw-transfer,.btw-reopen { border:0; background:transparent; color:var(--fg-2); font:inherit; font-size:12px; cursor:pointer; padding:6px 0; }
 .btw-transfer:hover,.btw-reopen:hover { color:var(--amber); }
 .btw-load-earlier { display:block; width:100%; margin:8px 0 4px; padding:7px 12px; border:1px solid var(--stroke); border-radius:999px; background:color-mix(in srgb, var(--fg) 3%, transparent); color:var(--fg-2); font:500 12px/1.3 var(--sans); text-align:center; cursor:pointer; }
@@ -2881,7 +2882,6 @@ select.orb-select-native:disabled { cursor: default; }
 .btw-sidebar .btw-panel form { margin:16px 24px 24px; }
 .btw-sidebar .btw-thread { padding:8px 24px; }
 .btw-sidebar .btw-thread article { border-bottom:0; padding:16px 0; }
-.btw-sidebar .btw-question { background:var(--bg-elev); border:1px solid var(--stroke); border-radius: var(--radius-lg); padding:10px 14px; margin-bottom:20px; font-weight:400; }
 .btw-sidebar .btw-panel header strong { color:var(--fg); }
 @media(max-width:720px) { .btw-sidebar .btw-panel form { margin:12px 16px 16px; } .btw-sidebar .btw-thread { padding:4px 16px; } }
 
@@ -2938,8 +2938,10 @@ select.orb-select-native:disabled { cursor: default; }
 .btw-panel .composer { font-size:13px; }
 
 .btw-thread .user { margin:0 0 20px; }
+.btw-question,.btw-answer { position:relative; }
+.btw-question .response-actions { bottom:-20px; }
 .btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) { padding-bottom:2px; }
-.btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) > .user { margin-bottom:6px; }
+.btw-thread article:not(:has(.md, .btw-transfer, .error-notice)) > .btw-question:not(:has(time)) > .user { margin-bottom:6px; }
 .btw-thread > .agent-activity .agent-activity-content { margin:2px 0 8px; }
 .btw-panel textarea.prompt-editor { max-height:none; font:inherit; line-height:inherit; }
 
@@ -3500,8 +3502,12 @@ select.orb-select-native:disabled { cursor: default; }
 .reminder-details { margin: 4px 0 6px 5px; padding-left: 12px; border-left: 1px solid var(--stroke-soft); font-size: 12px; }
 .reminder-details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.55; margin: 0 0 8px; color: var(--fg-2); }
 .reminder-details [role=status] { margin-left: 8px; }
-.next-reminder { display:flex; gap:8px; color:var(--fg-3); font-size:12px; padding:10px; }
+.mission-progress { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+.mission-progress:has(> *) { min-height:32px; }
+.next-reminder { display:flex; gap:8px; color:var(--fg-3); font-size:12px; padding:4px 10px; }
 .remote-goal-status { display: flex; align-items: center; gap: 8px; margin: 4px 10px; min-height: 24px; color: var(--fg-3); font-size: 12.5px; }
+/* With an action it is a bar that lines up with the composer below it. */
+.remote-goal-status:has(button) { flex: 1 0 100%; justify-content: space-between; margin: 0 0 8px; padding: 6px 6px 6px 14px; border: 1px solid var(--stroke); border-radius: var(--radius-xl); background: var(--bg-elev); color: var(--fg-2); font-size: 13px; }
 
 /* Shared SSH connections use the same compact spacing as machine rows. */
 .ssh-address-book { margin: 22px 0; }

@@ -260,21 +260,17 @@ function renderBlockSlot(block: () => Block, compact?: boolean, pendingWorker: (
             <Suspense fallback={source()}><MermaidBlock text={pre().text} complete={!pre().open} /></Suspense>
           </ErrorBoundary>;
         }
-        if (k === "p") {
-          const p = () => block() as Extract<Block, { t: "p" }>;
-          return <p>{inline(p().text, p().inl, pendingWorker())}</p>;
-        }
-        if (k === "h:1") {
-          const h = () => block() as Extract<Block, { t: "h" }>;
-          return <h1>{inline(h().text, h().inl, pendingWorker())}</h1>;
-        }
-        if (k === "h:2") {
-          const h = () => block() as Extract<Block, { t: "h" }>;
-          return <h2>{inline(h().text, h().inl, pendingWorker())}</h2>;
-        }
-        if (k.startsWith("h:")) {
-          const h = () => block() as Extract<Block, { t: "h" }>;
-          return <h3 data-md-heading-level={h().n}>{inline(h().text, h().inl, pendingWorker())}</h3>;
+        if (k === "p" || k.startsWith("h:")) {
+          // A tail reparse can allocate fresh blocks for unchanged prose.
+          // Replacing inline nodes would truncate a native selection at the first emphasis.
+          const prose = createMemo(() => block() as Extract<Block, { t: "p" | "h" }>, undefined, {
+            equals: (a, b) => a.text === b.text && !!a.inl === !!b.inl,
+          });
+          const content = () => inline(prose().text, prose().inl, pendingWorker());
+          if (k === "p") return <p>{content()}</p>;
+          if (k === "h:1") return <h1>{content()}</h1>;
+          if (k === "h:2") return <h2>{content()}</h2>;
+          return <h3 data-md-heading-level={k.slice(2)}>{content()}</h3>;
         }
         if (k === "ul" || k === "ol") {
           return renderReactiveListItems(k, () => block() as Extract<Block, { t: "ul" | "ol" }>, compact, pendingWorker);
@@ -479,7 +475,7 @@ export function MdView(p: { text: string; compact?: boolean; searchable?: boolea
   });
 
   const blocks = () => resolvedState().blocks;
-  const pendingInline = () => resolvedState().pendingInline;
+  const pendingInline = createMemo(() => resolvedState().pendingInline);
 
   return (
     <div

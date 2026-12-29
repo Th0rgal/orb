@@ -111,12 +111,14 @@ export interface StreamEvent {
 function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex: boolean): StreamEvent {
   const sequence = typeof data.sequence === "number" ? data.sequence : undefined;
   const inbox = type === "inbox_answer_push";
+  const fallback = multiplex && sequence !== undefined && data.id === `seq-${sequence}` &&
+    (data.id_synthetic === true || data.id_synthetic === undefined);
   if (type === "user_message") {
     const meta = data.metadata as Record<string, unknown> | undefined;
     for (const key of ["presentation", "origin", "delay_seconds", "source"]) {
       if (meta?.[key] != null) data[key] = meta[key];
     }
-    data.id = data.client_message_id ?? meta?.client_message_id ?? data.id ?? data.event_id;
+    data.id = data.client_message_id ?? meta?.client_message_id ?? (fallback ? undefined : data.id) ?? data.event_id;
   }
   if (
     type === "text_delta" &&
@@ -143,8 +145,6 @@ function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex:
   }
   data.canonical = canonical;
   if (typeof data.at !== "string") data.at = new Date().toISOString();
-  const fallback = multiplex && sequence !== undefined && data.id === `seq-${sequence}` &&
-    (data.id_synthetic === true || data.id_synthetic === undefined);
   const eventId = typeof data.id === "string" && !fallback ? data.id : data.event_id;
   return { type: "assistant_message", data, sequence, eventId: typeof eventId === "string" ? eventId : undefined };
 }
@@ -411,13 +411,20 @@ export async function getMissionEvents(id:string,options:{view?:'transcript'|'tr
 }
 
 /** Map a stored (replayed) event row onto the live-stream event shape. */
+/** Core stores a status event without prose as its raw payload. That is never a message. */
+function isLifecycleJson(content?: string | null): boolean {
+  if (!content?.startsWith("{")) return false;
+  try { return typeof JSON.parse(content)?.status === "string"; } catch { return false; }
+}
+
 export function storedToStream(ev: StoredEvent): StreamEvent | null {
   const d = (obj: Record<string, unknown>): StreamEvent => ({ type: ev.event_type, data: obj, eventId: ev.event_id ?? undefined, sequence: ev.sequence, storedId: ev.id });
   switch (ev.event_type) {
     case "text_delta":
       return d({ content: ev.content, at: ev.timestamp });
     case "thinking":
-      return d({ content: ev.content, done: ev.metadata?.done === true });
+      // A stored thought without `done` is whole. Only a piece, or a thought still growing, is open.
+      return d({ ...ev.metadata, content: ev.content, done: ev.metadata?.done ?? !ev.metadata?.fragment });
     case "user_message": {
       const metaId = typeof ev.metadata?.id === "string" && ev.metadata.id ? ev.metadata.id : undefined;
       return d({ id: ev.client_message_id ?? ev.metadata?.client_message_id ?? ev.event_id ?? metaId, presentation: ev.metadata?.presentation, origin: ev.metadata?.origin, delay_seconds: ev.metadata?.delay_seconds, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
@@ -454,7 +461,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         args = ev.content;
       }
-      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name ?? "tool", args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? `event-${ev.id}`, name: ev.tool_name, args, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "tool_result": {
       let result: unknown = ev.content;
@@ -463,7 +470,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       } catch {
         /* plain string */
       }
-      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name ?? "tool", result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
+      return d({ tool_call_id: ev.tool_call_id ?? "", name: ev.tool_name, result, ...(ev.truncated || ev.metadata?.truncated === true ? { truncated: true } : {}) });
     }
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;
@@ -472,12 +479,14 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       const hasMetaError = typeof ev.metadata?.error === "string" && !!ev.metadata.error.trim();
       const failedAnswerOutcome = ev.metadata?.answer_outcome === "failed" && !hasMetaError;
       return d({
+        ...(ev.metadata?.run_generation != null ? { run_generation: ev.metadata.run_generation } : {}),
+        ...(ev.metadata?.state_revision != null ? { state_revision: ev.metadata.state_revision } : {}),
         status: ev.metadata?.status,
         reason: ev.metadata?.reason,
         ...(ev.metadata?.answer_outcome ? { answer_outcome: ev.metadata.answer_outcome } : {}),
         summary: failedAnswerOutcome
           ? undefined
-          : statusSummary({ status: ev.metadata?.status, summary: ev.content || undefined, metadata: ev.metadata }),
+          : statusSummary({ status: ev.metadata?.status, summary: isLifecycleJson(ev.content) ? undefined : ev.content || undefined, metadata: ev.metadata }),
       });
     }
     case "goal_status":
@@ -1423,36 +1432,39 @@ export function heldAfterHistory(history: StreamEvent[], held: StreamEvent[]): S
   // before one of them belongs to an earlier turn, which the history now owns:
   // replaying it after the snapshot would append that turn's text a second time
   // below the newer message (the doubled "step N done" after a Send now).
-  const delivered = new Set<string>();
-  for (const event of history) {
+  // A scheduler wake has no client ID. Its sequence still proves delivery.
+  const delivered = new Set<string | number>();
+  const confirmed = (event: StreamEvent) => {
     const id = messageId(event);
-    if (event.type === 'user_message' && event.data.queued !== true && id != null) delivered.add(String(id));
-  }
+    return (event.sequence != null && delivered.has(event.sequence)) || (id != null && delivered.has(String(id)));
+  };
+  let lastHistoryUser = -1;
+  history.forEach((event, index) => {
+    if (event.type !== 'user_message' || event.data.queued === true) return;
+    lastHistoryUser = index;
+    const id = messageId(event);
+    if (id != null) delivered.add(String(id));
+    if (event.sequence != null) delivered.add(event.sequence);
+  });
   // The stored text_delta row is the current turn's text. When history
   // already holds it, held live text of that same turn (everything before
   // the first message history has not delivered yet) is a second copy: the
   // replay after a Send now interrupt rendered "step 1…5 done" twice.
   const latestText = (event: StreamEvent) => event.type === 'text_delta' || (event.type === 'text_op' && String(event.data.bubble_id ?? 'text_delta_latest') === 'text_delta_latest');
-  let lastHistoryUser = -1;
-  history.forEach((event, index) => { if (event.type === 'user_message' && event.data.queued !== true) lastHistoryUser = index; });
   const turnText = history.slice(lastHistoryUser + 1).filter(latestText);
   const historyHasTurnText = turnText.length > 0;
   // A sequenced revision newer than the stored row is newer text, not a copy.
   const storedThrough = Math.max(-1, ...turnText.map(event => event.sequence ?? -1));
-  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !delivered.has(String(messageId(event))));
+  let newTurn = held.findIndex(event => event.type === 'user_message' && event.data.queued !== true && !confirmed(event));
   if (newTurn < 0) newTurn = held.length;
   let finalizedThrough = -1;
   held.forEach((event,index) => {
     const key=identity(event);
     if(event.type === 'assistant_message' && event.data.canonical !== true && key && known.has(key)) finalizedThrough=index;
-    if(event.type === 'user_message' && event.data.queued !== true && delivered.has(String(messageId(event)))) finalizedThrough=index;
+    if(event.type === 'user_message' && event.data.queued !== true && confirmed(event)) finalizedThrough=index;
   });
   return held.filter((event,index) => {
-    if (event.type === 'user_message') {
-      const id = messageId(event);
-      if (id != null && delivered.has(String(id))) return false;
-      return true;
-    }
+    if (event.type === 'user_message') return !confirmed(event);
     const key=identity(event);
     if(key && known.has(key)) return false;
     const bubble=String(event.data.bubble_id ?? 'text_delta_latest');

@@ -62,6 +62,13 @@ until decided. On a local Mac, `sandboxed-mcp secret get|env|exec` fetches
 approved secrets into `0600` files inside a `0700` session-isolated directory
 (`session-<session_id>`) without printing secret values.
 
+## Full access for a `/btw` agent
+
+A `mission_access` request with `scope: "full"` (tier `full_access`) turns a read-only
+side agent into a full mission. Rules: [specs/btw-full-access.md](specs/btw-full-access.md).
+Clients must send `?full_access=1` to `GET /api/approvals/queue` and
+`GET /api/mission-access` to see it, because older ones would label it "Read only".
+
 ## One admission rule
 
 Every approval, single or batch, of every kind passes the Lean gate

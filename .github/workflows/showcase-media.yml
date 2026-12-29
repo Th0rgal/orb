@@ -34,10 +34,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install ffmpeg and webp encoders
+      - name: Install ffmpeg, webp encoders and the UI font
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg webp
+          sudo apt-get install -y --no-install-recommends ffmpeg webp fonts-ibm-plex
 
       - name: Install orb dependencies
         run: pnpm --dir orb install --frozen-lockfile

@@ -2867,9 +2867,21 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let proxyReqStartMs ← IO.monoMsNow
   let attemptRequestId ← newUuidV4
   let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let diagMid := attrMid?.getD ""
+  let diagGen ← if diagMid.isEmpty then pure 0 else do
+    match ← execParamQuery st.store.missionsDb
+        "SELECT run_generation FROM missions WHERE id=?1 AND status='active';" #[diagMid] with
+    | .ok rows => pure (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0)
+    | .error _ => pure 0
+  let note := fun (idx : Nat) (beginning output finished : Bool) (http : Nat) =>
+    noteInference st.store diagMid diagGen s!"{attemptRequestId}:{idx}" beginning output finished http
   let attemptRecorder : AttemptRecorder := {
     requestId := attemptRequestId
-    write := recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "")
+    beginAttempt := fun idx => note idx true false false 0
+    firstOutput := fun idx => note idx false true false 0
+    write := fun attempt => do
+      note attempt.attemptIndex false attempt.firstOutputMs?.isSome true (attempt.httpStatus?.getD 0)
+      recordProxyAttempt st.store attemptChainId diagMid (proxyOwnerUserId?.getD "") attempt
   }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
@@ -3196,7 +3208,8 @@ private def stopObservedRun (store : CoreStore) (mgr : OrbBin.ClaudeControl.Warm
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
     processes exceeding `MISSION_STUCK_SECONDS` (default 900s, min 30s), while leaving
-    explicitly paused/awaiting/terminal missions untouched. -/
+    explicitly paused/awaiting/terminal missions untouched. Live foreground tools get
+    the remote hung-run budget when longer. Interactive questions wait for an answer. -/
 def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     (nowEpochOverride? : Option UInt64 := none)
     (stuckSecondsOverride? : Option UInt64 := none) : IO Nat := do
@@ -3208,6 +3221,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     | none =>
       let envVal := ((← IO.getEnv "MISSION_STUCK_SECONDS").bind String.toNat?).getD 900
       pure (max 30 envVal).toUInt64
+  let toolSecs := max stuckSecs (← OrbCore.RemoteDispatch.hungRunSecs)
   let runs ← mgr.runsRef.get
   let activeGroups ← mgr.activeGroupsRef.get
   let warmProcs ← mgr.warmProcsRef.get
@@ -3222,7 +3236,12 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
-    let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
+    if !procDead && !(← OrbBin.ClaudeControl.pendingControlRequestsFor mgr mid).isEmpty then continue
+    -- An answer can arrive during the process probe. Re-read its progress stamp.
+    let current ← runRef.get
+    if current.done || current.stopping || current.generation != run.generation then continue
+    let limit := if current.toolInFlight then toolSecs else stuckSecs
+    let some reason := localHarnessVerdict? procDead nowSec current.lastProgressEpoch limit
       | continue
     let claim ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
@@ -3539,7 +3558,7 @@ private def settleHostTurn (st : CoreAppState) (missionId : String) (owner : Mis
       return .error e
     return .ok (some payload, true)
   match ← OrbCore.RemoteDispatch.retryAnswerWrite
-      (appendPreparedMissionEvent st.store missionId "mission_status_changed" ts prepare) with
+      (appendPreparedMissionStatus st.store missionId ts prepare) with
   | .error _ =>
     IO.eprintln "[orb-core] host completion transaction failed"
     return false
@@ -3568,6 +3587,8 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
             (trimmed.filter (fun p => p.1 != cid)).push (cid, missionId)
       let pl := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str nm), ("args", args)])
       discard <| appendMissionEvent st.store missionId "tool_call" pl ts generation?
+    else if let some thoughtId := (if evType == "thinking" then payload.fieldStr? "thought_id" else none) then
+      discard <| upsertMissionThought st.store missionId thoughtId (renderCompact payload) ts generation?
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
@@ -4064,7 +4085,8 @@ private def launchLocalCoreMissionTurn
         #[claim.id, claim.requestId, missionId, s!"{claim.generation}", s!"{nextGen}"]
         | return .error "wakeup_claim_write_failed"
       if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
-    carryArmedWakeupsForward query missionId nextGen.toNat ts
+    if ← launchRevokedUnlocked st.store missionId mission.authorityMode "" then return .error "launch_generation_fenced"
+    carryArmedWakeupsForward query missionId nextGen.toNat ts mission.authorityMode
     let changed ← query hostActivationSql
       #[missionId, s!"{nextGen}", ts, s!"{dbGen}", mission.ownerUserId]
     if let .ok rows := changed then
@@ -4417,11 +4439,9 @@ def updateMissionBoundManagedNode (store : CoreStore) (missionId concreteNode no
     #[missionId, newTagsJson, nowIso]
   return newTagsJson
 
-/-- Launch a read-only `/btw` side mission that answers `jv.side_question` about `srcMid`.
-    Shared by `POST /api/control/missions/:id/btw/agent` and the `ask_mission` MCP tool.
-    The caller has already been authorized for `srcMid`. Returns (HTTP status, JSON body). -/
 private def remoteDispatchHttpStatus (error : String) : Nat :=
-  if error == "node_owner_required" then 403
+  if error == diskFloorRefusal then 422
+  else if error == "node_owner_required" then 403
   else if error == "quota_wait_pending" || error.startsWith "remote_dispatch_busy:" then 409
   else if error.startsWith "REMOTE_HARNESS_UNSUPPORTED:" ||
           error.startsWith "REMOTE_PROMPT_REQUIRED:" ||
@@ -4460,22 +4480,27 @@ private def vpnExitShortageNote (st : CoreAppState) (error : String) : IO String
     explained in plain words and carries `retry_after_secs`; `error` keeps the code. `exitNote`
     (`vpnExitShortageNote`) says when the accounts need more exits than are configured. -/
 private def remoteDispatchErrorBody (error : String) (exitNote : String := "") : String :=
-  let vpnPrefix := "antigravity_vpn_unavailable:"
-  let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
-  match OrbCore.AccountVpnPool.transientRetrySecs? reason with
-  | none => s!"\{\"error\":{jsonEscape error}}"
-  | some secs =>
-    let cause :=
-      if reason == "airvpn_device_in_use" then
-        "AirVPN still lists an earlier connection of this account's VPN device"
-      else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
-      else "This account's VPN exit is in use by another account"
-    let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+  if error == diskFloorRefusal then
     renderCompact (.obj #[
-      ("error", .str error),
-      ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
-        (if exitNote.isEmpty then "" else " " ++ exitNote))),
-      ("retry_after_secs", .num (toString secs))])
+      ("code", .str "remote_disk_floor"),
+      ("error", .str "The machine needs more free disk space to start this job. Free up space and retry.")])
+  else
+    let vpnPrefix := "antigravity_vpn_unavailable:"
+    let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
+    match OrbCore.AccountVpnPool.transientRetrySecs? reason with
+    | none => s!"\{\"error\":{jsonEscape error}}"
+    | some secs =>
+      let cause :=
+        if reason == "airvpn_device_in_use" then
+          "AirVPN still lists an earlier connection of this account's VPN device"
+        else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
+        else "This account's VPN exit is in use by another account"
+      let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+      renderCompact (.obj #[
+        ("error", .str error),
+        ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
+          (if exitNote.isEmpty then "" else " " ++ exitNote))),
+        ("retry_after_secs", .num (toString secs))])
 
 private def hungNodeJsonBody (nodeId cause : String) : String :=
   renderCompact (.obj #[("error", .str cause), ("reason", .str "hung_node"), ("node_id", .str nodeId)])
@@ -4494,6 +4519,7 @@ private def resolveDirectTargetOrHungError (st : CoreAppState) (mid targetNode :
     return .error (503, hungNodeJsonBody effNode cause)
   return .ok effNode
 
+/-- Launch a read-only side mission for an authorized REST or ask_mission caller. -/
 private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (srcMid : String)
     (jv : JVal) (hdrIdemKey : String) (nowEpochSec : UInt64) : IO (Nat × String) := do
   let bodyIdemKey := ((jv.fieldStr? "idempotency_key").getD "").trimAscii.toString
@@ -4810,14 +4836,14 @@ private def dispatchMissionControlAndGitRoutes?
           match sinceSeq?, tailTurns? with
           | none, some nTurns => queryTailTurnsMinSeq? st.store mid nTurns budget
           | _, _ => pure none
-        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag with
+        match ← queryMissionEventsPage st.store mid sinceSeq? none limNat #[] (some maxPayload) none minSeq? coldBudget lag true with
         | .error e => return some (.ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}"))
         | .ok pg =>
           let .ok context ← openContext st.store mid pg.maxSeq
             | return some (.ok (mkJson 500 "{\"error\":\"context_failed\"}"))
           let .ok btw ← activeBtw st.store mid callerOpt
             | return some (.ok (mkJson 500 "{\"error\":\"btw_failed\"}"))
-          let gap ← if lag then do
+          let gap ← if lag && pg.hasMore then do
               let cursor := sinceSeq?.getD 0
               let boundary := pg.nextCursor.getD 0
               if boundary > cursor + 1 then
@@ -4838,8 +4864,10 @@ private def dispatchMissionControlAndGitRoutes?
               | .error _ => pure ("[]", false, none)
             else
               pure ("[]", false, none)
-          let ncJson := match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let pmJson := match pg.pageMaxSeq with | some v => s!"{v}" | none => "null"
+          -- A lagging client that got every row since its cursor has nothing left to page.
+          let ncJson := if lag && gap.isEmpty then pmJson else
+            match pg.nextCursor with | some v => s!"{v}" | none => "null"
           let hmJson := if pg.hasMore then "true" else "false"
           let shmJson := if spineHasMore then "true" else "false"
           let sncJson := match spineNextCursor? with | some v => s!"{v}" | none => "null"
@@ -8611,7 +8639,7 @@ private def dispatchMissionActions
         "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state<>'terminal')," ++
         "(SELECT COUNT(*) FROM mission_events ev WHERE ev.mission_id=m.id)," ++
         "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.phase=1)," ++
-        "COALESCE(e.verified,1) " ++
+        "COALESCE(e.verified,1),m.run_generation " ++
         "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id WHERE m.id=?1;"
       match ← execParamQuery st.store.missionsDb sql #[mid] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -8634,6 +8662,9 @@ private def dispatchMissionActions
         let evCnt := (r[12]?.bind String.toNat?).getD 0
         let armedWakeups := (r[13]?.bind String.toNat?).getD 0
         let evVerified := ((r[14]?.bind String.toNat?).getD 1) != 0
+        let inference ← if status == "active" then
+          readInferenceLabel st.store mid ((r[15]?.bind String.toNat?).getD 0)
+        else pure ""
         let effReason := if !evReason.isEmpty then evReason else mReason
         let hasEv := !evRecorded.isEmpty || !evReason.isEmpty
         let verdict := deriveMissionHealthVerdict
@@ -8646,7 +8677,7 @@ private def dispatchMissionActions
         let (bgArms, stallArms) ← match ← readSupervision st.store mid with | .ok p => pure p | .error _ => pure (0, 0)
         return .ok (mkJson 200 (
           s!"\{\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape status},\"health_verdict\":{jsonEscape verdict}," ++
-          s!"\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
+          s!"\"inference_activity\":{jsonEscape inference},\"state_revision\":{stateRev},\"bg_wait_arms\":{bgArms},\"stall_consecutive_arms\":{stallArms},\"terminal_evidence\":{evJson}}"
         ))
 
   -- Bootstrap Bundle (`GET /api/control/bootstrap`): `{missions, projects, inbox_state}` in 1 authorized response.
@@ -11839,6 +11870,23 @@ private def dispatchResumeAndSettings
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    -- Revoking full access also ends the turn that was running with it, and only that one: the fence
+    -- names its generation, and a turn that starts later is read-only already.
+    if sCode == 200 && req.method == "DELETE" && cleanPath.startsWith "/api/mission-access/" then
+      let stop? := (OrbBin.Json.parse sBody).toOption.bind (·.field? "stop")
+      if let some mid := stop?.bind (·.fieldStr? "mission_id") then
+        let gen := (stop?.bind (·.fieldNat? "run_generation")).getD 0
+        for _ in [:10] do
+          let some m ← getMission? st.store mid | break
+          if m.runGeneration.toNat != gen || !#["active", "pending", "waiting_background"].contains m.status then break
+          match ← hostedStopWithReceipt st.store mid nowIsoDisp "full_access_revoked" false
+              (some (m.stateRevision.toNat, gen)) nowEpochSec (allowSubmitting := true) with
+          | .ok (nextGen, _) =>
+            if let some mgr := st.warmMgr? then OrbBin.ClaudeControl.stopHarnessBefore mgr mid nextGen
+            break
+          -- The row moved: read it again. A submission still on its way is refused on its own.
+          | .error "transfer_source_changed" | .error "interrupt_cas_lost" => IO.sleep 100
+          | .error _ => break
     let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
         req.method == "GET" && cleanPath == "/api/approvals/queue" then do
         let items ← desktopApprovalItems st.store nowEpochSec

@@ -19,6 +19,8 @@ on:
       - 'scripts/ensure_lean_ui.py'
       - 'scripts/ensure_lean_sys.sh'
       - 'orb/package.json'
+      - 'orb/pnpm-lock.yaml'
+      - 'orb/pnpm-workspace.yaml'
   push:
     branches: [master, main]
     paths:
@@ -36,6 +38,8 @@ on:
       - 'scripts/ensure_lean_ui.py'
       - 'scripts/ensure_lean_sys.sh'
       - 'orb/package.json'
+      - 'orb/pnpm-lock.yaml'
+      - 'orb/pnpm-workspace.yaml'
   workflow_dispatch:
 
 permissions:
@@ -65,6 +69,8 @@ jobs:
               .head.sha == $pr.head.sha and .base.sha == $pr.base.sha'
       - uses: actions/checkout@v6
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Verify the desktop dependency hash
+        run: nix build .#orb-desktop.webUi.pnpmDeps --no-link -L
       - name: Build and verify all 12 binaries
         run: |
           set -euo pipefail

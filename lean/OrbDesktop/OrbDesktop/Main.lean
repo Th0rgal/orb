@@ -1775,12 +1775,25 @@ def imageTextureSelfTest : IO Unit := do
   let (farFb, _) := Vulkan.rasterizeScene vw vh 0 atlas farLeft #[mkImage 4 4 1 0]
   check ([(0, 40), (0, 70), (105, 0), (135, 0), (0, 100), (165, 0)].all fun (x, y) => pxAt farFb vw x y == (0, 0, 0, 0))
     "a destination beyond float32's exact range is not drawn"
-  -- Huge destinations inside it are drawn, exactly and by both.
+  -- Huge destinations inside the float32 bound are drawn by both renderers. Sampling is
+  -- clamped-to-source bilinear, the same fixed-point rule as `Vulkan.drawImage`:
+  -- `u256 = min((n-1)*256, ((2*d+1)*n*128)/dstSize - 128)`, `i = u256/256`, `f = u256%256`.
+  -- Pixel (20, 70) is destination offset `(4000020, 10)` over the `4000040×30` quad, which clamps
+  -- x to edge texel 63 and blends y texels 16 and 17 at `76/256`. Pixel (160, 20) is offset
+  -- `(10, 4000020)` over the `30×4000040` quad, blending x texels 21 and 22 at `230/256` and
+  -- clamping y to edge texel 47. The exact edge texel checks the index; the fractional axis checks
+  -- that the blend is those neighbours, not a mis-index or an overflow.
   let bigDst : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨-4000000, 60, 4000040, 30⟩ 0 1,
     .image 0 ⟨0, 0, 64, 48⟩ ⟨150, -4000000, 30, 4000040⟩ 0 1]
+  let mix8 (a b : UInt8) (f : Nat) : UInt8 :=
+    ((a.toNat * (256 - f) + b.toNat * f) / 256).toUInt8
+  let mixPx (p q : UInt8 × UInt8 × UInt8 × UInt8) (f : Nat) : UInt8 × UInt8 × UInt8 × UInt8 :=
+    let (r0, g0, b0, a0) := p
+    let (r1, g1, b1, a1) := q
+    (mix8 r0 r1 f, mix8 g0 g1 f, mix8 b0 b1 f, mix8 a0 a1 f)
   let (bigFb, _) := Vulkan.rasterizeScene vw vh 0 atlas bigDst #[img1]
-  check (pxAt bigFb vw 20 70 == texel img1 63 ((2 * 10 + 1) * 48 / 60)
-      && pxAt bigFb vw 160 20 == texel img1 ((2 * 10 + 1) * 64 / 60) 47)
+  check (pxAt bigFb vw 20 70 == mixPx (texel img1 63 16) (texel img1 63 17) 76
+      && pxAt bigFb vw 160 20 == mixPx (texel img1 21 47) (texel img1 22 47) 230)
     "huge destinations inside the bound are drawn with the right texels"
   -- Odd sizes with radii (both SDF branches), and a radius past the SDF's integer range, clamped to
   -- `RasterImage.maxRadius` by both renderers: the corner stays transparent.

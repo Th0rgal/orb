@@ -12,6 +12,7 @@ import * as Ic from "./icons";
 import { PlanDetails, type PlanProgressData } from "./PlanProgress";
 import { GoalTag } from "./goal";
 import { localSessionGit } from "./localAgents";
+import { getMission } from "./api";
 
 export interface SessionPreviewData {
   id: string;
@@ -42,6 +43,7 @@ export function SessionPreview(p: {
     repository: string;
     branch?: string | null;
   } | null>(null);
+  const [served, setServed] = createSignal<string | null>();
   let button!: HTMLButtonElement;
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -58,10 +60,21 @@ export function SessionPreview(p: {
   const show = () => {
     cancelTimers();
     setOpen(true);
-    if (!p.data.local || !p.data.directory || Date.now() - checkedAt < 15000)
-      return;
-    checkedAt = Date.now();
+    if (Date.now() - checkedAt < (p.data.local ? 15000 : 3000)) return;
     const epoch = generation;
+    if (!p.data.local) {
+      if (!p.data.id || !p.data.harness) return;
+      checkedAt = Date.now();
+      // A route can move to another model between turns, so ask each time the card opens.
+      void getMission(p.data.id, { coreOnly: true, includeHistory: false })
+        .then((mission) => {
+          if (epoch === generation) setServed(mission.served_model);
+        })
+        .catch(swallow("sessionPreview.model"));
+      return;
+    }
+    if (!p.data.directory) return;
+    checkedAt = Date.now();
     void localSessionGit(p.data.directory)
       .then((value) => {
         if (epoch === generation) setGit(value);
@@ -84,6 +97,7 @@ export function SessionPreview(p: {
     generation++;
     checkedAt = 0;
     setGit(null);
+    setServed(null);
     close();
   });
   onCleanup(() => {generation++; cancelTimers();});
@@ -151,6 +165,7 @@ export function SessionPreview(p: {
                 <div>
                   {p.data.model || "Default model"}
                   {p.data.effort ? ` · ${p.data.effort}` : ""}
+                  <Show when={served()}><span class="session-preview-served"> {served()}</span></Show>
                   <Show when={p.data.harness}>
                     <span class="session-preview-secondary">
                       {p.data.harness}

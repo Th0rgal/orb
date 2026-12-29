@@ -142,3 +142,11 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
 | P2 | DMA-BUF import in Vulkan; real `.image` prim | frame timings; pixel delta against the SHM path |
 | P3 | `--leanui-wpe`: native sidebar + web pane, URI scheme, `orb-locald` bootstrap | screenshot parity with the GTK shell; tested on the m2air |
 | P4 | remove the GTK3/WebKitGTK shell after parity | **done**: `linux_shell/` and `webkitgtk` removed, `--leanui-wpe` is `orb-desktop`'s default |
+
+### System appearance
+
+In Auto, the WPE host's latest system scheme takes precedence over a stale
+WebKit media query. Cache notifications received before page load and replay
+on every load. A dark → light → dark switch must update the page and sidebar
+together. A manual preference survives switches, and returning to Auto uses
+the latest scheme immediately. Without a host notification use matchMedia.

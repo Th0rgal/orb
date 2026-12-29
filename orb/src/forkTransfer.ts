@@ -1,4 +1,4 @@
-import { cancelTransferSource, type forkMission } from "./forkApi";
+import { cancelTransferSource, isForkOf, type forkMission } from "./forkApi";
 import { registerTransferAccess } from "./transferAccess";
 import { DONE_STATUSES, isArchivable, isArchived, isFailedStatus, isReady, remoteJobEnded, remoteJobFailed } from "./missionStatus";
 import { ArchivePending, uncertainArchiveResponse, ApiError, authModeState, connectionVersion, currentUser, getApiUrl, transferArchiveConflict, transferFence, type TransferFence, archiveMission, getMission, type CodexServiceTier, type Mission } from "./api";
@@ -257,6 +257,27 @@ export async function dismissChangedTransfer(expected: HarnessTransfer, current:
   updateTransfer(sourceId, () => undefined);
   dismissToast(`transfer-archive:${sourceId}`);
   return true;
+}
+
+/** Forget a fork request whose original conversation has since run again. Its reply was lost, and Core
+ * only accepts the exact version it was saved for, so it can never finish. Nothing changes on Core.
+ * Returns the conversation it did create, if any, or `undefined` when the request may still be live. */
+export async function releaseAbandonedTransfer(expected: HarnessTransfer, current: () => boolean): Promise<{ destination?: Mission } | undefined> {
+  const { sourceId, fence, payload } = expected;
+  const active = () => current() && transferForSource(sourceId) === expected;
+  if (expected.stage !== "source_stopped" || !fence || !active()) return;
+  const read = (id: string) => getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
+  const source = await read(sourceId);
+  if (!active() || source.id !== sourceId || source.superseded_by_mission_id || isArchived(source.status) ||
+      transferFence(source).expected_run_generation <= fence.expected_run_generation) return;
+  const child = await read(payload.id!).catch(e => {
+    if (e instanceof ApiError && e.status === 404) return undefined;
+    throw e;
+  });
+  if (!active()) return;
+  checkPending(expected);
+  updateTransfer(sourceId, () => undefined);
+  return { destination: child && isForkOf(child, sourceId) && !isArchived(child.status) ? child : undefined };
 }
 
 /** Never stop a different execution in response to a delayed refusal. */

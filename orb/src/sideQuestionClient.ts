@@ -3,7 +3,7 @@ import type { DraftImage } from "./imageAttachments";
 import { connectionVersion, getJwt, transportFetch } from "./api";
 import type { StreamItem } from "./transcriptModel";
 export type SideAttachment = { name:string; data_base64:string; media_type:string };
-export type SideExchange = { id?: string; question: string; answer: string; narration?: string[]; attachments?:SideAttachment[]; at?: string; userEventId?: string };
+export type SideExchange = { id?: string; question: string; answer: string; narration?: string[]; attachments?:SideAttachment[]; at?: string; answeredAt?: string; userEventId?: string };
 
 /** Disambiguates whether `reconciledHistory` contains Core's answer to `pending`,
  * avoiding false matches against an earlier identical prompt (e.g. `"and now?"`). */
@@ -45,7 +45,7 @@ export async function sideAttachments(images:DraftImage[], files:UploadedFile[])
  if(result.reduce((n,f)=>n+f.data_base64.length,0)>24*1024*1024)throw new Error('Side question attachments must total at most 18 MiB.');
  return result;
 }
-export type SideEvent = {type:"status";text:string}|{type:"snapshot";text:string;narration?:string[]}| {type:"start";model:string;startedAt?:string}|{type:"delta";text:string}|{type:"turn";question:string;messageId?:string;startedAt?:string;completed?:{question:string;answer:string;narration?:string[]}}|{type:"done";answer:string;narration?:string[]}|{type:"error";message:string};
+export type SideEvent = {type:"status";text:string}|{type:"snapshot";text:string;narration?:string[]}| {type:"start";model:string;startedAt?:string}|{type:"delta";text:string}|{type:"turn";question:string;messageId?:string;startedAt?:string;completed?:SideExchange}|{type:"done";answer:string;answeredAt?:string;narration?:string[]}|{type:"error";message:string};
 function byteTail(text:string,limit:number):string {
   const bytes=new TextEncoder().encode(text);
   if(bytes.length<=limit)return text;

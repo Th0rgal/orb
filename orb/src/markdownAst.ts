@@ -1,4 +1,4 @@
-import { normalizeGluedFences, splitGluedFence } from "./codeFences";
+import { anyOpeningFence, closesFence, normalizeGluedFences, openingFence, splitGluedFence, type CodeFence } from "./codeFences";
 import { orbKernelScratchSliceStep, orbWireStreamSliceStep } from "./orbKernel";
 import { normalizeLoosePipeTables } from "./pipeTables";
 import { RICH_TAG, expandMediaLines, hasRichTagSyntax, mediaLineTag, parseRichTag, richTagSpan } from "./richTags";
@@ -28,15 +28,20 @@ export function normalizeMarkdownFileUrl(raw: string): string {
   }
 }
 
+/** The target of a link or image, without its angle brackets and optional title. */
+function linkTarget(raw: string): string {
+  const target = raw.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "");
+  return target.startsWith("<") && target.endsWith(">") ? target.slice(1, -1) : target;
+}
+
 /** File URLs go through Orb's scoped file resolver, never webview navigation. */
-export function fileLinkTarget(raw: string): string {
-  const unwrapped = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
-  if (/^\s*file:/i.test(unwrapped)) return normalizeMarkdownFileUrl(unwrapped);
+function fileLinkTarget(target: string): string {
+  if (/^file:/i.test(target)) return normalizeMarkdownFileUrl(target);
   // A relative target is a URL too: `my%20report.md` names "my report.md".
   try {
-    return decodeURIComponent(unwrapped).trim();
+    return decodeURIComponent(target).trim();
   } catch {
-    return unwrapped.trim();
+    return target.trim();
   }
 }
 
@@ -116,20 +121,22 @@ export function parseInlineAst(text: string, links = true): InlineNode[] {
 function inlineMarkdownAst(text: string, links = true): InlineNode[] {
   const out: InlineNode[] = [];
   const pattern =
-    /(?<![\\*])\*\*(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n]|\*(?!\*))*?(?<=\S)\*\*|(?<![\\*])\*(?!\*)(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n])+?(?<=\S)\*(?!\*)|!\[([^\]]*)\]\(([^)\s]+)\)|(?<![\\!])\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`]*`|\\\((.+?)\\\)|(?<![\\$])\$\$([^\n]+?)\$\$(?!\$)|(?<![\w\\$])\$(?![\s$])([^$\n]+?)(?<!\s)\$(?![\w$])/g;
+    /(?<![\\*])\*\*(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n]|\*(?!\*))*?(?<=\S)\*\*|(?<![\\*])\*(?!\*)(?=\S)(?:\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`\n]*`|[^`*\n])+?(?<=\S)\*(?!\*)|!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?<![\\!])\[(?:`[^`\n]*`|[^\]`\n])+\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|`[^`]*`|\\\((.+?)\\\)|(?<![\\$])\$\$([^\n]+?)\$\$(?!\$)|(?<![\w\\$])\$(?![\s$])([^$\n]+?)(?<!\s)\$(?![\w$])/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index! > last) out.push(...inlineTextAst(text.slice(last, match.index), links));
     if (match[0].startsWith("**")) out.push({ t: "strong", children: parseInlineAst(match[0].slice(2, -2), links) });
     else if (match[0].startsWith("*")) out.push({ t: "em", children: parseInlineAst(match[0].slice(1, -1), links) });
     else if (match[0].startsWith("![")) {
-      if (/^https?:\/\//i.test(match[2])) {
-        out.push({ t: "ext_img", src: match[2], alt: match[1] });
-      } else if (links && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(match[2])) {
+      const target = linkTarget(match[2]);
+      if (/^https?:\/\//i.test(target)) {
+        out.push({ t: "ext_img", src: target, alt: match[1] });
+      } else if (links && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(target)) {
+        // File URLs go through Orb's scoped file resolver, never webview navigation.
         out.push({
           t: "workspace_img",
-          path: fileLinkTarget(match[2]),
-          alt: match[1] || match[2].split("/").pop() || match[2],
+          path: fileLinkTarget(target),
+          alt: match[1] || target.split("/").pop() || target,
         });
       } else {
         out.push({ t: "text", text: match[0] });
@@ -146,7 +153,7 @@ function inlineMarkdownAst(text: string, links = true): InlineNode[] {
 function inlineTextAst(text: string, links = true): InlineNode[] {
   const out: InlineNode[] = [];
   const re =
-    /(?<!\\)(?:\*\*(.+?)\*\*|`([^`]+)`|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*([^*\n]+)\*)/g;
+    /(?<!\\)(?:\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`]+)`|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*(?=\S)([^*\n]+)(?<=\S)\*)/g;
   let last = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     if (m.index > last) out.push(...plainInlineAst(text.slice(last, m.index), links));
@@ -165,9 +172,10 @@ function inlineTextAst(text: string, links = true): InlineNode[] {
     else if (m[1] !== undefined) out.push({ t: "strong", children: parseInlineAst(m[1], links) });
     else if (m[2] !== undefined) out.push({ t: "code", text: m[2], linkRef: links });
     else {
-      const safe = safeHref(m[4]);
+      const target = linkTarget(m[4]);
+      const safe = safeHref(target);
       const children = parseInlineAst(m[3], false);
-      if (!safe) out.push({ t: "file_link", raw: fileLinkTarget(m[4]), children });
+      if (!safe) out.push({ t: "file_link", raw: fileLinkTarget(target), children });
       else out.push({ t: "link", href: safe, children });
     }
     last = m.index + m[0].length;
@@ -198,10 +206,9 @@ export type Block =
     };
 
 function tableCells(line: string): string[] {
-  let t = line.trim();
-  if (t.startsWith("|")) t = t.slice(1);
-  if (t.endsWith("|")) t = t.slice(0, -1);
-  return t.split("|").map((c) => c.trim());
+  const t = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  // GFM: `\|` is a pipe inside the cell, in code spans too.
+  return t.split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
 }
 function sepAlign(cell: string): Align | null {
   const n = cell.replace(/\s/g, "").replace(/[−–—]/g, "-");
@@ -249,7 +256,7 @@ function listMarker(line: string): { kind: "ul" | "ol"; indent: number; start?: 
   if (isHrLine(line)) return null;
   const ul = /^( *)[-*+]\s+(.*)$/.exec(line);
   if (ul) return { kind: ul ? "ul" : "ol", indent: ul[1].length, rest: ul[2] };
-  const ol = /^( *)(\d+)\.\s+(.*)$/.exec(line);
+  const ol = /^( *)(\d+)[.)]\s+(.*)$/.exec(line);
   if (ol) return { kind: "ol", indent: ol[1].length, start: Number(ol[2]), rest: ol[3] };
   return null;
 }
@@ -290,6 +297,16 @@ function readList(
         }
         break;
       }
+      const lead = /^ */.exec(nextLine)?.[0].length ?? 0;
+      const fence = openingFence(nextLine);
+      if (fence) {
+        if (lead <= baseIndent) break;
+        // Take the code block whole: a "# comment" or "---" in it is no heading or rule.
+        do subLines.push(lines[i++]);
+        while (i < lines.length && !closesFence(lines[i], fence));
+        if (i < lines.length) subLines.push(lines[i++]);
+        continue;
+      }
       if (isHrLine(nextLine) || /^ {0,3}#{1,6}\s/.test(nextLine) || readTable(lines, i)) break;
       const nextM = listMarker(nextLine);
       if (nextM) {
@@ -299,14 +316,13 @@ function readList(
         i++;
         continue;
       }
-      const lead = /^ */.exec(nextLine)?.[0].length ?? 0;
       if (subLines.length > 0) {
-        if (lead <= baseIndent && (nextLine.trimStart().startsWith("```") || /^ {0,3}>/.test(nextLine))) break;
+        if (lead <= baseIndent && /^ {0,3}>/.test(nextLine)) break;
         subLines.push(nextLine);
         i++;
         continue;
       }
-      if (nextLine.trimStart().startsWith("```") || /^ {0,3}>/.test(nextLine)) {
+      if (/^ {0,3}>/.test(nextLine)) {
         if (lead > baseIndent) {
           subLines.push(nextLine);
           i++;
@@ -356,12 +372,13 @@ function parseBlocks(src: string): Block[] {
       } else out.push({ t: "p", text: lines.slice(start).join("\n") });
       continue;
     }
-    if (line.trimStart().startsWith("```")) {
+    const fence = openingFence(line);
+    if (fence) {
       const fenceIndent = /^ */.exec(line)?.[0].length ?? 0;
-      const lang = line.trimStart().slice(3).trim();
+      const lang = fence.info;
       const buf: string[] = [];
       i++;
-      while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
+      while (i < lines.length && !closesFence(lines[i], fence)) {
         const raw = lines[i++];
         buf.push(fenceIndent > 0 && raw.startsWith(" ".repeat(fenceIndent)) ? raw.slice(fenceIndent) : raw);
       }
@@ -415,7 +432,7 @@ function parseBlocks(src: string): Block[] {
       !/^ {0,3}#{1,6}\s/.test(lines[i]) &&
       !listMarker(lines[i]) &&
       !/^\s*(?:\$\$|\\\[)/.test(lines[i]) &&
-      !lines[i].trimStart().startsWith("```") &&
+      !openingFence(lines[i]) &&
       !/^ {0,3}>/.test(lines[i]) &&
       !readTable(lines, i)
     ) {
@@ -521,7 +538,7 @@ export function markdownText(source: string, parse: (src: string) => Block[] = p
         parseRichTag(type, attrs, inner, richTagSpan(tag, type, attrs, off, text.length))?.label ?? tag,
       )
       .replace(
-        /(?<!\\)(?:\*\*(.+?)\*\*|`([^`]+)`|!\[([^\]]*)\]\(([^)\s]+)\)|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*([^*\n]+)\*)/g,
+        /(?<!\\)(?:\*\*(?=\S)(.+?)(?<=\S)\*\*|`([^`]+)`|!\[([^\]]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|\[((?:`[^`\n]*`|[^\]`\n])+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(:codex-file-citation\{(?:[^"{}]|"(?:\\.|[^"\\])*")*\})|\*(?=\S)([^*\n]+)(?<=\S)\*)/g,
         (match, bold, code, _alt, imgSrc, label, _href, citation, italic) => {
           if (citation !== undefined) {
             const quoted = [...citation.matchAll(/([a-z_]+)\s*=\s*("(?:\\.|[^"\\])*")/g)].find((a) => a[1] === "path")?.[2];
@@ -531,7 +548,10 @@ export function markdownText(source: string, parse: (src: string) => Block[] = p
             } catch {}
             return citation;
           }
-          if (imgSrc !== undefined) return /^https?:\/\//i.test(imgSrc) || !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(imgSrc) ? "" : match;
+          if (imgSrc !== undefined) {
+            const target = linkTarget(imgSrc);
+            return /^https?:\/\//i.test(target) || !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(target) ? "" : match;
+          }
           if (bold !== undefined) return plain(bold);
           if (italic !== undefined) return plain(italic);
           if (code !== undefined) return code;
@@ -705,7 +725,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
   let previous = "",
     boundary = 0,
     scanCursor = 0;
-  let fenced = false,
+  let fence: CodeFence | null = null,
     math = false,
     inList = false,
     listBaseIndent = 0,
@@ -764,7 +784,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
     if (!samePrefix(text)) {
       boundary = 0;
       scanCursor = 0;
-      fenced = false;
+      fence = null;
       math = false;
       inList = false;
       listBaseIndent = 0;
@@ -789,7 +809,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       scanCursor = nl + 1;
       scannedBytes += utf8LenSlice(text, lineStart, nl) + 1;
 
-      if (!fenced && !math && /^ {0,3}>/.test(line)) {
+      if (!fence && !math && /^ {0,3}>/.test(line)) {
         const qLead = /^ */.exec(line)?.[0].length ?? 0;
         if (!(inList && qLead > listBaseIndent)) {
           inQuote = true;
@@ -798,27 +818,34 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           continue;
         }
       }
-      if (!fenced && !math && inQuote) {
+      if (!fence && !math && inQuote) {
         if (!line.trim()) {
           newCommitBoundary = scanCursor;
         }
         inQuote = false;
       }
 
-      if (!math && line.trimStart().startsWith("```")) {
+      if (fence) {
+        if (closesFence(line, fence)) {
+          fence = null;
+          resetFenceState();
+        }
+        continue;
+      }
+      if (!math) fence = openingFence(line);
+      if (fence) {
         const fLead = /^ */.exec(line)?.[0].length ?? 0;
-        if (!fenced && inList && listAfterBlank && fLead <= listBaseIndent) {
+        if (inList && listAfterBlank && fLead <= listBaseIndent) {
           inList = false;
           listAfterBlank = false;
         }
-        fenced = !fenced;
-        if (fenced && !inList) {
+        if (!inList) {
           fenceStart = lineStart;
           fenceBodyStart = scanCursor;
           fenceBodyCursor = scanCursor;
           fenceIndent = fLead;
           fenceIndentPad = fenceIndent > 0 ? " ".repeat(fenceIndent) : "";
-          fenceLang = line.trimStart().slice(3).trim();
+          fenceLang = fence.info;
           fencePrefixBlocks = null;
           fenceAccText = "";
           fenceHasLines = false;
@@ -828,12 +855,12 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
         }
         continue;
       }
-      if (!fenced && !math) {
+      if (!math) {
         const glued = splitGluedFence(line);
         if (glued) {
           inList = false;
           listAfterBlank = false;
-          fenced = true;
+          fence = { char: 96, length: 3, info: glued.lang };
           fenceStart = lineStart + glued.offset;
           fenceBodyStart = scanCursor;
           fenceBodyCursor = scanCursor;
@@ -847,8 +874,8 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           continue;
         }
       }
-      if (!fenced && ["$$", "\\[", "\\]"].includes(line.trim())) math = !math;
-      if (!fenced && !math) {
+      if (["$$", "\\[", "\\]"].includes(line.trim())) math = !math;
+      if (!math) {
         const lm = listMarker(line);
         if (lm) {
           if (!inList) {
@@ -905,7 +932,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
     const openTailBytesLen = Math.max(
       0,
       totalUtf8Now -
-        (fenced && fenceStart >= boundary
+        (fence && fenceStart >= boundary
           ? Math.max(newlyCommittedBytes, totalUtf8Now - STREAM_MAX_OPEN_TAIL_BYTES)
           : Math.max(newlyCommittedBytes, checkpointUtf8Offset)),
     );
@@ -924,10 +951,10 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       };
     }
 
-    if (fenced && fenceStart >= boundary) {
+    if (fence && fenceStart >= boundary) {
       const trailingRaw = text.slice(scanCursor);
       const trailingClean = trailingRaw.endsWith("\r") ? trailingRaw.slice(0, -1) : trailingRaw;
-      if (!trailingClean.trimStart().startsWith("```")) {
+      if (!closesFence(trailingClean, fence)) {
         if (fencePrefixBlocks === null) {
           const prefixSlice = text.slice(boundary, fenceStart);
           parsedBytes += utf8LenSlice(text, boundary, fenceStart);
@@ -985,7 +1012,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
       }
     }
 
-    if (!fenced && !math && !inList && !inQuote && steppedCommit.checkpointForced) {
+    if (!fence && !math && !inList && !inQuote && steppedCommit.checkpointForced) {
       let advanced = false;
       const flushParaPrefix = () => {
         if (!checkpointParaPrefix) return;
@@ -1033,16 +1060,15 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
           advanced = true;
           continue;
         }
-        const trimFence = expandedLine.trimStart();
-        const gluedFence = !trimFence.startsWith("```") ? splitGluedFence(expandedLine) : null;
-        if (trimFence.startsWith("```") || gluedFence !== null) {
+        const opened = anyOpeningFence(expandedLine);
+        if (opened) {
           let closeStart = nl + 1;
           let closeEnd = -1;
           while (closeStart < scanCursor) {
             const cnl = text.indexOf("\n", closeStart);
             if (cnl === -1 || cnl >= scanCursor) break;
             const cline = text.slice(closeStart, cnl).replace(/\r$/, "");
-            if (cline.trimStart().startsWith("```")) {
+            if (closesFence(cline, opened)) {
               closeEnd = cnl + 1;
               break;
             }
@@ -1181,6 +1207,25 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
               lPos = nextNonEmptyStart;
               break;
             }
+            const lead = /^ */.exec(lline)?.[0].length ?? 0;
+            const opened = openingFence(lline);
+            if (opened) {
+              if (lead <= lm.indent) {
+                ended = true;
+                break;
+              }
+              let close = lnl + 1;
+              let closed = false;
+              while (!closed) {
+                const cnl = text.indexOf("\n", close);
+                if (cnl === -1 || cnl >= scanCursor) break;
+                closed = closesFence(text.slice(close, cnl), opened);
+                close = cnl + 1;
+              }
+              if (!closed) break;
+              lPos = close;
+              continue;
+            }
             if (isHrLine(lline) || /^ {0,3}#{1,6}\s/.test(lline)) {
               ended = true;
               break;
@@ -1190,8 +1235,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
               ended = true;
               break;
             }
-            const lead = /^ */.exec(lline)?.[0].length ?? 0;
-            if (lead <= lm.indent && (lline.trimStart().startsWith("```") || /^ {0,3}>/.test(lline))) {
+            if (lead <= lm.indent && /^ {0,3}>/.test(lline)) {
               ended = true;
               break;
             }
@@ -1253,7 +1297,7 @@ export function createIncrementalMarkdown(parse: (src: string) => Block[] = pars
         unstable = reuseBlocks(unstable, [...checkpointPrefixBlocks, ...mergedTail]);
         return [...stable, ...unstable];
       }
-    } else if ((fenced || math || inList || inQuote) && (checkpointParaPrefix || checkpointPrefixBlocks !== null)) {
+    } else if ((fence || math || inList || inQuote) && (checkpointParaPrefix || checkpointPrefixBlocks !== null)) {
       resetCheckpointState(boundary, commitState.committedBytes);
     }
 

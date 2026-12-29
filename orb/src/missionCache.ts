@@ -1,4 +1,5 @@
 import { IntervalSet, queuedUserEvents, joinSnapshot, withOptimisticUsers, coverage, join as mergeStreamBySequence, joinContext, spineRows, type ActiveBtw, type ContextUsage, type Gap } from "./transcriptLattice";
+import { statusAdmission, statusVersion } from "./missionSnapshot";
 import { statusSummary } from "./missionStatus";
 import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import type { AnswerObservation } from "./answerRecovery";
@@ -12,6 +13,7 @@ function connectionVersionSafe(): number {
     : 0;
 }
 import { historyScope } from "./resourceCache";
+import { invalidateReads } from "./sharedReads";
 import { isOptimisticMissionId } from "./missionHierarchy";
 import { statusEventPatch } from "./missionStatus";
 import { isAutomaticUserEvent } from "./messagePresentation";
@@ -151,7 +153,8 @@ type WarmMissionSub = {
   lastStatus?: string;
   lastStatusReason?: string | null;
   lastStatusSummary?: string;
-  lastStatusAtMs?: number;
+  lastStatusVersion?: ReturnType<typeof statusVersion>;
+  lastStatusSequence?: number;
   lastSettingsPatch?: WarmMissionSettingsPatch;
   lastSettingsAtMs?: number;
   views: Set<MissionStreamViewHandlers>;
@@ -795,6 +798,12 @@ function openTextBubblesOf(events: readonly StreamEvent[]): Set<string> {
   return open;
 }
 
+/** A row that replaces the one right before it still covers that row's sequences. */
+function keepStartSeq(prev: StreamEvent, ev: StreamEvent, kept: StreamEvent) {
+  if (prev.sequence !== undefined && ev.sequence !== undefined && ev.sequence - prev.sequence < 2 && ev.sequence >= prev.sequence)
+    coalescedTextStartSeq.set(kept, coalescedTextStartSeq.get(prev) ?? prev.sequence);
+}
+
 function coalesceConsecutiveTextDeltas(
   events: readonly StreamEvent[],
   priorOpenBubbles?: ReadonlySet<string>,
@@ -805,6 +814,16 @@ function coalesceConsecutiveTextDeltas(
   for (const rawEv of events) {
     const ev = normalizeLiveEvent(rawEv);
     if (ev.type !== "text_delta") {
+      const last = out.at(-1);
+      if (ev.type === "thinking" && ev.data?.thought_id && last?.type === "thinking" && last.data?.thought_id === ev.data.thought_id) {
+        // Revisions of one thought: keep the newest.
+        // A page can return a shortened copy of a thought already read in full.
+        const full = String(last.data.content);
+        const kept = full.length > String(ev.data.content).length ? { ...ev, data: { ...ev.data, content: full } } : ev;
+        keepStartSeq(last, ev, kept);
+        out[out.length - 1] = kept;
+        continue;
+      }
       if (
         (ev.type === "user_message" && ev.data?.queued !== true) ||
         (ev.type === "assistant_message" && ev.data?.partial !== true) ||
@@ -832,15 +851,7 @@ function coalesceConsecutiveTextDeltas(
         eventId: ev.eventId ?? prev.eventId,
         data: mergedData,
       };
-      const prevStart = coalescedTextStartSeq.get(prev) ?? prev.sequence;
-      if (
-        prevStart !== undefined &&
-        prev.sequence !== undefined &&
-        ev.sequence !== undefined &&
-        (ev.sequence === prev.sequence + 1 || ev.sequence === prev.sequence)
-      ) {
-        coalescedTextStartSeq.set(mergedEv, prevStart);
-      }
+      keepStartSeq(prev, ev, mergedEv);
       out[out.length - 1] = mergedEv;
     } else if (isDelta) {
       const keepDeltaMode = openBubbles.has(bkey);
@@ -1045,7 +1056,7 @@ export function applyWarmMissionPatch(
   const missionTs = Date.parse(mission.updated_at || "");
   const applyStatus =
     Boolean(sub.lastStatus) &&
-    (Number.isNaN(missionTs) || sub.lastStatusAtMs === undefined || sub.lastStatusAtMs >= missionTs);
+    statusAdmission(mission, sub.lastStatusVersion ?? {}) === "apply";
   const applySettings =
     !options?.preserveSettings &&
     Boolean(sub.lastSettingsPatch) &&
@@ -1057,6 +1068,7 @@ export function applyWarmMissionPatch(
   return {
     ...mission,
     ...(applySettings ? sub.lastSettingsPatch : {}),
+    ...(applyStatus ? sub.lastStatusVersion : {}),
     ...(applyStatus && sub.lastStatus ? statusEventPatch(sub.lastStatus, sub.lastStatusReason, mission.remote_job, mission.execution) : {}),
     ...(applyStatus && sub.lastStatusSummary !== undefined
       ? { status_message: sub.lastStatusSummary }
@@ -1181,12 +1193,22 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     }
     if (ev.type === "mission_status_changed" || ev.type === "status") {
       if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
+        const version = statusVersion(ev.data);
+        if (ev.sequence !== undefined && sub.lastStatusSequence !== undefined &&
+            ev.sequence <= sub.lastStatusSequence) return;
+        const admission = statusAdmission(sub.lastStatusVersion ?? {}, version);
+        if (admission === "ignore") return;
+        if (admission === "refresh") {
+          for (const view of sub.views) view.onLagged();
+          clearStatus();
+          return;
+        }
+        if (ev.sequence !== undefined) sub.lastStatusSequence = ev.sequence;
+        sub.lastStatusVersion = version;
         sub.lastStatus = ev.data.status;
         sub.lastStatusReason =
           typeof ev.data?.reason === "string" ? ev.data.reason : null;
         sub.lastStatusSummary = statusSummary(ev.data);
-        const parsedAt = typeof ev.data?.at === "string" ? Date.parse(ev.data.at) : Number.NaN;
-        sub.lastStatusAtMs = !Number.isNaN(parsedAt) ? parsedAt : Date.now();
       }
       if (sub.views.size > 0) {
         for (const v of sub.views) v.onEvent(ev);
@@ -1209,7 +1231,8 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     sub.lastStatus = undefined;
     sub.lastStatusReason = undefined;
     sub.lastStatusSummary = undefined;
-    sub.lastStatusAtMs = undefined;
+    sub.lastStatusVersion = undefined;
+    sub.lastStatusSequence = undefined;
   };
   sub.stop = streamModule.streamMission(
     id,
@@ -1554,9 +1577,10 @@ async function fetchTranscript(
     signal?: AbortSignal;
     forceFull?: boolean;
     historyReset?: boolean;
+    job?: { abandoned?: true };
   },
 ): Promise<TranscriptSnap> {
-  const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
+  const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted||opts?.job?.abandoned)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
   const currentPriority = (): RequestPriority | undefined =>
     typeof opts?.priority === "function" ? opts.priority() : opts?.priority;
   const requestOpts = () => {
@@ -2057,13 +2081,13 @@ async function fetchTranscript(
 
 type JobKind='initial'|'refresh'|'older';
 type TranscriptJobResult={snapshot:TranscriptSnap;fromDisk?:boolean};
-const jobs=new Map<string,{tail:Promise<unknown>;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
-function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
+const jobs=new Map<string,{tail:Promise<unknown>;abandoned?:true;pending:Map<JobKind,Promise<TranscriptSnap>>}>();
+function transcriptJob(id:string,kind:JobKind,load:(job:{abandoned?:true})=>Promise<TranscriptSnap|TranscriptJobResult>):Promise<TranscriptSnap>{
  const scope=key(id),version=connectionVersionSafe();
  let job=jobs.get(scope);if(!job){job={tail:Promise.resolve(),pending:new Map()};jobs.set(scope,job);}
  const pending=job.pending.get(kind);if(pending)return pending;
  const owner=job;
- const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(loaded=>{
+ const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load(owner);}).then(loaded=>{
   if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');
   const wrapped='snapshot' in loaded && loaded.snapshot && typeof loaded.snapshot==='object' && Array.isArray((loaded as TranscriptJobResult).snapshot.items);
   let snapshot=wrapped?(loaded as TranscriptJobResult).snapshot:(loaded as TranscriptSnap);
@@ -2090,8 +2114,19 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap|Tr
   }
   reconcileWarmSubscriptions();
   return snapshot;
- }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size)jobs.delete(scope);});
+ }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size&&jobs.get(scope)===owner)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
+}
+/** Drop a stalled read, so the next one starts its own request. When the stalled one answers, its
+ * `check` throws before it can write over what its replacement stored. */
+export function abandonTranscriptRead(id:string){
+ const scope=key(id);
+ const job=jobs.get(scope);if(job)job.abandoned=true;
+ // Identical GETs share one request, so the stalled one must also leave that map.
+ invalidateReads();
+ jobs.delete(scope);
+ dirtyMissions.add(scope);
+ cancelPrefetch(scope);
 }
 type PrefetchTask = {
   ctl: AbortController;
@@ -2152,11 +2187,11 @@ export function refreshTranscript(id:string,forceFull=false,priority?:RequestPri
  if(!forceFull&&initial&&!peekReadyTranscript(id))return initial;
  if(!forceFull && prefetchTasks.get(scope)?.fetchingNetwork){
   const adopted=adoptPrefetch(scope)!;
-  return transcriptJob(id,"refresh",async()=> (await adopted) ?? fetchTranscript(id,{priority}));
+  return transcriptJob(id,"refresh",async job=> (await adopted) ?? fetchTranscript(id,{priority,job}));
  }
  if(!forceFull&&!peekReadyTranscript(id)&&prefetchTasks.has(scope))return loadTranscript(id);
  cancelPrefetch(scope);
- return transcriptJob(id,'refresh',()=>fetchTranscript(id,forceFull?{forceFull:true}:priority?{priority}:undefined));
+ return transcriptJob(id,'refresh',job=>fetchTranscript(id,{job,forceFull,priority}));
 }
 export function loadTranscript(id:string):Promise<TranscriptSnap>{
  const cached=peekReadyTranscript(id);
@@ -2165,14 +2200,14 @@ export function loadTranscript(id:string):Promise<TranscriptSnap>{
  const refresh=jobs.get(scope)?.pending.get("refresh");
  if(refresh)return refresh;
  const adopted=adoptPrefetch(scope);
- return transcriptJob(id,'initial',async()=>{
+ return transcriptJob(id,'initial',async job=>{
   if(adopted){
    const prefetched=await adopted;
    if(prefetched)return prefetched;
   }
   const hydrated=await hydrateTranscriptFromDisk(id);
   if(hydrated)return {snapshot:hydrated,fromDisk:true};
-  return {snapshot:await fetchTranscript(id),fromDisk:false};
+  return {snapshot:await fetchTranscript(id,{job}),fromDisk:false};
  });
 }
 // A transcript the cache cannot hold (too large), evicted under LRU pressure,

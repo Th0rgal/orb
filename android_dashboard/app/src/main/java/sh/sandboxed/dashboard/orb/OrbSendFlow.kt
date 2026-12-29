@@ -685,7 +685,7 @@ object OrbSkillSlash {
     const val MAX_SELECTED_SKILLS = 8
     private val TOKEN = Regex("(^|[\\s])/skill:([^\\s]*)")
     private val QUERY = Regex("(^|[\\s])/([^\\s]*)$")
-    private val COLLAPSE_SPACES = Regex("[^\\S\\n]{2,}")
+    private val LINE_START = Regex("(?:^|\\n)[^\\S\\n]*$")
     private val TRIM_LINE_SPACES = Regex("^[^\\S\\n]+|[^\\S\\n]+$")
 
     fun skillToken(name: String): String = "/skill:$name"
@@ -738,8 +738,16 @@ object OrbSkillSlash {
 
     fun removeSkill(text: String, name: String): String {
         val token = skillTokens(text).firstOrNull { it.name == name } ?: return text
-        val next = "${text.substring(0, token.start)}${text.substring(token.end)}"
-        return next.replace(COLLAPSE_SPACES, " ").replace(TRIM_LINE_SPACES, "")
+        // Only the spaces around the token go with it: the rest may be indented code.
+        val before = text.substring(0, token.start)
+        val after = text.substring(token.end).trimStart { it != '\n' && it.isWhitespace() }
+        val next = if (LINE_START.containsMatchIn(before)) {
+            before + after
+        } else {
+            val gap = if (after.isEmpty() || after.startsWith("\n")) "" else " "
+            before.trimEnd { it != '\n' && it.isWhitespace() } + gap + after
+        }
+        return next.replace(TRIM_LINE_SPACES, "")
     }
 
     fun selectedSkillNames(text: String, available: Set<String>): List<String> {

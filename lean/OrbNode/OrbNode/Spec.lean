@@ -783,6 +783,20 @@ theorem resolveQueuedCallerRole_none_unowned_defaults_admin :
 #guard resolveQueuedCallerRole none "orb_u1" "" == "member"
 #guard resolveQueuedCallerRole none "" "" == "admin"
 
+/-! ## Feature level
+
+What Core may rely on from a node, reported in its heartbeat. Raise it when Core starts to depend on
+new node behaviour. Core shows a node below its own level as outdated, on any architecture. A node
+from before this field counts as 0.
+1: job status reports CPU use (`cpu_usage_usec`), and OOM kills are read from `memory.events`. -/
+
+def nodeFeatureLevel : Nat := 1
+
+def nodeOutdated (reported? : Option Nat) : Bool := reported?.getD 0 < nodeFeatureLevel
+
+#guard nodeOutdated none
+#guard !nodeOutdated (some nodeFeatureLevel)
+
 /-! ## Per-turn memory cap
 
 A node runs each turn (job) in its own systemd scope whose `MemoryMax` is 80 % of the host's RAM

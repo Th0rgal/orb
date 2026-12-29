@@ -68,8 +68,13 @@ export function insertSkill(text: string, caret: number, name: string): { text: 
 export function removeSkill(text: string, name: string): string {
   const token = skillTokens(text).find(item => item.name === name);
   if (!token) return text;
-  const next = `${text.slice(0, token.start)}${text.slice(token.end)}`;
-  return next.replace(/[^\S\n]{2,}/g, " ").replace(/^[^\S\n]+|[^\S\n]+$/g, "");
+  // Only the spaces around the token go with it: the rest may be indented code.
+  const before = text.slice(0, token.start);
+  const after = text.slice(token.end).replace(/^[^\S\n]+/, "");
+  const opensLine = /(?:^|\n)[^\S\n]*$/.test(before);
+  const next = opensLine ? `${before}${after}`
+    : `${before.replace(/[^\S\n]+$/, "")}${after && !after.startsWith("\n") ? " " : ""}${after}`;
+  return next.replace(/^[^\S\n]+|[^\S\n]+$/g, "");
 }
 
 export function selectedSkillNames(text: string, available: ReadonlySet<string>): string[] {

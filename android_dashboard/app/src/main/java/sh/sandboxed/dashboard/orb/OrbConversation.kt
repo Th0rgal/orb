@@ -173,6 +173,22 @@ data class OrbTodoEntry(
     val status: String
 )
 
+/** What a running turn shows while it has no activity to list. */
+enum class OrbActivityLoad {
+    Loading, Retry;
+
+    companion object {
+        const val STALL_MS = 8_000L
+
+        fun of(live: Boolean, empty: Boolean, read: Boolean, failed: Boolean, stalled: Boolean): OrbActivityLoad? = when {
+            !live || !empty -> null
+            failed || (!read && stalled) -> Retry
+            !read -> Loading
+            else -> null
+        }
+    }
+}
+
 data class OrbWorkStep(
     val id: String,
     val kind: Kind,
@@ -262,10 +278,50 @@ object OrbTimelineBuilder {
         hasStreamingText: Boolean,
         isLive: Boolean,
         startedAt: String?,
+        /** Unmarked thoughts are pieces: rows cached from Claude or Pi before Core marked them. */
+        thoughtPieces: Boolean = false,
         onAssistant: ((OrbRow, OrbTurn.Assistant) -> Unit)? = null,
     ): Base {
         val turns = mutableListOf<OrbTurn>()
         val pendingWork = mutableListOf<OrbWorkStep>()
+        // The pieces of the thought at the end of `pendingWork`, by log sequence.
+        val pieces = mutableListOf<Pair<Long, String>>()
+
+        fun addThought(ev: OrbRow, data: OrbDict, text: String) {
+            fun step(id: String, body: String) = OrbWorkStep(
+                id = id,
+                kind = OrbWorkStep.Kind.Thinking,
+                title = OrbJSON.cleanTitle(body).take(80),
+                detail = body,
+                filePath = null
+            )
+            val thought = OrbTranscriptLattice.thoughtField(ev, "thought_id") as? String
+            if (!thought.isNullOrEmpty()) {
+                val id = "thought-$thought"
+                val index = pendingWork.indexOfLast { it.id == id }
+                if (index < 0) pendingWork.add(step(id, text))
+                // A shortened copy never replaces the full thought.
+                else if (text.length > pendingWork[index].detail.orEmpty().length) pendingWork[index] = step(id, text)
+                return
+            }
+            if (OrbTranscriptLattice.thoughtField(ev, "fragment") != true && !thoughtPieces) {
+                pendingWork.add(step(ev.id, text))
+                return
+            }
+            val at = ev.sequenceLong() ?: Long.MAX_VALUE
+            // A page merges pieces into one row that says where it starts.
+            val from = (OrbTranscriptLattice.thoughtField(ev, "from_sequence") as? Number)?.toLong() ?: at
+            // Not trimmed: the space between two words can be a piece's last character.
+            val piece = (data["content"] as? String) ?: (ev.raw["content"] as? String).orEmpty()
+            val open = pendingWork.lastOrNull()?.takeIf { it.id.startsWith("pieces-") }
+            if (open == null) pieces.clear()
+            // A shortened copy never replaces pieces that say more.
+            else if (pieces.filter { it.first >= from }.sumOf { it.second.length } > piece.length) return
+            pieces.removeAll { it.first >= from }
+            pieces.add(from to piece)
+            val joined = step(open?.id ?: "pieces-$from", pieces.joinToString("") { it.second })
+            if (open == null) pendingWork.add(joined) else pendingWork[pendingWork.lastIndex] = joined
+        }
 
         fun flushWork(live: Boolean, indexSeed: Int) {
             if (pendingWork.isEmpty()) return
@@ -311,15 +367,7 @@ object OrbTimelineBuilder {
                     type.contains("think") || type == "reasoning" -> {
                         val text = OrbJSON.str(data, "thinking", "content", "text", "summary")
                             ?: ev.str("thinking", "content", "text") ?: "Thinking…"
-                        pendingWork.add(
-                            OrbWorkStep(
-                                id = ev.id,
-                                kind = OrbWorkStep.Kind.Thinking,
-                                title = OrbJSON.cleanTitle(text).take(80),
-                                detail = text,
-                                filePath = null
-                            )
-                        )
+                        addThought(ev, data, text)
                     }
                     type.contains("tool_call") || type == "tool_use" || type == "tool" || type == "action" -> {
                         val step = parseToolStep(ev, data)
@@ -981,7 +1029,7 @@ fun OrbConversationPage(
 
     val liveRow = remember(allMissions, missionId, currentMission) {
         if (missionId == null) null
-        else allMissions.firstOrNull { it.id == missionId } ?: currentMission
+        else OrbMissionTree.newestMission(allMissions.firstOrNull { it.id == missionId }, currentMission?.takeIf { it.id == missionId })
     }
     val isLocalOriginMission = remember(missionId, liveRow, currentMission, launchedLocallyId) {
         missionId != null && OrbSideSystem.isInstalled(sideSystemContext) && (
@@ -997,8 +1045,8 @@ fun OrbConversationPage(
             !OrbJSON.str(liveRow?.dict("cloud"), "provider").isNullOrEmpty()
     }
     val isCloudComposer = isCloudMission || selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes") || selectedBackend.startsWith("cloud_")
-    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && (it.str("backend") == "opencode" || it.str("backend") == "pi") }
-        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
+    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && !it.isClientPlacement() && !OrbSideSystem.isLocalMission(it) }
+        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason") ?: OrbJSON.str(it.dict("execution"), "terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
     val effectiveProjectSlug = remember(currentMission, project) {
         currentMission?.str("project")?.takeIf { it.isNotEmpty() } ?: project.str("slug", "id") ?: project.id
     }
@@ -1083,7 +1131,12 @@ fun OrbConversationPage(
     val recoveryObservation = remember(missionId, core) {
         java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
     }
-    val historyLoadMutex = remember(missionId) { kotlinx.coroutines.sync.Mutex() }
+    val historyReads = remember(missionId) { mutableSetOf<kotlinx.coroutines.Job>() }
+    // Retry replaces the lock: a cancelled read holds it until its request ends.
+    var historyLoadMutex by remember(missionId) { mutableStateOf(kotlinx.coroutines.sync.Mutex()) }
+    var activityRead by remember(missionId) { mutableStateOf(false) }
+    var activityFailed by remember(missionId) { mutableStateOf(false) }
+    var activityStalled by remember(missionId) { mutableStateOf(false) }
 
     fun mergeMissionEvents(existing: List<OrbRow>, incoming: List<OrbRow>): List<OrbRow> {
         if (incoming.isEmpty()) return existing
@@ -1165,7 +1218,7 @@ fun OrbConversationPage(
         mState.followUps = mState.followUps.reconciled(deliveredMessagesFrom(messages, events, id))
     }
 
-    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) = historyLoadMutex.withLock {
+    suspend fun readHistory(targetId: String, retryAnswer: Boolean) = historyLoadMutex.withLock {
         val account = OrbDisk.currentScope()
         val clearEpoch = OrbReadCache.clearEpoch()
         val mutation = OrbReadCache.missionMutationGeneration(targetId)
@@ -1255,7 +1308,7 @@ fun OrbConversationPage(
                             detail = OrbJSON.dict(openBundle["mission"])
                             val spineRows = OrbTranscriptLattice.spine(openBundle)
                             if (cid == targetId && account == OrbDisk.currentScope() && clearEpoch == OrbReadCache.clearEpoch()) {
-                                val page = OrbTranscriptLattice().open(openBundle)
+                                val page = OrbTranscriptLattice().open(openBundle, since)
                                 pageCoverage = page.appliedThrough(since)
                                 telemetry.observeContext(page.context)
                                 contextUsage = telemetry.context
@@ -1448,6 +1501,8 @@ fun OrbConversationPage(
                         }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
+                                val known = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == cid }, currentMission?.takeIf { it.id == cid })
+                                if (known != null && OrbMissionTree.newestMission(OrbRow(cid, detail), known) === known) return@withContext
                                 val fetchedEpoch = OrbJSON.dateEpochMs(OrbJSON.str(detail, "updated_at"))
                                 val currentEpoch = OrbJSON.dateEpochMs(currentMission?.str("updated_at"))
                                 val pendingLocal = mState.settingsSaveGeneration != settingsGenBefore || mState.settingsSaveJob != null
@@ -1623,6 +1678,12 @@ fun OrbConversationPage(
                 anyFetchOk = true
             }
         }
+        // Some helpers turn a cancellation into a plain failure. A replaced read must not report one.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (targetId == missionId) {
+            activityRead = activityRead || anyFetchOk
+            activityFailed = !anyFetchOk
+        }
         // Surface a failed first load instead of a silent empty screen; later polls
         // keep failing quietly while cached turns are on screen.
         if (!historySettled) {
@@ -1631,6 +1692,30 @@ fun OrbConversationPage(
                 errorMessage = "Couldn't load this conversation."
             }
         }
+    }
+
+    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) {
+        try {
+            coroutineScope {
+                val job = coroutineContext[kotlinx.coroutines.Job]
+                job?.let { historyReads.add(it) }
+                try { readHistory(targetId, retryAnswer) } finally { job?.let { historyReads.remove(it) } }
+            }
+        } catch (_: CancellationException) {
+            // Retry replaced this read. Stop only if the caller itself was cancelled.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        }
+    }
+
+    /** Drop a stalled read and start over. A cancelled read writes nothing when it finally answers. */
+    fun retryActivity() {
+        val id = missionId ?: return
+        activityRead = false
+        activityFailed = false
+        activityStalled = false
+        historyReads.toList().forEach { it.cancel() }
+        historyLoadMutex = kotlinx.coroutines.sync.Mutex()
+        scope.launch { loadHistory(id) }
     }
 
     fun scheduleCoalescedHistoryRefresh(targetId: String) {
@@ -1718,17 +1803,12 @@ fun OrbConversationPage(
                         }
                     }
                     evType in setOf("mission_status_changed", "mission_completed", "turn_complete") -> {
-                        val newStatus = OrbJSON.str(parsed, "status")
-                        if (!newStatus.isNullOrEmpty()) {
-                            val cur = currentMission ?: liveRow
-                            if (cur != null) {
-                                currentMission = OrbRow(id, cur.raw + ("status" to newStatus))
-                            }
-                        }
-                        scope.launch(Dispatchers.Main) {
-                            loadHistory(id)
-                            core.refreshMissionsQuietly()
-                        }
+                        // Unordered frames invalidate history but cannot overwrite a confirmed snapshot.
+                        val cur = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == id }, currentMission?.takeIf { it.id == id })
+                        if (cur != null) OrbMissionTree.statusUpdate(cur, parsed)?.let { currentMission = it }
+                        scheduleCoalescedHistoryRefresh(id)
+                        // The warm coordinator already refreshes the mission list for these frames.
+                        if (evType != "mission_status_changed") scope.launch { core.refreshMissionsQuietly() }
                     }
                     evType == "goal_status" || evType == "goal_iteration" -> {
                         scheduleCoalescedHistoryRefresh(id)
@@ -1814,6 +1894,7 @@ fun OrbConversationPage(
                 OrbWarmSyncCoordinator.canSkipFullRefreshOnReopen(core, id)
             if (canSkipInitial && (messages.isNotEmpty() || events.isNotEmpty())) {
                 historySettled = true
+                activityRead = true
                 liveRow?.let { OrbMissionUnreadStore.markSeen(it) }
             } else {
                 loadHistory(id)
@@ -2697,14 +2778,29 @@ fun OrbConversationPage(
     // The transcript is rebuilt when history changes; a streaming frame only adds its bubble.
     // Changes on the first delta and on clear only; the text itself is read by the bubble.
     val hasStreamingText = live.hasText
-    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow) {
+    val thoughtPieces = (currentMission ?: liveRow)?.str("backend")?.lowercase() in setOf("claudecode", "claude", "pi")
+    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow, thoughtPieces) {
         OrbTimelineBuilder.buildBase(
             messages = messages,
             events = events,
             hasStreamingText = hasStreamingText,
             isLive = isLive,
-            startedAt = liveRow?.str("root_started_at", "started_at", "created_at")
+            startedAt = liveRow?.str("root_started_at", "started_at", "created_at"),
+            thoughtPieces = thoughtPieces
         )
+    }
+    val activityLoad = OrbActivityLoad.of(
+        live = isLive && !isLocalOriginMission,
+        empty = !hasStreamingText && baseTurns.turns.none { it is OrbTurn.WorkFold && it.isLive && (it.steps.isNotEmpty() || it.narration.isNotEmpty()) },
+        read = activityRead,
+        failed = activityFailed,
+        stalled = activityStalled
+    )
+    LaunchedEffect(missionId, activityLoad == OrbActivityLoad.Loading) {
+        if (activityLoad == OrbActivityLoad.Loading) {
+            delay(OrbActivityLoad.STALL_MS)
+            activityStalled = true
+        }
     }
     val allTurns = remember(baseTurns, hasStreamingText) { OrbTimelineBuilder.withLiveBubble(baseTurns, hasStreamingText) }
 
@@ -3408,6 +3504,8 @@ fun OrbConversationPage(
                         val workingLabel = when {
                             handoffActive -> "Sending…"
                             slotWait != null -> slotWait.label
+                            turn.isLive && activityLoad == OrbActivityLoad.Loading -> "Loading activity…"
+                            turn.isLive && activityLoad == OrbActivityLoad.Retry -> "Activity hasn’t loaded"
                             turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
                             else -> null
                         }
@@ -3426,6 +3524,7 @@ fun OrbConversationPage(
                                     }.getOrNull()
                                 },
                                 onPreviewFile = { fileState.previewFilePath = it },
+                                onRetry = if (turn.isLive && activityLoad == OrbActivityLoad.Retry) ({ retryActivity() }) else null,
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = mState.isForcingSlot
                             )
@@ -3994,6 +4093,10 @@ private fun OrbRenameConversationDialog(
     )
 }
 
+/** "smart · openai/gpt-6.3-astra · Working": the chosen route, the model that answered, the state. */
+internal fun missionAgentSummary(agent: String, servedModel: String?, status: String): String =
+    listOf(agent, servedModel.orEmpty(), status).filter { it.isNotBlank() }.joinToString(" · ")
+
 @Composable
 private fun OrbConversationHeaderMenu(
     expanded: Boolean,
@@ -4044,14 +4147,27 @@ private fun OrbConversationHeaderMenu(
             }
             val shortModel = selectedModel.substringAfterLast('/')
             val agentText = shortModel.ifEmpty { OrbAgentCatalog.backendLabel(selectedBackend.ifEmpty { "Agent" }, backends) }
-            val summary = listOf(agentText, statusText).filter { it.isNotEmpty() }.joinToString(" · ")
+            // A route such as builtin/smart can move between models, so ask each time the menu opens.
+            var servedModel by remember(missionId, selectedModel) { mutableStateOf<String?>(null) }
+            LaunchedEffect(expanded, missionId, selectedModel) {
+                if (!expanded || isCloudMission) return@LaunchedEffect
+                try {
+                    val detail = core.fetchDict("/api/control/missions/${core.encodeComponent(missionId)}?include_history=false")
+                    servedModel = OrbJSON.str(detail, "served_model")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The menu still works without this detail.
+                }
+            }
+            val summary = missionAgentSummary(agentText, servedModel, statusText)
             if (summary.isNotEmpty()) {
                 Text(
                     text = summary,
                     color = OrbStyle.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
@@ -4539,6 +4655,7 @@ internal fun OrbAssistantTurnView(
 fun OrbWorkFoldView(
     fold: OrbTurn.WorkFold,
     onPreviewFile: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     onForceSlot: (() -> Unit)? = null,
     forceSlotPending: Boolean = false,
     loadDetails: (suspend (String) -> String?)? = null
@@ -4677,6 +4794,20 @@ fun OrbWorkFoldView(
                     .weight(1f, fill = false)
                     .orbShimmer(active = fold.isLive)
             )
+            if (onRetry != null) {
+                Text(
+                    text = "Retry",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .border(1.dp, OrbStyle.borderStrong, CircleShape)
+                        .orbPressClickable(onClick = onRetry)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("activity-retry")
+                )
+            }
             if (fold.isLive && onForceSlot != null) {
                 Box(
                     modifier = Modifier
@@ -5118,7 +5249,7 @@ private fun OrbConversationTopBar(
                 )
                 if (liveRow != null && OrbMissionTree.isGoal(liveRow)) {
                     Text(
-                        text = remoteGoalPhase?.let { OrbRemoteGoal.label(it, (liveRow.raw["goal_iteration"] as? Number)?.toInt() ?: 0) } ?: "Goal",
+                        text = remoteGoalPhase?.let { OrbRemoteGoal.displayLabel(it, liveRow) } ?: "Goal",
                         color = OrbStyle.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -5942,6 +6073,7 @@ private fun OrbConversationAgentSheetHost(
     var loading by remember(journal) { mutableStateOf(journal != null && !isCloudHandoffSheet) }
     var loadFailed by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     var corrupt by remember(journal, isCloudHandoffSheet) { mutableStateOf<OrbTransferJournal.Corrupt?>(null) }
+    var earlierFork by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     LaunchedEffect(journal, isCloudHandoffSheet) {
         if (journal != null && !isCloudHandoffSheet) {
             try {
@@ -5957,6 +6089,23 @@ private fun OrbConversationAgentSheetHost(
                 onErrorMessageChanged("Could not read the pending transfer. Reopen the agent picker to retry.")
             } finally { loading = false }
         }
+    }
+    // Offline: keep the saved request and its retry.
+    LaunchedEffect(journal, isCloudHandoffSheet, loading) {
+        val stored = receipt
+        if (journal == null || isCloudHandoffSheet || loading || isSending || stored == null) return@LaunchedEffect
+        try {
+            val created = journal.releaseAbandoned(stored) { id, _, _ ->
+                OrbJSON.dict(core.request("/api/control/missions/${core.encodeComponent(id)}",
+                    explicitBaseURL = endpoint, explicitToken = bearer, stillCurrent = active))
+                    ?: throw OrbError("Transfer response unavailable.")
+            }
+            if (created != null && active()) {
+                earlierFork = created
+                receipt = null
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
     }
     // Inspecting a target must not change the original conversation's harness.
     val original = activeCloudProvider ?: selectedBackend
@@ -6114,7 +6263,9 @@ private fun OrbConversationAgentSheetHost(
         reviewAction = reviewAction,
         transferUnavailable = loadFailed,
         busy = isSending || loading,
-        transferError = listOfNotNull(preview, errorMessage).joinToString("\n"),
+        transferError = listOfNotNull(preview, errorMessage,
+            "An earlier transfer already opened another conversation. You can find it in your list.".takeIf { earlierFork && saved == null }
+        ).joinToString("\n"),
         onTransfer = if (currentMission != null && (!isCloudHandoffSheet || canCloudHandoff)) ({
             val targetBackend = if (effectiveBackend in setOf("cursor_cloud", "grok_bot", "hermes") || effectiveBackend.startsWith("cloud_")) {
                 backends.firstOrNull()?.str("id", "slug") ?: "claudecode"
