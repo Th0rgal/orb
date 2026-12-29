@@ -6,7 +6,7 @@
 #                                            (survives the SSH session; `journalctl -u orb-deploy`)
 #
 # Steps: fetch, check out exactly that commit, take the binaries CI built and
-# tested for its Core sources (scripts/orb_release.py fetch --core-rev: same-repository
+# tested for its Core sources (scripts/orb_release.py fetch --rev: same-repository
 # ci.yml run, SHA-256 verified), install to dev and health-check, run the dev
 # canaries (orb-deploy-canary), then prod with a backup and automatic rollback. A failed step stops the run and leaves prod
 # untouched (or restored).
@@ -169,7 +169,7 @@ release_rc=0
 if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
   # Root-only directory: the verified binaries are run as root.
   { install -d -m 700 "$(dirname "$RELEASE_DIR")" &&
-    release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --core-rev "$SHA" --dest "$RELEASE_DIR")"
+    release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --rev "$SHA" --dest "$RELEASE_DIR")"
   } || release_rc=$?
   if [[ $release_rc == 75 ]]; then
     say "waiting for a CI build of $SHA; nothing changed (ORB_DEPLOY_BUILD=1 builds here instead)"
@@ -238,7 +238,7 @@ fi
 # binary Core has for them, so a missing build is reported and never blocks x86_64.
 AARCH64_RELEASES="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}-aarch64"
 NODE_BIN_AARCH64=""
-if aarch64_error="$(python3 "$TREE/scripts/orb_release.py" fetch --arch aarch64 --worker-rev "$SHA" --dest "$AARCH64_RELEASES/$TREE_HASH" 2>&1 >/dev/null)"; then
+if aarch64_error="$(python3 "$TREE/scripts/orb_release.py" fetch --arch aarch64 --rev "$SHA" --dest "$AARCH64_RELEASES/$TREE_HASH" 2>&1 >/dev/null)"; then
   NODE_BIN_AARCH64="$AARCH64_RELEASES/$TREE_HASH/sandboxed-node"
   touch "$AARCH64_RELEASES/$TREE_HASH"  # the newest, so pruning keeps it
   ls -1dt "$AARCH64_RELEASES"/*/ | tail -n +6 | xargs -r rm -rf || true
