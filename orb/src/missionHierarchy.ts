@@ -853,12 +853,17 @@ export function openBeyondPage<M extends OpenRow>(history: readonly M[], extra: 
   return projectPageRows(history, extra, now).beyond;
 }
 
-export function projectPageRows<M extends OpenRow>(history: readonly M[], live: readonly M[], now = Date.now()) {
+export function missionSnapshotOwners<M extends OpenRow>(...pages: (readonly M[])[]) {
   const byId = new Map<string, M>();
-  for (const page of [history, live]) for (const row of page) {
+  for (const page of pages) for (const row of page) {
     const prev = byId.get(row.id);
     if (!prev || (prev !== row && snapshotAdmitted(prev, row))) byId.set(row.id, row);
   }
+  return byId;
+}
+
+export function projectPageRows<M extends OpenRow>(history: readonly M[], live: readonly M[], now = Date.now()) {
+  const byId = missionSnapshotOwners(history, live);
   const listed = new Set(history.map(m => m.id));
   const pageRows = [...listed].map(id => byId.get(id)!);
   const extra = [...byId.values()].filter(row => !listed.has(row.id));

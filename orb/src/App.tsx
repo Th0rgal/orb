@@ -24,13 +24,13 @@ import { renamedTitle, renameOptimistically, renameVersion, withRenamedTitles } 
 import { deletingIds, setDeletingIds } from "./tree/selection";
 import { readString, writeString } from "./storage";
 import { missionAssignedNode, nodeLabel } from "./machines/nodes";
-import { isLive, isWorking, missionActivity, presentedStatus } from "./missionStatus";
+import { isFailedStatus, isReady, isLive, isWorking, missionActivity, presentedStatus } from "./missionStatus";
 import { swallow } from "./log";
 import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./clientLink";
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
 import { latestVersionId, missionParent } from "./missionTree";
-import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, stickHierarchy, trackOptimisticCreate } from "./missionHierarchy";
+import { missionSnapshotOwners, btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, stickHierarchy, trackOptimisticCreate } from "./missionHierarchy";
 import { parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
 import { draftCyber, setDraftCyber, requireCyberSupport } from "./cyberAccess";
@@ -222,6 +222,13 @@ const SETTINGS_ICONS: Record<string, () => JSX.Element> = {
 };
 const PAGES = new Set(["inbox", "cloud-agent", "machines", "providers", "resources", ...SETTINGS_PAGE_IDS]);
 export const PRESENTATION_FALLBACK_COALESCE_MS = 120;
+
+export function attentionPrefetchIds(rows: readonly Mission[]) {
+  return selectLivePrefetchIds(
+    rows.filter(m => (m.status === "blocked" || isReady(m.status) || isFailedStatus(m.status)) && !m.parent_mission_id && !m.callback_parent_mission_id && !isBtwMission(m)),
+    () => true, 3,
+  );
+}
 
 /** Fold each row's ordered stream once per paint, without dropping partial frames. */
 export function patchPresentationRows(
@@ -929,6 +936,12 @@ export default function App() {
     resetMissionHierarchy();
     resetMissionLookup();
   }, { defer: true }));
+  const sidebarOwners = createMemo(() =>
+    missionSnapshotOwners(...Object.values(projectMissions()), missions()));
+  createEffect(() => {
+    const ids = attentionPrefetchIds([...sidebarOwners().values()].filter(m => !isMissionDeleting(m.id)));
+    for (const id of ids) prefetchTranscript(id);
+  });
   let prevInboxMissions: Mission[] = [];
   const inboxMissions = createMemo(() => {
     prevInboxMissions = mergeById(prevInboxMissions, inboxMissionUnion(projectMissions(), completedMissions(), missions(), isMissionDeleting));
@@ -1554,14 +1567,13 @@ export default function App() {
       // Present the same effective status as the HTML sidebar row (`rowEffectiveStatus` in
       // ProjectFiles.tsx): a just-sent turn, a "send now" handoff or a local run reads as working
       // even before Core's mission list catches up, so switching away never shows a stale glyph.
-      // The live list is the single owner of execution state: `syncOpenMission` patches only it
-      // (an optimistic send keeps `updated_at`), so per-project and completed copies take their
-      // status from it instead of overriding it on a timestamp tie in `orb-locald`'s merge.
+      // Project windows can observe a finished turn before the live list.
+      // Live comes last so optimistic sends still win timestamp ties.
       // Optimistic archive/restore statuses apply AFTER `withLiveExecution` so they win over
       // stale live-list copies; optimistic deletes filter rows out without erasing backing state
       // so rollbacks restore them immediately.
       const liveRows = withRenamedTitles("mission", missions(), m => m.id);
-      const live = new Map(liveRows.map(m => [m.id, m]));
+      const live = sidebarOwners();
       const shownRaw = (rows: readonly Mission[]) =>
         withArchiveStatuses(
           withRenamedTitles(
@@ -2102,7 +2114,13 @@ export default function App() {
           batch(() => applyPresentations([event]));
         },
         () => { markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); void refreshMissions(); },
-        () => { presentationConnected = true; setProjectMissionHint({ id: null }); },
+        () => {
+          presentationConnected = true;
+          setProjectMissionHint({ id: null });
+          // Compact streams do not replay status changes missed while hidden.
+          needsList = true;
+          presentationTimer ??= setTimeout(flushPresentation, PRESENTATION_FALLBACK_COALESCE_MS);
+        },
         "presentation",
         applyPresentations,
         () => { presentationConnected = false; markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); },
