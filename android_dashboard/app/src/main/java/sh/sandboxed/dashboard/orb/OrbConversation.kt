@@ -2142,18 +2142,17 @@ fun OrbConversationPage(
         scope.launch {
             try {
                 mState.settingsSaveJob?.join()
-                val cyber = OrbCyberAccess.requireFollowUp(core, id, content)
                 val msgBody = mutableMapOf<String, Any?>(
                     "content" to content,
                     "mission_id" to id,
                     "queue_followup" to true,
                     "client_message_id" to clientId
                 )
+                val cyber = OrbCyberAccess.requireFollowUp(core, id, content) { msgBody.requestLocalTurn(it) }
                 if (cyber != null) {
                     msgBody["cyber_access"] = cyber.mode.wire
                     if (!cyber.revision.isNullOrEmpty()) msgBody["cyber_revision"] = cyber.revision
                 }
-                msgBody.requestLocalTurn(currentMission)
                 val intent = editor.journal.prepare(token, msgBody, continueAfter).await()
                 val receipt = editor.post(core, intent)
                 applyQueueReceipt(receipt, clientId, content, lastSequence)
