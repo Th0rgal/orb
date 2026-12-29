@@ -98,7 +98,7 @@ class DeployGateTests(unittest.TestCase):
     def test_dev_only_resolves_a_branch_commit_missing_from_build_clone(self):
         import tempfile
         script = (Path(__file__).parent / "ops/orb-deploy").read_text()
-        resolve = script[script.index('cd "$TREE"\ngit fetch'):script.index('say "deploy $SHA')]
+        resolve = script[script.index('cd "$TREE"\ngit fetch'):script.index('git checkout --quiet --force')]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upstream, build = root / "upstream", root / "build"
