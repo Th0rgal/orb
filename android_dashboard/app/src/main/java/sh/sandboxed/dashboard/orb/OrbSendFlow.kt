@@ -837,9 +837,19 @@ suspend fun OrbCore.sendMissionMessage(missionID: String, content: String) {
     val cyber = OrbCyberAccess.requireFollowUp(this, missionID, content)
     val body = mutableMapOf<String, Any?>("mission_id" to missionID, "content" to content, "queue_followup" to true,
         "client_message_id" to UUID.randomUUID().toString())
+    body.requestLocalTurn(missions.value.firstOrNull { it.id == missionID })
     if (cyber != null) {
         body["cyber_access"] = cyber.mode.wire
         if (!cyber.revision.isNullOrEmpty()) body["cyber_revision"] = cyber.revision
     }
     request("/api/control/message", "POST", body = body)
+}
+
+/** Core defaults local forks to transcript-only writes unless a turn is requested. */
+internal fun MutableMap<String, Any?>.requestLocalTurn(row: OrbRow?) {
+    if (row == null || row.id != this["mission_id"] || row.isParticipant) return
+    if (row.str("placement_kind") == "local" && row.str("remote_node_id").isNullOrBlank() &&
+        row.str("backend")?.startsWith("cloud_") == false && !OrbSideSystem.isLocalMission(row)) {
+        put("spawn_harness", true)
+    }
 }

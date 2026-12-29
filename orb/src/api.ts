@@ -2938,10 +2938,14 @@ export async function sendMissionMessage(
     cyberAssertion = { cyber_access: sel.mode, cyber_revision: sel.revision };
   }
   let receipt: MessageReceipt;
+  // Core stores local fork messages without running a turn unless requested.
+  const localTurn = () => mission.placement_kind === "local" && mission.backend &&
+    !mission.backend.startsWith("cloud_") && !mission.remote_node_id && !mission.remote_job &&
+    !isMissionParticipant(mission) ? { spawn_harness: true } : {};
   const post = () => api<MessageReceipt>("/api/control/message", withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: text, mission_id: id, queue_followup: true, client_message_id: clientMessageId, ...(continue_identity ? { continue_identity } : {}), ...(cyberAssertion ?? {}), ...(attachments?.length ? { attachments } : {}) }),
+    body: JSON.stringify({ content: text, mission_id: id, queue_followup: true, client_message_id: clientMessageId, ...localTurn(), ...(continue_identity ? { continue_identity } : {}), ...(cyberAssertion ?? {}), ...(attachments?.length ? { attachments } : {}) }),
   }, `msg:${id}:${clientMessageId}`));
   try {
     receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version, undefined, onRestarting);

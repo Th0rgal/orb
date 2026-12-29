@@ -117,3 +117,15 @@ it('classifies 502/503/504/522/524 and truncated JSON from getMissionEventPage a
 
 
 
+
+it.each(['local', 'client', 'managed', 'remote'])('requests a Core turn only for local forks (%s)', async placement_kind => {
+ const known: Mission = { id: 'fork', backend: 'claudecode', status: 'active', placement_kind, history: [], created_at: '', updated_at: '' };
+ const posts: Record<string, unknown>[] = [];
+ vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+  posts.push(JSON.parse(init.body));
+  return Response.json({ id: 'turn', queued: false, message_accepted: true });
+ }));
+ await sendMissionMessage('fork', 'next', undefined, 'turn', known);
+ expect(posts).toHaveLength(1);
+ expect(posts[0].spawn_harness).toBe(placement_kind === 'local' ? true : undefined);
+});

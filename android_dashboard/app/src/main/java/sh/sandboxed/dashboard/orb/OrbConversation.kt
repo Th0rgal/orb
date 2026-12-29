@@ -1501,6 +1501,7 @@ fun OrbConversationPage(
                         }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
+                                if (currentMission?.id != cid) return@withContext
                                 val known = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == cid }, currentMission?.takeIf { it.id == cid })
                                 if (known != null && OrbMissionTree.newestMission(OrbRow(cid, detail), known) === known) return@withContext
                                 val fetchedEpoch = OrbJSON.dateEpochMs(OrbJSON.str(detail, "updated_at"))
@@ -1594,6 +1595,7 @@ fun OrbConversationPage(
                 }
             }
 
+            if (currentMission?.id != targetId) return@withLock
             if (recoveryStarted && (delivery == null || !current())) return@withLock
             if (reset) {
                 messages = messages.filter(OrbConversationHistory::isOptimisticLocal)
@@ -1623,7 +1625,7 @@ fun OrbConversationPage(
             val effectiveMission = latestDetailForTarget ?: liveRow
             val effectiveWorking = isSending || handoffActive || (effectiveMission != null && OrbMissionTree.isLive(effectiveMission))
             val targetEvents = OrbConversationHistory.forMission(events, targetId).ifEmpty { events }
-            if (targetId == missionId) {
+            if (targetId == currentMission?.id) {
                 if (bundledQueuePresent) {
                     val lastSequence = maxOf(
                         lastMissionSequence(events, targetId) ?: Long.MIN_VALUE,
@@ -1660,7 +1662,7 @@ fun OrbConversationPage(
             val poll = OrbSideSystem.pollLocalRun(targetId)
             if (origin != null) {
                 anyFetchOk = true
-                if (targetId == missionId) {
+                if (targetId == currentMission?.id) {
                     currentMission = origin
                     core.upsertMissionInMemory(origin)
                     val originHist = origin.rows("history")
@@ -1680,7 +1682,7 @@ fun OrbConversationPage(
         }
         // Some helpers turn a cancellation into a plain failure. A replaced read must not report one.
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if (targetId == missionId) {
+        if (targetId == currentMission?.id) {
             activityRead = activityRead || anyFetchOk
             activityFailed = !anyFetchOk
         }
@@ -1749,7 +1751,7 @@ fun OrbConversationPage(
                 missionId = id,
                 sinceSeq = sinceSeq
             ) { evType, parsed, storedRow ->
-                if (id != missionId) return@attachMissionListener
+                if (id != currentMission?.id) return@attachMissionListener
                 mState.streamConnected = evType != "disconnected"
                 if (evType == "mission_status_changed") {
                     livePlanFailure = OrbGooglePlan.failure(parsed)?.takeIf {
@@ -2151,6 +2153,7 @@ fun OrbConversationPage(
                     msgBody["cyber_access"] = cyber.mode.wire
                     if (!cyber.revision.isNullOrEmpty()) msgBody["cyber_revision"] = cyber.revision
                 }
+                msgBody.requestLocalTurn(currentMission)
                 val intent = editor.journal.prepare(token, msgBody, continueAfter).await()
                 val receipt = editor.post(core, intent)
                 applyQueueReceipt(receipt, clientId, content, lastSequence)
@@ -2380,6 +2383,7 @@ fun OrbConversationPage(
                             "content" to finalPrompt,
                             "client_message_id" to clientId
                         )
+                        msgBody.requestLocalTurn(row)
                         val cyber = cyberAssertion ?: cyberSelection
                         if (rowBackend == "codex" && cyber != null) {
                             msgBody["cyber_access"] = cyber.mode.wire
