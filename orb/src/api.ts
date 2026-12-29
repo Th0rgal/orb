@@ -2890,11 +2890,12 @@ export async function sendMissionMessage(
 ): Promise<MessageReceipt> {
   noteMissionMutated(id);
   const version = connectionVersion();
+  const checkConnection = () => { if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept."); };
   const replacementKey = `${version}:${id}:${clientMessageId}`;
   const createReplacement = async (body: CreateMissionBody): Promise<MessageReceipt> => {
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     const replacement = await createMission(body);
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     if (!replacement?.id || replacement.id === id) throw new Error("Invalid replacement receipt. Your draft is kept.");
     return { id: clientMessageId, queued: false, message_accepted: true, replacement };
   };
@@ -2910,7 +2911,7 @@ export async function sendMissionMessage(
     ? knownMission!
     : await postWhileTurnRuns(() => getMission(id, hasKnownContext ? { includeHistory: false } : undefined),
       () => connectionVersion() !== version, undefined, onRestarting);
-  if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+  checkConnection();
   const reopenIfNeeded = async (cur: Mission): Promise<Mission> => {
     if (cur.status !== "acknowledged" && cur.status !== "paused") return cur;
     await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
@@ -2918,7 +2919,7 @@ export async function sendMissionMessage(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "awaiting_user" }),
     }, `status-awaiting:${id}:${clientMessageId}`));
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     await confirmCoreChange({ id, status: "awaiting_user" });
     return { ...cur, status: "awaiting_user" };
   };
@@ -2934,7 +2935,7 @@ export async function sendMissionMessage(
   let cyberAssertion: { cyber_access: string; cyber_revision: string } | undefined;
   if (mission.backend === "codex" && !isClientPlacement(mission) && !isWorking(mission.status)) {
     const sel = await api<{ mode: string; revision: string }>(`/api/control/missions/${encodeURIComponent(id)}/cyber`, { cache: "no-store" });
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     cyberAssertion = { cyber_access: sel.mode, cyber_revision: sel.revision };
   }
   let receipt: MessageReceipt;
@@ -2965,7 +2966,7 @@ export async function sendMissionMessage(
       !error.detail.startsWith("REMOTE_RESUME_REQUIRES_REPLACEMENT:")
     ) {
       const latest = await getMission(id, { fresh: true, includeHistory: false }).catch(() => null);
-      if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+      checkConnection();
       if (latest && (latest.status === "acknowledged" || latest.status === "paused")) {
         mission = await reopenIfNeeded(latest);
         continue_identity = buildContinueIdentity(mission);
@@ -2978,7 +2979,7 @@ export async function sendMissionMessage(
     } else {
       if (hasKnownContext && !mission.history?.length) {
         mission = await getMission(id, { fresh: true, includeHistory: true });
-        if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+        checkConnection();
       }
       // Side conversations must keep their archive, parent and sidebar identity.
       // Their caller handles this explicit refusal through the dedicated /btw route.
