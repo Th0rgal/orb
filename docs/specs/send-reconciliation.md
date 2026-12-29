@@ -209,3 +209,16 @@ The launch journal may move an unsent replacement only into an empty
 destination or over the exact token it previously transferred. A skipped
 or consumed handoff never claims the destination. On conflict, retain both
 drafts and open the already created mission without overwriting its editor.
+
+## Local workspace continuations
+
+After a cloud handoff or harness transfer, a Core workspace fork may have
+`placement_kind=local`. An owner sending a normal follow-up to that fork
+requests `spawn_harness=true` on the same keyed message. Otherwise Core can
+persist the user event without starting a turn. Core retains launch authority.
+For client, remote, managed, cloud and unknown placement, preserve the normal
+request. Never retry by launching a second agent after an uncertain receipt.
+
+When a transfer selects B while a history read or live callback for A is
+outstanding, the late result must not select A again. The next send belongs
+to B. Reopen B and check both the copied history and the new reply.
