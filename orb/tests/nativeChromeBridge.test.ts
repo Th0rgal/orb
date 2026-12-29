@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { missionSnapshotOwners } from "../src/missionHierarchy";
 import type { Mission } from "../src/api";
 import {
   applyPendingFileMoves,
@@ -43,6 +44,19 @@ describe("serializeNativeChromeMission", () => {
 });
 
 describe("withLiveExecution", () => {
+  it("settles both copies before selection and accepts the next live turn", () => {
+    const running = { ...base, status: "running", run_generation: 1, state_revision: 10 };
+    const blocked = { ...running, status: "awaiting_user", state_revision: 11,
+      terminal_reason: "remote_goal_blocked" };
+    const copies = [running, blocked];
+    const owners = missionSnapshotOwners([blocked], [running]);
+    expect(withLiveExecution(copies, owners).map(m => m.status)).toEqual(["awaiting_user", "awaiting_user"]);
+    for (const resumed of [{ ...running, state_revision: 11 }, { ...running, run_generation: 2 }]) {
+      const next = missionSnapshotOwners([blocked], [resumed]);
+      expect(withLiveExecution(copies, next).map(m => m.status)).toEqual(["running", "running"]);
+    }
+  });
+
   it("propagates fresher renamed title from live owner onto stale per-project copy", () => {
     const staleProjectCopy = {
       ...base,

@@ -138,9 +138,7 @@ function serializeProjectedMission(m: Mission, placement: Mission, resolved = fa
   };
 }
 
-/** Execution state of each row comes from its live-list copy, the single owner that
- *  `syncOpenMission` patches (an optimistic send changes status without a newer `updated_at`).
- *  Stale per-project or completed copies would otherwise win `orb-locald`'s timestamp-tie merge. */
+/** Project the admitted execution snapshot onto every native copy before timestamp ties are resolved. */
 export function withLiveExecution(rows: readonly Mission[], live: ReadonlyMap<string, Mission>): Mission[] {
   return rows.map((row) => {
     const owner = live.get(row.id);
@@ -165,8 +163,10 @@ export function withLiveExecution(rows: readonly Mission[], live: ReadonlyMap<st
       ...row,
       ...(titlePatch ?? {}),
       status: owner.status,
+      run_generation: owner.run_generation,
+      state_revision: owner.state_revision,
       updated_at: owner.updated_at,
-      ...(owner.terminal_reason !== undefined ? { terminal_reason: owner.terminal_reason } : {}),
+      terminal_reason: owner.terminal_reason,
       ...(owner.continuation !== undefined ? { continuation: owner.continuation } : {}),
       ...(owner.live_children_count !== undefined ? { live_children_count: owner.live_children_count } : {}),
       remote_job: owner.remote_job,
