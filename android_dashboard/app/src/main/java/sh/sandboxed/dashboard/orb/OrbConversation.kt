@@ -2160,10 +2160,11 @@ fun OrbConversationPage(
                 if (receipt["queued"] != true) loadHistory(id)
                 refreshFollowUps(id)
             } catch (e: Throwable) {
+                if (!editor.ownsSend(token)) return@launch
                 mState.followUps = mState.followUps.postFailed(clientId)
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
-                editor.finishSend()
+                editor.finishSend(token)
             }
         }
     }
@@ -2546,12 +2547,13 @@ fun OrbConversationPage(
                     }
                 }
             } catch (e: Throwable) {
+                if (!editor.ownsSend(sendToken)) return@launch
                 messages = messages.filterNot { it.id == "local-$clientId" }
                 errorRemoteLog = (e as? OrbError)?.remoteLog
                 lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
-                editor.finishSend()
+                editor.finishSend(sendToken)
             }
         }
     }
@@ -2566,6 +2568,7 @@ fun OrbConversationPage(
         if (rawInput == null && missionId != null) {
             sendingDraft.edit?.let { editQueued(it, text); return }
         }
+        val submitted = sendingDraft.token.takeIf { rawInput == null }
         fun canSubmit(): Boolean {
             if (!currentEditor()) return false
             if (rawInput != null || editor.draft.token == sendingDraft.token) return true
@@ -2573,10 +2576,10 @@ fun OrbConversationPage(
             return false
         }
         fun dispatch(cyber: OrbCyberSelection? = null) {
-            editor.finishSend()
+            editor.finishSend(submitted)
             if (canSubmit()) performSendTurn(rawInput, cyber, continueAfter)
         }
-        editor.beginSend(sendingDraft.token.takeIf { rawInput == null })
+        editor.beginSend(submitted)
         scope.launch {
             try {
                 if (rawInput == null && missionId != null) {
@@ -2584,7 +2587,7 @@ fun OrbConversationPage(
                     val previous = store.previous(sendingDraft.token).await()
                     if (previous != null && previous.id != continueAfter && sendingDraft.edit == null) {
                         if (currentEditor()) separateSend = sendingDraft.token to previous.id
-                        editor.finishSend()
+                        editor.finishSend(submitted)
                         return@launch
                     }
                     val retry = store.current(sendingDraft.token).await()
@@ -2594,7 +2597,7 @@ fun OrbConversationPage(
                         if (canSubmit()) {
                             val receipt = editor.post(core, retry)
                             if (!currentEditor()) {
-                                editor.finishSend()
+                                editor.finishSend(submitted)
                                 return@launch
                             }
                             val content = original["content"] as String
@@ -2609,7 +2612,7 @@ fun OrbConversationPage(
                             loadHistory(missionId)
                             refreshFollowUps(missionId)
                         }
-                        editor.finishSend()
+                        editor.finishSend(submitted)
                         return@launch
                     }
                 }
@@ -2621,7 +2624,7 @@ fun OrbConversationPage(
                 }
                 validateComposerSkills(composeMode.wrapPrompt(text))?.let { err ->
                     errorMessage = err
-                    editor.finishSend()
+                    editor.finishSend(submitted)
                     return@launch
                 }
                 val mission = currentMission
@@ -2655,10 +2658,11 @@ fun OrbConversationPage(
                 }
                 dispatch()
             } catch (e: Exception) {
+                if (!editor.ownsSend(submitted)) return@launch
                 errorRemoteLog = (e as? OrbError)?.remoteLog
                 lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
-                editor.finishSend()
+                editor.finishSend(submitted)
             }
         }
     }

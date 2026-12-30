@@ -30,7 +30,10 @@ internal class OrbSendEditor(
         isSending = true
     }
 
-    fun finishSend() {
+    fun ownsSend(token: String?) = isSending && submittedToken == token
+
+    fun finishSend(token: String? = null) {
+        if (!ownsSend(token)) return
         submittedToken = null
         isSending = false
     }
@@ -84,7 +87,10 @@ internal class OrbSendEditor(
     }
 
     fun clearIfCurrent(token: String?) {
-        if (draft.token == token) draft = OrbSendDraft(mode = draft.mode)
+        if (draft.token != token) return
+        draft = OrbSendDraft(mode = draft.mode)
+        // The receipt or stream echo can precede a slow response or refresh.
+        finishSend(token)
     }
 
     suspend fun echoes(rows: List<OrbRow>) {

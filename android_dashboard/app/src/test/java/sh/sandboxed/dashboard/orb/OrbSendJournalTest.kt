@@ -25,8 +25,11 @@ class OrbSendJournalTest {
         editor.echoes(listOf(echo("A")))
         assertFalse(editor.pending)
         assertEquals("", editor.draft.text)
+        assertFalse(editor.isSending)
         editor.update(OrbSendDraft("next"))
-        editor.finishSend()
+        editor.beginSend(editor.draft.token)
+        editor.finishSend(original.token)
+        assertTrue(editor.pending)
         assertEquals("next", editor.draft.text)
     }
 
@@ -42,7 +45,7 @@ class OrbSendJournalTest {
             store.dispatch(intent) { _, _ -> throw java.io.IOException() }
             fail("Expected timeout")
         } catch (_: java.io.IOException) {
-            editor.finishSend()
+            editor.finishSend(original.token)
         }
         assertFalse(editor.pending)
         assertSame(original, editor.draft)
