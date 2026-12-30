@@ -808,7 +808,7 @@ fun OrbConversationPage(
     var showModePicker by remember { mutableStateOf(false) }
     val handoffTracker = remember(missionId) { OrbHandoffTracker() }
     val reducedMotion = orbReducedMotion()
-    var isSending by remember(editor) { mutableStateOf(false) }
+    val isSending = editor.isSending
     val uiFlags = remember { OrbConvUiFlags() }
     // Shared files: chip previews, the Files tab, and shared_files metadata (size, url).
     val fileState = remember(missionId) { OrbConvFileState() }
@@ -1623,7 +1623,7 @@ fun OrbConversationPage(
                 answerIncomplete = it.incomplete
             }
             val effectiveMission = latestDetailForTarget ?: liveRow
-            val effectiveWorking = isSending || handoffActive || (effectiveMission != null && OrbMissionTree.isLive(effectiveMission))
+            val effectiveWorking = editor.isSending || handoffActive || (effectiveMission != null && OrbMissionTree.isLive(effectiveMission))
             val targetEvents = OrbConversationHistory.forMission(events, targetId).ifEmpty { events }
             if (targetId == currentMission?.id) {
                 if (bundledQueuePresent) {
@@ -2054,7 +2054,7 @@ fun OrbConversationPage(
         }
         inputText = ""
         errorMessage = null
-        isSending = true
+        editor.beginSend()
         scope.launch {
             try {
                 val base = "/api/control/missions/${core.encodeComponent(id)}"
@@ -2116,7 +2116,7 @@ fun OrbConversationPage(
             } catch (e: Throwable) {
                 errorMessage = e.message ?: "${command.trigger} failed"
             } finally {
-                isSending = false
+                editor.finishSend()
             }
         }
     }
@@ -2131,7 +2131,7 @@ fun OrbConversationPage(
 
     /** Optimistic follow-up while a turn runs: the row shows now, Core queues it durably. */
     fun queueFollowUp(id: String, content: String, token: String? = null, continueAfter: String? = null) {
-        isSending = true
+        editor.beginSend(token)
         val clientId = UUID.randomUUID().toString()
         val lastSequence = maxOf(
             lastMissionSequence(events, id) ?: Long.MIN_VALUE,
@@ -2163,7 +2163,7 @@ fun OrbConversationPage(
                 mState.followUps = mState.followUps.postFailed(clientId)
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
-                isSending = false
+                editor.finishSend()
             }
         }
     }
@@ -2300,7 +2300,7 @@ fun OrbConversationPage(
         val sendToken = editor.draft.token.takeIf { rawInput == null }
         val attachmentsSnapshot = if (rawInput == null) editor.draft.files else emptyList()
         val clientId = UUID.randomUUID().toString()
-        isSending = true
+        editor.beginSend(sendToken)
         errorMessage = null
         errorRemoteLog = null
         lastErrorWasSend = false
@@ -2551,13 +2551,13 @@ fun OrbConversationPage(
                 lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
-                isSending = false
+                editor.finishSend()
             }
         }
     }
 
     fun sendTurn(rawInput: String? = null, continueAfter: String? = null) {
-        if (isSending) return
+        if (editor.isSending) return
         val sendingDraft = editor.draft
         val text = (rawInput ?: inputText).trim()
         if (text.isEmpty() && editor.visibleFiles.isEmpty()) return
@@ -2573,10 +2573,10 @@ fun OrbConversationPage(
             return false
         }
         fun dispatch(cyber: OrbCyberSelection? = null) {
-            isSending = false
+            editor.finishSend()
             if (canSubmit()) performSendTurn(rawInput, cyber, continueAfter)
         }
-        isSending = true
+        editor.beginSend(sendingDraft.token.takeIf { rawInput == null })
         scope.launch {
             try {
                 if (rawInput == null && missionId != null) {
@@ -2584,7 +2584,7 @@ fun OrbConversationPage(
                     val previous = store.previous(sendingDraft.token).await()
                     if (previous != null && previous.id != continueAfter && sendingDraft.edit == null) {
                         if (currentEditor()) separateSend = sendingDraft.token to previous.id
-                        isSending = false
+                        editor.finishSend()
                         return@launch
                     }
                     val retry = store.current(sendingDraft.token).await()
@@ -2594,7 +2594,7 @@ fun OrbConversationPage(
                         if (canSubmit()) {
                             val receipt = editor.post(core, retry)
                             if (!currentEditor()) {
-                                isSending = false
+                                editor.finishSend()
                                 return@launch
                             }
                             val content = original["content"] as String
@@ -2609,7 +2609,7 @@ fun OrbConversationPage(
                             loadHistory(missionId)
                             refreshFollowUps(missionId)
                         }
-                        isSending = false
+                        editor.finishSend()
                         return@launch
                     }
                 }
@@ -2621,7 +2621,7 @@ fun OrbConversationPage(
                 }
                 validateComposerSkills(composeMode.wrapPrompt(text))?.let { err ->
                     errorMessage = err
-                    isSending = false
+                    editor.finishSend()
                     return@launch
                 }
                 val mission = currentMission
@@ -2658,7 +2658,7 @@ fun OrbConversationPage(
                 errorRemoteLog = (e as? OrbError)?.remoteLog
                 lastErrorWasSend = true
                 errorMessage = OrbCyberAccess.error(e)
-                isSending = false
+                editor.finishSend()
             }
         }
     }
@@ -3646,13 +3646,14 @@ fun OrbConversationPage(
         }
         }
 
-        // Composer Area
+        val pendingSend = editor.pending
         OrbConversationComposerArea(
             nativeLaunchWarning = nativeLaunchWarning,
             restartNotice = if (coreRestarting) OrbSendRetry.RESTARTING_NOTICE else null,
-            matchingContextFiles = matchingContextFiles,
-            inputText = inputText,
-            onInputTextChange = { inputText = it },
+            matchingContextFiles = if (pendingSend) emptyList() else matchingContextFiles,
+            pendingSend = pendingSend,
+            inputText = if (pendingSend) "" else inputText,
+            onInputTextChange = { if (!editor.pending) inputText = it },
             isCloudComposer = isCloudComposer,
             showModePicker = showModePicker,
             onShowModePickerChange = { showModePicker = it },
@@ -3662,7 +3663,7 @@ fun OrbConversationPage(
             missionId = missionId,
             isParticipant = isParticipant,
             skillItems = skillItems,
-            selectedSkillNames = selectedSkillNames,
+            selectedSkillNames = if (pendingSend) emptyList() else selectedSkillNames,
             skillCatalogError = skillCatalogError,
             onRunMissionCommand = { cmd -> runMissionCommand(cmd, "") },
             commandBanner = uiFlags.commandBanner,
@@ -3691,7 +3692,7 @@ fun OrbConversationPage(
                 }
             },
             onLaunchSpeech = { launchSpeech() },
-            pendingAttachments = pendingAttachments,
+            pendingAttachments = if (pendingSend) emptyList() else pendingAttachments,
             onRemoveAttachment = { id -> editor.update(editor.draft.copy(files = editor.draft.files.filterNot { it.id == id })) },
             onLaunchPhotoPicker = { photoPickerLauncher.launch("image/*") },
             onLaunchFilePicker = { filePickerLauncher.launch("*/*") },
@@ -3778,7 +3779,7 @@ fun OrbConversationPage(
         inputText = inputText,
         composeMode = composeMode,
         isSending = isSending,
-        onIsSendingChanged = { isSending = it },
+        onIsSendingChanged = { if (it) editor.beginSend() else editor.finishSend() },
         errorMessage = errorMessage,
         onErrorMessageChanged = {
             errorRemoteLog = null
@@ -5426,6 +5427,7 @@ private fun OrbConversationComposerArea(
     nativeLaunchWarning: String?,
     restartNotice: String?,
     matchingContextFiles: List<String>,
+    pendingSend: Boolean,
     inputText: String,
     onInputTextChange: (String) -> Unit,
     isCloudComposer: Boolean,
@@ -5689,7 +5691,7 @@ private fun OrbConversationComposerArea(
                 ) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = when (composeMode) {
+                            text = if (pendingSend) "Sending…" else when (composeMode) {
                                 OrbComposeMode.Message -> "Message agent…"
                                 OrbComposeMode.Plan -> "Ask agent to draft a plan…"
                                 OrbComposeMode.Goal -> "Describe autonomous goal…"
@@ -5700,6 +5702,7 @@ private fun OrbConversationComposerArea(
                     }
                     BasicTextField(
                         value = inputText,
+                        readOnly = pendingSend,
                         onValueChange = onInputTextChange,
                         textStyle = TextStyle(
                             color = Color.White,
@@ -5721,7 +5724,7 @@ private fun OrbConversationComposerArea(
                         Box(
                             modifier = Modifier
                                 .size(44.dp)
-                                .orbPressClickable(enabled = editingQueuedId == null) { showAttachMenu = true }
+                                .orbPressClickable(enabled = !pendingSend && editingQueuedId == null) { showAttachMenu = true }
                                 .padding(7.dp)
                                 .clip(CircleShape)
                                 .background(OrbStyle.card)
@@ -5786,7 +5789,7 @@ private fun OrbConversationComposerArea(
                                 .clip(CircleShape)
                                 .background(OrbStyle.card)
                                 .border(1.dp, OrbStyle.borderStrong, CircleShape)
-                                .orbPressClickable { onShowModePickerChange(!showModePicker) }
+                                .orbPressClickable(enabled = !pendingSend) { onShowModePickerChange(!showModePicker) }
                                 .padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -5805,7 +5808,7 @@ private fun OrbConversationComposerArea(
                                 tint = OrbStyle.textMuted,
                                 modifier = Modifier
                                     .size(11.dp)
-                                    .orbPressClickable { onComposeModeChange(OrbComposeMode.Message) }
+                                    .orbPressClickable(enabled = !pendingSend) { onComposeModeChange(OrbComposeMode.Message) }
                             )
                         }
                     }
@@ -5852,7 +5855,7 @@ private fun OrbConversationComposerArea(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(OrbStyle.controlRadius))
-                                .orbPressClickable(enabled = !isParticipant) { onOpenAgentPicker() }
+                                .orbPressClickable(enabled = !pendingSend && !isParticipant) { onOpenAgentPicker() }
                                 .heightIn(min = 44.dp)
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -5898,6 +5901,7 @@ private fun OrbConversationComposerArea(
                             modifier = Modifier
                                 .size(44.dp)
                                 .combinedClickable(
+                                    enabled = !pendingSend,
                                     onClick = onLaunchSpeech,
                                     onLongClick = { showDictationLanguages = true }
                                 )

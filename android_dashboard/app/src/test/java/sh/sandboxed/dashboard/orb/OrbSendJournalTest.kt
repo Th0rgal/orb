@@ -13,6 +13,44 @@ class OrbSendJournalTest {
     @get:Rule val temp = TemporaryFolder()
     private val scope = OrbSendScope("https://core", "account", "mission")
     private fun open(key: OrbSendScope = scope) = OrbSendJournal(temp.root, key)
+    @Test fun pendingSendKeepsDraftUntilEchoAndNeverRevertsNewTyping() = runBlocking {
+        val store = open()
+        val original = OrbSendDraft("same", mode = "Plan")
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        assertTrue(editor.pending)
+        assertEquals(original, open().restore().await())
+        store.prepare(original.token, body("A")).await()
+        editor.echoes(listOf(echo("A")))
+        assertFalse(editor.pending)
+        assertEquals("", editor.draft.text)
+        editor.update(OrbSendDraft("next"))
+        editor.finishSend()
+        assertEquals("next", editor.draft.text)
+    }
+
+    @Test fun timeoutRevealsSameDraftAndRetryKey() = runBlocking {
+        val store = open()
+        val file = OrbPendingAttachment(UUID.randomUUID().toString(), "note", "text/plain", byteArrayOf(42), null)
+        val original = OrbSendDraft("same", listOf(file), "Plan")
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        val intent = store.prepare(original.token, body("A")).await()
+        try {
+            store.dispatch(intent) { _, _ -> throw java.io.IOException() }
+            fail("Expected timeout")
+        } catch (_: java.io.IOException) {
+            editor.finishSend()
+        }
+        assertFalse(editor.pending)
+        assertSame(original, editor.draft)
+        assertEquals(intent.id, store.current(editor.draft.token).await()?.id)
+        editor.beginSend()
+        assertFalse(editor.pending)
+    }
+
     private fun body(id: String) = mapOf("mission_id" to scope.mission, "client_message_id" to id,
         "queue_followup" to true, "content" to "same")
     private fun accepted(id: String) = mapOf("id" to id, "message_accepted" to true)

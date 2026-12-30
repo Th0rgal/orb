@@ -19,6 +19,22 @@ internal class OrbSendEditor(
     var draft by mutableStateOf(initial ?: OrbSendDraft())
         private set
 
+    // Hide the submitted revision without writing a blank draft to the journal.
+    private var submittedToken by mutableStateOf<String?>(null)
+    var isSending by mutableStateOf(false)
+        private set
+    val pending get() = submittedToken == draft.token
+
+    fun beginSend(token: String? = null) {
+        submittedToken = token
+        isSending = true
+    }
+
+    fun finishSend() {
+        submittedToken = null
+        isSending = false
+    }
+
     operator fun getValue(owner: Any?, property: KProperty<*>) = draft.queuedText ?: draft.text
     operator fun setValue(owner: Any?, property: KProperty<*>, value: String) =
         update(if (draft.queuedText == null) draft.copy(text = value) else draft.copy(queuedText = value))
