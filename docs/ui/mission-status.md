@@ -140,3 +140,14 @@ still start a turn. A finished job losing its node cannot erase an explicitly
 remote goal. A scheduled wakeup is waiting even when the goal remains active.
 Main and side threads preserve an in-flight wheel movement across dock resize.
 These are client regression obligations, not a proof of transport ordering.
+
+### Desktop sidebar after a stream gap
+
+On presentation reconnect, coalesce a list read with pending invalidations.
+If the live window still says running and a project page reports a newer
+blocked turn, project the newer execution facts onto both native copies before
+selection. Use the same snapshot admission as projectPageRows. Equal fences
+keep the live optimistic send. A later generation can start running again.
+Warm up to three recent top-level attention rows through the existing background
+transcript queue, independent of Inbox settings. Opening must never wait for
+this speculation. See nativeChromeBridge.test.ts and priority-render-and-sync.test.tsx.

@@ -1,5 +1,6 @@
 /** Relative times, durations and one shared clock per resolution. */
 import { createSignal, getOwner, onCleanup, type Accessor } from "solid-js";
+import { visibleInterval } from "./visibleInterval";
 import { orbRelativeTimeString } from "./orbKernel";
 
 /**
@@ -34,7 +35,7 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
 }
 
-type Clock = { now: Accessor<number>; set: (value: number) => void; users: number; timer?: ReturnType<typeof setInterval> };
+type Clock = { now: Accessor<number>; set: (value: number) => void; users: number; stopTimer?: () => void };
 const clocks = new Map<number, Clock>();
 let visibilityBound = false;
 
@@ -52,7 +53,6 @@ function wakeClocks() {
 function bindClockVisibility() {
   if (visibilityBound || typeof document === "undefined") return;
   visibilityBound = true;
-  document.addEventListener("visibilitychange", wakeClocks);
   if (typeof window !== "undefined") {
     window.addEventListener("focus", wakeClocks);
     window.addEventListener("orb:window-focus", wakeClocks);
@@ -74,14 +74,14 @@ export function useNow(resolutionMs: number): Accessor<number> {
   }
   const c = clock;
   c.set(Date.now());
-  if (c.users++ === 0) c.timer = setInterval(() => {
+  if (c.users++ === 0) c.stopTimer = visibleInterval(resolutionMs, () => {
     if (isClockPaused()) return;
     c.set(Date.now());
-  }, resolutionMs);
+  });
   if (getOwner()) onCleanup(() => {
     if (--c.users > 0) return;
-    clearInterval(c.timer);
-    c.timer = undefined;
+    c.stopTimer?.();
+    c.stopTimer = undefined;
   });
   return c.now;
 }

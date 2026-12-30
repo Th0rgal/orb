@@ -191,9 +191,11 @@ fi
 # fallback, Docker and Nix too. Lean and Orb shims use LEAN_CC, while the
 # pinned lean-sys Lakefile invokes cc directly. Keep these native wrappers
 # scoped to this build, away from the wasm and Android cross compilers.
-if [[ "$TARGET_ARCH" == x86_64 && "$(uname -s)" == Linux ]]; then
+if [[ "$(uname -s)" == Linux ]]; then
   compiler_dir="$(mktemp -d "${TMPDIR:-/tmp}/orb-cc.XXXXXXXX")"
   trap 'rm -rf -- "$compiler_dir"' EXIT
+fi
+if [[ "$TARGET_ARCH" == x86_64 && "$(uname -s)" == Linux ]]; then
   write_native_compiler() {
     local output="$1" driver="$2"
     local -a args=("$driver")
@@ -328,8 +330,10 @@ build_lean_package() {
       lean_libs="$(lean --print-prefix)/lib"
       if [[ ":${LIBRARY_PATH:-}:" != *":$lean_libs:"* ]]; then
         if [[ -n "${compiler_dir:-}" ]]; then
-          link_libraries_only "$lean_libs" "$compiler_dir/lean-lib"
-          lean_libs="$compiler_dir/lean-lib"
+          # Named `lib`: Debian's GCC searches <dir>/../lib before the system's libraries, but <dir>
+          # itself only after them.
+          link_libraries_only "$lean_libs" "$compiler_dir/lean/lib"
+          lean_libs="$compiler_dir/lean/lib"
         fi
         export LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$lean_libs"
       fi

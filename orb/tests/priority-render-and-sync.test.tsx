@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import type { Mission } from "../src/api";
 import {
+  attentionPrefetchIds,
   applyInlinePresentationPatch,
   patchPresentationRows,
   evaluateInlinePresentationPatch,
@@ -1043,4 +1044,14 @@ describe("4. Bottom-anchor stability on prepend (VirtualTurns.tsx)", () => {
     // 5 prepended rows * 100px estimate = 500px delta -> 200 + 500 = 700
     expect(scrollerEl.scrollTop).toBe(700);
   });
+});
+
+it("warms three recent attention roots even with a busy fleet", () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i), status: "awaiting_user", updated_at: new Date(i * 1000).toISOString(),
+  } as Mission));
+  rows[19].parent_mission_id = "1";
+  rows[18].status = "running";
+  rows[17].status = "blocked";
+  expect(attentionPrefetchIds(rows)).toEqual(["17", "16", "15"]);
 });
