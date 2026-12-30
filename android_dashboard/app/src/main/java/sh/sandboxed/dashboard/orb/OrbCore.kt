@@ -3246,6 +3246,8 @@ class OrbCore private constructor(context: Context) {
         val current = _missions.value
         if (current.any { it.id == updated.id }) {
             _missions.value = current.map { if (it.id == updated.id) updated else it }
+        } else if (OrbSideSystem.isLocalMission(updated)) {
+            _missions.value = listOf(updated) + current
         }
         val delta = missionDeltaCache
         if (delta.any { it.id == updated.id }) {
@@ -3302,7 +3304,7 @@ class OrbCore private constructor(context: Context) {
             coroutineScope {
                 val mDeferred = async { syncRecentMissions(limit = 100, forceFull = forceFull) }
                 val pDeferred = async { fetchRows("/api/projects", "projects") }
-                val m = OrbMissionTree.filterMobile(mDeferred.await())
+                val m = OrbSideSystem.mergePersistedDirectLocalMissions(OrbMissionTree.filterMobile(mDeferred.await()))
                 val p = pDeferred.await()
                 _missions.value = m
                 _projects.value = p
@@ -3368,7 +3370,7 @@ class OrbCore private constructor(context: Context) {
                 launch(Dispatchers.IO) { OrbDisk.write("projects", p.map { it.raw }) }
             }
             mResult.onSuccess { rawM ->
-                val m = OrbMissionTree.filterMobile(rawM)
+                val m = OrbSideSystem.mergePersistedDirectLocalMissions(OrbMissionTree.filterMobile(rawM))
                 _missions.value = m
                 anyCoreSuccess = true
                 launch(Dispatchers.IO) {
