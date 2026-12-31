@@ -1733,7 +1733,8 @@ def upstreamRequest (tgt : ProviderTarget) (relPath : String)
   let direct := fun (name : String) => tgt.provider == name && (host.splitOn name).length > 1
   -- MiniMax hosts Messages under /anthropic, alongside its OpenAI-compatible API.
   -- Leave explicitly configured gateway paths alone.
-  let miniMaxMessages := tgt.provider == "minimax" && relPath == "/v1/messages"
+  let miniMaxMessages := relPath == "/v1/messages" &&
+    (tgt.provider == "minimax" || (host == "api.minimax.io" && pfx == "/anthropic"))
   let fullPath := if miniMaxMessages && (pfx.isEmpty || pfx == "/v1") &&
       #["api.minimax.io", "api-us.minimax.io", "api.minimaxi.com"].contains host.toLower then
     "/anthropic/v1/messages"

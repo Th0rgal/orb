@@ -10,14 +10,17 @@ namespace OrbCore.ProxyModelRouting
 open OrbCore.Proxy OrbBin.Json
 
 /-- Exact id wins, then one exact lowercase `builtin/` compatibility spelling.
-    Do not trim, case-fold, match display names, or discard arbitrary namespaces. -/
+    Only the explicit M4-AS spellings can fall back to its canonical account pin. -/
 def storedChain? (chains : Array RoutingChain) (requested : String) : Option RoutingChain :=
   (chains.find? (fun c => c.id == requested)).orElse fun _ =>
     let candidate :=
       if requested.startsWith "builtin/" && requested.length > 8 then
         (requested.drop 8).toString
       else s!"builtin/{requested}"
-    chains.find? (fun c => c.id == candidate)
+    (chains.find? (fun c => c.id == candidate)).orElse fun _ =>
+      if OrbBin.HarnessProxy.isMiniMaxM4AS requested then
+        chains.find? (fun c => c.id == "minimax/MiniMax-M4-AS")
+      else none
 
 /-- Provider aliases are protocol identifiers, not CLIProxy auth-file aliases. -/
 def providerId? (providerPrefix : String) : Option String :=

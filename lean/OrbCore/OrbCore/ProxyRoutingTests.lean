@@ -78,6 +78,13 @@ private def chain (id name model : String) : RoutingChain := {
 
 private def verifyMiniMaxCompaction (initial retry stripped explicitEff : ByteArray) : IO Unit := do
   let messages := "/v1/messages"
+  let platform := chain "minimax/MiniMax-M4-AS" "Platform" "MiniMax-M4-AS"
+  let exact := chain "minimax-m4-as" "Explicit" "fixture"
+  let lookup := OrbCore.ProxyModelRouting.storedChain?
+  check ((lookup #[platform] "minimax-m4-as").map (·.id) == some platform.id &&
+      (lookup #[platform, exact] "minimax-m4-as").map (·.id) == some exact.id &&
+      (lookup #[platform] "other/MiniMax-M4-AS").isNone)
+    "The canonical platform pin covers M4-AS spellings without stealing explicit aliases"
   for key in #["minimax/MiniMax-M4-AS", "minimax/minimax-m4-as", "minimax-m4-as"] do
     check (OrbCore.ProxyModelRouting.directEntry? key messages == some ("minimax", "MiniMax-M4-AS"))
       "M4-AS selects the MiniMax account and canonical model"

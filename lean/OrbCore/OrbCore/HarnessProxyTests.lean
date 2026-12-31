@@ -62,7 +62,7 @@ def run : IO Unit := do
     "only the verified endpoint receives the checked-in fallback, regardless of account name"
   let policies := #[(model, limits)]
   let cfg := openCodeProxyConfigJson model base none policies
-  for key in #["minimax/MiniMax-M4-AS", "minimax-m4-as", "builtin/minimax/minimax-m4-as"] do
+  for key in #["minimax/MiniMax-M4-AS", "minimax-m4-as", "builtin/minimax/minimax-m4-as", "minimaxplatform/MiniMax-M4-AS"] do
     let setup := harnessProxySetup "opencode" key base "test-proxy-secret"
     let config := (envOf setup "OPENCODE_CONFIG_CONTENT").getD ""
     check (hasSub config "@ai-sdk/anthropic" && hasSub config s!"{base}/v1" &&
