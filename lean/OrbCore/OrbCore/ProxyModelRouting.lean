@@ -4,6 +4,7 @@
   protocol support, account health, or successful provider execution.
 -/
 import OrbCore.Proxy
+import OrbBin.HarnessProxy
 
 namespace OrbCore.ProxyModelRouting
 open OrbCore.Proxy OrbBin.Json
@@ -55,6 +56,7 @@ def directEntry? (requested _path : String)
     (customModels : Array (String × String) := #[])
     (kimiModels : Array String := #["kimi-for-coding", "kimi-for-coding-highspeed", "k3", "k3-256k"]) :
     Option (String × String) := Id.run do
+  if OrbBin.HarnessProxy.isMiniMaxM4AS requested then return some ("minimax", "MiniMax-M4-AS")
   match requested.splitOn "/" with
   | providerPrefix :: rest@(_ :: _) =>
     let model := String.intercalate "/" rest

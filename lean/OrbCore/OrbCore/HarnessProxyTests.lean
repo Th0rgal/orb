@@ -62,6 +62,14 @@ def run : IO Unit := do
     "only the verified endpoint receives the checked-in fallback, regardless of account name"
   let policies := #[(model, limits)]
   let cfg := openCodeProxyConfigJson model base none policies
+  for key in #["minimax/MiniMax-M4-AS", "minimax-m4-as", "builtin/minimax/minimax-m4-as"] do
+    let setup := harnessProxySetup "opencode" key base "test-proxy-secret"
+    let config := (envOf setup "OPENCODE_CONFIG_CONTENT").getD ""
+    check (hasSub config "@ai-sdk/anthropic" && hasSub config s!"{base}/v1" &&
+        hasSub config "{env:SANDBOXED_PROXY_API_KEY}" && !hasSub config "test-proxy-secret")
+      "OpenCode M4-AS uses Messages through Core with only a proxy key reference"
+  check (hasSub (openCodeProxyConfigJson "minimax/MiniMax-M4" base) "@ai-sdk/openai-compatible")
+    "ordinary M4 retains Chat Completions"
   let piCfg := piModelsJson base #[(model, model)] policies
   check (readModelPolicies (modelPoliciesJson policies) == policies &&
       (cfg.splitOn "\"limit\":{\"context\":425000,\"output\":51712}").length == 2 &&

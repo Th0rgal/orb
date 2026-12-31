@@ -108,6 +108,11 @@ def readModelPolicies : JVal → ModelPolicies
       return (key, ⟨ctx, out⟩)
   | _ => #[]
 
+/-- M4-AS rejects Chat Completions with provider error 2013. Keep unrelated aliases exact. -/
+def isMiniMaxM4AS (key : String) : Bool :=
+  let id := key.toLower
+  id == "minimax-m4-as" || id == "minimax/minimax-m4-as"
+
 /-- OpenCode configuration that routes every request through Core (`OPENCODE_CONFIG_CONTENT`).
     The key is read from `SANDBOXED_PROXY_API_KEY`, never written into the JSON. -/
 def openCodeProxyConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Option String := none)
@@ -139,7 +144,7 @@ def openCodeProxyConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Optio
     -- keys and drops the entire `OPENCODE_CONFIG_CONTENT` (breaking `builtin/smart` & `/btw`).
     ("provider", .obj #[
       ("builtin", .obj #[
-        ("npm", .str "@ai-sdk/openai-compatible"),
+        ("npm", .str (if isMiniMaxM4AS modelKey then "@ai-sdk/anthropic" else "@ai-sdk/openai-compatible")),
         ("name", .str "Builtin"),
         ("models", .obj #[(modelKey, modelEntry)]),
         ("options", .obj #[
