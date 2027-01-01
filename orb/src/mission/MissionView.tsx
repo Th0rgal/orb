@@ -28,7 +28,6 @@ import { AgentActivity, activityShouldCollapse } from "../AgentActivity";
 import { localRunKnown } from "../localAgents";
 const ChangeMachine = lazy(() => import("../ChangeMachine").then(module => ({ default: module.ChangeMachine })));
 const preloadMachineDestinations = (id: string) => { void import("../ChangeMachine").then(m => m.preloadMachineDestinations(id)); };
-import { adoptTransferredWorkspace } from "../machineTransfer";
 const NativeInteraction = lazy(() => import("../NativeInteraction").then(m => ({ default: m.NativeInteraction })));
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { isDaybreakHardwareKeyError, isGooglePlanSignInFailure } from "../ErrorNotice";
@@ -1738,7 +1737,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   createEffect(() => {
     const transfer = mission()?.machine_transfer;
-    if (transfer) void adoptTransferredWorkspace(transfer).catch(e => setSendError(String(e)));
+    if (transfer) void import("../machineTransfer").then(m => m.adoptTransferredWorkspace(transfer)).catch(e => setSendError(String(e)));
   });
   const clientPlaced = () => isClientPlacement(mission());
   createEffect(() => {
