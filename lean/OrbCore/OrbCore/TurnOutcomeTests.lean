@@ -208,7 +208,37 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES(?1,?2,?3,'lost','t0');" #[lJob,lMid,dNode]
     seedPlanLoan store lMid lJob
     seedPlanLoan store lMid "replacement"
+    -- REG-035: a job whose run is already over is still closed when its machine is gone.
+    -- `stopped`: the silent-turn watchdog ended the run before the node confirmed the stop.
+    -- `replaced`: a newer turn owns the mission, and Core restarted.
+    for (mid, job, status, jobState, gen) in #[
+        ("managed-stopped-mission", "managed-stopped-job", "interrupted", "cancel_requested", "1"),
+        ("managed-replaced-mission", "managed-replaced-job", "active", "unreachable", "2")] do
+      insert store.missionsDb
+        ("INSERT INTO missions(id,status,terminal_reason,run_generation,placement_job_id,placement_kind) " ++
+         "VALUES(?1,?2,'hung_run',CAST(?3 AS INTEGER),?4,'managed');")
+        #[mid, status, gen, if gen == "1" then job else "managed-newer-job"]
+      let .ok _ ← store.missionsDb.mu.atomically do
+        insertMissionRunUnlocked store.missionsDb s!"{job}-run" mid "1" "terminal" "hung_run" job "t0" true job dNode
+        | throw (IO.userError "finished run fixture")
+      insert store.missionsDb
+        "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES(?1,?2,?3,?4,'t0');" #[job, mid, dNode, jobState]
+      insert store.projectsDb
+        "INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,updated_at) VALUES(?1,?2,?3,'mission',?4,'t0','t0');" #[job, mid, dNode, jobState]
     discard <| reattachActiveRemoteJobsOnStartup store (some mc) none none sup root
+    for (mid, job, status) in #[
+        ("managed-stopped-mission", "managed-stopped-job", "interrupted"),
+        ("managed-replaced-mission", "managed-replaced-job", "active")] do
+      for _ in [:200] do
+        if (← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[job]) == "lost" then break
+        IO.sleep 50
+      let jobNow ← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[job]
+      let ledgerNow ← cellOf store.projectsDb "SELECT state FROM remote_jobs WHERE job_id=?1;" #[job]
+      check (jobNow == "lost" && ledgerNow == "lost")
+        s!"{mid}: a job on a destroyed machine is closed although its run is over: {jobNow}/{ledgerNow}"
+      check ((← cellOf store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id=?1;" #[mid]) == s!"{status}:hung_run" &&
+        (← cellOf store.missionsDb "SELECT execution_state||':'||terminal_reason FROM mission_runs WHERE mission_id=?1;" #[mid]) == "terminal:hung_run")
+        s!"{mid}: closing the job changes neither the mission nor the finished run"
     check (!(← hasPlanLoan store lMid lJob) && (← hasPlanLoan store lMid "replacement") &&
       (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[lMid]) == "interrupted")
       "startup loss retires only the interrupted job's grant"
