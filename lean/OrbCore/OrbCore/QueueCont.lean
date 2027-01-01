@@ -971,19 +971,19 @@ def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     let isoNow := normalizeContinuationIso8601 nowAt
     let runs ← execParamQueryUnlocked st.missionsDb
-      "UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+      ("UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
       #[missionId, isoNow, effReason]
     if let .error e := runs then return .error e
     if expected?.isSome then
       let .ok pending ← execParamQueryUnlocked st.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
+          ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ " LIMIT 1;") #[missionId]
         | return .error "interrupt_jobs_failed"
       if pending.size > 1 && !allowSubmitting then return .error "transfer_source_changed"
       -- FLT-06 pollers deliver each intent by job ID. Never look up the
       -- latest job after committing the stop. FLT-05 owns uncertain rows.
       let jobs ← execParamQueryUnlocked st.missionsDb
         ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
-         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+         "AND state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ ";")
         #[missionId, isoNow]
       if let .error e := jobs then return .error e
       let leases ← execParamQueryUnlocked st.missionsDb
@@ -1350,7 +1350,7 @@ def beginMissionRun
     let isoNow := normalizeContinuationIso8601 updatedAt
     let rows ← execParamQueryUnlocked st.missionsDb
       ("SELECT placement_kind,COALESCE(run_generation,0),COALESCE(owner_epoch,1),superseded_by_mission_id," ++
-       "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted'))," ++
+       "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ")," ++
        "status,COALESCE(state_revision,1),COALESCE(not_before,0),COALESCE(resume_intent,0) " ++
        "FROM missions WHERE id=?1;")
       #[missionId]
@@ -1757,7 +1757,7 @@ def listClientInboxMessages
     "WHERE q.user_id='core' AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
     "AND COALESCE(m.placement_kind,'')='client' " ++
     "AND COALESCE(m.status,'') NOT IN ('active','pending','acknowledged','cancelled') " ++
-    "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id = m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')) "
+    ("AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id = m.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") ")
   let (sql, args) :=
     match targetMissionId? with
     | some mid => (baseSql ++ "AND q.mission_id=?1 ORDER BY q.sequence ASC LIMIT 128;", #[mid])
