@@ -222,7 +222,17 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
         insertMissionRunUnlocked store.missionsDb s!"{job}-run" mid "1" "terminal" "hung_run" job "t0" true job dNode
         | throw (IO.userError "finished run fixture")
       insert store.missionsDb
-        "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES(?1,?2,?3,?4,'t0');" #[job, mid, dNode, jobState]
+        ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at,payload_json) " ++
+         "VALUES(?1,?2,?3,?4,'t0',json_object('proxy_token_sha256',?5));") #[job, mid, dNode, jobState, s!"{job}-token"]
+      insert store.missionsDb
+        ("INSERT INTO mission_proxy_tokens(token_sha256,mission_id,owner_user_id,expires_at_epoch,revoked) " ++
+         "VALUES(?1,?2,'alice',9999999999,0);") #[s!"{job}-token", mid]
+      -- The turn was cut off in the middle of a thought.
+      insert store.missionsDb
+        "INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) VALUES(?1,64,'t0','',?2);"
+        #[job, renderCompact (.obj #[("mission", .str mid), ("job", .str job), ("generation", .str "1"), ("offset", .str "64"),
+          ("text", .str ""), ("partial", .bool false), ("tool", .bool false), ("last_id", .str ""),
+          ("thought", .str "an old thought"), ("thought_id", .str s!"{job}-thought")])]
       insert store.projectsDb
         "INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,updated_at) VALUES(?1,?2,?3,'mission',?4,'t0','t0');" #[job, mid, dNode, jobState]
     discard <| reattachActiveRemoteJobsOnStartup store (some mc) none none sup root
@@ -239,6 +249,13 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       check ((← cellOf store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id=?1;" #[mid]) == s!"{status}:hung_run" &&
         (← cellOf store.missionsDb "SELECT execution_state||':'||terminal_reason FROM mission_runs WHERE mission_id=?1;" #[mid]) == "terminal:hung_run")
         s!"{mid}: closing the job changes neither the mission nor the finished run"
+      for _ in [:40] do
+        if (← cellOf store.missionsDb "SELECT revoked FROM mission_proxy_tokens WHERE mission_id=?1;" #[mid]) == "1" then break
+        IO.sleep 50
+      let thoughts ← cellOf store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='thinking';" #[mid]
+      let revoked ← cellOf store.missionsDb "SELECT revoked FROM mission_proxy_tokens WHERE mission_id=?1;" #[mid]
+      check (thoughts == "0" && revoked == "1")
+        s!"{mid}: a closed job adds no thought to the mission and loses its token: thoughts={thoughts} revoked={revoked}"
     check (!(← hasPlanLoan store lMid lJob) && (← hasPlanLoan store lMid "replacement") &&
       (← cellOf store.missionsDb "SELECT status FROM missions WHERE id=?1;" #[lMid]) == "interrupted")
       "startup loss retires only the interrupted job's grant"
