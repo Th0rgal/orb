@@ -1384,7 +1384,7 @@ def revokeFullAccess? (st : CoreStore) (reqId : String) (nowEpochSec : UInt64) :
            "AND COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.authority_mode') END,'')<>'readonly';") #[mid, nowIso] then return .error e
       if let .error e ← write
           ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 WHERE mission_id=?1 AND state NOT IN " ++
-           "('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+           Orb.States.JobState.notStoppableSql ++ ";")
           #[mid, nowIso] then return .error e
       if #["active", "pending", "waiting_background"].contains m.status then
         stop := .obj #[("mission_id", .str mid), ("run_generation", JVal.nat m.generation)]

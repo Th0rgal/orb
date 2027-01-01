@@ -792,7 +792,7 @@ private def nodeHasFreshApiActivity (store : CoreStore) (node now : String) : IO
   let some nowSec := parseIso8601EpochU64? now | return false
   let .ok rows ← execParamQuery store.missionsDb
     ("SELECT updated_at FROM remote_node_jobs WHERE node_id=?1 COLLATE NOCASE " ++
-     "AND state IN ('running','queued','launching') AND updated_at<>'' ORDER BY updated_at DESC LIMIT 1;") #[node]
+     "AND state IN " ++ Orb.States.JobState.executingOrLaunchingSql ++ " AND updated_at<>'' ORDER BY updated_at DESC LIMIT 1;") #[node]
     | return false
   let some r := rows[1]? | return false
   let some jobSec := parseIso8601EpochU64? (cell r 0) | return false
@@ -923,7 +923,7 @@ def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
 def activeJobsByNode (store : CoreStore) : IO (Array (String × Nat)) := do
   match ← execParamQuery store.missionsDb
       ("SELECT node_id, COUNT(*) FROM remote_node_jobs WHERE state NOT IN " ++
-       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY node_id;") #[] with
+       Orb.States.JobState.finishedSql ++ " GROUP BY node_id;") #[] with
   | .ok rows => return (rows.extract 1 rows.size).map fun row => (cell row 0, ((cell row 1).toNat?).getD 0)
   | .error _ => return #[]
 

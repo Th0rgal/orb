@@ -28,9 +28,11 @@ inductive JobState where
   | succeeded
   | failed
   | cancelled
-  /-- The node or its machine is gone, and the job with it. -/
+  /-- Core gave up on the job: its machine is gone, or a long search never found it. -/
   | lost
-  /-- Names older builds wrote. -/
+  /-- Read by two queries. No current code writes it. -/
+  | launching
+  /-- From older nodes: Core stores a node's word for a job that ended before a stop. -/
   | terminal
   | completed
   | aborted
@@ -49,18 +51,20 @@ def name : JobState → String
   | .failed => "failed"
   | .cancelled => "cancelled"
   | .lost => "lost"
+  | .launching => "launching"
   | .terminal => "terminal"
   | .completed => "completed"
   | .aborted => "aborted"
 
 def all : List JobState :=
   [.submitting, .uncertain, .queued, .running, .cancelRequested, .unreachable,
-   .succeeded, .failed, .cancelled, .lost, .terminal, .completed, .aborted]
+   .succeeded, .failed, .cancelled, .lost, .launching, .terminal, .completed, .aborted]
 
 /-- The job will never run again. -/
 def finished : JobState → Bool
   | .succeeded | .failed | .cancelled | .lost | .terminal | .completed | .aborted => true
-  | .submitting | .uncertain | .queued | .running | .cancelRequested | .unreachable => false
+  | .submitting | .uncertain | .queued | .running | .cancelRequested | .unreachable
+  | .launching => false
 
 /-- It is not known whether the node ever received the job. -/
 def unconfirmed : JobState → Bool
@@ -72,7 +76,8 @@ def executing : JobState → Bool
   | .queued | .running => true
   | _ => false
 
-/-- A stop can be sent to the node now. -/
+/-- An ordinary stop is sent to the node. Stopping an unconfirmed job takes its own path, which
+    first settles whether the node has it. -/
 def stoppable (s : JobState) : Bool :=
   !s.finished && !s.unconfirmed && s != .cancelRequested
 
@@ -90,14 +95,21 @@ def notStoppableSql : String := sqlList (select (!stoppable ·))
 def endedWithoutResultSql : String := sqlList (select endedWithoutResult)
 /-- `terminal` says nothing about how the job ended, so it does not contradict a failure. -/
 def maybeEndedWithoutResultSql : String := sqlList (select fun s => s.endedWithoutResult || s == .terminal)
+/-- The ends Core's own poller writes. -/
+def settledSql : String :=
+  sqlList (select fun s => s == .succeeded || s == .failed || s == .cancelled || s == .lost)
 def finishedOrUnconfirmedSql : String := sqlList (select fun s => s.finished || s.unconfirmed)
 def finishedOrStoppingSql : String := sqlList (select fun s => s.finished || s == .cancelRequested)
-/-- Evidence about the job itself. `lost` is only evidence about its machine. -/
+/-- Ends with evidence from the job itself, which `lost` has not. -/
 def finishedExceptLostSql : String := sqlList (select fun s => s.finished && s != .lost)
 def finishedExceptCancelledSql : String := sqlList (select fun s => s.finished && s != .cancelled)
 def cancelledOrLostSql : String := sqlList (select fun s => s == .cancelled || s == .lost)
 def executingOrUnreachableSql : String := sqlList (select fun s => s.executing || s == .unreachable)
 def executingOrSubmittingSql : String := sqlList (select fun s => s.executing || s == .submitting)
+def executingOrLaunchingSql : String := sqlList (select fun s => s.executing || s == .launching)
+/-- An operator may force one job at a time onto a busy node. A job in one of these states no
+    longer holds that place. Counted per node, so separate from `allowsNewJobSql`. -/
+def freesOperatorSlotSql : String := sqlList (select fun s => s.finished || s == .unreachable)
 /-- States that let a mission start another job. `unreachable` is among them although the first job
     may still be running: `docs/specs/job-and-run-states.md` records this as the next fix. -/
 def allowsNewJobSql : String := sqlList (select fun s => s.finished || s == .unreachable)
@@ -121,7 +133,7 @@ theorem mem_select (p : JobState → Bool) (s : JobState) : s.name ∈ select p 
   · intro h
     exact List.mem_map.mpr ⟨s, List.mem_filter.mpr ⟨mem_all s, h⟩, rfl⟩
 
-/-- A job the node may not have is unfinished, and no stop can be sent for it. -/
+/-- A job the node may not have is unfinished, and the ordinary stop leaves it alone. -/
 theorem unconfirmed_is_live (s : JobState) (h : s.unconfirmed = true) :
     s.finished = false ∧ s.stoppable = false := by
   cases s <;> first | exact ⟨rfl, rfl⟩ | exact absurd h (by decide)
@@ -160,7 +172,7 @@ def all : List RunState :=
 /-- The run is over. -/
 def finished : RunState → Bool
   | .terminal | .completed | .failed | .aborted => true
-  | _ => false
+  | .claimed | .running | .cancelled | .stopped | .interrupted => false
 
 /-- Over, counting the names only older builds wrote. -/
 def finishedOrLegacy : RunState → Bool
@@ -171,7 +183,8 @@ def select (p : RunState → Bool) : List String := (all.filter p).map name
 
 def finishedSql : String := sqlList (select finished)
 def finishedOrLegacySql : String := sqlList (select finishedOrLegacy)
-/-- The writer count leaves out `aborted` and includes `cancelled`. Kept as it was. -/
+/-- Runs the count of live writers skips. It counts an `aborted` run and skips a `cancelled` one,
+    unlike `finished`. Kept as it was. -/
 def notWritingSql : String :=
   sqlList (select fun s => (s.finished && s != .aborted) || s == .cancelled)
 
@@ -199,6 +212,23 @@ end RunState
 #guard JobState.executingSql == "('queued','running')"
 #guard JobState.notStoppableSql ==
   "('submitting','uncertain','cancel_requested','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+#guard JobState.endedWithoutResultSql == "('failed','cancelled','lost','aborted')"
+#guard JobState.maybeEndedWithoutResultSql == "('failed','cancelled','lost','terminal','aborted')"
+#guard JobState.settledSql == "('succeeded','failed','cancelled','lost')"
+#guard JobState.finishedOrUnconfirmedSql ==
+  "('submitting','uncertain','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+#guard JobState.finishedOrStoppingSql ==
+  "('cancel_requested','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+#guard JobState.finishedExceptLostSql == "('succeeded','failed','cancelled','terminal','completed','aborted')"
+#guard JobState.finishedExceptCancelledSql == "('succeeded','failed','lost','terminal','completed','aborted')"
+#guard JobState.cancelledOrLostSql == "('cancelled','lost')"
+#guard JobState.executingOrUnreachableSql == "('queued','running','unreachable')"
+#guard JobState.executingOrSubmittingSql == "('submitting','queued','running')"
+#guard JobState.executingOrLaunchingSql == "('queued','running','launching')"
+#guard JobState.freesOperatorSlotSql ==
+  "('unreachable','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+#guard JobState.allowsNewJobOrStoppingSql ==
+  "('cancel_requested','unreachable','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
 #guard JobState.allowsNewJobSql ==
   "('unreachable','succeeded','failed','cancelled','lost','terminal','completed','aborted')"
 #guard RunState.finishedSql == "('terminal','completed','failed','aborted')"

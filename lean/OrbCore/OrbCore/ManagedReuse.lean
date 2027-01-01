@@ -46,7 +46,7 @@ structure Claimed where
 private def hasActiveJobs (store : CoreStore) (machineId : String) : IO Bool := do
   match ← execParamQuery store.missionsDb
       ("SELECT 1 FROM remote_node_jobs WHERE node_id=?1 AND state NOT IN " ++
-       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') LIMIT 1;") #[s!"managed-{machineId}"] with
+       Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[s!"managed-{machineId}"] with
   | .ok rows => return rows.size > 1
   -- The ledger table is created with the first remote job.
   | .error _ => return false

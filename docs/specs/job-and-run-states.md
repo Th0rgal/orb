@@ -25,20 +25,25 @@ own `jobs` table has its own, smaller set in `lean/OrbNode/OrbNode/Store.lean`.
 | `cancel_requested` | a stop is waiting for the node's confirmation | no |
 | `unreachable` | the node stopped answering; nothing is known about the job | no |
 | `succeeded`, `failed`, `cancelled` | the node's own answer | yes |
-| `lost` | the node or its machine is gone, and the job with it | yes |
-| `terminal`, `completed`, `aborted` | written by older builds | yes |
+| `lost` | Core gave up on the job: its machine is gone, or a long search never found it | yes |
+| `launching` | read by two queries, written by no current code | no |
+| `terminal`, `completed`, `aborted` | an older node's words, stored as reported when a stop comes too late | yes |
 
 On the node itself `lost` is not final: after a restart the process may still be there.
 
-## Known gap
+## Known gaps
+
+`resume_remote_goal.sql` and two tests still spell a list out. Nothing yet rejects a new
+handwritten list. Mission statuses are not covered.
 
 Six queries let a mission start another job while the first is `unreachable`, although that job may
 still be running (`allowsNewJobSql`, `allowsNewJobOrStoppingSql`). The constants keep this
 behaviour. Changing it also needs a way out for a job whose machine never comes back, so it
-is a separate change.
+is a separate change. A seventh query counts jobs an operator forced onto a node and has its own
+name for the same states (`freesOperatorSlotSql`).
 
 ## What is proved and what is tested
 
 Proved: the lists of states are complete and without duplicates, names are distinct, and a
-generated list names exactly the states its predicate accepts. The exact SQL text is checked at
-build time. That the queries around the lists are right is only tested.
+generated list names exactly the states its predicate accepts. The exact text of every
+list is checked at build time. That the queries around the lists are right is only tested.

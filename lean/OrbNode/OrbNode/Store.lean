@@ -66,7 +66,7 @@ def JobState.confirmsTermination : JobState → Bool
 
 def JobState.all : List JobState := [.succeeded, .failed, .cancelled, .queued, .running, .lost]
 
-theorem JobState.mem_all (s : JobState) : s ∈ JobState.all := by cases s <;> decide
+theorem JobState.mem_all (s : JobState) : s ∈ JobState.all := by cases s <;> simp [JobState.all]
 
 /-- SQL lists for this node's `jobs` table (`docs/specs/job-and-run-states.md`). `lost` is in
     neither: after a restart the process may still be there. -/
@@ -74,6 +74,9 @@ def terminalStatesSql : String :=
   Orb.States.sqlList ((JobState.all.filter JobState.isTerminal).map JobState.asString)
 def executingStatesSql : String :=
   Orb.States.sqlList ((JobState.all.filter fun s => !s.isTerminal && s != .lost).map JobState.asString)
+
+#guard terminalStatesSql == "('succeeded','failed','cancelled')"
+#guard executingStatesSql == "('queued','running')"
 
 def canTransitionTo (fromState toState : JobState) : Bool :=
   Orb.Kernel.verifyJobTransition fromState.code toState.code == 1

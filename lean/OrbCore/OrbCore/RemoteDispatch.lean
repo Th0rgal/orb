@@ -3769,7 +3769,7 @@ def forceQueuedRemoteJobForMission
     let waiting := !jobId.isEmpty && !nodeId.isEmpty && jobState == "queued" && !alreadyForced
     let .ok others ← query
         ("SELECT COUNT(*) FROM remote_node_jobs WHERE node_id=?1 AND job_id<>?2 " ++
-         "AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " " ++
+         "AND state NOT IN " ++ Orb.States.JobState.freesOperatorSlotSql ++ " " ++
          "AND " ++ operatorForcedJobSql ++ ";") #[nodeId, jobId]
       | return .error "force_slot_read_failed"
     let forcedRunning := if others.size > 1 then cellNat others[1]! 0 else 0
@@ -4596,12 +4596,12 @@ partial def spawnRemoteJobPoller
             discard <| execParamQuery store.missionsDb
               ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 " ++
                "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ " " ++
-               "AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
+               "AND (state<>'cancel_requested' OR ?2 IN " ++ Orb.States.JobState.settledSql ++ ");")
               #[jobId, jState, nowIso]
             discard <| execParamQuery store.projectsDb
               ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
-               "finished_at=CASE WHEN ?2 IN ('succeeded','failed','cancelled','lost') THEN ?3 ELSE finished_at END, updated_at=?3 " ++
-               "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
+               "finished_at=CASE WHEN ?2 IN " ++ Orb.States.JobState.settledSql ++ " THEN ?3 ELSE finished_at END, updated_at=?3 " ++
+               "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN " ++ Orb.States.JobState.settledSql ++ ");")
               #[jobId, jState, nowIso]
             let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
             if jState == "queued" && ownsNow && nowSec ≥ previousWork.observed + 60 then
@@ -5579,7 +5579,7 @@ def reattachActiveRemoteJobsOnStartup
           #[sjid, nextSt, nowIso]
         discard <| execParamQuery store.projectsDb
           ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
-           "finished_at=CASE WHEN ?2 IN ('cancelled','succeeded','failed','completed','aborted','terminal') THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
+           "finished_at=CASE WHEN ?2 IN " ++ Orb.States.JobState.finishedExceptLostSql ++ " THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
            "WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
           #[sjid, nextSt, nowIso]
   if let .ok orphanRows ← execParamQuery store.missionsDb startupOrphansSql #[] then

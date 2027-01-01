@@ -2776,7 +2776,7 @@ def missionRemoteJobJsonSql : String :=
   "'job_id',job.job_id,'node_id',job.node_id,'node_state',job.state,'phase',CASE " ++
   "WHEN job.state IN " ++ Orb.States.JobState.finishedSql ++ " THEN 'finished' " ++
   "WHEN job.state='uncertain' THEN 'submit_ambiguous' " ++
-  "WHEN job.state IN ('queued','running','launching') THEN 'observed' ELSE 'unobserved' END," ++
+  "WHEN job.state IN " ++ Orb.States.JobState.executingOrLaunchingSql ++ " THEN 'observed' ELSE 'unobserved' END," ++
   "'lease_state',NULLIF(job_run.execution_state,''),'heartbeat_at',NULLIF(job.updated_at,'')," ++
   "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END," ++
   s!"'forced',json(CASE WHEN {operatorForcedJobSql "job.payload_json"} THEN 'true' ELSE 'false' END)) END"
@@ -3221,7 +3221,7 @@ def isLiveMissionStatus (status : String) : Bool :=
     binding used by remote cancellation. A stop may already have advanced the
     mission generation while closing the lease for its source job. -/
 private def transferSourceReceiptsSql : String :=
-  let terminal := "('succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+  let terminal := Orb.States.JobState.finishedSql
   "WITH src(jid) AS (SELECT COALESCE((SELECT COALESCE(NULLIF(r.remote_job_id,'')," ++
   "CASE WHEN r.owner_actor_id LIKE 'remote-job:%' THEN substr(r.owner_actor_id,12) END) " ++
   "FROM mission_runs r WHERE r.mission_id=m.id ORDER BY generation DESC,rowid DESC LIMIT 1)," ++
