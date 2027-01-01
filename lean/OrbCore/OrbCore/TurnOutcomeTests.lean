@@ -223,10 +223,10 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
         | throw (IO.userError "finished run fixture")
       insert store.missionsDb
         ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at,payload_json) " ++
-         "VALUES(?1,?2,?3,?4,'t0',json_object('proxy_token_sha256',?5));") #[job, mid, dNode, jobState, s!"{job}-token"]
+         "VALUES(?1,?2,?3,?4,'t0',json_object('proxy_token_sha256',?5));") #[job, mid, dNode, jobState, missionProxyTokenSha256 job]
       insert store.missionsDb
         ("INSERT INTO mission_proxy_tokens(token_sha256,mission_id,owner_user_id,expires_at_epoch,revoked) " ++
-         "VALUES(?1,?2,'alice',9999999999,0);") #[s!"{job}-token", mid]
+         "VALUES(?1,?2,'alice',9999999999,0);") #[missionProxyTokenSha256 job, mid]
       -- The turn was cut off in the middle of a thought.
       insert store.missionsDb
         "INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) VALUES(?1,64,'t0','',?2);"
