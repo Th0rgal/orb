@@ -28,7 +28,7 @@ inductive JobState where
   | succeeded
   | failed
   | cancelled
-  /-- Core gave up on the job: its machine is gone, or a long search never found it. -/
+  /-- Its machine is gone, a long search never found it, or the node says so after a restart. -/
   | lost
   /-- Read by two queries. No current code writes it. -/
   | launching

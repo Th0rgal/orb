@@ -5624,7 +5624,7 @@ def reattachActiveRemoteJobsOnStartup
      -- Also a job a newer turn replaced: only its poller can close it. It does not own the
      -- mission (`pollerOwnsGeneration`), so it writes nothing else.
      "WHERE ((j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ " " ++
-     "  AND m.status IN ('active','pending') AND (COALESCE(m.placement_job_id,'')=j.job_id OR COALESCE(m.placement_job_id,'')='')) " ++
+     "  AND m.status IN ('active','pending')) " ++
      "OR j.state='cancel_requested');")
     #[]
   let .ok rows := qRes | return 0
