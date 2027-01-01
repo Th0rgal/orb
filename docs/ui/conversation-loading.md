@@ -217,7 +217,7 @@ refetch a clean snapshot. See the disk-to-live replay in missionCache.test.ts.
 ### Recovery and selection during a remote turn
 
 When a delivered user row is followed by tool events and recovery returns a
-failed plain-text send under another ID, show one bubble if both staged and
+failed plain-text send under another ID without an active send error, show one bubble if both staged and
 display text exactly match the last delivered user turn. Keep the uncertain
 send actionable. Text alone never confirms delivery. Different text, attachments
 and in-flight sends retain their own rows. See overlapsDeliveredTurn and

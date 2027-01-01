@@ -1952,7 +1952,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
       const lastDelivered = lastDeliveredText();
       for (const draft of drafts) {
-        if (overlapsDeliveredTurn(draft, lastDelivered)) continue;
+        if (!sendError() && overlapsDeliveredTurn(draft, lastDelivered)) continue;
         if ((draft.waiting && !draft.failed && !sendError()) || known.has(draft.id)) continue;
         known.add(draft.id);
         projected.push({kind:'user',key:`user:client:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
