@@ -363,9 +363,10 @@ NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLE
 
 def unreachable(what: str, error: Exception) -> Exception:
     """A connection that failed is worth retrying. A certificate that does not verify is not."""
-    cause = getattr(error, "reason", error)
-    if isinstance(cause, ssl.SSLCertVerificationError):
-        return ReleaseError(f"GitHub's certificate does not verify: {cause}")
+    # urllib keeps the error in `reason`. OpenSSL's own errors have a string there.
+    for cause in (error, getattr(error, "reason", None)):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return ReleaseError(f"GitHub's certificate does not verify: {cause}")
     return Unreachable(f"{what}: {error}")
 
 
@@ -425,6 +426,10 @@ class GitHub:
                 if total > limit:
                     raise ReleaseError("artifact larger than the download limit")
                 f.write(chunk)
+            # A sized read reports a connection that closed early as the end of the file.
+            # `length` is what is left of Content-Length, or None when GitHub sent none.
+            if missing := getattr(resp, "length", None):
+                raise Unreachable(f"the download stopped {missing} bytes early")
 
     def trusted_run(self, run_id: int) -> dict | None:
         run = self.get_json(f"/repos/{self.repo}/actions/runs/{run_id}")
