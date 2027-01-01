@@ -113,7 +113,7 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
             -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
             -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
-          for module in Lineage LineageSpec SnapshotAdmissionSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
+          for module in States Lineage LineageSpec SnapshotAdmissionSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
             LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false "Orb/$module.lean" \
               -o ".lake/build/lib/lean/Orb/$module.olean" \
               -i ".lake/build/lib/lean/Orb/$module.ilean"

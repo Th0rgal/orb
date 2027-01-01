@@ -2171,7 +2171,7 @@ def dispatchMcpToolCall
     let mut willQueue := false
     let mut concreteDeliveryTarget? : Option (MissionRecord × String) := deliveryTarget?
     let hasLiveInflight : Bool ← match ← execParamQuery store.missionsDb
-        "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable','cancel_requested') LIMIT 1;" #[mid] with
+        ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobOrStoppingSql ++ " LIMIT 1;") #[mid] with
       | .ok rows => pure (decide (rows.size > 1))
       | .error _ => pure false
     let missionBusy :=
@@ -2304,14 +2304,14 @@ def dispatchMcpToolCall
                  "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
                  "AND execution_state='running' AND COALESCE(remote_job_id,'')<>'') " ++
                  "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 " ++
-                 "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost')) RETURNING id;")
+                 "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") RETURNING id;")
                 #[mid, nowIso, toString preGen]
               | return .error "mission_cancel_failed"
             if updated.size ≤ 1 then return .ok (none, false)
             if let .error e ← revokeContinuationsUnlocked store mid nowIso true then return .error e
             if let .error e ← execParamQueryUnlocked store.missionsDb
                 ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='cancelled', updated_at=?2 " ++
-                 "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+                 "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
                 #[mid, nowIso, toString preGen] then return .error e
             let payload := renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])
             return .ok (some payload, true)
@@ -2348,7 +2348,7 @@ def dispatchMcpToolCall
           return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" cause nowIso "hung_node"
         resolvedTarget? := some effTarget
       let hasInflight : Bool ← match ← execParamQuery store.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;" #[mid] with
+          ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " LIMIT 1;") #[mid] with
         | .ok rows => pure (decide (rows.size > 1))
         | .error _ => pure false
       if hasInflight then

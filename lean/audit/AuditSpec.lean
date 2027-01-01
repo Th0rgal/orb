@@ -23,6 +23,7 @@
 import Lean
 import Orb.Spec
 import Orb.RecoverySpec
+import Orb.States
 import Orb.LineageSpec
 import Orb.SnapshotAdmissionSpec
 import Orb.SendSpec
@@ -119,6 +120,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   let measurementSpec := (← moduleConsts env `Orb.AnswerMeasurementSpec) ++
     (← moduleConsts env `Orb.AnswerMeasurementWireSpec)
   let sendSpec ← moduleConsts env `Orb.SendSpec
+  let states ← moduleConsts env `Orb.States
   let lineage ← moduleConsts env `Orb.Lineage
   let lineageSpec ← moduleConsts env `Orb.LineageSpec
   let mutants ← moduleConsts env `Orb.MutantSuite
@@ -138,7 +140,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for req in requiredMetaSpecs do
     unless env.contains req do
       errors := errors.push s!"missing required Meta-Spec in Orb.Spec: {req}"
-  for n in kernel ++ spec ++ send ++ measurement ++ sendSpec ++ measurementSpec ++ lineage ++ lineageSpec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
+  for n in kernel ++ states ++ spec ++ send ++ measurement ++ sendSpec ++ measurementSpec ++ lineage ++ lineageSpec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
     let some ci := env.find? n | continue
     if ci matches .axiomInfo _ then
       errors := errors.push s!"{n}: declares an axiom"

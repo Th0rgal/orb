@@ -11,6 +11,7 @@ import Orb.Kernel
 import Orb.Lineage
 import Orb.Lifecycle
 import Orb.LifecycleEffectFence
+import Orb.States
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.Sqlite
@@ -1156,7 +1157,7 @@ def insertMissionRunUnlocked
   let effActor := if ownerActorId.isEmpty then "orb-core" else ownerActorId
   if executionState != "terminal" && executionState != "completed" && executionState != "failed" && executionState != "aborted" then
     discard <| sqliteQueryRowsRaw db.handle
-      "UPDATE mission_runs SET execution_state='terminal', updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+      ("UPDATE mission_runs SET execution_state='terminal', updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
       #[missionId, effTs]
   if hasRunId && hasOwnerActorId && hasHeartbeatAt && hasScopeUnit then
     let r ← sqliteQueryRowsRaw db.handle
@@ -1224,7 +1225,7 @@ def reserveLocalRunUnlocked (db : SqliteDb) (mid : String) (gen : UInt64) (ts : 
     IO (Except String Unit) := do
   let .ok prior ← sqliteQueryRowsRaw db.handle
       ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND (CAST(generation AS INTEGER)>=CAST(?2 AS INTEGER) " ++
-       "OR (execution_state NOT IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted') " ++
+       "OR (execution_state NOT IN " ++ Orb.States.RunState.finishedOrLegacySql ++ " " ++
        "AND NOT (CAST(generation AS INTEGER)<CAST(?2 AS INTEGER)-1 AND owner_actor_id='local-core' " ++
        "AND COALESCE(remote_job_id,'')=''))) LIMIT 1;")
       #[mid, toString gen] | return .error "local_run_read_failed"
@@ -1911,17 +1912,17 @@ def interruptTurnsLostToRestart (mDb : SqliteDb) : IO Nat := do
       let res ← execParamQueryUnlocked mDb
         ("UPDATE missions SET status='interrupted',terminal_reason='core_restarted',state_revision=state_revision+1,updated_at=?1 " ++
          "WHERE status='active' AND COALESCE(placement_kind,'')<>'client' " ++
-         "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+         "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
          "  AND (COALESCE(r.remote_job_id,'')<>'' OR COALESCE(r.owner_actor_id,'') LIKE 'remote-job:%' OR COALESCE(r.scope_unit,'') LIKE 'remote-node:%' OR COALESCE(r.remote_job_id,'')='' AND COALESCE(r.scope_unit,'')='' AND COALESCE(r.owner_actor_id,'')='')) " ++
-         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
+         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") " ++
          "RETURNING id;") #[nowIso]
       -- Also settle local-scoped active missions whose non-terminal `mission_runs` row has a `local-proc:` / `local-run:` scope
       let localRes ← execParamQueryUnlocked mDb
         ("UPDATE missions SET status='interrupted',terminal_reason='core_restarted',state_revision=state_revision+1,updated_at=?1 " ++
          "WHERE status='active' AND COALESCE(placement_kind,'')<>'client' " ++
-         "AND EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+         "AND EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
          "  AND COALESCE(r.remote_job_id,'')='' AND (COALESCE(r.owner_actor_id,'') LIKE 'local-%' OR COALESCE(r.scope_unit,'') LIKE 'local-%')) " ++
-         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
+         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") " ++
          "RETURNING id;") #[nowIso]
       match res, localRes with
       | .ok rows1, .ok rows2 =>
@@ -1935,7 +1936,7 @@ def interruptTurnsLostToRestart (mDb : SqliteDb) : IO Nat := do
         for mid in lost do
           discard <| execParamQueryUnlocked mDb
             ("UPDATE mission_runs SET execution_state='terminal',terminal_reason='core_restarted',updated_at=?2 " ++
-             "WHERE mission_id=?1 AND COALESCE(remote_job_id,'')='' AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+             "WHERE mission_id=?1 AND COALESCE(remote_job_id,'')='' AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
             #[mid, nowIso]
           discard <| execParamQueryUnlocked mDb
             "UPDATE mission_proxy_tokens SET revoked=1 WHERE mission_id=?1 AND revoked=0;" #[mid]
@@ -1966,7 +1967,7 @@ def interruptTurnsLostToRestart (mDb : SqliteDb) : IO Nat := do
 def reapOrphanedMissionRuns (mDb : SqliteDb) (nowAt : String) : IO Nat := do
   let res ← execParamQuery mDb
     ("UPDATE mission_runs SET execution_state='terminal',terminal_reason='orphaned_scope',updated_at=?1 " ++
-     "WHERE execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+     "WHERE execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
      "AND EXISTS (SELECT 1 FROM missions m WHERE m.id=mission_runs.mission_id " ++
      "AND m.status IN ('completed','cancelled','failed','not_feasible','acknowledged')) RETURNING mission_id;") #[nowAt]
   match res with
@@ -2773,7 +2774,7 @@ def operatorForcedJobSql (payloadCol : String := "payload_json") : String :=
 def missionRemoteJobJsonSql : String :=
   "CASE WHEN job.job_id IS NULL THEN 'null' ELSE json_object(" ++
   "'job_id',job.job_id,'node_id',job.node_id,'node_state',job.state,'phase',CASE " ++
-  "WHEN job.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 'finished' " ++
+  "WHEN job.state IN " ++ Orb.States.JobState.finishedSql ++ " THEN 'finished' " ++
   "WHEN job.state='uncertain' THEN 'submit_ambiguous' " ++
   "WHEN job.state IN ('queued','running','launching') THEN 'observed' ELSE 'unobserved' END," ++
   "'lease_state',NULLIF(job_run.execution_state,''),'heartbeat_at',NULLIF(job.updated_at,'')," ++
@@ -3359,7 +3360,7 @@ def markLegacyMigration (st : CoreStore) (name : String) : IO (Except String Uni
 /-- Live writer missions: non-terminal runs plus active writer track leases. -/
 def countLiveWriters (st : CoreStore) : IO (Except String UInt32) := do
   let runs ← execParamQuery st.missionsDb
-    "SELECT COUNT(*) FROM mission_runs WHERE execution_state NOT IN ('terminal','failed','cancelled','completed');" #[]
+    ("SELECT COUNT(*) FROM mission_runs WHERE execution_state NOT IN " ++ Orb.States.RunState.notWritingSql ++ ";") #[]
   let leases ← execParamQuery st.projectsDb
     "SELECT COUNT(*) FROM project_track_leases WHERE phase IN ('preparing','active') AND authority_mode='writer';" #[]
   match runs, leases with
@@ -4238,7 +4239,7 @@ private def adoptTransferSuccessorUnlocked
        "SELECT s.root FROM sub s JOIN missions m ON m.id=s.id WHERE " ++
        "m.status IN ('active','pending','waiting_background') " ++
        "OR EXISTS(SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id AND " ++
-       "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
+       "r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") " ++
        "OR EXISTS(SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=m.id AND cc.phase=1)) " ++
        "AND id NOT IN (SELECT x.root FROM sub x WHERE x.id=?2);")
       #[sourceId, successorId, owner, updatedAt]
@@ -4313,7 +4314,7 @@ def setMissionStatusFromClientCascade
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
         ("SELECT m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
-         "r.execution_state NOT IN ('terminal','completed','failed','aborted')) FROM missions m WHERE m.id=?1;")
+         "r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") FROM missions m WHERE m.id=?1;")
         #[missionId]
       match q with
       | .error e => return .error e
@@ -4350,7 +4351,7 @@ def setMissionStatusFromClientCascade
          "SELECT m.id, COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN tree t ON m.parent_mission_id = t.id" ++
          archiveTreeForkFilterSql transfer ++ ") " ++
          "SELECT m.id, m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
-         "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
+         "r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") " ++
          "FROM missions m JOIN tree t ON m.id = t.id;")
         #[missionId]
       match q with
@@ -5622,7 +5623,7 @@ def noteRemoteJobWork (st : CoreStore) (mid jid : String) (now : UInt64)
   let col := if cpuOnly then "last_cpu_epoch" else "last_progress_epoch"
   let .ok rows ← execParamQuery st.missionsDb
     ("UPDATE remote_node_jobs SET " ++ col ++ "=CAST(?3 AS INTEGER) " ++
-     "WHERE job_id=?2 AND mission_id=?1 AND state IN ('queued','running') AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
+     "WHERE job_id=?2 AND mission_id=?1 AND state IN " ++ Orb.States.JobState.executingSql ++ " AND " ++ col ++ "<CAST(?3 AS INTEGER) " ++
      "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=?1 AND m.status='active' " ++
      "AND m.placement_job_id=?2) RETURNING job_id;")
     #[mid, jid, toString now] | return false
@@ -5680,7 +5681,7 @@ def resolveNativeAntigravityToken? (st : CoreStore) (token : String) (now : UInt
        "JOIN mission_proxy_tokens t USING(token_sha256) JOIN remote_node_jobs j ON j.job_id=g.job_id " ++
        "WHERE t.token_sha256=?1 AND t.revoked=0 AND t.expires_at_epoch>CAST(?2 AS INTEGER) " ++
        "AND NOT EXISTS(SELECT 1 FROM native_shared_workspace_bindings b WHERE b.token_sha256=t.token_sha256) " ++
-       "AND j.mission_id=t.mission_id AND j.state IN ('submitting','running','queued');") #[digest,s!"{now}"] | return none
+       "AND j.mission_id=t.mission_id AND j.state IN " ++ Orb.States.JobState.executingOrSubmittingSql ++ ";") #[digest,s!"{now}"] | return none
   return do
     let row ← rows[1]?
     return ⟨← row[0]?, ← row[1]?, ← row[2]?, ← row[3]?⟩

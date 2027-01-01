@@ -1380,7 +1380,7 @@ def revokeFullAccess? (st : CoreStore) (reqId : String) (nowEpochSec : UInt64) :
           #[mid, nowIso] then return .error e
       if let .error e ← write
           ("UPDATE remote_node_jobs SET payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.authority_revoked',1)," ++
-           "updated_at=?2 WHERE mission_id=?1 AND state IN ('submitting','uncertain') " ++
+           "updated_at=?2 WHERE mission_id=?1 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ " " ++
            "AND COALESCE(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.authority_mode') END,'')<>'readonly';") #[mid, nowIso] then return .error e
       if let .error e ← write
           ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 WHERE mission_id=?1 AND state NOT IN " ++

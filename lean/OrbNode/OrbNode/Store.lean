@@ -8,6 +8,7 @@ import LeanSys.Posix
 import LeanSys.Auth
 import Orb.Kernel
 import Orb.ManagedNode
+import Orb.States
 import OrbBin.PosixExt
 import OrbBin.Json
 import OrbNode.Posix
@@ -62,6 +63,17 @@ def JobState.isTerminal : JobState → Bool
 def JobState.confirmsTermination : JobState → Bool
   | .succeeded | .failed | .cancelled => true
   | .queued | .running | .lost        => false
+
+def JobState.all : List JobState := [.succeeded, .failed, .cancelled, .queued, .running, .lost]
+
+theorem JobState.mem_all (s : JobState) : s ∈ JobState.all := by cases s <;> decide
+
+/-- SQL lists for this node's `jobs` table (`docs/specs/job-and-run-states.md`). `lost` is in
+    neither: after a restart the process may still be there. -/
+def terminalStatesSql : String :=
+  Orb.States.sqlList ((JobState.all.filter JobState.isTerminal).map JobState.asString)
+def executingStatesSql : String :=
+  Orb.States.sqlList ((JobState.all.filter fun s => !s.isTerminal && s != .lost).map JobState.asString)
 
 def canTransitionTo (fromState toState : JobState) : Bool :=
   Orb.Kernel.verifyJobTransition fromState.code toState.code == 1
@@ -770,21 +782,21 @@ private def jobUpsertSql (r : JobRecord) : String :=
   "INSERT INTO jobs (id, mission_id, payload_json, state, exit_code, created_at, started_at, finished_at, log_path, error, artifacts_json, cancellation_json, authority_mode, placement_kind, superseded_by_mission_id, orphaned_at, reserved_disk_gib, state_revision, operation_id, node_boot_epoch, pid, start_ticks, phase_code, proc_phase, owner_user_id, exec_unix_user, exec_uid) VALUES (" ++
   s!"{sqlEsc r.jobId}, {sqlEsc r.missionId}, {sqlEsc r.payloadJson}, {sqlEsc r.state.asString}, {exitSql}, {sqlEsc r.createdAt}, {sqlOptStr r.startedAt?}, {sqlOptStr r.finishedAt?}, {sqlOptStr r.logPath?}, {sqlOptStr r.error?}, {artsSql}, {cancSql}, {sqlEsc r.authorityMode}, {sqlEsc r.placementKind}, {sqlEsc r.supersededById}, {sqlEsc r.orphanedAt}, {r.reservedDiskGib}, {rev}, {sqlEsc opId}, {r.nodeBootEpoch}, {r.pid}, {r.startTicks}, {ph}, {pPh}, {sqlEsc r.ownerUserId}, {sqlEsc r.execUnixUser}, {r.execUid}) " ++
   "ON CONFLICT(id) DO UPDATE SET " ++
-  "payload_json = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') OR excluded.state IN ('succeeded', 'failed', 'cancelled') THEN '{}' ELSE jobs.payload_json END, " ++
-  "state = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN jobs.state ELSE excluded.state END, " ++
-  "exit_code = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.exit_code, excluded.exit_code) ELSE excluded.exit_code END, " ++
+  "payload_json = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " OR excluded.state IN " ++ terminalStatesSql ++ " THEN '{}' ELSE jobs.payload_json END, " ++
+  "state = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN jobs.state ELSE excluded.state END, " ++
+  "exit_code = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.exit_code, excluded.exit_code) ELSE excluded.exit_code END, " ++
   "started_at = COALESCE(excluded.started_at, jobs.started_at), " ++
-  "finished_at = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.finished_at, excluded.finished_at) ELSE excluded.finished_at END, " ++
-  "log_path = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.log_path, excluded.log_path) ELSE excluded.log_path END, " ++
-  "error = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.error, excluded.error) ELSE excluded.error END, " ++
-  "artifacts_json = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.artifacts_json, excluded.artifacts_json) ELSE excluded.artifacts_json END, " ++
-  "cancellation_json = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN COALESCE(jobs.cancellation_json, excluded.cancellation_json) ELSE excluded.cancellation_json END, " ++
+  "finished_at = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.finished_at, excluded.finished_at) ELSE excluded.finished_at END, " ++
+  "log_path = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.log_path, excluded.log_path) ELSE excluded.log_path END, " ++
+  "error = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.error, excluded.error) ELSE excluded.error END, " ++
+  "artifacts_json = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.artifacts_json, excluded.artifacts_json) ELSE excluded.artifacts_json END, " ++
+  "cancellation_json = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN COALESCE(jobs.cancellation_json, excluded.cancellation_json) ELSE excluded.cancellation_json END, " ++
   "authority_mode = excluded.authority_mode, placement_kind = excluded.placement_kind, " ++
   "superseded_by_mission_id = excluded.superseded_by_mission_id, orphaned_at = excluded.orphaned_at, " ++
   "reserved_disk_gib = excluded.reserved_disk_gib, state_revision = excluded.state_revision, " ++
   "operation_id = excluded.operation_id, node_boot_epoch = excluded.node_boot_epoch, " ++
   "pid = excluded.pid, start_ticks = excluded.start_ticks, " ++
-  "phase_code = CASE WHEN jobs.state IN ('succeeded', 'failed', 'cancelled') THEN jobs.phase_code ELSE excluded.phase_code END, " ++
+  "phase_code = CASE WHEN jobs.state IN " ++ terminalStatesSql ++ " THEN jobs.phase_code ELSE excluded.phase_code END, " ++
   "proc_phase = excluded.proc_phase, " ++
   "owner_user_id = CASE WHEN excluded.owner_user_id = '' THEN jobs.owner_user_id ELSE excluded.owner_user_id END, " ++
   "exec_unix_user = CASE WHEN excluded.exec_unix_user = '' THEN jobs.exec_unix_user ELSE excluded.exec_unix_user END, " ++
@@ -935,7 +947,7 @@ private def importLegacySqliteJobsByIds
     let inClause := String.intercalate ", " ((ids.extract start stop).toList.map sqlEsc)
     let query :=
       "SELECT id, mission_id, " ++
-      "CASE WHEN state IN ('queued', 'running') THEN payload_json ELSE '{}' END AS payload_json, " ++
+      "CASE WHEN state IN " ++ executingStatesSql ++ " THEN payload_json ELSE '{}' END AS payload_json, " ++
       "state, exit_code, created_at, started_at, finished_at, log_path, error, artifacts_json, cancellation_json, " ++
       "authority_mode, placement_kind, superseded_by_mission_id, orphaned_at, reserved_disk_gib, state_revision, " ++
       "operation_id, node_boot_epoch, pid, start_ticks, phase_code, proc_phase, owner_user_id, exec_unix_user, exec_uid " ++

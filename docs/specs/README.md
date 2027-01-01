@@ -18,6 +18,7 @@ Categorized index of all behavioral specifications under `docs/specs/` (43 specs
 | [agent-schedules.md](agent-schedules.md) | Agent schedules and harness event ingestion |
 | [answer-recovery.md](answer-recovery.md) | Recovering the final answer across sparse history and terminal events |
 | [confirmed-lineage.md](confirmed-lineage.md) | Confirmed mission versions and transfer lineage |
+| [job-and-run-states.md](job-and-run-states.md) | The states of jobs and runs, and the sets queries use |
 | [continuation-drain.md](continuation-drain.md) | Draining continuations of a busy mission |
 | [harness-prompt-transport.md](harness-prompt-transport.md) | Harness prompt transport without hitting `MAX_ARG_STRLEN` (`E2BIG`) |
 | [harness-transfer-archive.md](harness-transfer-archive.md) | Archiving the source of a harness transfer and reconciling receipts |

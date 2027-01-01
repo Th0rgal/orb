@@ -446,7 +446,7 @@ def resolveMissionRemoteNode?
   -- 4. `remote_node_jobs` / `projects.remote_jobs` ledger (prefer non-terminal jobs, then latest updated_at/rowid)
   if let .ok jRows ← execParamQuery store.missionsDb
       ("SELECT COALESCE(node_id,'') FROM remote_node_jobs WHERE mission_id=?1 AND COALESCE(node_id,'')<>'' " ++
-       "ORDER BY CASE WHEN state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
+       "ORDER BY CASE WHEN state NOT IN " ++ Orb.States.JobState.finishedSql ++ " THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
       #[mid] then
     if jRows.size > 1 then
       let jn := (cell jRows[1]! 0).trimAscii.toString
@@ -454,7 +454,7 @@ def resolveMissionRemoteNode?
         return some jn
   if let .ok pjRows ← execParamQuery store.projectsDb
       ("SELECT COALESCE(node_id,'') FROM remote_jobs WHERE mission_id=?1 AND COALESCE(node_id,'')<>'' " ++
-       "ORDER BY CASE WHEN state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
+       "ORDER BY CASE WHEN state NOT IN " ++ Orb.States.JobState.finishedSql ++ " THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
       #[mid] then
     if pjRows.size > 1 then
       let pjn := (cell pjRows[1]! 0).trimAscii.toString
@@ -518,7 +518,7 @@ def missionHasManagedPlacement (store : CoreStore) (mc? : Option ManagedComputeS
   -- In particular, the static fleet may have changed since dispatch.
   if let .ok rows ← execParamQuery store.missionsDb
       ("SELECT node_id FROM remote_node_jobs WHERE mission_id=?1 AND node_id<>'' " ++
-       "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') " ++
+       "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ " " ++
        "ORDER BY updated_at DESC, rowid DESC LIMIT 1;") #[missionId] then
     if ((rows[1]?.bind (·[0]?)).getD "").startsWith "managed-" then return true
   let some target ← resolveMissionRemoteNode? store mc? missionId | return false
@@ -2145,7 +2145,7 @@ private def closeRemoteRunUnlocked (store : CoreStore) (mid job : String)
   match ← execParamQueryUnlocked store.missionsDb
     ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 " ++
      "WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) " ++
-     "AND execution_state NOT IN ('terminal','completed','failed','aborted') RETURNING id;")
+     "AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " RETURNING id;")
     #[mid, reason, ts, job, toString gen] with
   | .error e => return .error e
   | .ok rows =>
@@ -2168,7 +2168,7 @@ def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
     if let .error e ← closeRemoteRunUnlocked store mid job gen reason ts then return .error e
     match ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
-         "AND generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') LIMIT 1;")
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state IN " ++ Orb.States.RunState.finishedSql ++ " LIMIT 1;")
         #[mid, job, toString gen] with
     | .error e => return .error e
     | .ok rows => return .ok (rows.size == 2)
@@ -2415,7 +2415,7 @@ private def remoteGoalDispatchOwned (store : CoreStore) (missionId jobId : Strin
     (gen : UInt64) (initial : Bool) : IO (Except String Bool) := do
   let rows ← execParamQueryUnlocked store.missionsDb
     ("SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id WHERE " ++
-      remoteGoalDispatchOwnerSql ++ " AND j.job_id=?4 AND j.state IN ('submitting','uncertain');")
+      remoteGoalDispatchOwnerSql ++ " AND j.job_id=?4 AND j.state IN " ++ Orb.States.JobState.unconfirmedSql ++ ";")
     #[missionId, s!"{gen}", if initial then "1" else "0", jobId]
   return rows.map (·.size > 1)
 
@@ -3521,7 +3521,7 @@ def remoteArchiveFenceBlockersUnlocked
     (rows.extract 1 rows.size).map (fun r => (cell r 0, cellNat r col))
   let .ok runRows ← execParamQueryUnlocked store.missionsDb
       (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM tree t CROSS JOIN mission_runs r ON r.mission_id=t.id " ++
-       "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted') GROUP BY r.mission_id;")
+       "WHERE r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " GROUP BY r.mission_id;")
       #[missionId]
     | return self
   let .ok childRows ← execParamQueryUnlocked store.missionsDb
@@ -3532,9 +3532,9 @@ def remoteArchiveFenceBlockersUnlocked
   let jobRows ← match ← execParamQueryUnlocked store.missionsDb
       (treeCte ++
        "SELECT j.mission_id, " ++
-       "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
+       "COALESCE(SUM(CASE WHEN j.state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ " THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
-       "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
+       "COALESCE(SUM(CASE WHEN j.state IN " ++ Orb.States.JobState.unconfirmedSql ++ " THEN 1 ELSE 0 END), 0) " ++
        "FROM tree t CROSS JOIN remote_node_jobs j ON j.mission_id=t.id GROUP BY j.mission_id;")
       #[missionId] with
     | .ok rows => pure rows
@@ -3602,7 +3602,7 @@ def claimOwnedRemoteStop (store : CoreStore) (mid job : String) (gen : Nat)
          "payload_json=json_set(COALESCE(NULLIF(trim(payload_json),''),'{}'),'$.core_stop_source',?5) " ++
          "WHERE mission_id=?1 AND job_id=?2 AND node_id<>'' AND job_id<>'' " ++
          "AND CASE WHEN COALESCE(trim(payload_json),'')='' THEN 1 WHEN json_valid(payload_json) THEN json_type(payload_json)='object' ELSE 0 END " ++
-         "AND (state IN ('queued','running','unreachable') OR (?5='mcp' AND state='cancel_requested')) " ++
+         "AND (state IN " ++ Orb.States.JobState.executingOrUnreachableSql ++ " OR (?5='mcp' AND state='cancel_requested')) " ++
          "AND EXISTS (SELECT 1 FROM missions m WHERE m.id=?1 AND m.run_generation=CAST(?3 AS INTEGER) " ++
          "AND (m.status IN ('active','pending','waiting_background') OR (?5='mcp' AND m.status IN ('cancelled','interrupted','awaiting_user'))) " ++
          "AND " ++ liveRemoteJobSql ++ "=?2) RETURNING node_id;")
@@ -3640,7 +3640,7 @@ def deliverRemoteStop (store : CoreStore) (mc? : Option ManagedComputeStore)
   if rows.size != 2 then return none
   discard <| execParamQuery store.projectsDb
     ("UPDATE remote_jobs SET state=?3, heartbeat_at=?4, finished_at=COALESCE(finished_at,?4), updated_at=?4 " ++
-     "WHERE mission_id=?1 AND job_id=?2 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');")
+     "WHERE mission_id=?1 AND job_id=?2 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
     #[mid, job, outcome, ts]
   return some outcome
 
@@ -3675,8 +3675,8 @@ def cancelActiveRemoteJobForMission
   if jobId.isEmpty then
     if let .ok jRows ← execParamQuery store.missionsDb
          ("SELECT COALESCE(job_id,''), COALESCE(node_id,'') FROM remote_node_jobs WHERE mission_id=?1 " ++
-         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') " ++
-          "AND NOT (state IN ('submitting','uncertain') AND " ++ fencedSubmissionSql "payload_json" ++ ") " ++
+         "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ " " ++
+          "AND NOT (state IN " ++ Orb.States.JobState.unconfirmedSql ++ " AND " ++ fencedSubmissionSql "payload_json" ++ ") " ++
          "ORDER BY updated_at DESC LIMIT 1;")
         #[missionId] then
       if jRows.size > 1 then
@@ -3690,23 +3690,23 @@ def cancelActiveRemoteJobForMission
   let markCancelState (jid targetState : String) : IO Unit := do
     if !jid.isEmpty then
       discard <| execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+        ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND mission_id=?4 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
         #[jid, targetState, nowIso, missionId]
       discard <| execParamQuery store.projectsDb
         ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
          "finished_at=CASE WHEN ?2='cancelled' THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
-         "WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
+         "WHERE job_id=?1 AND mission_id=?4 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
         #[jid, targetState, nowIso, missionId]
     -- Each job requires its own node receipt. Other jobs still receive the
     -- mission-wide stop intent; their pollers confirm them independently.
     if targetState == "cancel_requested" then
       discard <| execParamQuery store.missionsDb
         ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
-         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+         "AND state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ ";")
         #[missionId, nowIso]
       discard <| execParamQuery store.projectsDb
         ("UPDATE remote_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 AND kind='mission' " ++
-         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+         "AND state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ ";")
         #[missionId, nowIso]
   if jobId.isEmpty || nodeId.isEmpty then
     markCancelState jobId "cancel_requested"
@@ -3769,7 +3769,7 @@ def forceQueuedRemoteJobForMission
     let waiting := !jobId.isEmpty && !nodeId.isEmpty && jobState == "queued" && !alreadyForced
     let .ok others ← query
         ("SELECT COUNT(*) FROM remote_node_jobs WHERE node_id=?1 AND job_id<>?2 " ++
-         "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+         "AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " " ++
          "AND " ++ operatorForcedJobSql ++ ";") #[nodeId, jobId]
       | return .error "force_slot_read_failed"
     let forcedRunning := if others.size > 1 then cellNat others[1]! 0 else 0
@@ -3884,7 +3884,7 @@ private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Uni
        "FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 AND json_valid(j.payload_json) " ++
        "AND json_extract(j.payload_json,'$.pending_plan_settlement') IN ('provider_error','abandon') " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
-       "AND r.execution_state NOT IN ('terminal','completed','failed','aborted'));")
+       "AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ");")
       #[mid, jid] | return
   if pendingPlan.size == 2 then
     let mode := (cell pendingPlan[1]! 0).trimAscii.toString
@@ -3904,13 +3904,13 @@ private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Uni
   let .ok unattached ← execParamQuery store.missionsDb
       ("SELECT CASE WHEN json_valid(j.payload_json) THEN COALESCE(json_extract(j.payload_json,'$.proxy_token_sha256'),'') ELSE '' END " ++
        "FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 " ++
-       "AND j.state IN ('failed','cancelled','aborted','lost') " ++
+       "AND j.state IN " ++ Orb.States.JobState.endedWithoutResultSql ++ " " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2);")
       #[mid, jid] | return
   if unattached.size == 2 then
     let .ok conflict ← execParamQuery store.projectsDb
         ("SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 " ++
-         "AND state NOT IN ('failed','cancelled','aborted','lost','terminal') LIMIT 1;")
+         "AND state NOT IN " ++ Orb.States.JobState.maybeEndedWithoutResultSql ++ " LIMIT 1;")
         #[mid, jid] | return
     if conflict.size == 1 then
       let proxySha := (cell unattached[1]! 0).trimAscii.toString
@@ -3929,16 +3929,16 @@ private def releaseLostPlanGrant (store : CoreStore) (mid jid : String) : IO Uni
     return
   let .ok retiredRun ← execParamQuery store.missionsDb
       ("SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id=?2 " ++
-       "AND j.state IN ('cancelled','failed','aborted','lost') " ++
+       "AND j.state IN " ++ Orb.States.JobState.endedWithoutResultSql ++ " " ++
        "AND EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
-       "AND r.execution_state IN ('terminal','completed','failed','aborted')) " ++
+       "AND r.execution_state IN " ++ Orb.States.RunState.finishedSql ++ ") " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=?1 AND r.remote_job_id=?2 " ++
-       "AND (r.execution_state NOT IN ('terminal','completed','failed','aborted') OR r.terminal_reason='provider_error'));")
+       "AND (r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " OR r.terminal_reason='provider_error'));")
       #[mid, jid] | return
   if retiredRun.size == 2 then
     let .ok liveProj ← execParamQuery store.projectsDb
         ("SELECT 1 FROM remote_jobs WHERE mission_id=?1 AND job_id=?2 " ++
-         "AND state NOT IN ('cancelled','failed','aborted','lost','terminal') LIMIT 1;")
+         "AND state NOT IN " ++ Orb.States.JobState.maybeEndedWithoutResultSql ++ " LIMIT 1;")
         #[mid, jid] | return
     if liveProj.size == 1 then OrbCore.GoogleAiPlanAccounts.abandonRemoteTurn store.rootDir mid jid
 
@@ -3955,7 +3955,7 @@ def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
 private def historicalLossSql : String :=
   " FROM mission_runs r JOIN remote_node_jobs j ON j.job_id=r.remote_job_id AND j.mission_id=r.mission_id " ++
   "JOIN missions m ON m.id=r.mission_id WHERE j.state='lost' AND j.job_id<>'' " ++
-  "AND r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+  "AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
   "AND r.generation<=m.run_generation AND (m.status NOT IN ('active','pending') OR " ++
   "(COALESCE(m.placement_job_id,'')<>j.job_id AND (r.generation<m.run_generation OR COALESCE(m.placement_job_id,'')<>'')))"
 
@@ -3984,16 +3984,16 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
         historical := true
     let .ok newerOrSettled ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND (generation>CAST(?3 AS INTEGER) OR " ++
-         "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') " ++
+         "(generation=CAST(?3 AS INTEGER) AND execution_state IN " ++ Orb.States.RunState.finishedSql ++ " " ++
          "AND NOT (?4='1' AND execution_state='terminal' AND terminal_reason IN ('managed_worker_lost','remote_job_missing_on_node')))) " ++
          "UNION ALL SELECT 1 FROM remote_node_jobs WHERE job_id=?2 AND mission_id=?1 " ++
-         "AND state IN ('succeeded','failed','cancelled','terminal','completed','aborted') LIMIT 1;")
+         "AND state IN " ++ Orb.States.JobState.finishedExceptLostSql ++ " LIMIT 1;")
         (args.push (if recovering then "1" else "0")) | return .error "remote_job_read_failed"
     if newerOrSettled.size > 1 then return .ok false
     let .ok settled ← withImmediateTx store.projectsDb do
       let .ok terminal ← execParamQueryUnlocked store.projectsDb
           ("SELECT 1 FROM remote_jobs WHERE job_id=?1 AND mission_id=?2 AND " ++
-           "state IN ('succeeded','failed','cancelled','terminal','completed','aborted');")
+           "state IN " ++ Orb.States.JobState.finishedExceptLostSql ++ ";")
           #[jobId,missionId] | return .error "remote_job_ledger_read_failed"
       if terminal.size > 1 then return .ok true
       let .ok _ ← execParamQueryUnlocked store.projectsDb
@@ -4026,7 +4026,7 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
 def startupOrphansSql : String :=
   "SELECT m.id,j.job_id,j.state,COALESCE(m.run_generation,1) FROM missions m " ++
   "JOIN remote_node_jobs j ON j.job_id=m.placement_job_id AND j.mission_id=m.id " ++
-  "WHERE m.status IN ('active','pending') AND j.state IN ('cancelled','lost') " ++
+  "WHERE m.status IN ('active','pending') AND j.state IN " ++ Orb.States.JobState.cancelledOrLostSql ++ " " ++
   "UNION SELECT r.mission_id,j.job_id,j.state,r.generation" ++ historicalLossSql ++ ";"
 
 /-- A transport error is conclusive only for a managed node whose provider
@@ -4090,7 +4090,7 @@ private def retirePendingSubmission (store : CoreStore) (mid jid ts state proxyS
       ("UPDATE remote_node_jobs SET state=?3,updated_at=?2," ++
        "payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
        "'$.pending_plan_settlement','abandon') " ++
-       "WHERE job_id=?1 AND mission_id=?4 AND state IN ('submitting','uncertain') " ++
+       "WHERE job_id=?1 AND mission_id=?4 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ " " ++
        "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?4 AND remote_job_id=?1) RETURNING job_id;")
       #[jid, ts, state, mid] | return .error "remote_pending_write_failed"
     if changed.size != 2 then return .ok false
@@ -4108,7 +4108,7 @@ private def cancelFencedSubmission (store : CoreStore) (mc? : Option ManagedComp
     (hub? : Option RelayHub) (mid jid node proxySha ts : String) (nowSec : UInt64)
     (wakeup? : Option WakeupClaim) (providerHub? : Option ProviderRuntimeHub := none) : IO Unit := do
   let .ok pending ← execParamQuery store.missionsDb
-      "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2 AND state IN ('submitting','uncertain');"
+      ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND job_id=?2 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ ";")
       #[mid, jid] | return
   if pending.size != 2 then return
   let result ← callRemoteNodeHttpOpt hub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000
@@ -4213,14 +4213,14 @@ private def admitOrdinaryTurnUnlocked (store : CoreStore) (spec : RemoteTurnSpec
   -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
   let .ok active ← query
     ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
-     "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
-     "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
+     "AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " " ++
+     "ORDER BY CASE WHEN state IN " ++ Orb.States.JobState.unconfirmedSql ++ " THEN 0 ELSE 1 END LIMIT 1;")
     #[spec.missionId] | return .error "remote_inflight_read_failed"
   let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
   let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
   let .ok mRows ← query
     ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
-     "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
+     "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ "), " ++
      "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id), " ++
      "EXISTS(SELECT 1 FROM mission_continuations c WHERE c.mission_id=m.id AND c.run_generation=m.run_generation " ++
      "AND c.phase IN (1,2) AND c.source='antigravity-quota-wait' AND c.request_id='quota-wait:'||c.id) " ++
@@ -4405,10 +4405,10 @@ partial def spawnRemoteJobPoller
           if let some cReason := wantCancelReason? then
             let nowIso := formatEpochIso8601Utc (← nowEpoch)
             discard <| execParamQuery store.missionsDb
-              "UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');"
+              ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
               #[jobId, nowIso]
             discard <| execParamQuery store.projectsDb
-              "UPDATE remote_jobs SET state='cancel_requested', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');"
+              ("UPDATE remote_jobs SET state='cancel_requested', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
               #[jobId, nowIso]
             -- Retry only the original job, never re-resolve through current placement.
             let receipt? ← deliverRemoteStop store mc? relayHub? missionId jobId effNodeId cReason nowIso
@@ -4504,10 +4504,10 @@ partial def spawnRemoteJobPoller
           -- durably, keep the turn owned and keep observing (`FLT-06`).
           if consecNetErrors ≥ 60 then
             discard <| execParamQuery store.missionsDb
-              "UPDATE remote_node_jobs SET state='unreachable', updated_at=?2 WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','cancel_requested');"
+              ("UPDATE remote_node_jobs SET state='unreachable', updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedOrStoppingSql ++ ";")
               #[jobId, nowIso]
             discard <| execParamQuery store.projectsDb
-              "UPDATE remote_jobs SET state='unreachable', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','cancel_requested');"
+              ("UPDATE remote_jobs SET state='unreachable', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedOrStoppingSql ++ ";")
               #[jobId, nowIso]
             if !unreachableNotified && nowSec ≥ errStartSec + hangGraceSecs && (← pollerOwnsGeneration) then
               -- When the static-node API monitor already flagged this node as hung (`strikes >= 2`),
@@ -4590,12 +4590,12 @@ partial def spawnRemoteJobPoller
               -- The last read can fail, for example after a cancel. Keep what was streamed.
               acc ← saveThought store broadcastHub? missionId acc true
             discard <| execParamQuery store.missionsDb
-              "UPDATE mission_runs SET updated_at=?2 WHERE mission_id=?1 AND remote_job_id=?3 AND generation=CAST(?4 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+              ("UPDATE mission_runs SET updated_at=?2 WHERE mission_id=?1 AND remote_job_id=?3 AND generation=CAST(?4 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
               #[missionId, nowIso, jobId, s!"{capturedGen}"]
             -- Do not overwrite durable `cancel_requested` with `running` while a cancel retry is still pending.
             discard <| execParamQuery store.missionsDb
               ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 " ++
-               "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') " ++
+               "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ " " ++
                "AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             discard <| execParamQuery store.projectsDb
@@ -5152,7 +5152,7 @@ partial def submitRemoteMissionTurn
       let mStatus := (cell owners[1]! 0).trimAscii.toString
       let mGen := cellNat owners[1]! 1
       let .ok liveGoal ← query
-        "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;"
+        ("SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " LIMIT 1;")
         #[spec.missionId] | return .error "remote_inflight_read_failed"
       let activeJobId := if liveGoal.size > 1 then (cell liveGoal[1]! 0).trimAscii.toString else ""
       if !Orb.LifecycleEffectFence.admitRemoteDispatch mStatus activeJobId mGen gen.toNat then
@@ -5178,7 +5178,7 @@ partial def submitRemoteMissionTurn
         let mStatus := (cell mRows[1]! 0).trimAscii.toString
         let mGen := cellNat mRows[1]! 1
         let .ok liveWake ← query
-          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;"
+          ("SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " LIMIT 1;")
           #[spec.missionId] | return .error "remote_inflight_read_failed"
         let activeJobId := if liveWake.size > 1 then (cell liveWake[1]! 0).trimAscii.toString else ""
         if !Orb.LifecycleEffectFence.admitRemoteDispatch mStatus activeJobId mGen claim.generation.toNat then
@@ -5190,7 +5190,7 @@ partial def submitRemoteMissionTurn
         let .ok rows ← query
           ("UPDATE mission_continuations SET dispatch_job_id=?5 WHERE id=?1 AND request_id=?2 AND mission_id=?3 " ++
            "AND phase=2 AND run_generation=CAST(?4 AS INTEGER) AND dispatch_job_id='' " ++
-           "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs WHERE mission_id=?3 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable')) " ++
+           "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs WHERE mission_id=?3 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ ") " ++
            "RETURNING id;") #[claim.id, claim.requestId, spec.missionId, s!"{claim.generation}", jobId]
           | return .error "wakeup_claim_write_failed"
         if rows.size ≤ 1 then return .error "wakeup_claim_fenced"
@@ -5401,7 +5401,7 @@ def reconcileUncertainRemoteSubmissions
       let some reason := reason? | pure ()
       discard <| execParamQuery store.projectsDb
         ("UPDATE remote_jobs SET state='lost', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 " ++
-         "WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');")
+         "WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
         #[jid, nowIso]
       emitMissionEventAndBroadcast store broadcastHub? mid "recovery_receipt"
         (renderCompact (.obj #[("kind", .str "remote_job_lost"), ("job_id", .str jid),
@@ -5462,7 +5462,7 @@ def reconcileUncertainRemoteSubmissions
           ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
            "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status IN ('active','pending') " ++
            "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id<>?3 " ++
-           "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'));")
+           "AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ");")
           #[mid, nowIso, jid, missingReason]).map (fun _ => ())
       if retired then recordLostReceipt jid node lostReason?
     else if 200 ≤ status && status < 300 then
@@ -5474,7 +5474,7 @@ def reconcileUncertainRemoteSubmissions
       let runId ← newUuidV4
       let txRes ← withImmediateTx store.missionsDb do
         let .ok pending ← execParamQueryUnlocked store.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
+          ("SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ ";") #[jid]
           | return .error "remote_dispatch_pending_read_failed"
         if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
         let launchedAs := (metaJv.fieldStr? "authority_mode").getD ""
@@ -5552,7 +5552,7 @@ def reattachActiveRemoteJobsOnStartup
   if let .ok staleRows ← execParamQuery store.missionsDb
       ("SELECT j.job_id, COALESCE(j.node_id,''), COALESCE(j.mission_id,'') " ++
        "FROM remote_node_jobs j LEFT JOIN missions m ON m.id = j.mission_id " ++
-       "WHERE j.state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested') " ++
+       "WHERE j.state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ " " ++
        "AND (m.id IS NULL OR m.status NOT IN ('active','pending'));")
       #[] then
     for i in [1:staleRows.size] do
@@ -5575,12 +5575,12 @@ def reattachActiveRemoteJobsOnStartup
             | .notConfirmed => nextSt := "cancel_requested"
           | .error _ => nextSt := "cancel_requested"
         discard <| execParamQuery store.missionsDb
-          "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+          ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
           #[sjid, nextSt, nowIso]
         discard <| execParamQuery store.projectsDb
           ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
            "finished_at=CASE WHEN ?2 IN ('cancelled','succeeded','failed','completed','aborted','terminal') THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
-           "WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
+           "WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
           #[sjid, nextSt, nowIso]
   if let .ok orphanRows ← execParamQuery store.missionsDb startupOrphansSql #[] then
     for i in [1:orphanRows.size] do
@@ -5608,14 +5608,14 @@ def reattachActiveRemoteJobsOnStartup
     ("SELECT r.mission_id, COALESCE(NULLIF(r.remote_job_id,''), NULLIF(m.placement_job_id,''), ''), COALESCE(r.owner_actor_id,''), COALESCE(r.scope_unit,''), " ++
      "COALESCE(m.backend,'codex'), COALESCE(r.generation, COALESCE(m.run_generation,1)) " ++
      "FROM mission_runs r JOIN missions m ON m.id = r.mission_id " ++
-     "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+     "WHERE r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
      "AND r.generation = COALESCE(m.run_generation,1) " ++
      "AND m.status IN ('active','pending') " ++
      "UNION " ++
      "SELECT j.mission_id, j.job_id, 'remote-job:' || j.job_id, 'remote-node:' || j.node_id, " ++
      "COALESCE(m.backend,'codex'), COALESCE((SELECT MAX(r2.generation) FROM mission_runs r2 WHERE r2.mission_id=j.mission_id AND r2.remote_job_id=j.job_id), COALESCE(m.run_generation,1)) " ++
      "FROM remote_node_jobs j JOIN missions m ON m.id = j.mission_id " ++
-     "WHERE ((j.state NOT IN ('submitting','uncertain','succeeded','failed','cancelled','lost','terminal','completed','aborted') " ++
+     "WHERE ((j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ " " ++
      "  AND m.status IN ('active','pending') AND (COALESCE(m.placement_job_id,'')=j.job_id OR COALESCE(m.placement_job_id,'')='')) " ++
      "OR j.state='cancel_requested');")
     #[]
@@ -5688,9 +5688,9 @@ def tickRemoteFollowupPump
        "AND EXISTS(SELECT 1 FROM remote_message_queue q WHERE q.mission_id=m.id AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
        "  AND (NOT json_valid(q.payload) OR json_extract(q.payload,'$.job_id') IS NULL)) " ++
        "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=m.id " ++
-       "  AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
+       "  AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") " ++
        "AND NOT EXISTS(SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id " ++
-       "  AND r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
+       "  AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") " ++
        "ORDER BY m.updated_at ASC LIMIT 32;") #[] | return 0
   let mut pumped : Nat := 0
   for i in [1:rows.size] do
@@ -6152,7 +6152,7 @@ private def hungTurnSnapshotSql : String :=
   "FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=COALESCE(" ++
     "NULLIF(m.placement_job_id,''),(SELECT r.remote_job_id FROM mission_runs r WHERE r.mission_id=m.id " ++
     "AND r.generation=m.run_generation AND r.execution_state='running' AND r.remote_job_id<>'' LIMIT 1)," ++
-    "(SELECT k.job_id FROM remote_node_jobs k WHERE k.mission_id=m.id AND k.state IN ('queued','running') " ++
+    "(SELECT k.job_id FROM remote_node_jobs k WHERE k.mission_id=m.id AND k.state IN " ++ Orb.States.JobState.executingSql ++ " " ++
     "ORDER BY k.created_at DESC,k.rowid DESC LIMIT 1)) " ++
   "LEFT JOIN mission_events e ON e.id=(SELECT x.id FROM mission_events x WHERE x.id IN (" ++
     "(SELECT a.id FROM mission_events a WHERE a.mission_id=m.id AND a.seq>0 ORDER BY a.seq DESC,a.id DESC LIMIT 1)," ++
@@ -6207,20 +6207,20 @@ def interruptHungRemoteTurns
         if upd.size ≤ 1 then return .ok false
         let .ok stopped ← execParamQueryUnlocked store.missionsDb
             ("UPDATE remote_node_jobs SET state='cancel_requested',updated_at=?2 " ++
-             "WHERE job_id=?1 AND mission_id=?3 AND state IN ('queued','running') RETURNING job_id;")
+             "WHERE job_id=?1 AND mission_id=?3 AND state IN " ++ Orb.States.JobState.executingSql ++ " RETURNING job_id;")
             #[job,nowIso,mid] | return .error "hung_run_stop_failed"
         if stopped.size != 2 then return .error "hung_run_stop_lost"
         let .ok _ ← execParamQueryUnlocked store.missionsDb
             ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='hung_run', updated_at=?2 " ++
              "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
-             "AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+             "AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
             #[mid, nowIso, gen] | return .error "hung_run_run_write_failed"
         return .ok true
       | continue
     if !settled then continue
     discard <| execParamQuery store.projectsDb
       ("UPDATE remote_jobs SET state='cancel_requested',updated_at=?2 WHERE job_id=?1 " ++
-       "AND mission_id=?3 AND state IN ('queued','running');") #[job,nowIso,mid]
+       "AND mission_id=?3 AND state IN " ++ Orb.States.JobState.executingSql ++ ";") #[job,nowIso,mid]
     if !node.isEmpty then
       discard <| deliverRemoteStop store mc? relayHub? mid job node
         s!"Turn made no progress for {silentMin} min" nowIso
@@ -6316,7 +6316,7 @@ def tickContinuationScheduler
     let slice := armedJobIds.extract off (min (off + chunkSz) armedJobIds.size)
     let ph := String.intercalate "," (List.replicate slice.size "?")
     if let .ok pjRows ← execParamQuery store.projectsDb
-        s!"SELECT job_id FROM remote_jobs WHERE job_id IN ({ph}) AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');" slice then
+        s!"SELECT job_id FROM remote_jobs WHERE job_id IN ({ph}) AND state IN {Orb.States.JobState.finishedSql};" slice then
       for i in [1:pjRows.size] do
         let jid := (cell pjRows[i]! 0).trimAscii.toString
         if !jid.isEmpty && !projTerminalJobIds.contains jid then
@@ -6335,7 +6335,7 @@ def tickContinuationScheduler
   -- left to the loop, which retires them only once due (time wake-ups reuse their row ID).
   let notSubmittingSql :=
     "AND trigger_kind<>'decision_pending' AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j " ++
-    "WHERE j.mission_id=mission_continuations.mission_id AND j.state IN ('submitting','uncertain') AND " ++
+    "WHERE j.mission_id=mission_continuations.mission_id AND j.state IN " ++ Orb.States.JobState.unconfirmedSql ++ " AND " ++
     fencedSubmissionSql "j.payload_json" ++ ")"
   discard <| execParamQuery store.missionsDb
     ("UPDATE mission_continuations SET phase=4, error='mission_not_found', updated_at=?1 WHERE phase=1 " ++
@@ -6358,11 +6358,11 @@ def tickContinuationScheduler
      "OR COALESCE(m.run_generation,1) <> COALESCE(c.run_generation,1)) " ++
      "AND NOT (COALESCE(m.status,'') IN ('active','pending','waiting_background','paused','blocked','waiting_rate_limit') AND COALESCE(m.run_generation,1)=COALESCE(c.run_generation,1)) " ++
      "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
-     "AND j.state IN ('submitting','uncertain') AND " ++ fencedSubmissionSql "j.payload_json" ++ ") AND (" ++
+     "AND j.state IN " ++ Orb.States.JobState.unconfirmedSql ++ " AND " ++ fencedSubmissionSql "j.payload_json" ++ ") AND (" ++
      "  (c.trigger_kind IN ('time','decision_answer','decision_timeout','dependency_ready') AND c.due_epoch <= CAST(? AS INTEGER)) OR " ++
      "  (c.trigger_kind IN ('durable_job_terminal','job') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
-     "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
+     "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN " ++ Orb.States.JobState.finishedSql ++ ") " ++
      "       OR (" ++ projTermClause ++ "))))) OR " ++
      dueChildSql ++
      " AND NOT EXISTS(SELECT 1 FROM held h WHERE h.mission_id=c.mission_id AND h.run_generation=c.run_generation " ++
@@ -6371,7 +6371,7 @@ def tickContinuationScheduler
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++
      "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
-     "AND j.state IN ('submitting','uncertain') AND instr(j.payload_json,'\"goal_generation\":'||c.run_generation||',')>0)) " ++
+     "AND j.state IN " ++ Orb.States.JobState.unconfirmedSql ++ " AND instr(j.payload_json,'\"goal_generation\":'||c.run_generation||',')>0)) " ++
      "ORDER BY saved_prompt IS NOT NULL DESC, c.due_epoch ASC, c.id ASC LIMIT 256;")
     (#[s!"{nowSec}", s!"{nowSec}"] ++ projTerminalJobIds ++ #[s!"{nowSec}"])
   let .ok rows := dueRes | return 0
@@ -6408,11 +6408,11 @@ def tickContinuationScheduler
           if chRes.size > 1 then jobDue := true
       else
         if let .ok jr1 ← execParamQuery store.missionsDb
-            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+            ("SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
           if jr1.size > 1 then jobDue := true
         if !jobDue then
           if let .ok jr2 ← execParamQuery store.projectsDb
-              "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+              ("SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
             if jr2.size > 1 then jobDue := true
     if jobDue then
       if let some mr ← getMission? store mid then
