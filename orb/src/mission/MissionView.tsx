@@ -133,7 +133,7 @@ import { missionActivity, statusEventPatch, beginHandoff, endHandoff, missionHan
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
 import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
-import { createOptimisticList } from "./optimisticList";
+import { createOptimisticList, overlapsDeliveredTurn } from "./optimisticList";
 import { statusAdmission, statusVersion, followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
   stepFollowupEnqueueOptimistic,
@@ -1926,6 +1926,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     return () => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${sourceId}` }));
   });
 
+  const lastDeliveredText = () => {
+    const rows = items();
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.kind === "user" && !row.queued) return row.text;
+    }
+  };
   const viewItems = createMemo(() => {
     const ready = p.id ? peekReadyTranscript(p.id) : undefined;
     const spinePending = Boolean(ready?.hasOlder && ready.spineComplete === false);
@@ -1944,7 +1951,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         known.add(row.id);
         projected.push({kind:'user',key:`user:client:${row.id}`,messageId:row.id,text:row.text});
       }
+      const lastDelivered = lastDeliveredText();
       for (const draft of drafts) {
+        if (overlapsDeliveredTurn(draft, lastDelivered)) continue;
         if ((draft.waiting && !draft.failed && !sendError()) || known.has(draft.id)) continue;
         known.add(draft.id);
         projected.push({kind:'user',key:`user:client:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
@@ -2660,7 +2669,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             </div>}
           </Show>
           <Show keyed when={!sendError() && (!!failedDraft()?.journal || failedDraft()?.detached) && failedDraft()}>{row =>
-            <div class="resend-status" role="status">Send unconfirmed · {row.text.slice(0, 100)}
+            <div class="resend-status" role="status">{overlapsDeliveredTurn(row, lastDeliveredText()) ? "Matching message already visible · Retry may send twice" : "Send unconfirmed"} · {row.text.slice(0, 100)}
               <button type="button" onClick={() => row.retry?.()}>Retry</button>
               <button type="button" onClick={() => void discardFailed(row.id).catch(e => setSendError(errorText(e)))}>Discard</button>
             </div>}

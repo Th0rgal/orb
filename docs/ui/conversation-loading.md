@@ -213,3 +213,17 @@ background queue must catch up from the server before treating that hit as
 current. A foreground open can adopt this request. A failed read preserves
 the disk fallback and leaves it dirty. A subsequent sidebar poll must not
 refetch a clean snapshot. See the disk-to-live replay in missionCache.test.ts.
+
+### Recovery and selection during a remote turn
+
+When a delivered user row is followed by tool events and recovery returns a
+failed plain-text send under another ID, show one bubble if both staged and
+display text exactly match the last delivered user turn. Keep the uncertain
+send actionable. Text alone never confirms delivery. Different text, attachments
+and in-flight sends retain their own rows. See overlapsDeliveredTurn and
+tests/optimistic-list.test.ts.
+
+If a native sidebar invocation hangs during navigation, createNativeChromeSyncer
+must dispatch the newest queued selection after five seconds, or retry a lone
+snapshot once. A late reply cannot replace newer state or release its lock.
+Replay this order in tests/nativeChromeBridge.test.ts.

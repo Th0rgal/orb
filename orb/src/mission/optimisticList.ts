@@ -38,3 +38,12 @@ export function createOptimisticList<T extends OptimisticEntry>() {
   };
 }
 export type OptimisticList<T extends OptimisticEntry> = ReturnType<typeof createOptimisticList<T>>;
+
+// Presentation only. Text never confirms an ID or deletes a retry journal.
+export function overlapsDeliveredTurn(
+  row: { failed?: boolean; journal?: string; text: string; staged?: string; images: readonly unknown[] },
+  lastText?: string,
+): boolean {
+  return !!row.failed && !!row.journal && !row.images.length && !!lastText &&
+    row.staged === lastText && row.text === lastText;
+}
