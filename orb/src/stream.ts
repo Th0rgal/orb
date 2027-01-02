@@ -1200,8 +1200,13 @@ export function streamMission(
       paint = requestAnimationFrame(flush);
     }
   };
-  // A tab can be hidden after requesting a frame and receive no more events.
-  if (typeof document !== "undefined") document.addEventListener("visibilitychange", schedulePaint);
+  // On hide the compositor may stop delivering frames. On return a throttled
+  // background timer may still be pending even if the stream has gone quiet.
+  const visibilityChanged = () => {
+    if (document.visibilityState === "hidden") schedulePaint();
+    else if (backgroundPaint !== undefined) flush();
+  };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", visibilityChanged);
   const deliver = (event: StreamEvent) => {
     if (typeof event.sequence === "number" &&
         (highestSeq == null || event.sequence === highestSeq + 1)) advanceCursor(event.sequence);
@@ -1394,7 +1399,7 @@ export function streamMission(
     stopSseFallback();
     detachSyncListener?.();
     detachSyncListener = undefined;
-    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", schedulePaint);
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", visibilityChanged);
     cancelPaint();
     fragments = [];
   };
