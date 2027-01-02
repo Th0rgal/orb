@@ -72,6 +72,13 @@ private def pureTests : IO Unit := do
   let statusAt (now : UInt64) (item : JVal) := (applyCache sampled item now).fieldStr? "status"
   check (statusAt 1090 (silent "ashur") == some "online" && statusAt 1091 (silent "ashur") == some "offline")
     "a silent node stays online for 90 seconds after its last answer"
+  let missed := updateCache sampled #[silent "ashur"] 1060
+  check ((applyCache missed (silent "ashur") 1091).fieldStr? "status" == some "offline")
+    "missed answers do not extend the window"
+  let dated := updateCache (.obj #[]) #[online.setField "answered" (JVal.nat 1030)] 1000
+  check ((applyCache dated (silent "ashur") 1120).fieldStr? "status" == some "online" &&
+    (applyCache (updateCache dated #[online] 1010) (silent "ashur") 1120).fieldStr? "status" == some "online")
+    "the window starts at the node's own answer, and an older sweep does not shorten it"
   let late := applyCache sampled (silent "ashur") 1090
   check (late.field? "mem_available_bytes" == some .null && late.fieldStr? "error" == some "timeout" &&
     late.fieldBool? "capacity_cached" == some true) "its live figures stay unknown and the missed answer is still shown"

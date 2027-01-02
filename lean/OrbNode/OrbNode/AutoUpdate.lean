@@ -1190,6 +1190,12 @@ private def probeLocalCliVersions (stateDir : String) : IO (Array (String × Str
     out := out.push (name, ver)
   return out
 
+/-- The one way probed versions reach the cache. Nothing read before an update is published after it. -/
+private def publishCliVersions (epoch : Nat) (versions : Array (String × String)) : IO Unit := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  cliVersionCache.atomically do
+    if (← cliVersionEpoch.get) == epoch then set (nowSec, versions)
+
 /-- Installed harness CLI versions (`agy`, `claude`, `codex`, `opencode`, `pi`), cached for 60s. -/
 def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Array (String × String)) := do
   let nowSec ← OrbNode.Posix.nowEpoch
@@ -1197,8 +1203,9 @@ def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Ar
     let (cachedAt, cached) ← cliVersionCache.atomically get
     if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
       return cached
+  let epoch ← cliVersionEpoch.get
   let out ← probeLocalCliVersions stateDir
-  cliVersionCache.atomically (set (nowSec, out))
+  publishCliVersions epoch out
   return out
 
 /-- The versions a heartbeat reports. It never waits for them: starting six CLIs takes seconds,
@@ -1213,12 +1220,9 @@ def heartbeatCliVersions (stateDir : String) : IO (Array (String × String)) := 
     set true
     return true
   if start then
+    let epoch ← cliVersionEpoch.get
     discard <| IO.asTask (prio := .dedicated) do
-      try
-        let epoch ← cliVersionEpoch.get
-        let fresh ← probeLocalCliVersions stateDir
-        cliVersionCache.atomically do
-          if (← cliVersionEpoch.get) == epoch then set (nowSec, fresh)
+      try publishCliVersions epoch (← probeLocalCliVersions stateDir)
       finally cliVersionRefreshing.atomically (set false)
   return cached
 

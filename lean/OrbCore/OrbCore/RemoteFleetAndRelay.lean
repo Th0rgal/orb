@@ -910,7 +910,9 @@ def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
         probeStaticNodeHeartbeat sn #[] "" false 5000
       else
         pure firstHb
-    samples := samples.push (hb.setField "last_seen" (.str (formatEpochIso8601Utc observed)))
+    -- The sweep is sequential and can take long: each node is dated by its own answer.
+    samples := samples.push ((hb.setField "last_seen" (.str (formatEpochIso8601Utc observed))).setField
+      "answered" (JVal.uint64 (← nowEpoch)))
     observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
       let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
       try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0

@@ -668,6 +668,26 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   let t0MonoNsC ← IO.monoNanosNow
   let cachedFv ← OrbCore.RemoteFleetAndRelay.buildComputeFleetJVal none none testFleet none 0 none fleetSubRoot "2026-11-14T01:32:00Z" none
   let elapsedMsC := ((← IO.monoNanosNow) - t0MonoNsC) / 1000000
+  -- REG-036: the same node, now refusing connections, having answered a minute ago, then two minutes ago. Two views in a
+  -- row: showing it online must not count as an answer.
+  OrbBin.PosixExt.setenvVar "SANDBOXED_REMOTE_NODES" "nippur=http://127.0.0.1:1|ORB_TEST_NIPPUR_TOK"
+  let some nowC := OrbCore.Store.parseIso8601EpochU64? "2026-11-14T01:32:00Z" | return (← fail "fleet test clock")
+  let statusAfter : UInt64 → IO (Array String × Bool) := fun ago => do
+    let recent := seededCache.setField "nippur"
+      ((seededCache.fieldOrNull "nippur").setField "answered" (OrbBin.Json.JVal.uint64 (nowC - ago)))
+    OrbCore.RemoteFleetAndRelay.saveNodeHeartbeatCache fleetSubRoot (.obj #[]) recent
+    let mut seen : Array String := #[]
+    for _ in [0:2] do
+      let view ← OrbCore.RemoteFleetAndRelay.buildComputeFleetJVal none none testFleet none 0 none fleetSubRoot "2026-11-14T01:32:00Z" none 2500 false (some nowC)
+      let node? := ((view.fieldArr? "static_nodes").getD #[]).find? (·.fieldStr? "id" == some "nippur")
+      seen := seen.push ((node?.bind (·.fieldStr? "status")).getD "")
+    let kept := ((← OrbCore.RemoteFleetAndRelay.loadNodeHeartbeatCache fleetSubRoot).fieldOrNull "nippur").fieldUInt64? "answered"
+    return (seen, kept == some (nowC - ago))
+  let recentC ← statusAfter 60
+  let oldC ← statusAfter 120
+  OrbCore.RemoteFleetAndRelay.saveNodeHeartbeatCache fleetSubRoot (.obj #[]) seededCache
+  if recentC != (#["online", "online"], true) || oldC != (#["offline", "offline"], true) then
+    return (← fail s!"a silent node's status after 60 s and 120 s: {recentC} {oldC}")
   OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES_ENABLED"
   OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"
   OrbBin.PosixExt.unsetenvVar "ORB_TEST_ASHUR_TOK"

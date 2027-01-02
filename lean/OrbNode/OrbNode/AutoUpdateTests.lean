@@ -749,6 +749,13 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
       IO.sleep 50
     check "a refresh that began before an update does not publish the old versions"
       ((← cliVersionCache.atomically get).2.isEmpty && !(← cliVersionRefreshing.atomically get))
+    -- The same for the other reader, which the update tick and the admin sync use.
+    let reading ← IO.asTask (prio := .dedicated) (collectLocalCliVersions stateDir true)
+    IO.sleep 300
+    invalidateCliVersionCache
+    let old ← IO.ofExcept (← IO.wait reading)
+    check "a direct read that began before an update does not publish the old versions either"
+      (old.any (·.1 == "agy") && (← cliVersionCache.atomically get).2.isEmpty)
   finally
     unsetenvVar "SANDBOXED_NODE_UPDATE_BIN_PATH"
     stopRef.set true

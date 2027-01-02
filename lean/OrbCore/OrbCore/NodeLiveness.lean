@@ -111,7 +111,10 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
       let capacity := match item.field? "coding_identity" with
         | some (.obj fields) => capacity.push ("coding_identity", .obj fields)
         | _ => capacity
-      let capacity := if observed == 0 then capacity else capacity.push ("answered", JVal.uint64 observed)
+      let answered := (item.fieldUInt64? "answered").getD observed
+      -- A slow sweep must not put an older answer over a newer one.
+      let answered := max answered (((previous.field? id).bind (·.fieldUInt64? "answered")).getD 0)
+      let capacity := if answered == 0 then capacity else capacity.push ("answered", JVal.uint64 answered)
       if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
         some (id, .obj capacity)
       else
