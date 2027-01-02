@@ -44,7 +44,7 @@ def managedStatus (machineStatus : String) (seen? : Option UInt64) (now : UInt64
 /-- What a successful heartbeat tells us that stays true while the node is away. -/
 def cachedKeys : Array String :=
   #["last_seen", "cpu_total", "mem_total_bytes", "disk_total_bytes", "capacity_total", "version",
-    "feature_level"]
+    "feature_level", "labels"]
 
 private def fieldsOf (value : JVal) : Array (String × JVal) :=
   match value with

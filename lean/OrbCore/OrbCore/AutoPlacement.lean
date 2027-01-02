@@ -45,6 +45,12 @@ def reserved (node : StaticRemoteNode) : Bool :=
   node.baseUrl.contains "10.88.0.1:" || node.baseUrl.endsWith "10.88.0.1" || node.baseUrl.contains "127.0.0.1" ||
   node.labels.contains "control-plane" || node.labels.contains "administration" || node.labels.contains "admin-only"
 
+/-- Labels a machine reports to stay out of automatic placement (`docs/REMOTE_NODES.md`): a laptop
+    that is in use, or a host too small for a harness. Both apps apply the same rule. -/
+def optsOut (heartbeat : JVal) : Bool :=
+  ((heartbeat.fieldArr? "labels").getD #[]).any fun label =>
+    label.asStr? == some "manual-only" || label.asStr? == some "small"
+
 structure Candidate where
   id : String
   reserved : Bool := false
@@ -150,7 +156,7 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : U
     let diskWord? := if (entry.field? "disk_sample").isSome && hint.isNone then some 0 else hint
     {
       id := node.id
-      reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
+      reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node || optsOut entry
       cordoned := cordons.contains (normalize node.id)
       activeJobs := count 1
       cliVersions := lookupNodeCliVersions updateReports hbCache node.id
