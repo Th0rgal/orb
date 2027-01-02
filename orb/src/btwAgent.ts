@@ -390,12 +390,13 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   const active=ACTIVE.includes(mission.status);
   const whole=words.stored(btwTurnEvents(events,s),events.at(-1)?.sequence??0,mark),known=words.answer();
   // Until then, never take back text already shown.
-  if(words.complete()||size(known)>size(streamed))streamed=known;
+  if(words.complete()||size(known)>=size(streamed))streamed=known;
   let result=active&&final===undefined?streamed:sideAnswer(textsOf(reducer.items),final);
   // A terminal persisted response is authoritative, even if shorter than a streamed draft.
   if((active||!result.answer)&&size(streamed)>size(result))result=streamed;
   const text=result.answer;
-  publish(result);
+  // The next turn has started but is not announced yet: leave the answer before it on screen.
+  if(whole||size(result))publish(result);
   if(!active){
    syncSessionCursors(parent,s);
    s.active=false;delete s.startedAt;

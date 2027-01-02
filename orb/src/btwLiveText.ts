@@ -41,6 +41,8 @@ export class BtwLiveText {
     this.from = sequence ?? this.through;
     this.pieces = this.pieces.filter(event => (event.sequence ?? 0) > this.from);
     this.whole = this.connected;
+    // A read under way may not contain this turn yet: read again at once.
+    this.gaps++;
     return true;
   }
 
@@ -52,7 +54,8 @@ export class BtwLiveText {
     this.pieces.push(event);
     if (!this.whole) {
       if (event.type !== "text_delta" || event.data.mode === "delta") return;
-      // A full text needs no earlier piece of itself, only the steps before it.
+      // A full text replaces every earlier piece of itself. It needs only the steps before it,
+      // and `words` ignores a step it already has.
       for (const piece of this.pieces) if (piece !== event && piece.type !== "text_delta") this.words.apply(piece);
       this.whole = true;
     }

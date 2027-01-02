@@ -846,12 +846,12 @@ async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>,subs
  const view={} as {onRead?:()=>void};
  await import('../src/btwLiveText');
  vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];caughtUp=args[8];if(subscribed)queueMicrotask(()=>caughtUp());return vi.fn();});
- const shown:string[]=[],abort=new AbortController();let last:any;
- const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='snapshot'){last=event;shown.push(event.text);}});
+ const shown:string[]=[],log:string[]=[],abort=new AbortController();let last:any;
+ const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='turn')log.push('(next turn)');if(event.type==='snapshot'){last=event;shown.push(event.text);log.push(event.text);}});
  await vi.advanceTimersByTimeAsync(0);
  const piece=(sequence:number,text:string)=>live({type:'text_delta',sequence,data:{mode:'delta',delta:text,content:text}});
  const close=async()=>{abort.abort();await watching.catch(()=>{});vi.useRealTimers();vi.mocked(streamMission).mockImplementation(()=>vi.fn());};
- return Object.assign(view,{last:()=>last,stored,shown,piece,live:(event:any)=>live(event),disconnect:()=>disconnect(),caughtUp:()=>caughtUp(),close});
+ return Object.assign(view,{last:()=>last,stored,shown,log,piece,live:(event:any)=>live(event),disconnect:()=>disconnect(),caughtUp:()=>caughtUp(),close});
 }
 it('keeps the start of a running answer when /btw is opened again',async()=>{
  vi.useFakeTimers();
@@ -967,6 +967,22 @@ it('does not split an answer at an automatic message',async()=>{
   view.stored.push({id:4,sequence:9,event_type:'text_delta',content:'The start. The result is 42.',timestamp:''});
   await vi.advanceTimersByTimeAsync(5000);
   expect(view.last()).toEqual({type:'snapshot',text:'The start. The result is 42.',narration:[]});
+ }finally{await view.close();}
+});
+it('keeps the answer on screen until the next turn is announced, and announces it at once',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('turn-during-read-parent');
+ try{
+  // The next turn starts while a read that does not contain it yet is under way.
+  view.onRead=()=>{
+   view.onRead=undefined;
+   view.stored.push({id:3,sequence:8,event_type:'user_message',content:'Next question',timestamp:''});
+   view.live({type:'user_message',sequence:8,data:{content:'Next question'}});
+  };
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.log).toEqual(['The start. The','(next turn)','']);
+  view.piece(9,'Second answer');
+  expect(view.shown.at(-1)).toBe('Second answer');
  }finally{await view.close();}
 });
 it('streams the pieces of the next turn from its first one',async()=>{
