@@ -109,12 +109,12 @@ it("only resolves completed assistant text and updates changed references", asyn
       <FileReference raw={raw()} />
     </FileReferenceContext.Provider>
   ));
-  await waitFor(() => expect(resolve).toHaveBeenCalledWith("first.md"));
-  expect(resolve).not.toHaveBeenCalledWith("note.md");
+  await waitFor(() => expect(resolve).toHaveBeenCalledWith("first.md", false, false));
+  expect(resolve.mock.calls.map(([path]) => path)).not.toContain("note.md");
   setLive(false);
-  await waitFor(() => expect(resolve).toHaveBeenCalledWith("note.md"));
+  await waitFor(() => expect(resolve).toHaveBeenCalledWith("note.md", false, false));
   setRaw("second.md");
-  await waitFor(() => expect(resolve).toHaveBeenCalledWith("second.md"));
+  await waitFor(() => expect(resolve).toHaveBeenCalledWith("second.md", false, false));
   await waitFor(() =>
     expect(
       container.querySelector('[title="workspace: second.md"]'),
