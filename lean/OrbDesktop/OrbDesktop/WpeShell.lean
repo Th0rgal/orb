@@ -261,6 +261,7 @@ structure App where
   pending : Array Event := #[]
   /-- Device size and scale the web view was last given. -/
   sentSize : Nat × Nat × Nat := (0, 0, 0)
+  sentRepaintSuspended : Bool := false
   /-- `framesRendered` when `image` was taken: the next frame is taken only once this one was
       rendered, so frames the window never shows are not imported. -/
   takenAt : Nat := 0
@@ -977,6 +978,15 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   let m0 ← app.sidebar.get
   let mut sbW := sidebarDevW sc m0.visible app.sidebarWidth
   let mut damage : Damage := none
+  -- A visible tile can lose keyboard focus. Only a committed compositor hint hides it.
+  let suspended := rt.wayland.repaintSuspended
+  if suspended != app.sentRepaintSuspended && app.wv.raw != 0 then
+    WebView.sendInput app.wv (.repaintSuspended suspended)
+    app := { app with sentRepaintSuspended := suspended }
+    if suspended then
+      app := { app with watchdog := PageWatchdog.cancelPing app.watchdog }
+    else
+      damage := full rt
   let syncWebSize := fun (a : App) ( curSbW : Nat ) => do
     let (bw, bh) := rt.wayland.deviceBufferSize
     let sz := (bw - min bw curSbW, bh, sc)
@@ -1484,7 +1494,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   -- A page whose script never returns cannot report itself: ping it while the window is in use.
   let (app', wdNow) ← stepMono app
   app := app'
-  if PageWatchdog.shouldPing app.watchdog wdNow app.listening rt.windowFocused && app.wv.raw != 0 then
+  if PageWatchdog.shouldPing app.watchdog wdNow app.listening (rt.windowFocused && !suspended) && app.wv.raw != 0 then
     runJs app.wv PageWatchdog.pingJs
     app := { app with watchdog := PageWatchdog.sent app.watchdog wdNow }
   let wd := PageWatchdog.check app.watchdog wdNow
@@ -1549,7 +1559,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
   let logicalH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
   let runningVisible := WpeSidebar.hasVisibleRunningRow sbNow logicalH
   let mut nextPhase := app.lastSpinnerPhase
-  if WpeSidebar.spinnerTimerActive rt.windowFocused visible sbNow logicalH then
+  if WpeSidebar.spinnerTimerActive (rt.windowFocused && !suspended) visible sbNow logicalH then
     let (app', now) ← stepMono app
     app := app'
     let phase := (now / 83 % 12) * 5
@@ -1868,13 +1878,13 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) (demoPreset? : Option
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) (pollFrame shape)
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt =>
-            let spinner := spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible
+            let spinner := spinnerAnimationActive (rt.windowFocused && !rt.wayland.repaintSuspended) rt.app.running rt.app.sidebarVisible
             let tick := needsAnimationTick rt.app.sbCoasting false spinner false
             needsFrame tick rt.app.pendingSelect.isSome (PageWatchdog.needsTimer rt.app.watchdog))
           (animationPeriodMs := fun rt =>
             if rt.app.sbCoasting then 8
             else if rt.app.pendingSelect.isSome ||
-              spinnerAnimationActive rt.windowFocused rt.app.running rt.app.sidebarVisible then 83
+              spinnerAnimationActive (rt.windowFocused && !rt.wayland.repaintSuspended) rt.app.running rt.app.sidebarVisible then 83
             else PageWatchdog.checkEveryMs)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app =>
