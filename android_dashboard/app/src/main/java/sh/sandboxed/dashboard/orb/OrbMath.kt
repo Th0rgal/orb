@@ -1,5 +1,7 @@
 package sh.sandboxed.dashboard.orb
 
+import java.net.URLDecoder
+
 data class OrbMathResult(
     val text: String,
     val valid: Boolean
@@ -38,7 +40,14 @@ object OrbMath {
 
     private val hrefScheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
     private val lineSuffix = Regex("(?::\\d+(?:[-:]\\d+)*|#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?)$")
-    private val fileName = Regex("(?:^|/)[\\w. ()@~-]+\\.[A-Za-z0-9_-]{1,12}$")
+    // Any name with an extension, a dotfile, or a file known without one.
+    private val fileName = Regex(
+        "(?:^|/)(?:[^/<>|\"*?:\\\\]+\\.[A-Za-z0-9_-]{1,12}|\\.[A-Za-z0-9][\\w.-]*|(?:GNU)?[Mm]akefile|[Jj]ustfile|Dockerfile|" +
+            "Containerfile|Gemfile|Rakefile|Procfile|Vagrantfile|Jenkinsfile|Brewfile|Caddyfile|LICEN[SC]E|COPYING|NOTICE|README|" +
+            "CHANGELOG|AUTHORS|CODEOWNERS|VERSION|lean-toolchain)$"
+    )
+    private val mailAddress = Regex("^[^/\\s]+@[A-Za-z-]+(?:\\.[A-Za-z-]+)+$")
+    private val fragment = Regex("#[^/#]*$")
 
     /**
      * A link to a file the agent produced: `file:///…`, `sandbox:…`, an absolute path, or a
@@ -49,10 +58,24 @@ object OrbMath {
     fun isArtifactHref(raw: String): Boolean {
         val t = raw.trim()
         if (t.startsWith("file:///") || t.startsWith("sandbox:")) return true
-        if (t.isEmpty() || t.startsWith("//") || t.startsWith("#") || hrefScheme.containsMatchIn(t)) return false
-        if (t.any { it == '\n' || it == '\r' || it == '\u0000' } || t.contains("...") || t.contains("…")) return false
+        if (t.isEmpty() || t.startsWith("//") || t.startsWith("#")) return false
+        val path = artifactPath(t)
+        // Checked without the line: `Main.kt:42` is not a URL.
+        if (hrefScheme.containsMatchIn(path) || mailAddress.matches(path)) return false
+        if (path.any { it.isISOControl() } || path.contains("...") || path.contains("…")) return false
         if (t.startsWith("/")) return true
-        return fileName.containsMatchIn(t.removePrefix("./").replace(lineSuffix, ""))
+        return fileName.containsMatchIn(path)
+    }
+
+    /** The path in a file link: no scheme, line or heading, and `%20` read as the space it stands for. */
+    fun artifactPath(raw: String): String {
+        val target = raw.trim().removePrefix("sandbox:").removePrefix("file://").replace(lineSuffix, "")
+        // A literal heading is separate from an escaped hash inside the filename.
+        fun decode(value: String) = runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }
+            .getOrNull()?.takeIf { '\uFFFD' !in it } ?: value
+        val file = target.replace(fragment, "")
+        if (file != target) decode(file).takeIf(fileName::containsMatchIn)?.let { return it }
+        return decode(target)
     }
 
     fun containsMathOrMedia(source: String): Boolean {
