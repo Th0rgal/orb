@@ -922,6 +922,39 @@ it('reads again once subscribed: pieces stored before that are never sent',async
   expect(view.shown).toEqual(['The start. The','The start. The calculation is:']);
  }finally{await view.close();}
 });
+it('never takes back text already shown while it reconnects',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('reconnect-parent');
+ try{
+  view.piece(7,'calculation ');
+  view.piece(8,'is:');
+  view.disconnect();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  // The stream sends a piece again after it reconnected, and one that is new.
+  view.piece(8,'is:');
+  view.piece(9,' 2.53');
+  view.caughtUp();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is: 2.53');
+ }finally{await view.close();}
+});
+it('does not trust a turn replayed before the subscription caught up, nor split it at a queued question',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('replayed-turn-parent',undefined,false);
+ try{
+  view.live({type:'user_message',sequence:10,data:{content:'Next question'}});
+  view.piece(13,'is 42');
+  expect(view.shown.at(-1)).not.toContain('is 42');
+  view.stored.push({id:3,sequence:10,event_type:'user_message',content:'Next question',timestamp:''},{id:4,sequence:12,event_type:'text_delta',content:'The result ',timestamp:''});
+  view.caughtUp();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown.at(-1)).toBe('The result is 42');
+  view.live({type:'user_message',sequence:14,data:{content:'Later',queued:true}});
+  view.piece(15,'.');
+  expect(view.shown.at(-1)).toBe('The result is 42.');
+ }finally{await view.close();}
+});
 it('does not split an answer at an automatic message',async()=>{
  vi.useFakeTimers();
  const view=await reopenRunningAnswer('automatic-parent');

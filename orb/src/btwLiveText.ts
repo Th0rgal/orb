@@ -38,20 +38,31 @@ export class BtwLiveText {
   turn(sequence?: number): boolean {
     if (sequence !== undefined && sequence <= this.through) return false;
     this.words = new TranscriptReducer();
-    this.pieces = [];
     this.from = sequence ?? this.through;
-    this.whole = true;
+    this.pieces = this.pieces.filter(event => (event.sequence ?? 0) > this.from);
+    this.whole = this.connected;
     return true;
   }
 
   /** The answer to show now, if it is known from its start. */
   push(event: StreamEvent): SideAnswer | undefined {
-    if (event.sequence !== undefined && event.sequence <= this.through) return;
+    // A reconnected stream can send a piece twice. A queued question does not end the running answer.
+    if (event.sequence !== undefined && (event.sequence <= this.through || this.pieces.some(piece => piece.sequence === event.sequence))) return;
+    if (event.type === "user_message") return;
     this.pieces.push(event);
-    if (event.type === "text_delta" && event.data.mode !== "delta") this.whole = true;
-    if (!this.whole) return;
+    if (!this.whole) {
+      if (event.type !== "text_delta" || event.data.mode === "delta") return;
+      // A full text needs no earlier piece of itself, only the steps before it.
+      for (const piece of this.pieces) if (piece !== event && piece.type !== "text_delta") this.words.apply(piece);
+      this.whole = true;
+    }
     this.words.apply(event);
     return this.answer();
+  }
+
+  /** Everything known so far is in `answer()`. Otherwise it is only the stored part. */
+  complete() {
+    return this.whole;
   }
 
   /** Rebuild from the turn's stored events. False when a gap opened during the read: read again at once. */
@@ -59,7 +70,7 @@ export class BtwLiveText {
     this.through = Math.max(this.through, through);
     const current = mark === this.gaps;
     this.whole = current && this.connected;
-    this.pieces = this.pieces.filter(event => (event.sequence ?? Infinity) > through);
+    this.pieces = this.pieces.filter(event => (event.sequence ?? Infinity) > through).sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity) || 0);
     this.words = new TranscriptReducer();
     for (const row of turn) {
       // Automatic messages inside a turn do not end its answer.

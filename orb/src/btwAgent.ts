@@ -368,7 +368,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     commitBtwDeliveredCursor(s,latestUser.event_id??undefined);
     saveLaunch(parent,s);
     if(finished)recordWarmBtwTurnCompleted(parent,finished,s.id,s);
-    live=new TranscriptReducer();previous=undefined;
+    live=new TranscriptReducer();streamed={answer:'',narration:[]};previous=undefined;
     setLiveThoughts(all=>({...all,[s.id]:[]}));
     receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished});
    }
@@ -388,7 +388,9 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   const toolItems=reducer.items.filter((i):i is Extract<StreamItem,{kind:'tool'}>=>i.kind==='tool');
   setRemoteActivities(all=>({...all,[s.id]:toolItems.map(i=>({id:i.callId,label:i.name,done:i.done,failed:false,detail:JSON.stringify({args:i.args,result:i.result})}))}));
   const active=ACTIVE.includes(mission.status);
-  const whole=words.stored(btwTurnEvents(events,s),events.at(-1)?.sequence??0,mark);streamed=words.answer();
+  const whole=words.stored(btwTurnEvents(events,s),events.at(-1)?.sequence??0,mark),known=words.answer();
+  // Until then, never take back text already shown.
+  if(words.complete()||size(known)>size(streamed))streamed=known;
   let result=active&&final===undefined?streamed:sideAnswer(textsOf(reducer.items),final);
   // A terminal persisted response is authoritative, even if shorter than a streamed draft.
   if((active||!result.answer)&&size(streamed)>size(result))result=streamed;
