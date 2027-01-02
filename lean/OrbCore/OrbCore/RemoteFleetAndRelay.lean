@@ -756,6 +756,7 @@ def probeStaticNodeHeartbeat
         ("source_bundle_capacity", (hb.field? "source_bundle_capacity").getD .null),
         ("last_seen", lastSeenVal),
         ("error", .null),
+        ("answered", JVal.uint64 (← nowEpoch)),
         ("cordoned", .bool effCordoned),
         ("quarantined_harnesses", .arr #[]),
         ("admin_only", .bool effAdminOnly),
@@ -897,6 +898,12 @@ def saveNodeHeartbeatCache (dataRoot : String) (previous next : JVal) : IO Unit 
     if let .error _ ← (IO.FS.rename tmp path).toBaseIO then
       discard <| (IO.FS.removeFile tmp).toBaseIO
 
+/-- The one way a probe's result reaches the cache. -/
+def recordNodeHeartbeats (dataRoot : String) (samples : Array JVal) (observed : UInt64) : IO Unit :=
+  nodeHeartbeatCacheLock.atomically do
+    let previous ← loadNodeHeartbeatCache dataRoot
+    saveNodeHeartbeatCache dataRoot previous (NodeLiveness.updateCache previous samples observed)
+
 def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
   let (enabled, nodes) ← loadStaticRemoteNodes
   if !enabled then return
@@ -911,15 +918,13 @@ def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
       else
         pure firstHb
     -- The sweep is sequential and can take long: each node is dated by its own answer.
-    samples := samples.push ((hb.setField "last_seen" (.str (formatEpochIso8601Utc observed))).setField
-      "answered" (JVal.uint64 (← nowEpoch)))
+    samples := samples.push (hb.setField "last_seen" (.str (formatEpochIso8601Utc ((hb.fieldUInt64? "answered").getD observed))))
     observeNodeApi store sn.id ((hb.fieldStr? "status").getD "") (formatEpochIso8601Utc (← nowEpoch)) do
       let .ok url := OrbBin.HttpClient.parseUrl sn.baseUrl | return false
       try return (← IO.Process.output {cmd := "ping", args := #["-n", "-c", "1", "-W", "1", "--", url.connectHost]}).exitCode == 0
       catch _ => return false
   -- Placement must stay fresh without a client polling the fleet view.
-  let previous ← loadNodeHeartbeatCache store.rootDir
-  saveNodeHeartbeatCache store.rootDir previous (NodeLiveness.updateCache previous samples observed)
+  recordNodeHeartbeats store.rootDir samples observed
 
 /-- Non-terminal jobs per node in Core's ledger. -/
 def activeJobsByNode (store : CoreStore) : IO (Array (String × Nat)) := do
@@ -964,7 +969,7 @@ def buildComputeFleetJVal
         if let some store := store? then
           return item.setField "launch_block" (.str (← nativeOwnerLaunchBlock store id owner))
     return item
-  saveNodeHeartbeatCache dataRoot heartbeatCache (NodeLiveness.updateCache heartbeatCache probed nowSec)
+  recordNodeHeartbeats dataRoot probed nowSec
   let jobLoad ← match store? with
     | some store => activeJobsByNode store
     | none => pure #[]

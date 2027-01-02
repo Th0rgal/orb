@@ -79,6 +79,8 @@ private def pureTests : IO Unit := do
   check ((applyCache dated (silent "ashur") 1120).fieldStr? "status" == some "online" &&
     (applyCache (updateCache dated #[online] 1010) (silent "ashur") 1120).fieldStr? "status" == some "online")
     "the window starts at the node's own answer, and an older sweep does not shorten it"
+  check (updateCache dated #[online.setField "cpu_total" (JVal.nat 1)] 1010 == dated)
+    "an older answer replaces no part of a newer one"
   let late := applyCache sampled (silent "ashur") 1090
   check (late.field? "mem_available_bytes" == some .null && late.fieldStr? "error" == some "timeout" &&
     late.fieldBool? "capacity_cached" == some true) "its live figures stay unknown and the missed answer is still shown"
