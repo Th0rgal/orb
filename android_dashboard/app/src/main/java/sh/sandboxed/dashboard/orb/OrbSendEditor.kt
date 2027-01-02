@@ -19,6 +19,37 @@ internal class OrbSendEditor(
     var draft by mutableStateOf(initial ?: OrbSendDraft())
         private set
 
+    // Hide the submitted revision without writing a blank draft to the journal.
+    private var submittedToken by mutableStateOf<String?>(null)
+    var isSending by mutableStateOf(false)
+        private set
+    val pending get() = submittedToken == draft.token
+
+    fun beginSend(token: String? = null) {
+        submittedToken = token
+        isSending = true
+    }
+
+    // Menu actions can run before the next recomposition updates disabled state.
+    fun tryBeginCommand(token: String? = null): Boolean {
+        if (isSending || (token != null && draft.token != token)) return false
+        beginSend(token)
+        return true
+    }
+
+    // A menu command never consumes the field. A typed command consumes only its own text.
+    fun acceptCommand(token: String?) {
+        if (token != null && ownsSend(token) && draft.token == token) update(draft.copy(text = ""))
+    }
+
+    fun ownsSend(token: String?) = isSending && submittedToken == token
+
+    fun finishSend(token: String? = null) {
+        if (!ownsSend(token)) return
+        submittedToken = null
+        isSending = false
+    }
+
     operator fun getValue(owner: Any?, property: KProperty<*>) = draft.queuedText ?: draft.text
     operator fun setValue(owner: Any?, property: KProperty<*>, value: String) =
         update(if (draft.queuedText == null) draft.copy(text = value) else draft.copy(queuedText = value))
@@ -68,7 +99,10 @@ internal class OrbSendEditor(
     }
 
     fun clearIfCurrent(token: String?) {
+        if (token == null) return
         if (draft.token == token) draft = OrbSendDraft(mode = draft.mode)
+        // Release only the acknowledged send, even if a newer edit is already visible.
+        finishSend(token)
     }
 
     suspend fun echoes(rows: List<OrbRow>) {

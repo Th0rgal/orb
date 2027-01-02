@@ -561,6 +561,8 @@ export function createNativeChromeSyncer(
   let pendingSnap: NativeChromeSyncSnapshot | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let retries = 0;
   let disposed = false;
   let unsupported = false;
   let lastImmediateKey = "";
@@ -586,7 +588,8 @@ export function createNativeChromeSyncer(
     const dedupJson = JSON.stringify(args);
     if (dedupJson === lastPayloadJson) return;
     revision += 1;
-    args.revision = revision;
+    const sentRevision = revision;
+    args.revision = sentRevision;
     inFlight = true;
     try {
       const wire = postNative ? JSON.stringify({ command: "native_chrome_sync_state", args }) : "";
@@ -597,7 +600,18 @@ export function createNativeChromeSyncer(
           args: wire,
         });
       } else if (invoke) {
+        // A lost locald reply must not pin the sidebar to the previous mission.
+        // locald rejects out-of-order revisions. Ignore late completions here too.
+        watchdog = setTimeout(() => {
+          if (disposed || sentRevision !== revision) return;
+          inFlight = false;
+          lastPayloadJson = "";
+          revision++;
+          if (!pendingSnap && retries++ < 1) pendingSnap = snap;
+          if (pendingSnap) void flushNow();
+        }, 5000);
         await invoke("native_chrome_sync_state", args);
+        if (disposed || sentRevision !== revision) return;
         if (postNative) {
           try {
             postNative.postMessage({ command: "__leanui_rows_changed" });
@@ -606,13 +620,17 @@ export function createNativeChromeSyncer(
           }
         }
       }
+      retries = 0;
       lastPayloadJson = dedupJson;
     } catch (err) {
+      if (disposed || sentRevision !== revision) return;
       const msg = String((err as Error)?.message ?? err ?? "");
       if (/unknown desktop command|is not supported in this local runtime/i.test(msg)) {
         unsupported = true;
       }
     } finally {
+      if (sentRevision !== revision) return;
+      clearTimeout(watchdog);
       inFlight = false;
       if (pendingSnap && !disposed && !unsupported) {
         void flushNow();
@@ -653,6 +671,7 @@ export function createNativeChromeSyncer(
 
   const dispose = (): void => {
     disposed = true;
+    clearTimeout(watchdog);
     pendingSnap = null;
     if (typeof window !== "undefined") {
       window.removeEventListener("focus", onWindowFocus);
