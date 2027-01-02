@@ -58,6 +58,13 @@ private def chooserTests : IO Unit := do
   check (optsOut (.obj #[("labels", .null)]) #["manual-only"]) "missing label data falls back to config"
   check (!optsOut (.obj #[("labels", .arr #[])]) #["manual-only"]) "reported labels override static config"
   check (optsOut (.obj #[("labels", .arr #[.str "manual-only"])]) #["lean"]) "honor the reported opt-out"
+  let offline := JVal.obj #[("id", .str "x"), ("status", .str "offline")]
+  for (configured, reported, expected) in #[("lean", #[JVal.str "manual-only"], true), ("manual-only", #[], false)] do
+    let row := offline.setField "labels" (.arr #[.str configured])
+    let response := (row.setField "status" (.str "online")).setField "labels" (.arr reported)
+    let cached := NodeLiveness.updateCache (.obj #[]) #[response]
+    let shown := NodeLiveness.applyCache cached row
+    check (optsOut shown #[] == expected) "offline labels agree with automatic placement"
   let node (id url : String) (labels : Array String := #[]) : StaticRemoteNode := { id, baseUrl := url, tokenEnv := "T", labels }
   check (!reserved (node "ashur" "http://10.88.0.4:8080")) "a fleet node is not reserved"
   for n in #[node "agent-core" "http://10.88.0.9:1", node "x" "http://10.88.0.1:8080", node "y" "http://127.0.0.1:1",
