@@ -68,13 +68,16 @@ private def pureTests : IO Unit := do
   check (applyCache cache (silent "nippur") == silent "nippur") "a node never seen stays unknown"
   check (applyCache cache online == online) "an online node is reported as probed"
   -- REG-036: one slow answer does not take a machine offline.
-  let sampled := updateCache (.obj #[]) #[online.setField "disk_available_bytes" (JVal.nat 5)] 1000
+  let sampled := updateCache (.obj #[]) #[online] 1000
   let statusAt (now : UInt64) (item : JVal) := (applyCache sampled item now).fieldStr? "status"
   check (statusAt 1090 (silent "ashur") == some "online" && statusAt 1091 (silent "ashur") == some "offline")
     "a silent node stays online for 90 seconds after its last answer"
   let late := applyCache sampled (silent "ashur") 1090
   check (late.field? "mem_available_bytes" == some .null && late.fieldStr? "error" == some "timeout" &&
     late.fieldBool? "capacity_cached" == some true) "its live figures stay unknown and the missed answer is still shown"
+  check (late.fieldBool? "disk_auto_admissible" == some false &&
+    ((applyCache sampled online 1090).field? "disk_auto_admissible").isNone)
+    "the apps do not choose a machine that just missed an answer by themselves"
   check (statusAt 1000 ((silent "ashur").setField "status" (.str "degraded")) == some "degraded")
     "a node that answers with an error is not reported as healthy"
   check (statusAt 1000 (silent "nippur") == some "offline") "a node never seen is offline"

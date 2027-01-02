@@ -111,6 +111,7 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
       let capacity := match item.field? "coding_identity" with
         | some (.obj fields) => capacity.push ("coding_identity", .obj fields)
         | _ => capacity
+      let capacity := if observed == 0 then capacity else capacity.push ("answered", JVal.uint64 observed)
       if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
         some (id, .obj capacity)
       else
@@ -126,17 +127,18 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
 
 /-- The node answered a heartbeat within the liveness window. -/
 def answeredRecently (entry : JVal) (now : UInt64) : Bool :=
-  relayConnected ((entry.fieldOrNull "disk_sample").fieldUInt64? "observed") now
+  relayConnected (entry.fieldUInt64? "answered") now
 
 /-- A node that did not answer shows its last known contact and size. Live fields
     (free memory, free slots, running jobs) stay unknown. It counts as offline only once
-    its last answer is older than the liveness window. -/
+    its last answer is older than the liveness window. Until it answers again the apps do not
+    pick it by themselves (`disk_auto_admissible`): it may just have died. -/
 def applyCache (cache : JVal) (item : JVal) (now : UInt64 := 0) : JVal :=
   if isOnline item then item else
   let item :=
     if now != 0 && item.fieldStr? "status" == some "offline" &&
         ((item.fieldStr? "id").bind (cache.field? ·)).any (answeredRecently · now) then
-      item.setField "status" (.str "online")
+      (item.setField "status" (.str "online")).setField "disk_auto_admissible" (.bool false)
     else item
   match item.fieldStr? "id" with
   | none => item

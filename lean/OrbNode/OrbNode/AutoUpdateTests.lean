@@ -736,6 +736,19 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
       IO.sleep 50
     check "a heartbeat returns the known versions at once and refreshes them in the background"
       (waited < 1000 && first == #[("agy", "9.9.7")] && second == first && refreshed == "9.9.8")
+    -- An update that lands while a refresh is running wins over what the refresh read before it.
+    for _ in [0:100] do
+      if !(← cliVersionRefreshing.atomically get) then break
+      IO.sleep 50
+    cliVersionCache.atomically (set ((1 : UInt64), #[("agy", "9.9.7")]))
+    discard <| heartbeatCliVersions stateDir
+    IO.sleep 300
+    invalidateCliVersionCache
+    for _ in [0:300] do
+      if !(← cliVersionRefreshing.atomically get) then break
+      IO.sleep 50
+    check "a refresh that began before an update does not publish the old versions"
+      ((← cliVersionCache.atomically get).2.isEmpty && !(← cliVersionRefreshing.atomically get))
   finally
     unsetenvVar "SANDBOXED_NODE_UPDATE_BIN_PATH"
     stopRef.set true
