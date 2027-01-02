@@ -247,3 +247,20 @@ describe("applyPendingFileMoves and cancel-cut", () => {
     cleanup();
   });
 });
+
+it("recovers navigation when the previous locald reply never arrives", async () => {
+  vi.useFakeTimers();
+  let resolveFirst!: () => void;
+  const invoke = vi.fn().mockImplementationOnce(() => new Promise<void>(r => { resolveFirst = r; }))
+    .mockResolvedValue({ applied: true });
+  const syncer = createNativeChromeSyncer(invoke, 25);
+  syncer.schedule(makeSnap({ selected: "m:relay" }));
+  syncer.schedule(makeSnap({ selected: "m:lucid" }));
+  await vi.advanceTimersByTimeAsync(5001);
+  expect(invoke.mock.calls[1][1].selected).toBe("m:lucid");
+  resolveFirst();
+  await Promise.resolve();
+  syncer.schedule(makeSnap({ selected: "m:lucid" }), true);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  syncer.dispose();
+});
