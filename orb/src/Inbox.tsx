@@ -220,19 +220,21 @@ function MissionFileScope(p: {
   }
 
   const resolver: ReferenceResolver = {
-    async loadImage(path) {
+    async loadImage(raw) {
+      const path = parseFileTarget(raw, true)?.path;
+      if (!path) return null;
       scopeKey();
       const g = generation, c = client;
       const result = await c.loadImage(path, async () => {
         cache.delete(path);
-        const refs = await resolver.resolve(path);
+        const refs = await resolver.resolve(raw);
         if (!refs.length) rootPromise = undefined;
         return refs;
       });
       return g === generation ? result : null;
     },
-    resolve(raw) {
-      const parsed = parseFileTarget(raw);
+    resolve(raw, _, link = true) {
+      const parsed = parseFileTarget(raw, link);
       if (!parsed) return Promise.resolve([]);
       const path = parsed.path;
       if (!cache.has(path)) {

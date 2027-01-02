@@ -34,7 +34,6 @@ import { usageTelemetry } from "./usageTelemetry";
 import {
   createFileClient,
   downloadFileBlob,
-  downloadFileChunks,
   fileScopeKey,
   LINK_DOWNLOAD_LIMIT,
   parseFileTarget,
@@ -550,8 +549,8 @@ export function FilePanelProvider(p: {
     }
   }
   // Resolve links and images against the same document, even across async panel switches.
-  function documentTarget(raw: string) {
-    const target = parseFileTarget(raw), ref = selected();
+  function documentTarget(raw: string, link = true) {
+    const target = parseFileTarget(raw, link), ref = selected();
     if (!target || !ref?.source) return;
     const path = relativeFilePath(ref.path, target.path);
     if (path === null) return;
@@ -570,20 +569,22 @@ export function FilePanelProvider(p: {
     };
   }
   const resolver: ReferenceResolver = {
-    async loadImage(path) {
+    async loadImage(raw) {
+      const path = parseFileTarget(raw, true)?.path;
+      if (!path) return null;
       scopeKey();
       const g = generation, c = client;
       const result = await c.loadImage(path, async () => {
         cache.delete(path);
         // An uploaded image can still be available when workspace lookup fails.
-        const refs = await resolver.resolve(path).catch(() => []);
+        const refs = await resolver.resolve(raw).catch(() => []);
         if (!refs.length) rootPromise = undefined;
         return refs;
       });
       return g === generation ? result : null;
     },
-    resolve(raw, fresh) {
-      const parsed = parseFileTarget(raw);
+    resolve(raw, fresh, link = true) {
+      const parsed = parseFileTarget(raw, link);
       if (!parsed) return Promise.resolve([]);
       const path = parsed.path;
       if (fresh) {
@@ -967,15 +968,8 @@ export function FilePanelProvider(p: {
     const ref = selected();
     if (!ref) throw new Error("No file selected");
     const c = client;
-    const chunks = await downloadFileChunks((source, op) => c.call(source, op), ref, {
-      signal,
-      limit: 50 * 1024 * 1024,
-      tooBig: "File preview is limited to 50 MB. Open the full file externally.",
-    });
-    const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
-    let position = 0;
-    for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
-    return bytes;
+    const { previewBytes } = await import("./fileDownloads");
+    return previewBytes((source, op) => c.call(source, op), ref, signal);
   }
   async function revealFile() {
     const ref = selected();
@@ -1540,7 +1534,7 @@ export function FilePanelProvider(p: {
                         <FileReferenceContext.Provider
                           value={{
                             ...resolver,
-                            resolve: (raw) => documentTarget(raw)?.resolve() ?? Promise.resolve([]),
+                            resolve: (raw, _, link) => documentTarget(raw, link)?.resolve() ?? Promise.resolve([]),
                             async loadImage(raw) {
                               scopeKey();
                               const target = documentTarget(raw);
