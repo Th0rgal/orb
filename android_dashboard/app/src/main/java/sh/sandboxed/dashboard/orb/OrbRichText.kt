@@ -27,7 +27,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -139,7 +144,6 @@ internal fun OrbNativeMarkdown(
         }.getOrElse { listOf(OrbMdBlock.Paragraph(effectiveSource)) }
     }
     val baseColor = if (tone == OrbRichTextTone.Primary) Color(0xFFE5E5E5) else OrbStyle.textSecondary
-    var copiedBlockIdx by remember { mutableIntStateOf(-1) }
 
     // An annotated cell can outlive a workspace switch while its label and
     // target remain unchanged. Resolve its owner at click time.
@@ -308,7 +312,7 @@ internal fun OrbNativeMarkdown(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(start = 12.dp, end = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -321,18 +325,7 @@ internal fun OrbNativeMarkdown(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = if (copiedBlockIdx == idx) "Copied ✓" else "Copy code",
-                                color = if (copiedBlockIdx == idx) OrbStyle.success else OrbStyle.textSecondary,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.orbPressClickable {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("code", block.code))
-                                    copiedBlockIdx = idx
-                                }
-                            )
+                            CodeCopyButton(block.code)
                         }
                         HorizontalDivider(
                             color = Color.White.copy(alpha = 0.06f),
@@ -441,11 +434,7 @@ private fun OrbMarkdownImageView(
         return
     }
 
-    val cleanPath = when {
-        trimmed.startsWith("sandbox:") -> trimmed.removePrefix("sandbox:")
-        trimmed.startsWith("file://") -> trimmed.removePrefix("file://")
-        else -> trimmed
-    }
+    val cleanPath = OrbMath.artifactPath(trimmed)
     val document = files?.document
     val path = if (document == null) cleanPath else document.target(cleanPath)
     if (path == null) {
@@ -502,11 +491,7 @@ private fun openSafeHref(context: Context, files: OrbFileContext?, rawHref: Stri
     val href = rawHref.trim()
     if (!OrbMath.isSafeHref(href)) return
     if (OrbMath.isArtifactHref(href)) {
-        val cleanPath = when {
-            href.startsWith("sandbox:") -> href.removePrefix("sandbox:")
-            href.startsWith("file://") -> href.removePrefix("file://")
-            else -> href
-        }
+        val cleanPath = OrbMath.artifactPath(href)
         val document = files?.document
         val path = if (document == null) cleanPath else document.target(cleanPath) ?: return
         val ref = OrbFileRefs.enrich(
@@ -954,3 +939,29 @@ private fun cleanText(raw: String): String {
 }
 
 internal fun needsWebRenderer(text: String): Boolean = OrbMath.usesWebRenderer(text)
+
+
+@Composable
+private fun CodeCopyButton(code: String) {
+    val context = LocalContext.current
+    var copied by remember(code) { mutableStateOf(false) }
+    if (copied) LaunchedEffect(code) {
+        kotlinx.coroutines.delay(1800)
+        copied = false
+    }
+    val tint = if (copied) OrbStyle.success else OrbStyle.textPrimary
+    TextButton(
+        onClick = {
+            OrbStyle.copyToClipboard(context, code)
+            copied = true
+        },
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 112.dp)
+    ) {
+        Icon(
+            if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+            contentDescription = null, tint = tint, modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(if (copied) "Copied" else "Copy code", color = tint, fontSize = 13.sp, maxLines = 1)
+    }
+}
