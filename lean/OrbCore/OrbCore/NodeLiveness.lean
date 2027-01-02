@@ -44,10 +44,13 @@ def managedStatus (machineStatus : String) (seen? : Option UInt64) (now : UInt64
   else if machineStatus == "provisioning" then "provisioning"
   else "offline"
 
+/-- What the node says about its role. The roster only guesses it, so the last answer always wins. -/
+def roleKeys : Array String := #["labels", "admin_only", "core_colocated"]
+
 /-- What a successful heartbeat tells us that stays true while the node is away. -/
 def cachedKeys : Array String :=
   #["last_seen", "cpu_total", "mem_total_bytes", "disk_total_bytes", "capacity_total", "version",
-    "feature_level"]
+    "feature_level"] ++ roleKeys
 
 private def fieldsOf (value : JVal) : Array (String × JVal) :=
   match value with
@@ -116,10 +119,10 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
       if let some newer := (previous.field? id).filter fun entry => (entry.fieldUInt64? "answered").any (· > answered) then
         return (id, newer)
       let capacity := if answered == 0 then capacity else capacity.push ("answered", JVal.uint64 answered)
-      if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
+      if answered == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
         some (id, .obj capacity)
       else
-        let sample := JVal.obj #[("observed", JVal.uint64 observed),
+        let sample := JVal.obj #[("observed", JVal.uint64 answered),
           ("disk_total_bytes", item.fieldOrNull "disk_total_bytes"),
           ("disk_available_bytes", item.fieldOrNull "disk_available_bytes"),
           ("disk_reserved_bytes", item.fieldOrNull "disk_reserved_bytes"),
@@ -151,7 +154,7 @@ def applyCache (cache : JVal) (item : JVal) (now : UInt64 := 0) : JVal :=
     if entry.isEmpty then item else
     let known (key : String) : Option JVal := (entry.find? (·.1 == key)).map (·.2)
     let filled := (fieldsOf item).map fun (key, value) =>
-      if cachedKeys.contains key && value == JVal.null then (key, (known key).getD value) else (key, value)
+      if roleKeys.contains key || (cachedKeys.contains key && value == JVal.null) then (key, (known key).getD value) else (key, value)
     let missing := entry.filter fun (key, _) => !filled.any (·.1 == key)
     .obj (filled ++ missing ++ #[("capacity_cached", .bool true)])
 

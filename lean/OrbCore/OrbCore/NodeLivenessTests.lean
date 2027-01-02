@@ -87,6 +87,13 @@ private def pureTests : IO Unit := do
   check (late.fieldBool? "disk_auto_admissible" == some false &&
     ((applyCache sampled online 1090).field? "disk_auto_admissible").isNone)
     "the apps do not choose a machine that just missed an answer by themselves"
+  let measured := updateCache (.obj #[]) #[(online.setField "disk_available_bytes" (JVal.nat 5)).setField "answered" (JVal.nat 1030)] 1000
+  check (((measured.fieldOrNull "ashur").fieldOrNull "disk_sample").fieldNat? "observed" == some 1030)
+    "disk figures are dated by the node's own answer too"
+  let admin := updateCache (.obj #[]) #[(online.setField "admin_only" (.bool true)).setField "labels" (.arr #[.str "manual-only"])] 1000
+  let quiet := applyCache admin (((silent "ashur").setField "admin_only" (.bool false)).setField "labels" (.arr #[])) 1010
+  check (quiet.fieldBool? "admin_only" == some true && quiet.field? "labels" == some (.arr #[.str "manual-only"]))
+    "a node that misses an answer keeps the role it reported"
   check (statusAt 1000 ((silent "ashur").setField "status" (.str "degraded")) == some "degraded")
     "a node that answers with an error is not reported as healthy"
   check (statusAt 1000 (silent "nippur") == some "offline") "a node never seen is offline"
