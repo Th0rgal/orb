@@ -851,6 +851,10 @@ export async function handleDemoRequest(pathOrUrl: string, init?: RequestInit): 
     if (!usage) return notFound(pathname);
     return jsonResponse(usage);
   }
+  if (pathname === "/api/backends" && method === "GET") {
+    const names: Record<string, string> = { claudecode: "Claude Code", codex: "Codex", opencode: "OpenCode", pi: "Pi", antigravity: "Antigravity CLI", grok: "Grok" };
+    return jsonResponse(Object.keys(s.data.backendModels).map((id) => ({ id, name: names[id] ?? id })));
+  }
   if (pathname === "/api/providers/backend-models" && method === "GET") {
     return jsonResponse({ backends: s.data.backendModels });
   }
@@ -904,6 +908,10 @@ export async function handleDemoRequest(pathOrUrl: string, init?: RequestInit): 
       });
     }
     return jsonResponse({ delivered: true });
+  }
+
+  if (pathname === "/api/cloud/accounts" && method === "GET") {
+    return jsonResponse([]);
   }
 
   // Fleet / Remote nodes

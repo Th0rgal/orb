@@ -40,7 +40,7 @@ coordinator conversations and router chains; **Grok Bot** uses its connected
 account; **Cursor Cloud** uses its official API with a repository,
 Git reference and model.
 
-![Creating an agent in Orb on macOS](screenshots/orb-setup.webp)
+![Creating an agent in Orb](screenshots/orb-setup.webp)
 
 ## Pick up the conversation anywhere
 

@@ -21,6 +21,14 @@ ENV = os.environ.get
 STATE = ENV("ORB_MONITOR_STATE", "/var/lib/orb-monitor/state.json")
 MISSIONS_DB = ENV("ORB_MONITOR_MISSIONS_DB", "/root/.sandboxed-sh/missions/missions-prod.db")
 COMPUTE_DB = ENV("ORB_MONITOR_COMPUTE_DB", "/root/.sandboxed-sh/managed_compute.db")
+NODE_HEARTBEATS = ENV("ORB_MONITOR_NODE_HEARTBEATS", "/root/.sandboxed-sh/node_heartbeats.json")
+# OrbNode.Spec.nodeFeatureLevel; scripts/test_orb_monitor_nodes.py keeps them equal.
+NODE_SEEN_SECS = 3600
+NODE_FEATURE_LEVEL = 1
+OUTDATED_NODE_SECS = 24 * 60 * 60
+DEPLOY_LAG = ENV("ORB_MONITOR_DEPLOY_LAG", "/var/lib/orb-deploy/lag.json")
+DEPLOY_LAG_SECS = 24 * 60 * 60
+AUTO_DEPLOY_TIMER = "/etc/systemd/system/orb-auto-deploy.timer"
 NGINX_LOG = ENV("ORB_MONITOR_NGINX_LOG", "/var/log/nginx/access.log")
 SERVICES = {"prod": 3000, "dev": 3002}
 UNIT_PATTERN = re.compile(r"orb|sandboxed|paloma|hermes|cli-proxy|lean-mesh")
@@ -180,6 +188,69 @@ def check_units(problems):
         unit = line.split()[0] if line.split() else ""
         if UNIT_PATTERN.search(unit):
             problems[f"unit:{unit}"] = f"systemd unit {unit} is failed"
+
+
+def check_outdated_nodes(problems, info, previous_info=None):
+    """Workers that stay below the feature level Core relies on for a day.
+
+    A busy node updates when it goes idle, so a short lag after a deploy is normal. An older node
+    reports no level at all. dgx-spark ran a binary from 28 November until 22 December 2026
+    because Core had no newer aarch64 build to offer it, and nothing said so.
+    """
+    previous = ((PREVIOUS_INFO if previous_info is None else previous_info) or {}).get("outdated_nodes") or {}
+    try:
+        with open(NODE_HEARTBEATS) as f:
+            nodes = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(nodes, dict):
+        return
+    current = {}
+    for node, beat in nodes.items():
+        beat = beat if isinstance(beat, dict) else {}
+        level = beat.get("feature_level")
+        if type(level) is int and level >= NODE_FEATURE_LEVEL:
+            continue
+        # A machine that is switched off cannot update, and its last beat says nothing about today.
+        try:
+            seen = datetime.datetime.fromisoformat(str(beat.get("last_seen")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if NOW - seen > NODE_SEEN_SECS:
+            continue
+        since = previous.get(node)
+        current[node] = since if isinstance(since, (int, float)) else NOW
+        if NOW - current[node] >= OUTDATED_NODE_SECS:
+            problems[f"node-outdated:{node}"] = (
+                f"node {node} has run an outdated worker for {int((NOW - current[node]) // 86400)} day(s)")
+    info["outdated_nodes"] = current
+
+
+def check_deploy_lag(problems, info, previous_info=None):
+    """Production behind a green master for a day, or nobody able to tell.
+
+    orb-auto-deploy writes the file every hour. Four deploys in two days of December 2026 failed or
+    never started without a word, because their commits had no CI build.
+    """
+    if not os.path.exists(AUTO_DEPLOY_TIMER):
+        return  # this host has no automatic deploy
+    try:
+        with open(DEPLOY_LAG) as f:
+            lag = json.load(f)
+        if not isinstance(lag, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        # Never written, or not readable: count from the first time we saw that.
+        previous = (PREVIOUS_INFO if previous_info is None else previous_info) or {}
+        first = previous.get("deploy_lag_missing_since")
+        info["deploy_lag_missing_since"] = first if isinstance(first, (int, float)) else int(NOW)
+        lag = {"checked": int(info["deploy_lag_missing_since"])}
+    checked, since = lag.get("checked"), lag.get("behind_since")
+    if type(checked) is not int or NOW - checked > DEPLOY_LAG_SECS:
+        problems["deploy:unchecked"] = "orb-auto-deploy has not been able to compare production with master for a day"
+    elif type(since) is int and NOW - since > DEPLOY_LAG_SECS:
+        problems["deploy:behind"] = (
+            f"production has been behind a green master for over a day (still on {str(lag.get('prod'))[:9]}); see /var/log/orb-deploy.log")
 
 
 def check_builds(problems):
@@ -554,9 +625,9 @@ def main():
         problems["config:monitor"] = "cannot read valid monitor thresholds; using defaults"
     global PREVIOUS_INFO
     PREVIOUS_INFO = (prev or {}).get("info") or {}
-    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_runaway_processes, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
+    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_outdated_nodes, check_deploy_lag, check_builds, check_runaway_processes, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
         try:
-            check(problems, info) if check is check_health else check(problems)
+            check(problems, info) if check in (check_health, check_outdated_nodes, check_deploy_lag) else check(problems)
         except Exception as exc:  # a broken check is itself a problem, never a crash
             problems[f"check:{check.__name__}"] = f"{check.__name__} crashed: {type(exc).__name__}: {exc}"
     try:

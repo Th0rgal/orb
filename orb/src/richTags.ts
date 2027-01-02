@@ -4,7 +4,7 @@
  * `<image path="./chart.png" alt="Chart" />`, `<file path="./r.pdf" name="Report" />`
  * and the paired `<file path="r.pdf">Report</file>` form.
  */
-import { splitGluedFence } from "./codeFences";
+import { anyOpeningFence, closesFence, type CodeFence } from "./codeFences";
 import { leansysRichTagAdmitted } from "./orbKernel";
 
 export const RICH_TAG = /<(image|file)\s+([^>]*?)(?:\/\s*>|>([^<]*?)<\/\1\s*>)/gi;
@@ -60,12 +60,10 @@ export function mediaLineTag(line: string): string | null {
 /** Rewrite `MEDIA:` lines outside fenced code into rich tags. */
 export function expandMediaLines(text: string): string {
   if (!text.includes("MEDIA:")) return text;
-  let fence: string | null = null;
+  let fence: CodeFence | null = null;
   return text.split("\n").map(line => {
-    const t = line.trimStart();
-    if (fence) { if (t.startsWith(fence)) fence = null; return line; }
-    if (t.startsWith("```") || t.startsWith("~~~")) { fence = t.slice(0, 3); return line; }
-    if (splitGluedFence(line)) { fence = "```"; return line; }
-    return mediaLineTag(line) ?? line;
+    if (fence) { if (closesFence(line, fence)) fence = null; return line; }
+    fence = anyOpeningFence(line);
+    return fence ? line : mediaLineTag(line) ?? line;
   }).join("\n");
 }

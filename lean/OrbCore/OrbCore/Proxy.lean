@@ -1731,6 +1731,14 @@ def upstreamRequest (tgt : ProviderTarget) (relPath : String)
     if pfx.isEmpty || (pfx == "/v1" && relPath.startsWith "/v1beta/") then rel
     else pfx ++ rel
   let direct := fun (name : String) => tgt.provider == name && (host.splitOn name).length > 1
+  -- MiniMax hosts Messages under /anthropic, alongside its OpenAI-compatible API.
+  -- Leave explicitly configured gateway paths alone.
+  let miniMaxMessages := relPath == "/v1/messages" &&
+    (tgt.provider == "minimax" || (host == "api.minimax.io" && pfx == "/anthropic"))
+  let fullPath := if miniMaxMessages && (pfx.isEmpty || pfx == "/v1") &&
+      #["api.minimax.io", "api-us.minimax.io", "api.minimaxi.com"].contains host.toLower then
+    "/anthropic/v1/messages"
+  else fullPath
   let kimiDirect := direct "kimi"
   let tgt' := if tgt.provider == "zai" && tgt.modelId.endsWith "[1m]" then { tgt with modelId := (tgt.modelId.dropEnd 4).toString } else tgt
   let rewritten := rewriteTargetModelBody tgt' relPath body
@@ -1742,6 +1750,9 @@ def upstreamRequest (tgt : ProviderTarget) (relPath : String)
   let has := fun (name : String) => extraHeaders.any (fun h => h.1.toLower == name)
   let hdrs := extraHeaders.push ("Authorization", s!"Bearer {tgt.apiKey}")
   let hdrs := if outBody.isEmpty || has "content-type" then hdrs else hdrs.push ("Content-Type", "application/json")
+  let hdrs := if miniMaxMessages && !has "anthropic-version" then
+    hdrs.push ("anthropic-version", "2023-06-01")
+  else hdrs
   let hdrs := if kimiDirect && !has "user-agent" then hdrs.push ("User-Agent", "KimiCLI/1.5") else hdrs
   (isTls, host, port, fullPath, hdrs, outBody)
 
@@ -3292,6 +3303,8 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
 structure AttemptRecorder where
   requestId : String
   write : ProxyAttemptRecord → IO Unit
+  beginAttempt : Nat → IO Unit := fun _ => pure ()
+  firstOutput : Nat → IO Unit := fun _ => pure ()
 
 private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (counter : IO.Ref Nat)
     (resolve : ResolveAccountTransport) (target : ProviderTarget) (stream tls : Bool)
@@ -3308,6 +3321,7 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
   let index ← counter.modifyGet fun n => (n + 1, n + 1)
   let startedAt := formatEpochIso8601Utc (← coreEpochSec)
   let start ← IO.monoMsNow
+  recorder.beginAttempt index
   let head ← IO.mkRef (none : Option Nat)
   let output ← IO.mkRef (none : Option Nat)
   let keepalives ← IO.mkRef 0
@@ -3334,7 +3348,9 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
   let opened ← try
     openAccountRequest resolve target stream tls method host port path headers body limits deadline timedOut
       (onHead := do head.set (some ((← IO.monoMsNow) - start)))
-      (onFirstOutput := do output.set (some ((← IO.monoMsNow) - start)))
+      (onFirstOutput := do
+        output.set (some ((← IO.monoMsNow) - start))
+        recorder.firstOutput index)
       (onKeepalive := keepalives.modify (· + 1)) (firstOutputTimedOut? := firstOutputTimedOut?)
   catch err =>
     finish "transport_error" none ""

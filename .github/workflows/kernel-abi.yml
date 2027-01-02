@@ -87,9 +87,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: "17"
       - uses: ./.github/actions/setup-turbo-lean
       - name: Lean build (direct compiler, sorry is an error) and axiom / vacuity audit
@@ -113,7 +113,7 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
             -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
             -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
-          for module in Lineage LineageSpec SnapshotAdmissionSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
+          for module in States Lineage LineageSpec SnapshotAdmissionSpec Send SendSpec AnswerMeasurement AnswerMeasurementSpec AnswerMeasurementWireSpec; do
             LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false "Orb/$module.lean" \
               -o ".lake/build/lib/lean/Orb/$module.olean" \
               -i ".lake/build/lib/lean/Orb/$module.ilean"
@@ -322,6 +322,7 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/check_spec_audit.py" "$out"
           ' _
           . lean/Orb/Spec.lean audit-results/spec-audit.json
+          . lean/Orb/States.lean audit-results/states-audit.json
           . lean/Orb/RecoverySpec.lean audit-results/recovery-spec-audit.json
           . lean/Orb/LineageSpec.lean audit-results/lineage-spec-audit.json
           . lean/Orb/SnapshotAdmissionSpec.lean audit-results/snapshot-admission-spec-audit.json

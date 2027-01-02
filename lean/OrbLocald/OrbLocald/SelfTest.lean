@@ -3869,7 +3869,7 @@ def main : IO UInt32 := do
   IO.FS.createDirAll (homeRoot / ".codex" / "skills" / "global-only")
   IO.FS.createDirAll (projRoot / ".agents" / "skills" / "shared-skill")
   IO.FS.writeFile (homeRoot / ".codex" / "skills" / "shared-skill" / "SKILL.md") "Global fallback description.\n"
-  IO.FS.writeFile (homeRoot / ".codex" / "skills" / "global-only" / "SKILL.md") "---\ndescription: \"Global helper\"\n---\nBody\n"
+  IO.FS.writeFile (homeRoot / ".codex" / "skills" / "global-only" / "SKILL.md") "---\ndescription: >-\n  Global\n  helper\n---\nBody\n"
   IO.FS.writeFile (projRoot / ".agents" / "skills" / "shared-skill" / "SKILL.md") "---\ndescription: \"Project override\"\n---\nBody\n"
 
   let skillsFound ← invocableSkillsIn homeRoot projRoot "codex"

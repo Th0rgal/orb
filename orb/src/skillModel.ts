@@ -41,20 +41,41 @@ function unquote(value: string): string {
   return v;
 }
 
+/** A quoted value up to its closing quote, with the escapes of that kind of YAML string read. */
+function unquoteScalar(value: string): string {
+  const quoted = /^"((?:[^"\\]|\\.)*)|^'((?:[^']|'')*)/.exec(value);
+  if (!quoted) return value;
+  const text = quoted[1] !== undefined
+    ? quoted[1].replace(/\\(.)/g, (_, c: string) => (c === "n" || c === "t" ? " " : c))
+    : quoted[2].replace(/''/g, "'");
+  return text.trim();
+}
+
 function inlineList(value: string): string[] {
   const v = value.trim();
   const inner = v.startsWith("[") && v.endsWith("]") ? v.slice(1, -1) : v;
   return inner.split(",").map(unquote).filter(Boolean);
 }
 
+/** The entries of a one-line mapping (`{a: 1, b: [x, y]}`), or none for any other value. */
+function inlineEntries(value: string): string[] {
+  const inner = /^\{(.*)\}/.exec(value.trim())?.[1] ?? "";
+  // Commas inside quotes, lists and nested mappings are part of an entry.
+  const parts = inner.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|\[[^\]]*\]|\{[^}]*\}|[^,])+/g) ?? [];
+  return parts.map((entry) => entry.trim()).filter(Boolean);
+}
+
 /** Locate a nested mapping block (`key:`) under a parent range. Returns [start, end) line indexes. */
 function findBlock(lines: string[], key: string, from: number, to: number, parentIndent: number): [number, number] | null {
+  let keyIndent: number | undefined;
   for (let i = from; i < to; i++) {
     const line = lines[i];
     const t = line.trim();
     if (!t || t.startsWith("#")) continue;
     const ind = indentOf(line);
     if (ind <= parentIndent) return null;
+    // Deeper lines belong to a sibling, such as the text of a long description.
+    if (ind > (keyIndent ??= ind)) continue;
     if (t === `${key}:` || t.startsWith(`${key}: `) || t === `${key}: {}`) {
       let end = i + 1;
       while (end < to) {
@@ -83,15 +104,13 @@ export function parseSkillMeta(markdown: string): SkillMeta {
     if (indentOf(line) !== 0) continue;
     const m = /^(name|description):\s*(.*)$/.exec(line);
     if (!m) continue;
-    let value = m[2].trim();
-    if (["|", ">", "|-", ">-", ""].includes(value)) {
-      const parts: string[] = [];
-      while (i + 1 < yaml.length && (yaml[i + 1].startsWith(" ") || yaml[i + 1].startsWith("\t") || !yaml[i + 1].trim())) {
-        i++;
-        if (yaml[i].trim()) parts.push(yaml[i].trim());
-      }
-      value = parts.join(" ");
-    } else value = unquote(value);
+    // A long value is written over several lines, with or without `>` or `|` after the key.
+    const parts = [m[2].trim()];
+    while (i + 1 < yaml.length && /^(?:\s|$)/.test(yaml[i + 1])) parts.push(yaml[++i].trim());
+    const block = /^[|>][\d+-]*$/.test(parts[0]);
+    if (block) parts.shift();
+    const text = parts.filter(Boolean).join(" ");
+    const value = block ? text : unquoteScalar(text);
     if (m[1] === "name") meta.name = value || undefined;
     else meta.description = value || undefined;
   }
@@ -152,7 +171,12 @@ export function setSandboxedMeta(markdown: string, audience: string[], scope: st
     yaml.push("metadata:", ...sandboxedLines(2, 2, ordered, scope));
   } else {
     const mInd = indentOf(yaml[metadata[0]]);
-    if (yaml[metadata[0]].trim() !== "metadata:") yaml[metadata[0]] = `${" ".repeat(mInd)}metadata:`;
+    const inline = yaml.slice(...metadata).map((line) => line.trim()).join(" ").slice("metadata:".length).trim();
+    if (inline.startsWith("{")) {
+      const lines = [`${" ".repeat(mInd)}metadata:`, ...inlineEntries(inline).map((entry) => " ".repeat(mInd + 2) + entry)];
+      yaml.splice(metadata[0], metadata[1] - metadata[0], ...lines);
+      metadata[1] = metadata[0] + lines.length;
+    } else yaml[metadata[0]] = `${" ".repeat(mInd)}metadata:`;
     const sandboxed = findBlock(yaml, "sandboxed", metadata[0] + 1, metadata[1], mInd);
     const ind = childIndent(metadata, mInd + 2);
     if (sandboxed) {
@@ -162,8 +186,8 @@ export function setSandboxedMeta(markdown: string, audience: string[], scope: st
       for (let i = sandboxed[0] + 1; i < sandboxed[1]; i++) {
         const t = yaml[i].trim();
         if (indentOf(yaml[i]) === sInd + step && (t.startsWith("audience:") || t.startsWith("scope:"))) {
-          // Skip the key and any block list items that belong to it.
-          while (i + 1 < sandboxed[1] && indentOf(yaml[i + 1]) > sInd + step) i++;
+          // Skip the key and any block list items that belong to it. YAML lets those stand right below the key.
+          while (i + 1 < sandboxed[1] && (indentOf(yaml[i + 1]) > sInd + step || /^\s*-(?:\s|$)/.test(yaml[i + 1]))) i++;
           continue;
         }
         kept.push(yaml[i]);

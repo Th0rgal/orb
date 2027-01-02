@@ -98,7 +98,7 @@ class DeployGateTests(unittest.TestCase):
     def test_dev_only_resolves_a_branch_commit_missing_from_build_clone(self):
         import tempfile
         script = (Path(__file__).parent / "ops/orb-deploy").read_text()
-        resolve = script[script.index('cd "$TREE"\ngit fetch'):script.index('say "deploy $SHA')]
+        resolve = script[script.index('cd "$TREE"\ngit fetch'):script.index('git checkout --quiet --force')]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upstream, build = root / "upstream", root / "build"
@@ -132,11 +132,14 @@ class DeployGateTests(unittest.TestCase):
         prod = f"deploy {SHA} (dev only=0)"
         qualified = f"dev healthy on {SHA}"
         promoted = f"prod healthy on {SHA} (backup file)"
+        waiting = f"waiting for a CI build of {SHA}; nothing changed"
         for rows, should_submit in [
             ([], True), ([dev], False), ([dev, qualified, "done (dev only)"], True),
             ([dev, "dev healthy on " + "b" * 40], False),
             ([prod, qualified], False), ([prod, dev, qualified], False),
             ([prod, promoted, prod], False), ([prod, promoted], True),
+            # Waiting for CI is not an attempt, and does not excuse an earlier failed one.
+            ([waiting, waiting], True), ([prod, waiting], False), ([waiting, prod], False),
         ]:
             with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory:
                 log = Path(directory) / "deploy.log"
@@ -145,6 +148,62 @@ class DeployGateTests(unittest.TestCase):
                                          gate + 'echo submit', "test", str(log), SHA],
                                         capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.strip() == "submit", should_submit)
+
+    def test_hourly_run_records_how_long_production_has_been_behind(self):
+        import json
+        import tempfile
+        new, newer, other = "b" * 40, "c" * 40, "d" * 40
+
+        def hourly(root, live, green, compare="ahead", github=True):
+            """The whole script against a fake GitHub and Core. Returns what it asked orb-deploy."""
+            script = (Path(__file__).parent / "ops/orb-auto-deploy").read_text()
+            script = script.replace("/usr/local/sbin/orb-deploy", str(root / "orb-deploy")).replace(
+                "/var/log/orb-deploy.log", str(root / "deploy.log"))
+            runs = {"workflow_runs": [{"status": "completed", "conclusion": "success", "head_sha": green}]}
+            stubs = {
+                "systemctl": "exit 1",
+                "orb-deploy": f'echo "$@" >> {root}/asked',
+                "curl": f"cat >> {root}/headers\n" + (
+                    f"""case "$*" in
+  *workflows/ci.yml/runs*) echo '{json.dumps(runs) if github else "<html>"}' ;;
+  *compare*) echo '{json.dumps({"status": compare})}' ;;
+  *3000*) echo '{json.dumps({"build": live})}' ;;
+esac"""),
+            }
+            for name, body in stubs.items():
+                (root / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / name).chmod(0o755)
+            (root / "token").write_text("sekret\n")
+            (root / "asked").unlink(missing_ok=True)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "ORB_RELEASE_TOKEN_FILE": str(root / "token"),
+                   "ORB_DEPLOY_LAG_FILE": str(root / "state/lag.json")}
+            env.pop("ORB_ROADMAP_MASTER", None)
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("sekret", result.stdout + result.stderr)
+            return (root / "asked").read_text().split() if (root / "asked").exists() else []
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lag_file = root / "state/lag.json"
+
+            def lag():
+                return json.loads(lag_file.read_text())
+
+            self.assertEqual(hourly(root, SHA, new), ["--detach", new])
+            self.assertIn("Authorization: Bearer sekret", (root / "headers").read_text())
+            first = lag()
+            self.assertEqual((first["prod"], first["green"], first["behind_since"]), (SHA, new, first["checked"]))
+            lag_file.write_text(json.dumps({**first, "checked": 5, "behind_since": 5}))
+            hourly(root, SHA, newer)
+            self.assertEqual(lag()["behind_since"], 5, "another merge does not reset the clock")
+            self.assertEqual(hourly(root, SHA, newer, github=False), [])
+            hourly(root, SHA, newer, compare="diverged")
+            self.assertEqual(lag()["behind_since"], 5, "an unanswered question changes nothing")
+            hourly(root, other, newer)
+            self.assertGreater(lag()["behind_since"], 5, "a deploy that got through restarts it")
+            self.assertEqual(hourly(root, newer, newer), [])
+            self.assertIsNone(lag()["behind_since"])
 
     def test_health_gate_requires_exact_build_not_only_healthy_status(self):
         import os
@@ -352,8 +411,13 @@ raise SystemExit(45)
         node_binary_content="new-sandboxed-node\n",
         include_node_binary=True,
         ci_release=False,
+        ci_archs=("x86_64", "aarch64"),
+        ci_exit=None,
+        fail_install="",
         unset_home=False,
     ):
+        # `ci_release` publishes a CI build and `ci_exit` makes its lookup fail with that code.
+        # Otherwise the operator asked for a build on this host.
         import os
         script = script_text or (Path(__file__).parent / "ops/orb-deploy").read_text()
         for prefix in ("/usr/local", "/etc/systemd", "/run/lock"):
@@ -374,20 +438,21 @@ raise SystemExit(45)
         (tree / "scripts/rolling_upgrade_nodes.py").write_text(
             rollout_program or "import sys, json\nprint(json.dumps({'rollout_argv': sys.argv[1:]}))\n"
         )
-        # scripts/orb_release.py: by default CI has no release for the tree, so
-        # orb-deploy takes the local build path; `ci_release` publishes one.
         release_names = ["orb-core", "orb-core-test", "orb-spec-runner", "sandboxed-node",
                          "orb-node-test", "sandboxed-mcp", "orb-privd"]
         (tree / "scripts/orb_release.py").write_text(
             "import json, os, sys\n"
             f"if sys.argv[1] != 'fetch' or not {ci_release!r}:\n"
+            f"    sys.exit({ci_exit or 1})\n"
+            "arch = sys.argv[sys.argv.index('--arch') + 1] if '--arch' in sys.argv else 'x86_64'\n"
+            f"if arch not in {ci_archs!r}:\n"
             "    sys.exit(1)\n"
             "dest = sys.argv[sys.argv.index('--dest') + 1]\n"
             "os.makedirs(dest, exist_ok=True)\n"
             f"for name in {release_names!r}:\n"
             "    path = os.path.join(dest, name)\n"
             "    with open(path, 'w') as f:\n"
-            "        f.write('#!/bin/sh\\necho ci-' + name + '\\n')\n"
+            "        f.write('#!/bin/sh\\necho ci-' + name + '-' + arch + '\\n')\n"
             "    os.chmod(path, 0o755)\n"
             "print(json.dumps({'commit': 'c' * 40, 'source_run': 'https://example.invalid/run'}))\n"
         )
@@ -411,6 +476,7 @@ raise SystemExit(45)
             "scripts/ops/devapi": "new-devapi\n",
             "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
+            "scripts/ops/orb-auto-deploy": "new-orb-auto-deploy\n",
             "scripts/ops/env-migration.json": '{"new": true}\n',
         }.items():
             if rel.endswith("/sandboxed-node") and not include_node_binary:
@@ -494,6 +560,15 @@ raise SystemExit(45)
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             "FAIL_COMMAND": fail_command,
         }
+        env.pop("ORB_DEPLOY_BUILD", None)
+        if not ci_release and ci_exit is None:
+            env["ORB_DEPLOY_BUILD"] = "1"
+        if fail_install:
+            real_install = shutil.which("install") or "/usr/bin/install"
+            stub = bin_dir / "install"
+            stub.write_text(f'#!/bin/sh\nfor last in "$@"; do :; done\ncase "$last" in {fail_install}) exit 47 ;; esac\n'
+                            f'exec {real_install} "$@"\n')
+            stub.chmod(0o755)
         if unset_home:
             env.pop("HOME", None)
         if dev_only:
@@ -539,7 +614,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             # Each deploy installs the tree's orb-deploy for the next run.
             self.assertEqual((root / "usr/local/sbin/orb-deploy").read_text(), "new-orb-deploy\n")
 
-    def test_missing_ci_release_falls_back_to_local_build_and_self_test(self):
+    def test_a_requested_local_build_is_self_tested(self):
         import tempfile
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -547,10 +622,47 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             result = self._run_staged_deploy(root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((root / "lake-invocations.log").exists())
-            log = (root / "deploy.log").read_text()
-            self.assertIn("no usable CI release", log)
-            self.assertIn("self-test", log)
+            self.assertIn("self-test", (root / "deploy.log").read_text())
             self.assertEqual((root / "usr/local/bin/orb-core").read_text(), "new-orb-core\n")
+
+    def test_without_a_ci_build_nothing_changes_and_only_a_bad_one_is_a_failed_attempt(self):
+        import tempfile
+        for ci_exit, code, attempted in ((75, 75, False), (1, 1, True), (3, 1, True)):
+            with self.subTest(ci_exit=ci_exit), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                targets = self._seed_existing_targets(root)
+                result = self._run_staged_deploy(root, ci_exit=ci_exit)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertFalse((root / "lake-invocations.log").exists(), "it must never compile unasked")
+                for rel, (content, _) in targets.items():
+                    self.assertEqual((root / rel).read_text(), content, rel)
+                self.assertEqual(list(root.glob("*.running")), [], "no service was restarted")
+                log = (root / "deploy.log").read_text()
+                self.assertEqual(f"] deploy {SHA} (dev only=0)" in log, attempted, log)
+                self.assertEqual("waiting for a CI build" in log, not attempted, log)
+
+    def test_a_failed_install_never_starts_the_old_binary_as_the_new_build(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._seed_existing_targets(root)
+            result = self._run_staged_deploy(root, ci_release=True, fail_install="*/usr/local/bin/orb-core.new")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("prod healthy on", (root / "deploy.log").read_text())
+            conf = (root / "etc/systemd/system/sandboxed-sh-prod.service.d/30-build.conf").read_text()
+            self.assertNotIn(f"ORB_BUILD_SHA={SHA}", conf)
+
+    def test_only_production_replaces_the_hourly_scheduler(self):
+        import tempfile
+        for dev_only, prod_ok, expected in ((True, True, "old\n"), (False, True, "new-orb-auto-deploy\n"),
+                                            (False, False, "old\n")):
+            with self.subTest(dev_only=dev_only, prod_ok=prod_ok), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._seed_existing_targets(root)
+                scheduler = root / "usr/local/sbin/orb-auto-deploy"
+                scheduler.write_text("old\n")
+                self._run_staged_deploy(root, ci_release=True, dev_only=dev_only, prod_ok=prod_ok)
+                self.assertEqual(scheduler.read_text(), expected)
 
     def test_local_build_runs_without_home_as_under_systemd_run(self):
         import tempfile
@@ -562,15 +674,39 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             self.assertIn("HOME=/root", (root / "lake-invocations.log").read_text())
             self.assertNotIn("cache-pull", result.stderr)
 
+    def test_deploy_offers_the_aarch64_worker_only_once_prod_is_healthy(self):
+        import tempfile
+        both, x86 = ("x86_64", "aarch64"), ("x86_64",)
+        for ci_archs, prod_ok in ((both, True), (both, False), (x86, True)):
+            with self.subTest(ci_archs=ci_archs, prod_ok=prod_ok), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self._seed_existing_targets(root)
+                served = root / "usr/local/lib/orb/guest/aarch64/sandboxed-node"
+                served.parent.mkdir(parents=True)
+                served.write_text("november\n")
+                result = self._run_staged_deploy(root, ci_release=True, ci_archs=ci_archs, prod_ok=prod_ok)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode == 0, prod_ok, output)
+                if ci_archs == both and prod_ok:
+                    self.assertIn("ci-sandboxed-node-aarch64", served.read_text())
+                    self.assertIn("ci-orb-privd-aarch64", (served.parent / "orb-privd").read_text())
+                    self.assertIn("aarch64 worker sha256=", output)
+                else:
+                    self.assertEqual(served.read_text(), "november\n")
+                if ci_archs == x86:
+                    self.assertIn("WARNING: no aarch64 worker for this tree", output)
+
     def test_plain_deploy_executed_commands_match_master(self):
         import tempfile
         import re
         baseline = subprocess.run(["git", "show", "HEAD^:scripts/ops/orb-deploy"], capture_output=True, text=True)
         if baseline.returncode:
             self.skipTest("parity requires HEAD^; run in a full checkout")
-        master = baseline.stdout
+        # Every script but the hourly scheduler, which used to be hand-installed.
+        without_scheduler = [re.sub(r"\n\[\[ \$DEV_ONLY == 1 \]\] \|\| OPS_TARGETS\+=.*", "", script) for script in (
+            baseline.stdout, (Path(__file__).parent / "ops/orb-deploy").read_text())]
         traces = []
-        for version in (master, None):
+        for version in without_scheduler:
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
                 self._seed_existing_targets(root)
@@ -619,7 +755,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                            f"mv {dst}.new {dst}"]
                 pos = commands.index(publish[0])
                 self.assertEqual(commands[pos:pos + 2], publish)
-                if version is None:
+                if version is without_scheduler[1]:
                     self.assertGreater(pos, max(j for j, c in enumerate(commands) if c == health))
                 del commands[pos:pos + 2]
                 traces.append(commands)
@@ -775,6 +911,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             env = {
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
+                "ORB_DEPLOY_BUILD": "1",  # no CI fixture here
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
                 "ORB_DEPLOY_CANARY": "skip",
                 "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
@@ -847,6 +984,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
+            "scripts/ops/orb-auto-deploy": "new-orb-auto-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel
@@ -874,6 +1012,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             env = {
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
+                "ORB_DEPLOY_BUILD": "1",  # no CI fixture here
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
                 "ORB_DEPLOY_CANARY": "skip",
                 "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
@@ -939,6 +1078,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
+            "scripts/ops/orb-auto-deploy": "new-orb-auto-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel
@@ -967,6 +1107,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             env = {
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
+                "ORB_DEPLOY_BUILD": "1",  # no CI fixture here
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
                 "ORB_DEPLOY_CANARY": "skip",
                 "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
@@ -1028,6 +1169,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
+            "scripts/ops/orb-auto-deploy": "new-orb-auto-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel
@@ -1055,6 +1197,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             env = {
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
+                "ORB_DEPLOY_BUILD": "1",  # no CI fixture here
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
                 "ORB_DEPLOY_CANARY": "skip",
                 "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
@@ -1133,6 +1276,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 env = {
                     **os.environ,
                     "ORB_DEPLOY_TREE": str(root / "tree"),
+                    "ORB_DEPLOY_BUILD": "1",  # no CI fixture here
                     "ORB_DEPLOY_LOG": str(root / "deploy-arm.log"),
                     "ORB_DEPLOY_CANARY": "skip",
                     "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),

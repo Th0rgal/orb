@@ -1,6 +1,8 @@
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   approveItems,
+  answerDecision,
+  type MissionDecision,
   allBatch,
   denyItem,
   getApprovalQueue,
@@ -52,6 +54,65 @@ const hide = (items: ApprovalItem[], on: boolean) =>
     for (const i of items) on ? next.add(key(i)) : next.delete(key(i));
     return next;
   });
+
+const DECISIONS = "mission-decisions";
+const [decisions, setDecisions] = createSignal<MissionDecision[]>([]);
+const dismissed = new Set<string>();
+const decisionKey = (d: MissionDecision) => d.id + ":" + d.digest;
+
+export function syncDecisions(incoming: MissionDecision[]) {
+  const live = new Set(incoming.map(decisionKey));
+  for (const id of dismissed) if (!live.has(id)) dismissed.delete(id);
+  const previous = new Map(decisions().map((d) => [decisionKey(d), d]));
+  const rows = incoming.filter((d) => !dismissed.has(decisionKey(d)))
+    .map((d) => previous.get(decisionKey(d)) ?? d);
+  if (!rows.length) {
+    setDecisions([]);
+    if (hasToast(DECISIONS)) dismissToast(DECISIONS);
+    return;
+  }
+  if (rows.length !== previous.size || rows.some((d, index) => decisions()[index] !== d)) setDecisions(rows);
+  if (!hasToast(DECISIONS)) notify({
+    key: DECISIONS, kind: "info", variant: "secret", title: "",
+    content: () => <div class="secret-card"><div class="secret-rows" style={{ "max-height": "45vh", overflow: "auto" }}>
+      <For each={decisions()}>{(d) => <DecisionRow decision={d} />}</For>
+    </div></div>,
+  });
+}
+
+function DecisionRow(props: { decision: MissionDecision }) {
+  const d = props.decision;
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  function close() {
+    dismissed.add(decisionKey(d));
+    setDecisions((rows) => rows.filter((row) => decisionKey(row) !== decisionKey(d)));
+    if (!decisions().length) dismissToast(DECISIONS);
+  }
+  async function choose(choice: string) {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      await answerDecision(d, choice);
+      close();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  }
+  return <div class="secret-card-top">
+    <div class="toast-body" style={{ "overflow-wrap": "anywhere" }}>
+      <strong>Mission {d.mission_id.slice(0, 8)}</strong>
+      <span>{d.question}</span>
+      <For each={d.options}>{(choice) =>
+        <button type="button" class="toast-btn" style={{ "white-space": "normal", "max-width": "100%" }}
+          disabled={busy()} onClick={() => void choose(choice)}>{choice}</button>}
+      </For>
+      <Show when={error()}><span role="alert">{error()}</span></Show>
+    </div>
+    <button type="button" class="icon-btn toast-icon-btn" aria-label="Dismiss" disabled={busy()} onClick={close}><CloseIcon size={13} /></button>
+  </div>;
+}
 
 export function syncApprovalQueue(items: ApprovalItem[], review: () => void) {
   openReview = review;

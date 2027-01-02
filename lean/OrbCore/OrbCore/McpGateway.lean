@@ -893,7 +893,7 @@ def dispatchMcpToolCall
     unless !callerMid.isEmpty && (← checkTenantMission callerMid false) do
       return mcpErr "not_found" "Mission not found"
   if !userIsAdmin && !legacyOwner && !ownsDevMission && (toolName.startsWith "secret_" ||
-      #["list_privileged_access", "request_privileged_access", "revoke_privileged_access",
+      #["request_full_access", "list_privileged_access", "request_privileged_access", "revoke_privileged_access",
         "execute_privileged_command", "get_dev_access", "deploy_dev", "read_dev_logs",
         "get_fleet_sweep", "reconcile_action", "list_cloud_accounts"].contains toolName) then
     return mcpErr "forbidden" "Administrator required"
@@ -1397,7 +1397,11 @@ def dispatchMcpToolCall
     | .ok (some raw) =>
       let detail := (OrbBin.Json.parse raw).toOption.getD (.obj #[])
       if toolName == "get_mission_health" then
+        let inference ← if detail.fieldStr? "status" == some "active" then
+          readInferenceLabel store mid ((detail.fieldNat? "run_generation").getD 0)
+        else pure ""
         return mcpOk (.obj #[
+          ("inference_activity", .str inference),
           ("mission_id", .str mid),
           ("status", detail.fieldOrNull "status"),
           ("health_verdict", detail.fieldOrNull "health_verdict"),
@@ -2167,7 +2171,7 @@ def dispatchMcpToolCall
     let mut willQueue := false
     let mut concreteDeliveryTarget? : Option (MissionRecord × String) := deliveryTarget?
     let hasLiveInflight : Bool ← match ← execParamQuery store.missionsDb
-        "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable','cancel_requested') LIMIT 1;" #[mid] with
+        ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobOrStoppingSql ++ " LIMIT 1;") #[mid] with
       | .ok rows => pure (decide (rows.size > 1))
       | .error _ => pure false
     let missionBusy :=
@@ -2300,18 +2304,18 @@ def dispatchMcpToolCall
                  "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
                  "AND execution_state='running' AND COALESCE(remote_job_id,'')<>'') " ++
                  "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 " ++
-                 "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost')) RETURNING id;")
+                 "AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") RETURNING id;")
                 #[mid, nowIso, toString preGen]
               | return .error "mission_cancel_failed"
             if updated.size ≤ 1 then return .ok (none, false)
             if let .error e ← revokeContinuationsUnlocked store mid nowIso true then return .error e
             if let .error e ← execParamQueryUnlocked store.missionsDb
                 ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='cancelled', updated_at=?2 " ++
-                 "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+                 "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
                 #[mid, nowIso, toString preGen] then return .error e
             let payload := renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])
             return .ok (some payload, true)
-          let .ok (_, _, applied) ← appendPreparedMissionEvent store mid "mission_status_changed" nowIso prepare
+          let .ok (_, _, applied) ← appendPreparedMissionStatus store mid nowIso prepare
             | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
           if applied then
             pure "cancelled"
@@ -2344,7 +2348,7 @@ def dispatchMcpToolCall
           return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" cause nowIso "hung_node"
         resolvedTarget? := some effTarget
       let hasInflight : Bool ← match ← execParamQuery store.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;" #[mid] with
+          ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.allowsNewJobSql ++ " LIMIT 1;") #[mid] with
         | .ok rows => pure (decide (rows.size > 1))
         | .error _ => pure false
       if hasInflight then
@@ -3155,6 +3159,11 @@ def dispatchMcpToolCall
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
       else if !callerMid.isEmpty then "mission:" ++ callerMid else ""
     return mcpOk (← mcpRequestMissionAccess store.rootDir callerMid targetMid reason ttlHrs nowEpochSec callerSubject)
+
+  | "request_full_access" =>
+    if claims.isExternal || callerMid.isEmpty then
+      return mcpErr "side_agent_required" "Only a /btw side agent running on an Orb machine can ask for full access"
+    return mcpOk (← mcpRequestFullAccess store callerMid ((args.fieldStr? "reason").getD "") nowEpochSec)
 
   | "list_mission_access" =>
     let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId

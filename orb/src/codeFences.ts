@@ -11,6 +11,43 @@
 
 export type GluedFence = { offset: number; lang: string };
 
+/** An open code fence: what it takes to close it, and the text after it. */
+export type CodeFence = { char: number; length: number; info: string };
+
+function fenceRun(line: string): CodeFence | null {
+  let start = 0;
+  while (line.charCodeAt(start) === 32 || line.charCodeAt(start) === 9) start++;
+  const char = line.charCodeAt(start);
+  if (char !== 96 && char !== 126) return null;
+  let end = start;
+  while (line.charCodeAt(end) === char) end++;
+  return end - start < 3 ? null : { char, length: end - start, info: line.slice(end).trim() };
+}
+
+/** The fence `line` opens outside a code block, or null. */
+export function openingFence(line: string): CodeFence | null {
+  const run = fenceRun(line);
+  // "```npm test```" alone on a line is a code span.
+  return run && run.char === 96 && run.info.includes("`") ? null : run;
+}
+
+/** Whether `line` ends the block: a fence of the same character that is at
+ * least as long, followed only by whitespace. */
+export function closesFence(line: string, open: CodeFence): boolean {
+  const run = fenceRun(line);
+  return run !== null && run.char === open.char && run.length >= open.length && !run.info;
+}
+
+const gluedFenceOpening = (glued: GluedFence): CodeFence => ({ char: 96, length: 3, info: glued.lang });
+
+/** The fence `line` opens, on its own or glued to prose. */
+export function anyOpeningFence(line: string): CodeFence | null {
+  const own = openingFence(line);
+  if (own) return own;
+  const glued = splitGluedFence(line);
+  return glued && gluedFenceOpening(glued);
+}
+
 function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
@@ -100,19 +137,20 @@ export function normalizeGluedFences(src: string): string {
   let nextTicks = src.indexOf("```", 0);
   if (nextTicks === -1) return src;
 
-  let inFence = false;
+  let fence: CodeFence | null = null;
   let hasGlued = false;
   let lineStart = 0;
   while (lineStart <= src.length) {
     const nl = src.indexOf("\n", lineStart);
     const lineEnd = nl === -1 ? src.length : nl;
-    while (nextTicks !== -1 && nextTicks < lineStart) nextTicks = src.indexOf("```", lineStart);
-    if (nextTicks === -1) break;
-    if (nextTicks < lineEnd) {
-      const rawLine = src.slice(lineStart, lineEnd);
-      if (rawLine.trimStart().startsWith("```")) {
-        inFence = !inFence;
-      } else if (!inFence && splitGluedFence(rawLine)) {
+    const rawLine = src.slice(lineStart, lineEnd);
+    if (fence) {
+      if (closesFence(rawLine, fence)) fence = null;
+    } else {
+      while (nextTicks !== -1 && nextTicks < lineStart) nextTicks = src.indexOf("```", lineStart);
+      if (nextTicks === -1) break;
+      fence = openingFence(rawLine);
+      if (!fence && nextTicks < lineEnd && splitGluedFence(rawLine)) {
         hasGlued = true;
         break;
       }
@@ -122,21 +160,17 @@ export function normalizeGluedFences(src: string): string {
   }
   if (!hasGlued) return src;
 
-  const lines = src.split("\n");
   const out: string[] = [];
-  inFence = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trimStart().startsWith("```")) {
-      inFence = !inFence;
-      out.push(line);
-      continue;
-    }
-    if (!inFence) {
-      const glued = splitGluedFence(line);
+  fence = null;
+  for (const line of src.split("\n")) {
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
+    } else {
+      fence = openingFence(line);
+      const glued = fence ? null : splitGluedFence(line);
       if (glued) {
         out.push(line.slice(0, glued.offset), line.slice(glued.offset));
-        inFence = true;
+        fence = gluedFenceOpening(glued);
         continue;
       }
     }

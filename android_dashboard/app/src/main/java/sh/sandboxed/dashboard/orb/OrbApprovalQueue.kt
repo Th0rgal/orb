@@ -21,6 +21,17 @@ object OrbApprovalQueue {
     fun queueItems(response: Map<String, Any?>): List<Map<String, Any?>> =
         OrbJSON.dictList(response["items"]) + OrbJSON.dictList(response["desktop_controls"])
 
+    fun splitQueue(items: List<Map<String, Any?>>) = items.partition { it["kind"] == "decision" }
+
+    fun answer(i: Map<String, Any?>, choice: String, encode: (String) -> String): Pair<String, Map<String, String>> {
+        val id = str(i, "id")
+        val digest = str(i, "digest")
+        require(i["kind"] == "decision" && id.isNotBlank() && digest.isNotBlank())
+        require(choice in (i["options"] as? List<*>).orEmpty())
+        return "/api/approvals/decisions/${encode(id)}/answer" to
+            mapOf("choice" to choice, "expected_digest" to digest)
+    }
+
     private fun str(m: Map<String, Any?>, k: String): String = (m[k] as? String).orEmpty()
 
     private fun mission(title: String, id: String) = title.ifBlank { "Mission ${id.take(8)}" }
@@ -118,7 +129,9 @@ object OrbApprovalQueue {
         return when (i["kind"]) {
             "desktop_control" -> "Control live desktop"
             "privilege" -> OrbPrivilegeAccess.title(r)
-            "mission_access" -> {
+            "mission_access" -> if (i["tier"] == "full_access")
+                "Give ${mission(str(r, "target_title"), str(r, "target_mission_id"))} full access"
+            else {
                 val verb = if (i["tier"] == "control_mission" || str(r, "scope") == "control") "Control" else "Read"
                 "$verb ${mission(str(r, "target_title"), str(r, "target_mission_id"))}"
             }
@@ -145,7 +158,9 @@ object OrbApprovalQueue {
         return when (i["kind"]) {
             "desktop_control" -> "Allows screenshots and input · ${r["ttl_minutes"]} min maximum"
             "privilege" -> "Allows ${OrbPrivilegeAccess.unlocks(r)} · ${OrbPrivilegeAccess.lifetime(r)}"
-            "mission_access" -> {
+            "mission_access" -> if (i["tier"] == "full_access")
+                "Can run commands, edit files, and use the network and GitHub · until you revoke it"
+            else {
                 val hrs = (r["ttl_hours"] as? Number)?.toInt() ?: 0
                 if (i["tier"] == "control_mission" || str(r, "scope") == "control")
                     "Allows messages, answers, cancel and resume · $hrs h"
@@ -232,7 +247,7 @@ object OrbApprovalQueue {
         val tier = when (kind) {
             "privilege" -> str(r, "scope")
             "secret" -> str(r, "kind")
-            else -> if (str(r, "scope") == "control") "control_mission" else "read_mission"
+            else -> when (str(r, "scope")) { "control" -> "control_mission"; "full" -> "full_access"; else -> "read_mission" }
         }
         val target = when (kind) {
             "privilege" -> str(r, "target_host")

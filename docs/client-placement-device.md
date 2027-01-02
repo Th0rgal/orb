@@ -99,3 +99,12 @@ the workspace through this operation.
 
 Android SideSystem launches follow-ups through its local run RPC and does not
 look up this desktop binding. A phone cannot reconnect a laptop workspace.
+
+### Moving a running desktop conversation
+
+For both light and workspace moves, stop the local process without cancelling
+wakeups. Once polling confirms exit, reconcile through the native owner, which
+matches the saved run ID and generation with Core before delivering output and
+settling the run. A concurrent completion may already have settled it. If Core
+still reports active work or a nonterminal execution, keep the conversation
+on its source and allow retry without issuing prepare.

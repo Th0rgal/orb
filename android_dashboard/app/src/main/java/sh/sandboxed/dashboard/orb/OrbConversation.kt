@@ -173,6 +173,22 @@ data class OrbTodoEntry(
     val status: String
 )
 
+/** What a running turn shows while it has no activity to list. */
+enum class OrbActivityLoad {
+    Loading, Retry;
+
+    companion object {
+        const val STALL_MS = 8_000L
+
+        fun of(live: Boolean, empty: Boolean, read: Boolean, failed: Boolean, stalled: Boolean): OrbActivityLoad? = when {
+            !live || !empty -> null
+            failed || (!read && stalled) -> Retry
+            !read -> Loading
+            else -> null
+        }
+    }
+}
+
 data class OrbWorkStep(
     val id: String,
     val kind: Kind,
@@ -262,10 +278,50 @@ object OrbTimelineBuilder {
         hasStreamingText: Boolean,
         isLive: Boolean,
         startedAt: String?,
+        /** Unmarked thoughts are pieces: rows cached from Claude or Pi before Core marked them. */
+        thoughtPieces: Boolean = false,
         onAssistant: ((OrbRow, OrbTurn.Assistant) -> Unit)? = null,
     ): Base {
         val turns = mutableListOf<OrbTurn>()
         val pendingWork = mutableListOf<OrbWorkStep>()
+        // The pieces of the thought at the end of `pendingWork`, by log sequence.
+        val pieces = mutableListOf<Pair<Long, String>>()
+
+        fun addThought(ev: OrbRow, data: OrbDict, text: String) {
+            fun step(id: String, body: String) = OrbWorkStep(
+                id = id,
+                kind = OrbWorkStep.Kind.Thinking,
+                title = OrbJSON.cleanTitle(body).take(80),
+                detail = body,
+                filePath = null
+            )
+            val thought = OrbTranscriptLattice.thoughtField(ev, "thought_id") as? String
+            if (!thought.isNullOrEmpty()) {
+                val id = "thought-$thought"
+                val index = pendingWork.indexOfLast { it.id == id }
+                if (index < 0) pendingWork.add(step(id, text))
+                // A shortened copy never replaces the full thought.
+                else if (text.length > pendingWork[index].detail.orEmpty().length) pendingWork[index] = step(id, text)
+                return
+            }
+            if (OrbTranscriptLattice.thoughtField(ev, "fragment") != true && !thoughtPieces) {
+                pendingWork.add(step(ev.id, text))
+                return
+            }
+            val at = ev.sequenceLong() ?: Long.MAX_VALUE
+            // A page merges pieces into one row that says where it starts.
+            val from = (OrbTranscriptLattice.thoughtField(ev, "from_sequence") as? Number)?.toLong() ?: at
+            // Not trimmed: the space between two words can be a piece's last character.
+            val piece = (data["content"] as? String) ?: (ev.raw["content"] as? String).orEmpty()
+            val open = pendingWork.lastOrNull()?.takeIf { it.id.startsWith("pieces-") }
+            if (open == null) pieces.clear()
+            // A shortened copy never replaces pieces that say more.
+            else if (pieces.filter { it.first >= from }.sumOf { it.second.length } > piece.length) return
+            pieces.removeAll { it.first >= from }
+            pieces.add(from to piece)
+            val joined = step(open?.id ?: "pieces-$from", pieces.joinToString("") { it.second })
+            if (open == null) pendingWork.add(joined) else pendingWork[pendingWork.lastIndex] = joined
+        }
 
         fun flushWork(live: Boolean, indexSeed: Int) {
             if (pendingWork.isEmpty()) return
@@ -311,15 +367,7 @@ object OrbTimelineBuilder {
                     type.contains("think") || type == "reasoning" -> {
                         val text = OrbJSON.str(data, "thinking", "content", "text", "summary")
                             ?: ev.str("thinking", "content", "text") ?: "Thinking…"
-                        pendingWork.add(
-                            OrbWorkStep(
-                                id = ev.id,
-                                kind = OrbWorkStep.Kind.Thinking,
-                                title = OrbJSON.cleanTitle(text).take(80),
-                                detail = text,
-                                filePath = null
-                            )
-                        )
+                        addThought(ev, data, text)
                     }
                     type.contains("tool_call") || type == "tool_use" || type == "tool" || type == "action" -> {
                         val step = parseToolStep(ev, data)
@@ -826,7 +874,13 @@ fun OrbConversationPage(
         )
     }
     val isLocalSideSystem = selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
-    val remoteGoalTarget = selectedWorkspaceId.isEmpty() && selectedNodeId.isNotEmpty() && selectedNodeId != "core" && !isLocalSideSystem &&
+    val isDirectPhoneCompose = OrbSideSystem.shouldUseDirectPhoneMode(
+        selectedModel = selectedModel,
+        selectedNodeId = selectedNodeId,
+        selectedWorkspaceId = selectedWorkspaceId,
+        isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
+    )
+    val remoteGoalTarget = selectedWorkspaceId.isEmpty() && selectedNodeId.isNotEmpty() && selectedNodeId != "core" && !isLocalSideSystem && !isDirectPhoneCompose &&
         selectedBackend !in setOf("cursor_cloud", "grok_bot", "hermes")
     val defaultOpenCodeOnCore = selectedBackend == "opencode" && selectedModel.isBlank() && !nodePinnedByUser
     val draftRemoteNode = selectedNodeId.takeIf { remoteGoalTarget && missionId == null && !defaultOpenCodeOnCore }
@@ -981,13 +1035,18 @@ fun OrbConversationPage(
 
     val liveRow = remember(allMissions, missionId, currentMission) {
         if (missionId == null) null
-        else allMissions.firstOrNull { it.id == missionId } ?: currentMission
+        else OrbMissionTree.newestMission(allMissions.firstOrNull { it.id == missionId }, currentMission?.takeIf { it.id == missionId })
     }
     val isLocalOriginMission = remember(missionId, liveRow, currentMission, launchedLocallyId) {
-        missionId != null && OrbSideSystem.isInstalled(sideSystemContext) && (
-            launchedLocallyId == missionId ||
-                OrbSideSystem.isLocalMission(liveRow) ||
-                OrbSideSystem.isLocalMission(currentMission)
+        missionId != null && (
+            OrbSideSystem.isDirectLocalMissionId(missionId) ||
+                OrbSideSystem.isDirectLocalMission(liveRow) ||
+                OrbSideSystem.isDirectLocalMission(currentMission) ||
+                (OrbSideSystem.isInstalled(sideSystemContext) && (
+                    launchedLocallyId == missionId ||
+                        OrbSideSystem.isLocalMission(liveRow) ||
+                        OrbSideSystem.isLocalMission(currentMission)
+                    ))
             )
     }
     val isParticipant = (liveRow ?: currentMission)?.isParticipant == true
@@ -997,8 +1056,8 @@ fun OrbConversationPage(
             !OrbJSON.str(liveRow?.dict("cloud"), "provider").isNullOrEmpty()
     }
     val isCloudComposer = isCloudMission || selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes") || selectedBackend.startsWith("cloud_")
-    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && (it.str("backend") == "opencode" || it.str("backend") == "pi") }
-        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
+    val remoteGoalPhase = liveRow?.takeIf { it.bool("goal_mode") == true && !it.isClientPlacement() && !OrbSideSystem.isLocalMission(it) }
+        ?.let { OrbRemoteGoal.phase(it.str("status", "state"), it.str("terminal_reason") ?: OrbJSON.str(it.dict("execution"), "terminal_reason"), OrbRemoteGoal.hasPendingWork(it.raw)) }
     val effectiveProjectSlug = remember(currentMission, project) {
         currentMission?.str("project")?.takeIf { it.isNotEmpty() } ?: project.str("slug", "id") ?: project.id
     }
@@ -1083,7 +1142,12 @@ fun OrbConversationPage(
     val recoveryObservation = remember(missionId, core) {
         java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
     }
-    val historyLoadMutex = remember(missionId) { kotlinx.coroutines.sync.Mutex() }
+    val historyReads = remember(missionId) { mutableSetOf<kotlinx.coroutines.Job>() }
+    // Retry replaces the lock: a cancelled read holds it until its request ends.
+    var historyLoadMutex by remember(missionId) { mutableStateOf(kotlinx.coroutines.sync.Mutex()) }
+    var activityRead by remember(missionId) { mutableStateOf(false) }
+    var activityFailed by remember(missionId) { mutableStateOf(false) }
+    var activityStalled by remember(missionId) { mutableStateOf(false) }
 
     fun mergeMissionEvents(existing: List<OrbRow>, incoming: List<OrbRow>): List<OrbRow> {
         if (incoming.isEmpty()) return existing
@@ -1165,7 +1229,7 @@ fun OrbConversationPage(
         mState.followUps = mState.followUps.reconciled(deliveredMessagesFrom(messages, events, id))
     }
 
-    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) = historyLoadMutex.withLock {
+    suspend fun readHistory(targetId: String, retryAnswer: Boolean) = historyLoadMutex.withLock {
         val account = OrbDisk.currentScope()
         val clearEpoch = OrbReadCache.clearEpoch()
         val mutation = OrbReadCache.missionMutationGeneration(targetId)
@@ -1199,6 +1263,23 @@ fun OrbConversationPage(
                         val maxPayload = 256
                         val savedHistory = OrbConversationHistory.forMission(OrbReadCache.loadRowsAsync("mission_msgs_$cid"), cid)
                             .filter { it.raw["inbox_preview"] != true }
+                        if (OrbSideSystem.isDirectLocalMissionId(cid)) {
+                            val origin = OrbSideSystem.fetchLocalOrigin(core, cid)
+                            anyFetchOk = true
+                            val existingForCid = OrbConversationHistory.forMission(
+                                if (cid == targetId) events else OrbReadCache.loadRowsAsync("mission_events_$cid"),
+                                cid
+                            )
+                            val directHist = origin?.rows("history")?.mapIndexed { idx, row ->
+                                val ts = row.str("created_at") ?: origin.str("created_at") ?: java.time.Instant.now().toString()
+                                OrbRow("local-origin-$cid-$idx", row.raw + ("created_at" to ts) + ("mission_id" to cid))
+                            }.orEmpty().ifEmpty { savedHistory }
+                            if (cid == targetId && origin != null) {
+                                latestDetailForTarget = origin
+                                currentMission = origin
+                            }
+                            return@async Triple(cid, directHist, existingForCid)
+                        }
                         val conversationCursor = savedHistory.takeIf { it.isNotEmpty() && it.all { row -> row.int("sequence") != null } }?.maxOf { it.int("sequence")!! }
                         val conversationSuffix = conversationCursor?.let { "&since_seq=$it" } ?: ""
                         val knownCloudHint = allMissions.firstOrNull { it.id == cid }?.str("backend")?.startsWith("cloud_") == true ||
@@ -1255,7 +1336,7 @@ fun OrbConversationPage(
                             detail = OrbJSON.dict(openBundle["mission"])
                             val spineRows = OrbTranscriptLattice.spine(openBundle)
                             if (cid == targetId && account == OrbDisk.currentScope() && clearEpoch == OrbReadCache.clearEpoch()) {
-                                val page = OrbTranscriptLattice().open(openBundle)
+                                val page = OrbTranscriptLattice().open(openBundle, since)
                                 pageCoverage = page.appliedThrough(since)
                                 telemetry.observeContext(page.context)
                                 contextUsage = telemetry.context
@@ -1448,6 +1529,9 @@ fun OrbConversationPage(
                         }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
+                                if (currentMission?.id != cid) return@withContext
+                                val known = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == cid }, currentMission?.takeIf { it.id == cid })
+                                if (known != null && OrbMissionTree.newestMission(OrbRow(cid, detail), known) === known) return@withContext
                                 val fetchedEpoch = OrbJSON.dateEpochMs(OrbJSON.str(detail, "updated_at"))
                                 val currentEpoch = OrbJSON.dateEpochMs(currentMission?.str("updated_at"))
                                 val pendingLocal = mState.settingsSaveGeneration != settingsGenBefore || mState.settingsSaveJob != null
@@ -1539,6 +1623,7 @@ fun OrbConversationPage(
                 }
             }
 
+            if (currentMission?.id != targetId) return@withLock
             if (recoveryStarted && (delivery == null || !current())) return@withLock
             if (reset) {
                 messages = messages.filter(OrbConversationHistory::isOptimisticLocal)
@@ -1568,7 +1653,7 @@ fun OrbConversationPage(
             val effectiveMission = latestDetailForTarget ?: liveRow
             val effectiveWorking = isSending || handoffActive || (effectiveMission != null && OrbMissionTree.isLive(effectiveMission))
             val targetEvents = OrbConversationHistory.forMission(events, targetId).ifEmpty { events }
-            if (targetId == missionId) {
+            if (targetId == currentMission?.id) {
                 if (bundledQueuePresent) {
                     val lastSequence = maxOf(
                         lastMissionSequence(events, targetId) ?: Long.MIN_VALUE,
@@ -1596,16 +1681,20 @@ fun OrbConversationPage(
             if (t is kotlinx.coroutines.CancellationException) throw t
             OrbLog.w(OrbLog.Category.Network, "conversation history load failed", t)
         }
-        // Offline / airplane-mode fallback for local SideSystem missions: hydrate from
-        // orb-locald when remote Core is unreachable so we never clobber the conversation.
-        if (!anyFetchOk && OrbSideSystem.isInstalled(sideSystemContext) &&
-            (launchedLocallyId == targetId || OrbSideSystem.isLocalMission(currentMission))
+        // Offline / airplane-mode fallback for local Direct (:8090) & SideSystem missions: hydrate from
+        // local state when remote Core is unreachable so we never clobber the conversation.
+        if (!anyFetchOk && (
+                OrbSideSystem.isDirectLocalMissionId(targetId) ||
+                    OrbSideSystem.isDirectLocalMission(currentMission) ||
+                    (OrbSideSystem.isInstalled(sideSystemContext) &&
+                        (launchedLocallyId == targetId || OrbSideSystem.isLocalMission(currentMission)))
+                )
         ) {
             val origin = OrbSideSystem.fetchLocalOrigin(core, targetId)
             val poll = OrbSideSystem.pollLocalRun(targetId)
             if (origin != null) {
                 anyFetchOk = true
-                if (targetId == missionId) {
+                if (targetId == currentMission?.id) {
                     currentMission = origin
                     core.upsertMissionInMemory(origin)
                     val originHist = origin.rows("history")
@@ -1623,6 +1712,12 @@ fun OrbConversationPage(
                 anyFetchOk = true
             }
         }
+        // Some helpers turn a cancellation into a plain failure. A replaced read must not report one.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (targetId == currentMission?.id) {
+            activityRead = activityRead || anyFetchOk
+            activityFailed = !anyFetchOk
+        }
         // Surface a failed first load instead of a silent empty screen; later polls
         // keep failing quietly while cached turns are on screen.
         if (!historySettled) {
@@ -1631,6 +1726,30 @@ fun OrbConversationPage(
                 errorMessage = "Couldn't load this conversation."
             }
         }
+    }
+
+    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) {
+        try {
+            coroutineScope {
+                val job = coroutineContext[kotlinx.coroutines.Job]
+                job?.let { historyReads.add(it) }
+                try { readHistory(targetId, retryAnswer) } finally { job?.let { historyReads.remove(it) } }
+            }
+        } catch (_: CancellationException) {
+            // Retry replaced this read. Stop only if the caller itself was cancelled.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        }
+    }
+
+    /** Drop a stalled read and start over. A cancelled read writes nothing when it finally answers. */
+    fun retryActivity() {
+        val id = missionId ?: return
+        activityRead = false
+        activityFailed = false
+        activityStalled = false
+        historyReads.toList().forEach { it.cancel() }
+        historyLoadMutex = kotlinx.coroutines.sync.Mutex()
+        scope.launch { loadHistory(id) }
     }
 
     fun scheduleCoalescedHistoryRefresh(targetId: String) {
@@ -1644,11 +1763,11 @@ fun OrbConversationPage(
 
     DisposableEffect(missionId) {
         val id = missionId
-        if (!id.isNullOrEmpty()) {
+        if (!id.isNullOrEmpty() && !OrbSideSystem.isDirectLocalMissionId(id)) {
             OrbWarmSyncCoordinator.noteOpened(core, id)
         }
         onDispose {
-            if (!id.isNullOrEmpty()) {
+            if (!id.isNullOrEmpty() && !OrbSideSystem.isDirectLocalMissionId(id)) {
                 OrbWarmSyncCoordinator.noteClosed(core, id)
             }
         }
@@ -1657,6 +1776,7 @@ fun OrbConversationPage(
     // Live multiplexed WS / SSE stream via OrbWarmSyncCoordinator (applies live events directly in memory)
     LaunchedEffect(missionId, lifecycleOwner) {
         val id = missionId ?: return@LaunchedEffect
+        if (OrbSideSystem.isDirectLocalMissionId(id)) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val sinceSeq = appliedThrough ?: OrbTranscriptLattice().join(targetMissionEvents(events, id)).appliedThrough(null)
             val token = OrbWarmSyncCoordinator.attachMissionListener(
@@ -1664,7 +1784,7 @@ fun OrbConversationPage(
                 missionId = id,
                 sinceSeq = sinceSeq
             ) { evType, parsed, storedRow ->
-                if (id != missionId) return@attachMissionListener
+                if (id != currentMission?.id) return@attachMissionListener
                 mState.streamConnected = evType != "disconnected"
                 if (evType == "mission_status_changed") {
                     livePlanFailure = OrbGooglePlan.failure(parsed)?.takeIf {
@@ -1718,17 +1838,12 @@ fun OrbConversationPage(
                         }
                     }
                     evType in setOf("mission_status_changed", "mission_completed", "turn_complete") -> {
-                        val newStatus = OrbJSON.str(parsed, "status")
-                        if (!newStatus.isNullOrEmpty()) {
-                            val cur = currentMission ?: liveRow
-                            if (cur != null) {
-                                currentMission = OrbRow(id, cur.raw + ("status" to newStatus))
-                            }
-                        }
-                        scope.launch(Dispatchers.Main) {
-                            loadHistory(id)
-                            core.refreshMissionsQuietly()
-                        }
+                        // Unordered frames invalidate history but cannot overwrite a confirmed snapshot.
+                        val cur = OrbMissionTree.newestMission(core.missions.value.firstOrNull { it.id == id }, currentMission?.takeIf { it.id == id })
+                        if (cur != null) OrbMissionTree.statusUpdate(cur, parsed)?.let { currentMission = it }
+                        scheduleCoalescedHistoryRefresh(id)
+                        // The warm coordinator already refreshes the mission list for these frames.
+                        if (evType != "mission_status_changed") scope.launch { core.refreshMissionsQuietly() }
                     }
                     evType == "goal_status" || evType == "goal_iteration" -> {
                         scheduleCoalescedHistoryRefresh(id)
@@ -1814,6 +1929,7 @@ fun OrbConversationPage(
                 OrbWarmSyncCoordinator.canSkipFullRefreshOnReopen(core, id)
             if (canSkipInitial && (messages.isNotEmpty() || events.isNotEmpty())) {
                 historySettled = true
+                activityRead = true
                 liveRow?.let { OrbMissionUnreadStore.markSeen(it) }
             } else {
                 loadHistory(id)
@@ -1835,25 +1951,47 @@ fun OrbConversationPage(
         }
     }
 
-    // Local SideSystem (orb-locald) live stream & completion poller: works fully offline
+    // Local Direct (:8090) & SideSystem (orb-locald) live stream & completion poller: works fully offline
     // (airplane mode) without needing remote Orb Core to relay events or final results.
     LaunchedEffect(missionId, isLocalOriginMission, isLive, lifecycleOwner) {
         val id = missionId ?: return@LaunchedEffect
         if (!isLocalOriginMission) return@LaunchedEffect
+        val isDirectLocal = OrbSideSystem.isDirectLocalMissionId(id)
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastStreamedText = ""
+            var lastStreamedThinking = ""
+            val turnThinkEventId = "direct-think-$id-${messages.size}"
+            val turnThinkSeq = (events.maxOfOrNull { it.int("sequence", "seq") ?: 0 } ?: 0) + 1
             while (isActive) {
                 val poll = OrbSideSystem.pollLocalRun(id)
                 if (id != missionId) break
                 if (poll != null) {
                     poll.sessionId?.let { localSessionId = it }
+                    if (poll.thinking.isNotEmpty() && poll.thinking != lastStreamedThinking) {
+                        lastStreamedThinking = poll.thinking
+                        val thinkRow = OrbRow(
+                            turnThinkEventId,
+                            mapOf(
+                                "event_id" to turnThinkEventId,
+                                "mission_id" to id,
+                                "type" to "thinking",
+                                "thinking" to poll.thinking,
+                                "sequence" to turnThinkSeq,
+                                "created_at" to java.time.Instant.now().toString()
+                            )
+                        )
+                        events = events.filterNot { it.id == turnThinkEventId } + thinkRow
+                    }
                     if (!poll.done) {
                         if (poll.text.isNotEmpty() && poll.text != lastStreamedText) {
                             lastStreamedText = poll.text
                             live.replace(poll.text)
                         }
-                        delay(400L)
+                        delay(if (isDirectLocal) 120L else 400L)
                         continue
+                    }
+                    if (lastStreamedThinking.isNotEmpty()) {
+                        OrbReadCache.saveRows(eventsCacheKey, events)
                     }
                     // Local run finished: commit final reply & status locally.
                     val origin = OrbSideSystem.fetchLocalOrigin(core, id)
@@ -2059,13 +2197,13 @@ fun OrbConversationPage(
         scope.launch {
             try {
                 mState.settingsSaveJob?.join()
-                val cyber = OrbCyberAccess.requireFollowUp(core, id, content)
                 val msgBody = mutableMapOf<String, Any?>(
                     "content" to content,
                     "mission_id" to id,
                     "queue_followup" to true,
                     "client_message_id" to clientId
                 )
+                val cyber = OrbCyberAccess.requireFollowUp(core, id, content) { msgBody.requestLocalTurn(it) }
                 if (cyber != null) {
                     msgBody["cyber_access"] = cyber.mode.wire
                     if (!cyber.revision.isNullOrEmpty()) msgBody["cyber_revision"] = cyber.revision
@@ -2250,10 +2388,11 @@ fun OrbConversationPage(
                     mState.settingsSaveJob?.join()
                     if (!currentEditor()) return@launch
                     val row = currentMission
+                    val isDirectRow = OrbSideSystem.isDirectLocalMissionId(existingId) || OrbSideSystem.isDirectLocalMission(row)
                     val rowBackend = row?.str("backend", "harness", "backend_id").orEmpty()
                     val persistedModel = row?.str("model_override") ?: ""
                     val desiredModel = selectedModel.trim()
-                    if (row?.isParticipant != true && !rowBackend.startsWith("cloud_") && !(isLocalOriginMission && (row?.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) && (rowBackend.isEmpty() || selectedBackend == rowBackend) && desiredModel != persistedModel) {
+                    if (!isDirectRow && row?.isParticipant != true && !rowBackend.startsWith("cloud_") && !(isLocalOriginMission && (row?.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) && (rowBackend.isEmpty() || selectedBackend == rowBackend) && desiredModel != persistedModel) {
                         val updated = OrbJSON.dict(
                             core.request(
                                 path = "/api/control/missions/${core.encodeComponent(existingId)}/settings",
@@ -2267,7 +2406,21 @@ fun OrbConversationPage(
                             core.upsertMissionInMemory(savedRow)
                         }
                     }
-                    if (isLocalOriginMission && row != null && (row.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) {
+                    if (isDirectRow) {
+                        val baseMission = row ?: OrbRow(existingId, mapOf("id" to existingId, "backend" to OrbSideSystem.DIRECT_LINFER_BACKEND))
+                        val updatedRow = OrbSideSystem.sendDirectLocalFollowUp(
+                            mission = baseMission,
+                            prompt = finalPrompt,
+                            model = desiredModel,
+                            effort = cloudState.selectedCloudEffort,
+                            existingMessages = messages
+                        )
+                        currentMission = updatedRow
+                        core.upsertMissionInMemory(updatedRow)
+                        OrbReadCache.saveRowsMemoryOnly(messagesCacheKey, messages)
+                        errorMessage = null
+                        if (editor.draft.token == sendToken) editor.update(OrbSendDraft(mode = editor.draft.mode))
+                    } else if (isLocalOriginMission && row != null && (row.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) {
                         val updatedRow = OrbSideSystem.sendLocalFollowUp(
                             core = core,
                             mission = row,
@@ -2299,6 +2452,7 @@ fun OrbConversationPage(
                             "content" to finalPrompt,
                             "client_message_id" to clientId
                         )
+                        msgBody.requestLocalTurn(row)
                         val cyber = cyberAssertion ?: cyberSelection
                         if (rowBackend == "codex" && cyber != null) {
                             msgBody["cyber_access"] = cyber.mode.wire
@@ -2393,8 +2547,28 @@ fun OrbConversationPage(
                         nativeBody
                     }
 
-                    val launchedLocally = !isCloudService && selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
-                    val row = if (launchedLocally) {
+                    val launchDirectPhone = OrbSideSystem.shouldUseDirectPhoneMode(
+                        selectedModel = selectedModel,
+                        selectedNodeId = selectedNodeId,
+                        selectedWorkspaceId = selectedWorkspaceId,
+                        isCloudService = isCloudService
+                    )
+                    val launchSideSystemLocal = OrbSideSystem.shouldUseSideSystemLocalMode(
+                        selectedNodeId = selectedNodeId,
+                        selectedWorkspaceId = selectedWorkspaceId,
+                        isCloudService = isCloudService
+                    )
+                    val launchedLocally = launchDirectPhone || launchSideSystemLocal
+                    val row = if (launchDirectPhone) {
+                        OrbSideSystem.launchDirectLocalMission(
+                            projectSlug = slug,
+                            folder = cleanFolder,
+                            prompt = finalPrompt,
+                            model = selectedModel,
+                            effort = cloudState.selectedCloudEffort,
+                            title = OrbJSON.cleanTitle(baseText).take(72)
+                        )
+                    } else if (launchSideSystemLocal) {
                         OrbSideSystem.launchLocalMission(
                             core = core,
                             projectSlug = slug,
@@ -2456,7 +2630,7 @@ fun OrbConversationPage(
                             historySettled = true
                         }
                         core.refreshMissionsQuietly()
-                        if (!launchedLocally || core.isMultiplexSyncHealthy) {
+                        if ((!launchedLocally || core.isMultiplexSyncHealthy) && !OrbSideSystem.isDirectLocalMissionId(row.id)) {
                             loadHistory(row.id)
                         }
                     }
@@ -2607,7 +2781,12 @@ fun OrbConversationPage(
                 if (isLocalOriginMission) {
                     OrbSideSystem.stopLocalRun(id)
                 }
-                if (isCloudMission) {
+                if (OrbSideSystem.isDirectLocalMissionId(id)) {
+                    OrbSideSystem.fetchLocalOrigin(core, id)?.let { updated ->
+                        currentMission = updated
+                        core.upsertMissionInMemory(updated)
+                    }
+                } else if (isCloudMission) {
                     core.request("/api/control/missions/${core.encodeComponent(id)}/cloud/cancel", method = "POST")
                 } else if (!isLocalOriginMission || core.isMultiplexSyncHealthy) {
                     orbTry(OrbLog.Category.Network, "/api/control/missions") {
@@ -2697,14 +2876,29 @@ fun OrbConversationPage(
     // The transcript is rebuilt when history changes; a streaming frame only adds its bubble.
     // Changes on the first delta and on clear only; the text itself is read by the bubble.
     val hasStreamingText = live.hasText
-    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow) {
+    val thoughtPieces = (currentMission ?: liveRow)?.str("backend")?.lowercase() in setOf("claudecode", "claude", "pi")
+    val baseTurns = remember(messages, events, hasStreamingText, isLive, liveRow, thoughtPieces) {
         OrbTimelineBuilder.buildBase(
             messages = messages,
             events = events,
             hasStreamingText = hasStreamingText,
             isLive = isLive,
-            startedAt = liveRow?.str("root_started_at", "started_at", "created_at")
+            startedAt = liveRow?.str("root_started_at", "started_at", "created_at"),
+            thoughtPieces = thoughtPieces
         )
+    }
+    val activityLoad = OrbActivityLoad.of(
+        live = isLive && !isLocalOriginMission,
+        empty = !hasStreamingText && baseTurns.turns.none { it is OrbTurn.WorkFold && it.isLive && (it.steps.isNotEmpty() || it.narration.isNotEmpty()) },
+        read = activityRead,
+        failed = activityFailed,
+        stalled = activityStalled
+    )
+    LaunchedEffect(missionId, activityLoad == OrbActivityLoad.Loading) {
+        if (activityLoad == OrbActivityLoad.Loading) {
+            delay(OrbActivityLoad.STALL_MS)
+            activityStalled = true
+        }
     }
     val allTurns = remember(baseTurns, hasStreamingText) { OrbTimelineBuilder.withLiveBubble(baseTurns, hasStreamingText) }
 
@@ -3408,6 +3602,8 @@ fun OrbConversationPage(
                         val workingLabel = when {
                             handoffActive -> "Sending…"
                             slotWait != null -> slotWait.label
+                            turn.isLive && activityLoad == OrbActivityLoad.Loading -> "Loading activity…"
+                            turn.isLive && activityLoad == OrbActivityLoad.Retry -> "Activity hasn’t loaded"
                             turn.isLive -> missionId?.let { OrbPresentation.activity(it) }?.takeIf { it.isNotEmpty() }
                             else -> null
                         }
@@ -3426,6 +3622,7 @@ fun OrbConversationPage(
                                     }.getOrNull()
                                 },
                                 onPreviewFile = { fileState.previewFilePath = it },
+                                onRetry = if (turn.isLive && activityLoad == OrbActivityLoad.Retry) ({ retryActivity() }) else null,
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = mState.isForcingSlot
                             )
@@ -3994,6 +4191,10 @@ private fun OrbRenameConversationDialog(
     )
 }
 
+/** "smart · openai/gpt-6.3-astra · Working": the chosen route, the model that answered, the state. */
+internal fun missionAgentSummary(agent: String, servedModel: String?, status: String): String =
+    listOf(agent, servedModel.orEmpty(), status).filter { it.isNotBlank() }.joinToString(" · ")
+
 @Composable
 private fun OrbConversationHeaderMenu(
     expanded: Boolean,
@@ -4044,14 +4245,27 @@ private fun OrbConversationHeaderMenu(
             }
             val shortModel = selectedModel.substringAfterLast('/')
             val agentText = shortModel.ifEmpty { OrbAgentCatalog.backendLabel(selectedBackend.ifEmpty { "Agent" }, backends) }
-            val summary = listOf(agentText, statusText).filter { it.isNotEmpty() }.joinToString(" · ")
+            // A route such as builtin/smart can move between models, so ask each time the menu opens.
+            var servedModel by remember(missionId, selectedModel) { mutableStateOf<String?>(null) }
+            LaunchedEffect(expanded, missionId, selectedModel) {
+                if (!expanded || isCloudMission) return@LaunchedEffect
+                try {
+                    val detail = core.fetchDict("/api/control/missions/${core.encodeComponent(missionId)}?include_history=false")
+                    servedModel = OrbJSON.str(detail, "served_model")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The menu still works without this detail.
+                }
+            }
+            val summary = missionAgentSummary(agentText, servedModel, statusText)
             if (summary.isNotEmpty()) {
                 Text(
                     text = summary,
                     color = OrbStyle.textMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
@@ -4539,6 +4753,7 @@ internal fun OrbAssistantTurnView(
 fun OrbWorkFoldView(
     fold: OrbTurn.WorkFold,
     onPreviewFile: (String) -> Unit,
+    onRetry: (() -> Unit)? = null,
     onForceSlot: (() -> Unit)? = null,
     forceSlotPending: Boolean = false,
     loadDetails: (suspend (String) -> String?)? = null
@@ -4677,6 +4892,20 @@ fun OrbWorkFoldView(
                     .weight(1f, fill = false)
                     .orbShimmer(active = fold.isLive)
             )
+            if (onRetry != null) {
+                Text(
+                    text = "Retry",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .border(1.dp, OrbStyle.borderStrong, CircleShape)
+                        .orbPressClickable(onClick = onRetry)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("activity-retry")
+                )
+            }
             if (fold.isLive && onForceSlot != null) {
                 Box(
                     modifier = Modifier
@@ -5118,7 +5347,7 @@ private fun OrbConversationTopBar(
                 )
                 if (liveRow != null && OrbMissionTree.isGoal(liveRow)) {
                     Text(
-                        text = remoteGoalPhase?.let { OrbRemoteGoal.label(it, (liveRow.raw["goal_iteration"] as? Number)?.toInt() ?: 0) } ?: "Goal",
+                        text = remoteGoalPhase?.let { OrbRemoteGoal.displayLabel(it, liveRow) } ?: "Goal",
                         color = OrbStyle.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -5698,12 +5927,13 @@ private fun OrbConversationComposerArea(
                                 ?.str("name", "title", "slug")
                                 ?.replace(Regex("-[0-9a-f]{8}$"), "")
                         }
-                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, nodes, selectedBackend, missionDeviceLabel) {
+                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, selectedWorkspaceId, selectedModel, nodes, selectedBackend, missionDeviceLabel) {
                             val isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
                             when {
                                 isCloudService -> null
                                 missionDeviceLabel != null -> missionDeviceLabel
                                 !selectedWorkspaceName.isNullOrEmpty() -> selectedWorkspaceName
+                                OrbSideSystem.shouldUseDirectPhoneMode(selectedModel, selectedNodeId, selectedWorkspaceId, isCloudService) -> "Phone (:8090)"
                                 OrbManagedMachines.isAutoManagedTarget(selectedNodeId) ->
                                     OrbManagedMachines.autoManagedLabel(selectedNodeId)
                                 selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
@@ -5942,6 +6172,7 @@ private fun OrbConversationAgentSheetHost(
     var loading by remember(journal) { mutableStateOf(journal != null && !isCloudHandoffSheet) }
     var loadFailed by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     var corrupt by remember(journal, isCloudHandoffSheet) { mutableStateOf<OrbTransferJournal.Corrupt?>(null) }
+    var earlierFork by remember(journal, isCloudHandoffSheet) { mutableStateOf(false) }
     LaunchedEffect(journal, isCloudHandoffSheet) {
         if (journal != null && !isCloudHandoffSheet) {
             try {
@@ -5957,6 +6188,23 @@ private fun OrbConversationAgentSheetHost(
                 onErrorMessageChanged("Could not read the pending transfer. Reopen the agent picker to retry.")
             } finally { loading = false }
         }
+    }
+    // Offline: keep the saved request and its retry.
+    LaunchedEffect(journal, isCloudHandoffSheet, loading) {
+        val stored = receipt
+        if (journal == null || isCloudHandoffSheet || loading || isSending || stored == null) return@LaunchedEffect
+        try {
+            val created = journal.releaseAbandoned(stored) { id, _, _ ->
+                OrbJSON.dict(core.request("/api/control/missions/${core.encodeComponent(id)}",
+                    explicitBaseURL = endpoint, explicitToken = bearer, stillCurrent = active))
+                    ?: throw OrbError("Transfer response unavailable.")
+            }
+            if (created != null && active()) {
+                earlierFork = created
+                receipt = null
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
     }
     // Inspecting a target must not change the original conversation's harness.
     val original = activeCloudProvider ?: selectedBackend
@@ -6030,7 +6278,16 @@ private fun OrbConversationAgentSheetHost(
                 if (effectiveBackend == "hermes" || isCloudMission) cloudState.userEditedSelection = true
             }
         },
-        effortChoices = if (effectiveBackend == "hermes") cloudState.hermesEffortChoices else emptyList(),
+        effortChoices = when {
+            effectiveBackend == "hermes" -> cloudState.hermesEffortChoices
+            OrbSideSystem.isLocalNpuModel(effectiveModel) -> listOf(
+                OrbAgentCatalog.ModelChoice("none", "Fast (no <think>)"),
+                OrbAgentCatalog.ModelChoice("low", "Low"),
+                OrbAgentCatalog.ModelChoice("medium", "Medium"),
+                OrbAgentCatalog.ModelChoice("high", "High")
+            )
+            else -> emptyList()
+        },
         selectedEffort = cloudState.selectedCloudEffort,
         onSelectEffort = { picked ->
             cloudState.selectedCloudEffort = picked
@@ -6114,7 +6371,9 @@ private fun OrbConversationAgentSheetHost(
         reviewAction = reviewAction,
         transferUnavailable = loadFailed,
         busy = isSending || loading,
-        transferError = listOfNotNull(preview, errorMessage).joinToString("\n"),
+        transferError = listOfNotNull(preview, errorMessage,
+            "An earlier transfer already opened another conversation. You can find it in your list.".takeIf { earlierFork && saved == null }
+        ).joinToString("\n"),
         onTransfer = if (currentMission != null && (!isCloudHandoffSheet || canCloudHandoff)) ({
             val targetBackend = if (effectiveBackend in setOf("cursor_cloud", "grok_bot", "hermes") || effectiveBackend.startsWith("cloud_")) {
                 backends.firstOrNull()?.str("id", "slug") ?: "claudecode"
@@ -6486,10 +6745,21 @@ fun OrbAgentPickerSheet(
     var activeSubPage by remember { mutableStateOf<String?>(null) }
     val pickerContext = LocalContext.current
     val sideSystemAvailable = remember(pickerContext) { OrbSideSystem.isInstalled(pickerContext) }
+    var directLinferReachable by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        directLinferReachable = OrbSideSystem.isDirectLinferReachable()
+    }
     val showLocalSideSystemRow = sideSystemAvailable && (workspaceQuery.isBlank() ||
         "local computer nixos sidesystem phone".contains(workspaceQuery.trim(), ignoreCase = true))
+    val isDirectPhoneActive = OrbSideSystem.shouldUseDirectPhoneMode(
+        selectedModel = selectedModel,
+        selectedNodeId = selectedNodeId,
+        selectedWorkspaceId = selectedWorkspaceId,
+        isCloudService = isCloudService
+    )
     val selectedMachineLabel = when {
         selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
+        isDirectPhoneActive -> OrbSideSystem.DIRECT_PHONE_LABEL
         selectedWorkspaceId.isNotEmpty() -> workspaces.firstOrNull { (it.str("id") ?: it.id) == selectedWorkspaceId }?.str("name") ?: selectedWorkspaceId
         selectedNodeId.isEmpty() || selectedNodeId == "core" -> "Orb Core"
         else -> selectedNodeId
@@ -6633,7 +6903,7 @@ fun OrbAgentPickerSheet(
                         }
                     }
                 } else if (activeSubPage == "model") {
-                    val showBonsai = selectedBackend in setOf("opencode", "pi")
+                    val showBonsai = !isCloudService && (directLinferReachable || sideSystemAvailable || selectedBackend in setOf("opencode", "pi") || OrbSideSystem.isLocalNpuModel(selectedModel))
                     var modelQuery by remember(selectedBackend) { mutableStateOf("") }
                     val hasRoutingChains = showBonsai && modelChoices.any { it.label.startsWith("Routing — ") }
                     val trimmedModelQuery = modelQuery.trim()
@@ -6968,8 +7238,8 @@ fun OrbAgentPickerSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (sideSystemAvailable) {
-                                val localNpuSelected = selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && OrbSideSystem.isLocalNpuModel(selectedModel)
+                            if (directLinferReachable || sideSystemAvailable) {
+                                val localNpuSelected = OrbSideSystem.isLocalNpuModel(selectedModel)
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -6977,19 +7247,17 @@ fun OrbAgentPickerSheet(
                                         .background(if (localNpuSelected) Color(0xFF1A3A2A) else OrbStyle.surface)
                                         .border(1.dp, if (localNpuSelected) Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
                                         .orbPressClickable {
-                                            val targetBackend = OrbSideSystem.resolveLocalNpuBackend(selectedBackend)
-                                            if (targetBackend != selectedBackend) {
-                                                onSelectBackend(targetBackend)
-                                            }
                                             onSelectModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
-                                            onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
+                                            if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID) {
+                                                onSelectNodeId("core", false)
+                                            }
                                         }
                                         .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
-                                    Text("Local NPU", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("Local (:8090)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
                             if (sortedNodes.any { (it.str("id") ?: it.id) == "m2air" }) {
@@ -7105,7 +7373,7 @@ fun OrbAgentPickerSheet(
                                 Icon(
                                     imageVector = deviceIconFor(selectedMachineLabel),
                                     contentDescription = null,
-                                    tint = if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID) Color(0xFF4ADE80) else OrbStyle.textSecondary,
+                                    tint = if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID || isDirectPhoneActive) Color(0xFF4ADE80) else OrbStyle.textSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(selectedMachineLabel, color = OrbStyle.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

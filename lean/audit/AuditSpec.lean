@@ -23,6 +23,7 @@
 import Lean
 import Orb.Spec
 import Orb.RecoverySpec
+import Orb.States
 import Orb.LineageSpec
 import Orb.SnapshotAdmissionSpec
 import Orb.SendSpec
@@ -119,6 +120,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   let measurementSpec := (← moduleConsts env `Orb.AnswerMeasurementSpec) ++
     (← moduleConsts env `Orb.AnswerMeasurementWireSpec)
   let sendSpec ← moduleConsts env `Orb.SendSpec
+  let states ← moduleConsts env `Orb.States
   let lineage ← moduleConsts env `Orb.Lineage
   let lineageSpec ← moduleConsts env `Orb.LineageSpec
   let mutants ← moduleConsts env `Orb.MutantSuite
@@ -138,7 +140,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for req in requiredMetaSpecs do
     unless env.contains req do
       errors := errors.push s!"missing required Meta-Spec in Orb.Spec: {req}"
-  for n in kernel ++ spec ++ send ++ measurement ++ sendSpec ++ measurementSpec ++ lineage ++ lineageSpec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
+  for n in kernel ++ states ++ spec ++ send ++ measurement ++ sendSpec ++ measurementSpec ++ lineage ++ lineageSpec ++ lifecycle ++ lifecycleEffectFence ++ lifecycleSpec ++ harnessCloud ++ harnessCloudSpec ++ managedNode ++ managedNodeSpec ++ allMutants do
     let some ci := env.find? n | continue
     if ci matches .axiomInfo _ then
       errors := errors.push s!"{n}: declares an axiom"
@@ -147,7 +149,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
       unless allowedAxioms.contains a do
         errors := errors.push s!"{n}: depends on {a}"
   let mut theorems : Nat := 0
-  for n in spec ++ sendSpec ++ measurementSpec ++ lineageSpec ++ lifecycleSpec ++ harnessCloudSpec ++ managedNodeSpec ++ allMutants do
+  for n in states ++ spec ++ sendSpec ++ measurementSpec ++ lineageSpec ++ lifecycleSpec ++ harnessCloudSpec ++ managedNodeSpec ++ allMutants do
     let some (.thmInfo t) := env.find? n | continue
     theorems := theorems + 1
     if let some reason := checkTheoremVacuity t.type then
@@ -191,4 +193,4 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
     errors := errors.push s!"audit found {theorems} theorems / {exports} exports / {metaStepSpecs} MetaStepSpecs / {mutantKills} mutant kills; expected theorems > 0, exports > 0, metaStepSpecs >= 15, mutantKills >= 36"
   unless errors.isEmpty do
     throwError "Orb spec audit failed:\n{String.intercalate "\n" errors.toList}"
-  logInfo m!"Orb spec audit OK: {kernel.size + spec.size + send.size + sendSpec.size + measurement.size + measurementSpec.size + lineage.size + lineageSpec.size + lifecycle.size + lifecycleEffectFence.size + lifecycleSpec.size + harnessCloud.size + harnessCloudSpec.size + managedNode.size + managedNodeSpec.size + allMutants.size} declarations, {theorems} theorems ({mutantKills} mutant kills), {exports} exports, {metaStepSpecs} MetaStepSpec instances, 10 Meta-Specs + adversarial self-test verified, axioms ⊆ {allowedAxioms}"
+  logInfo m!"Orb spec audit OK: {kernel.size + states.size + spec.size + send.size + sendSpec.size + measurement.size + measurementSpec.size + lineage.size + lineageSpec.size + lifecycle.size + lifecycleEffectFence.size + lifecycleSpec.size + harnessCloud.size + harnessCloudSpec.size + managedNode.size + managedNodeSpec.size + allMutants.size} declarations, {theorems} theorems ({mutantKills} mutant kills), {exports} exports, {metaStepSpecs} MetaStepSpec instances, 10 Meta-Specs + adversarial self-test verified, axioms ⊆ {allowedAxioms}"

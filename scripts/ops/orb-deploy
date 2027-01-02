@@ -6,15 +6,15 @@
 #                                            (survives the SSH session; `journalctl -u orb-deploy`)
 #
 # Steps: fetch, check out exactly that commit, take the binaries CI built and
-# tested for that exact Git tree (scripts/orb_release.py fetch: same-repository
+# tested for its Core sources (scripts/orb_release.py fetch --rev: same-repository
 # ci.yml run, SHA-256 verified), install to dev and health-check, run the dev
 # canaries (orb-deploy-canary), then prod with a backup and automatic rollback. A failed step stops the run and leaves prod
 # untouched (or restored).
 #
-# Without a CI release for the tree (CI still running, a docs-only push, no
-# GitHub token) it falls back to the CI-parity local build and Core self-test.
-# ORB_DEPLOY_BUILD=1 forces the local build; ORB_DEPLOY_SELFTEST=1 also re-runs
-# the self-tests on CI binaries.
+# While CI has no such build yet, or GitHub is unreachable, it changes nothing, logs
+# "waiting" and exits 75: run it again later. It never compiles on its own.
+# ORB_DEPLOY_BUILD=1 builds here instead, with CI's own script, and runs the self-tests;
+# ORB_DEPLOY_SELFTEST=1 also re-runs the self-tests on CI binaries.
 # One run at a time; a local build refuses to start while another Lean build runs.
 set -euo pipefail
 # `--detach` runs under systemd-run, which sets no HOME; the build script, Lean
@@ -49,8 +49,9 @@ if [[ $DETACH == 1 ]]; then
     SETENV+=("--setenv=$name=${!name}")
   done < <(compgen -e | grep '^ORB_DEPLOY_' || true)
   systemctl reset-failed orb-deploy.service 2>/dev/null || true
+  # 75 (waiting for CI) is not a failed unit.
   exec systemd-run --unit=orb-deploy --collect --quiet --no-block "${SETENV[@]}" \
-    --property=Description="Orb Core deploy $*" "$(readlink -f "$0")" "$@"
+    --property=SuccessExitStatus=75 --property=Description="Orb Core deploy $*" "$(readlink -f "$0")" "$@"
 fi
 
 if [[ $NODES_STATUS == 1 || $NODES_DRY_RUN == 1 ]]; then
@@ -146,7 +147,6 @@ if [[ $DEV_ONLY == 1 && "$REF" =~ ^[0-9a-f]{40}$ ]] && ! git cat-file -e "$REF^{
 fi
 [[ "$REF" == "master" ]] && REF=origin/master
 SHA="$(git rev-parse --verify "$REF^{commit}")"
-say "deploy $SHA (dev${DEV_ONLY:+ only=$DEV_ONLY})"
 git checkout --quiet --force --detach "$SHA"
 git clean -fdq -- lean/OrbCore/OrbCore lean/OrbNode/OrbNode lean/OrbBin/OrbBin lean/Orb   # stale untracked sources only; build caches are ignored files
 
@@ -161,6 +161,31 @@ self_test() { # orb-core-test, orb-node-test
 
 TREE_HASH="$(git rev-parse "$SHA^{tree}")"
 RELEASE_DIR="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}/$TREE_HASH"
+
+# Resolve the release before the "deploy" line. orb-auto-deploy reads that line as an attempt
+# that must end healthy, and waiting for CI is not an attempt.
+FROM_CI=0
+release_rc=0
+if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
+  # Root-only directory: the verified binaries are run as root.
+  { install -d -m 700 "$(dirname "$RELEASE_DIR")" &&
+    release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --rev "$SHA" --dest "$RELEASE_DIR")"
+  } || release_rc=$?
+  if [[ $release_rc == 75 ]]; then
+    say "waiting for a CI build of $SHA; nothing changed (ORB_DEPLOY_BUILD=1 builds here instead)"
+    exit 75
+  fi
+fi
+say "deploy $SHA (dev${DEV_ONLY:+ only=$DEV_ONLY})"
+if [[ $release_rc != 0 ]]; then
+  say "the CI release could not be verified or unpacked; nothing changed"
+  exit 1
+fi
+if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
+  FROM_CI=1
+  say "CI release $(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("commit","?")[:12], d.get("source_run",""))' "$release_json")"
+fi
+
 # The official SDK accepts secret updates over stdin through Core's embedded adapter.
 # Stage the versioned dependencies completely before either service starts using them.
 BW_SDK_DIR=/usr/local/lib/orb/bitwarden-sdk-2.1.0
@@ -174,19 +199,6 @@ if command -v bws >/dev/null && [[ ! -d "$BW_SDK_DIR" ]]; then
   fi
   chmod -R a+rX "$BW_SDK_STAGE"
   mv -T "$BW_SDK_STAGE" "$BW_SDK_DIR"
-fi
-
-FROM_CI=0
-if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
-  say "fetch CI release for tree $TREE_HASH"
-  # Root-only directory: the verified binaries are run as root.
-  if install -d -m 700 "$(dirname "$RELEASE_DIR")" &&
-     release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --tree "$TREE_HASH" --dest "$RELEASE_DIR")"; then
-    FROM_CI=1
-    say "CI release $(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("commit","?")[:12], d.get("source_run",""))' "$release_json")"
-  else
-    say "no usable CI release for this tree; building locally"
-  fi
 fi
 
 if [[ $FROM_CI == 1 ]]; then
@@ -221,6 +233,17 @@ else
     MCP_BIN="$TREE/lean/OrbBin/.lake/build/bin/sandboxed-mcp"
     PRIVD_BIN="$TREE/lean/OrbBin/.lake/build/bin/orb-privd"
   fi
+fi
+# Workers on another architecture get their own CI build. Without one they silently keep the last
+# binary Core has for them, so a missing build is reported and never blocks x86_64.
+AARCH64_RELEASES="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}-aarch64"
+NODE_BIN_AARCH64=""
+if aarch64_error="$(python3 "$TREE/scripts/orb_release.py" fetch --arch aarch64 --rev "$SHA" --dest "$AARCH64_RELEASES/$TREE_HASH" 2>&1 >/dev/null)"; then
+  NODE_BIN_AARCH64="$AARCH64_RELEASES/$TREE_HASH/sandboxed-node"
+  touch "$AARCH64_RELEASES/$TREE_HASH"  # the newest, so pruning keeps it
+  ls -1dt "$AARCH64_RELEASES"/*/ | tail -n +6 | xargs -r rm -rf || true
+else
+  say "WARNING: no aarch64 worker for this tree (${aarch64_error##*$'\n'}); aarch64 nodes keep their current build"
 fi
 # Keep the last few fetched releases; one is about 150 MB.
 ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf || true
@@ -293,7 +316,7 @@ PY
   }
   trap rollout_exit EXIT
   for dst in /usr/local/bin/{orb-core,orb-core-dev,sandboxed-node,sandboxed-mcp} \
-      /usr/local/sbin/{orb-privd,orb-monitor,orb-sidecar-guard,orb-dev-autodeploy,orb-deploy-canary,devapi} \
+      /usr/local/sbin/{orb-privd,orb-deploy,orb-auto-deploy,orb-monitor,orb-sidecar-guard,orb-dev-autodeploy,orb-deploy-canary,devapi} \
       /usr/local/libexec/{orb-env,env-migration.json} \
       "$GUEST_NODE" /usr/local/lib/orb/orb-node-provision.sh \
       /etc/systemd/system/sandboxed-sh-{dev,prod}.service.d/{30-build,31-catalog}.conf \
@@ -394,6 +417,9 @@ OPS_TARGETS=(
   "/usr/local/libexec/orb-env:755:$TREE/scripts/ops/orb-env"
   "/usr/local/libexec/env-migration.json:644:$TREE/scripts/ops/env-migration.json"
 )
+# The hourly scheduler decides what reaches production, so an unmerged commit on dev must not
+# replace it. It was hand-installed before, and merged fixes to it never reached this host.
+[[ $DEV_ONLY == 1 ]] || OPS_TARGETS+=("/usr/local/sbin/orb-auto-deploy:755:$TREE/scripts/ops/orb-auto-deploy")
 for spec in "${OPS_TARGETS[@]}"; do
   IFS=: read -r dst _ _ <<< "$spec"
   if [[ -f "$dst" ]]; then
@@ -536,7 +562,10 @@ cp -p /usr/local/bin/orb-core "$BACKUP"
 PLAIN_PROD_TOUCHED=1
 set_catalog sandboxed-sh-prod "$CATALOG"
 set_build sandboxed-sh-prod "$SHA"; systemctl daemon-reload
-install -m 755 "$BIN" /usr/local/bin/orb-core.new && mv /usr/local/bin/orb-core.new /usr/local/bin/orb-core
+# Two commands, not `install && mv`: errexit ignores a failure before `&&`, and prod would restart
+# on the old binary under the new build number and pass its health check.
+install -m 755 "$BIN" /usr/local/bin/orb-core.new
+mv /usr/local/bin/orb-core.new /usr/local/bin/orb-core
 install -m 755 "$NODE_BIN" "$GUEST_NODE.new"
 mv "$GUEST_NODE.new" "$GUEST_NODE"
 GUEST_NODE_BUILD_SHA256="$(sha256sum "$NODE_BIN" | cut -d' ' -f1)"
@@ -582,8 +611,25 @@ install -m 644 "$TREE/scripts/orb-node-provision.sh" /usr/local/lib/orb/orb-node
 publish_guest_provisioner() {
   mv /usr/local/lib/orb/orb-node-provision.sh.new /usr/local/lib/orb/orb-node-provision.sh
 }
+# Offer the aarch64 worker only once nothing can roll this deploy back. A failure here leaves those
+# nodes on their current build; production is already live, so it must not fail the deploy.
+publish_guest_aarch64() {
+  [[ -n "$NODE_BIN_AARCH64" ]] || return 0
+  local from dir
+  from="$(dirname "$NODE_BIN_AARCH64")"
+  dir="$(dirname "$GUEST_NODE")/aarch64"
+  # Copy both before renaming either, so a full disk cannot leave a mismatched pair.
+  if install -D -m 755 "$from/sandboxed-node" "$dir/sandboxed-node.new" &&
+      install -m 755 "$from/orb-privd" "$dir/orb-privd.new" &&
+      mv "$dir/orb-privd.new" "$dir/orb-privd" && mv "$dir/sandboxed-node.new" "$dir/sandboxed-node"; then
+    say "aarch64 worker sha256=$(sha256sum "$NODE_BIN_AARCH64" | cut -d' ' -f1) offered with $SHA"
+  else
+    say "WARNING: could not publish the aarch64 worker"
+  fi
+}
 if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_provisioner; fi
 STAGE_COMMITTED=1
+if [[ $ROLLOUT_NODES != 1 ]]; then publish_guest_aarch64; fi
 say "prod healthy on $SHA (backup $BACKUP)"
 # keep the five most recent backups
 ls -1t /usr/local/bin/orb-core.pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f
@@ -739,5 +785,6 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
     exit "$rc"
   }
   ROLLOUT_COMMITTED=1
+  publish_guest_aarch64
 fi
 say "done"

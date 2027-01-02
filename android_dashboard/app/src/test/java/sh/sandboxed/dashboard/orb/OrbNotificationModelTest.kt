@@ -53,6 +53,13 @@ class OrbNotificationModelTest {
         assertEquals("Codex stopped unexpectedly. Review the last actions before resuming.", OrbNotificationModel.failureCause(crash))
     }
 
+    @Test fun restartedWorkerExplainsRecoveryOnlyWhileStopped() {
+        val fields = mapOf("terminal_reason" to "remote_node_restarted")
+        assertEquals("Worker restarted. Review the last actions before resuming here.",
+            OrbMissionRecovery.interruption(mission("a", "failed", fields)))
+        assertNull(OrbMissionRecovery.interruption(mission("a", "active", fields)))
+    }
+
     private fun question(callId: String, prompt: String) = OrbInboxPendingInteraction(
         callId = callId, toolName = "AskUserQuestion", kind = "question", prompt = prompt, commandPreview = null,
         options = listOf(OrbInboxInteractionOption("Yes", true, emptyMap()), OrbInboxInteractionOption("No", false, emptyMap()))

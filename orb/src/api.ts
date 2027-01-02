@@ -938,6 +938,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Best-effort parse of a structured core error body. */
+export function errorBody(error: unknown): Record<string, unknown> | null {
+  if (!(error instanceof ApiError)) return null;
+  const text = error.detail.trim();
+  if (!text.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Typed `409 Conflict` classifications aligned with `OrbLocald.Spec.verifyLocalConflictDisposition` (`SM-23`, `SM-26`). */
 export type ConflictDispositionTag =
   | "stopping"
@@ -991,6 +1004,8 @@ export function noteAbort(request: string, reason: AbortReason, ms: number): voi
   note("request-aborted", entry);
   if (import.meta.env?.DEV) console.warn("[orb] request aborted", entry);
 }
+const isFetchFailure = (error: unknown) => error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+
 /** A failure that says nothing about the request itself: the connection
  * stalled, dropped or timed out, or a proxy answered for an unreachable Core.
  * Only idempotent operations may retry on it. */
@@ -998,7 +1013,7 @@ export function isTransientNetworkError(error: unknown): boolean {
   if (error instanceof ApiError) return GATEWAY_STATUSES.includes(error.status);
   if (error instanceof InvalidApiResponseError) return true;
   if (isAbortError(error)) return true;
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
@@ -1116,7 +1131,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
   if (error instanceof RequestTimeoutError || isAbortError(error)) return false;
   if (error instanceof InvalidApiResponseError) return error.streamReadFailed;
   // orb-locald already retried every edge for ~20 s before answering `upstream_unreachable`.
-  return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
+  return isFetchFailure(error);
 }
 
 async function sendRequest<T>(
@@ -1301,6 +1316,8 @@ export interface RemoteNodeView {
   quarantined_harnesses?: string[];
   admin_only?: boolean;
   core_colocated?: boolean;
+  /** Core relies on node behaviour this node does not report yet. */
+  outdated?: boolean;
 }
 
 /**
@@ -1416,6 +1433,8 @@ export interface Mission {
   scheduling?: { owner: "sandboxed"; durable: boolean; native_schedule_wakeup: boolean; native_cron: boolean; transport: "mcp" | "acp_mcp" | "local_command" | "unavailable" };
   continuation?: import("./continuations").ContinuationSummary | null;
   autonomous_decisions?: { question: string; chosen: string; reason: "timeout" | "afk"; timestamp: string }[];
+  /** "provider/model" that last answered when `model_override` names a route such as builtin/smart. */
+  served_model?: string | null;
   /** Authoritative pending direct children, including those absent from the sidebar. */
   live_children_count?: number;
   /** The mission that launched this one through the MCP, if any. */
@@ -2871,11 +2890,12 @@ export async function sendMissionMessage(
 ): Promise<MessageReceipt> {
   noteMissionMutated(id);
   const version = connectionVersion();
+  const checkConnection = () => { if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept."); };
   const replacementKey = `${version}:${id}:${clientMessageId}`;
   const createReplacement = async (body: CreateMissionBody): Promise<MessageReceipt> => {
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     const replacement = await createMission(body);
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     if (!replacement?.id || replacement.id === id) throw new Error("Invalid replacement receipt. Your draft is kept.");
     return { id: clientMessageId, queued: false, message_accepted: true, replacement };
   };
@@ -2891,7 +2911,7 @@ export async function sendMissionMessage(
     ? knownMission!
     : await postWhileTurnRuns(() => getMission(id, hasKnownContext ? { includeHistory: false } : undefined),
       () => connectionVersion() !== version, undefined, onRestarting);
-  if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+  checkConnection();
   const reopenIfNeeded = async (cur: Mission): Promise<Mission> => {
     if (cur.status !== "acknowledged" && cur.status !== "paused") return cur;
     await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
@@ -2899,7 +2919,7 @@ export async function sendMissionMessage(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "awaiting_user" }),
     }, `status-awaiting:${id}:${clientMessageId}`));
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     await confirmCoreChange({ id, status: "awaiting_user" });
     return { ...cur, status: "awaiting_user" };
   };
@@ -2915,14 +2935,18 @@ export async function sendMissionMessage(
   let cyberAssertion: { cyber_access: string; cyber_revision: string } | undefined;
   if (mission.backend === "codex" && !isClientPlacement(mission) && !isWorking(mission.status)) {
     const sel = await api<{ mode: string; revision: string }>(`/api/control/missions/${encodeURIComponent(id)}/cyber`, { cache: "no-store" });
-    if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+    checkConnection();
     cyberAssertion = { cyber_access: sel.mode, cyber_revision: sel.revision };
   }
   let receipt: MessageReceipt;
+  // Core stores local fork messages without running a turn unless requested.
+  const localTurn = () => mission.placement_kind === "local" && mission.backend &&
+    !mission.backend.startsWith("cloud_") && !mission.remote_node_id && !mission.remote_job &&
+    !isMissionParticipant(mission) ? { spawn_harness: true } : {};
   const post = () => api<MessageReceipt>("/api/control/message", withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: text, mission_id: id, queue_followup: true, client_message_id: clientMessageId, ...(continue_identity ? { continue_identity } : {}), ...(cyberAssertion ?? {}), ...(attachments?.length ? { attachments } : {}) }),
+    body: JSON.stringify({ content: text, mission_id: id, queue_followup: true, client_message_id: clientMessageId, ...localTurn(), ...(continue_identity ? { continue_identity } : {}), ...(cyberAssertion ?? {}), ...(attachments?.length ? { attachments } : {}) }),
   }, `msg:${id}:${clientMessageId}`));
   try {
     receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version, undefined, onRestarting);
@@ -2942,7 +2966,7 @@ export async function sendMissionMessage(
       !error.detail.startsWith("REMOTE_RESUME_REQUIRES_REPLACEMENT:")
     ) {
       const latest = await getMission(id, { fresh: true, includeHistory: false }).catch(() => null);
-      if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+      checkConnection();
       if (latest && (latest.status === "acknowledged" || latest.status === "paused")) {
         mission = await reopenIfNeeded(latest);
         continue_identity = buildContinueIdentity(mission);
@@ -2955,7 +2979,7 @@ export async function sendMissionMessage(
     } else {
       if (hasKnownContext && !mission.history?.length) {
         mission = await getMission(id, { fresh: true, includeHistory: true });
-        if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
+        checkConnection();
       }
       // Side conversations must keep their archive, parent and sidebar identity.
       // Their caller handles this explicit refusal through the dedicated /btw route.

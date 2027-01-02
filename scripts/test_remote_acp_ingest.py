@@ -21,14 +21,20 @@ def chunk(update):
     return json.dumps({"method": "session/update", "params": {"update": update}}) + "\n"
 
 
-def replay(binary, historical, fragments, measure_only, restart=False):
+def tool(name, start, end):
+    return json.dumps({"type": "tool_use", "part": {"tool": "read", "id": name,
+                       "state": {"status": "completed", "time": {"start": start, "end": end}}}}) + "\n"
+
+
+def replay(binary, historical, tools, measure_only, restart=False):
     mission, job = str(uuid4()), str(uuid4())
     first = chunk({"sessionUpdate": "agent_thought_chunk", "content": {"text": "first"}})
-    rest = "".join(chunk({"sessionUpdate": "agent_thought_chunk", "content": {"text": str(i)}})
-                   for i in range(fragments))
+    # The thought goes on in the second page. It is one event, rewritten at a new sequence.
+    rest = "".join(chunk({"sessionUpdate": "agent_thought_chunk", "content": {"text": text}})
+                   for text in (" thought", ", continued"))
     # OpenCode JSONL and ACP may coexist. The tool's own execution times must survive.
-    rest += json.dumps({"type": "tool_use", "part": {"tool": "read", "id": "fixture",
-                       "state": {"status": "completed", "time": {"start": 1234000, "end": 1235000}}}}) + "\n"
+    rest += "".join(tool(f"call-{i}", 1000 * i, 1000 * i + 500) for i in range(1, tools + 1))
+    rest += tool("fixture", 1234000, 1235000)
     log = (first + rest).encode()
     final_line = chunk({"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}).rstrip().encode()
     # Restart inside a tool record, then give the resumed poller more than two
@@ -146,14 +152,20 @@ def replay(binary, historical, fragments, measure_only, restart=False):
                                       "WHERE mission_id=? AND event_type IN ('text_delta','assistant_message') "
                                       "ORDER BY seq", (mission,)).fetchall()
             assert [row[0] for row in terminal] == ["text_delta", "assistant_message"]
-            assert [row[2] for row in terminal] == [historical + fragments + 3, historical + fragments + 4]
-            assert len(rows) == fragments + 2
+            # The thought took two sequences: one per stored revision, and only the last one remains.
+            assert [row[2] for row in terminal] == [historical + tools + 4, historical + tools + 5], terminal
+            assert len(rows) == tools + 2
             for index, (seq, legacy, kind, _, payload) in enumerate(rows):
-                assert seq == legacy == historical + index + 1
+                assert seq == legacy == historical + index + 2
+                assert kind == ("thinking" if index == 0 else "tool_result")
                 if kind == "thinking":
-                    assert json.loads(payload)["content"] == ("first" if index == 0 else str(index - 1))
-            tool = json.loads(rows[-1][-1])
-            assert (tool["started_at"], tool["updated_at"]) == (1234000, 1235000)
+                    thought = json.loads(payload)
+                    assert (thought["content"], thought["done"]) == ("first thought, continued", True), thought
+                    assert thought["thought_id"]
+                elif index <= tools:
+                    assert json.loads(payload)["started_at"] == 1000 * index
+            last = json.loads(rows[-1][-1])
+            assert (last["started_at"], last["updated_at"]) == (1234000, 1235000)
             times = [r[3] for r in rows]
             times.extend(row[1] for row in terminal)
             if restart:
@@ -164,8 +176,8 @@ def replay(binary, historical, fragments, measure_only, restart=False):
                                       terminal_polls=len(terminal_polls), prefix_events=len(rows) - 1,
                                       tool_results=1)), flush=True)
                 return
-            fresh = min(times[1:]) >= page_two_at[0] and times[-2] >= final_at[0] and times == sorted(times)
-            print(json.dumps(dict(history=historical, fragments=fragments, first_seq=rows[0][0],
+            fresh = min(times) >= page_two_at[0] and times[-2] >= final_at[0] and times == sorted(times)
+            print(json.dumps(dict(history=historical, tools=tools, first_seq=rows[0][0],
                                   last_seq=terminal[-1][2], elapsed_seconds=round(elapsed, 3),
                                   fresh_timestamps=fresh)), flush=True)
             assert fresh or measure_only, "events obtained in the second HTTP page were stamped before its arrival"
@@ -175,9 +187,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--history", type=int, default=8000)
-    parser.add_argument("--fragments", type=int, default=512)
+    parser.add_argument("--tools", type=int, default=512)
     parser.add_argument("--measure-only", action="store_true", help="record timing on a pre-fix binary")
     args = parser.parse_args()
-    replay(str(args.binary.resolve()), args.history, args.fragments, args.measure_only)
+    replay(str(args.binary.resolve()), args.history, args.tools, args.measure_only)
     if not args.measure_only:
         replay(str(args.binary.resolve()), 0, 5, False, restart=True)

@@ -3,6 +3,7 @@ import { followProjectFolder, seedDelivered, seededPrompt } from "./localFolder"
 import { invokeNative } from "./native";
 import { useNow } from "./time";
 import { missionAssignedNode } from "./machines/nodes";
+import { statusAdmission, statusVersion } from "./missionSnapshot";
 import { isLive, statusEventPatch } from "./missionStatus";
 import { swallow } from "./log";
 import { ErrorToast, dismissToast, notify } from "./toast";
@@ -1211,8 +1212,12 @@ export function InboxPage(p: {
                   if (ev.type === "mission_status_changed" && typeof ev.data?.status === "string") {
                     const nextStatus = ev.data.status;
                     const curM = untrack(() => currentItem().mission);
-                    p.onMissionUpdated?.({
+                    const version = statusVersion(ev.data);
+                    const admission = statusAdmission(curM, version);
+                    if (admission === "ignore") return;
+                    if (admission === "apply") p.onMissionUpdated?.({
                       ...curM,
+                      ...version,
                       ...statusEventPatch(nextStatus, ev.data.reason, curM.remote_job, curM.execution),
                       status_message:
                         typeof ev.data?.summary === "string"

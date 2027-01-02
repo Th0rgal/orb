@@ -121,7 +121,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # Linux job or an accidental ubuntu-24.04 -> ubuntu-latest change fails.
     FALLBACKS = {
         "ci.yml": {
-            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "publish-module-cache": "ubuntu-latest",
+            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "node-aarch64": "ubuntu-24.04-arm", "publish-module-cache": "ubuntu-latest",
             "fmt": "ubuntu-latest", "harness-contract": "ubuntu-24.04",
             "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-24.04",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
@@ -138,7 +138,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
-    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"test", "orb-desktop-shell", "ci-ok"},
+    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"test", "node-aarch64", "orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
 
     def test_native_cache_writers_and_readers_are_disjoint(self):
@@ -586,6 +586,12 @@ class PlanTest(unittest.TestCase):
                   "orb/tests/sidebar-performance.tsx",
                   "orb/src/VirtualTurns.tsx"):
             self.assertIn("orb-performance", jobs([p]), p)
+
+    def test_desktop_dependency_inputs_select_browser_performance_and_nix(self):
+        nix = (ROOT / ".github/workflows/nix.yml").read_text()
+        for path in ("orb/package.json", "orb/pnpm-lock.yaml", "orb/pnpm-workspace.yaml"):
+            self.assertTrue({"orb-unit", "orb-browser", "orb-performance"} <= set(jobs([path])), path)
+            self.assertEqual(nix.count(f"      - '{path}'"), 2, path)
 
     def test_wakeup_mcp_runs_desktop_shell(self):
         for p in ("scripts/wakeup_mcp.py", "orb/tests/wakeup_mcp_test.py"):

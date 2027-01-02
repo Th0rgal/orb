@@ -38,13 +38,13 @@ local_df() {
 }
 
 remote_df() {
-  local target="$1"
+  local target="$1" path="${2:-/}"
   timeout 12 ssh \
     -F "$SSH_CONFIG" \
     -o BatchMode=yes \
     -o ConnectTimeout=8 \
     "$target" \
-    "df -B1 --output=pcent,avail / | tail -1" 2>/dev/null
+    "mountpoint -q '$path' && df -B1 --output=pcent,avail '$path' | tail -1" 2>/dev/null
 }
 
 collect_samples() {
@@ -55,10 +55,12 @@ collect_samples() {
   printf '%s\t%s\n' "agent-core(65.109.98.246)" "$(local_df /)"
   printf '%s\t%s\n' "agent-core-storage" "$(local_df /srv/sandboxed-storage)"
   printf '%s\t%s\n' "ashur" "$(remote_df ashur)"
+  printf '%s\t%s\n' "ashur-worker" "$(remote_df ashur /var/lib/sandboxed-node)"
   printf '%s\t%s\n' "babylon" "$(remote_df babylon)"
   printf '%s\t%s\n' "nippur" "$(remote_df nippur)"
   printf '%s\t%s\n' "lagash" "$(remote_df lagash)"
   printf '%s\t%s\n' "dgx-spark" "$(remote_df dgx-spark)"
+  printf '%s\t%s\n' "dgx-spark-vault" "$(remote_df dgx-spark /mnt/spark-vault)"
   printf '%s\t%s\n' "uruk" "$(remote_df uruk)"
   printf '%s\t%s\n' "nimrud" "$(remote_df nimrud)"
 }

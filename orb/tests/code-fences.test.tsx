@@ -110,3 +110,83 @@ describe("glued opening code fences in MdView and incrementalMarkdown", () => {
     ]);
   });
 });
+
+describe("code blocks keep their whole content", () => {
+  const FENCES: { name: string; src: string; blocks: ReturnType<typeof parseMarkdown> }[] = [
+    {
+      name: "a comment and a rule in a list item's code",
+      src: "1. Install:\n   ```bash\n   # from source\n   make\n   ---\n\n   - x\n   ```\n2. Run it",
+      blocks: [
+        {
+          t: "ol",
+          start: 1,
+          items: [
+            { text: "Install:", sub: [{ t: "pre", lang: "bash", text: "# from source\nmake\n---\n\n- x" }] },
+            "Run it",
+          ],
+        },
+      ],
+    },
+    {
+      name: "a list item's code whose lines are not indented",
+      src: "- Config:\n  ```yaml\n# defaults\nport: 1\n```\n- Done",
+      blocks: [
+        { t: "ul", items: [{ text: "Config:", sub: [{ t: "pre", lang: "yaml", text: "# defaults\nport: 1" }] }, "Done"] },
+      ],
+    },
+    {
+      name: "a shorter fence inside a longer one",
+      src: "````markdown\n# Usage\n```js\nrun()\n```\n````\nAfter",
+      blocks: [
+        { t: "pre", lang: "markdown", text: "# Usage\n```js\nrun()\n```" },
+        { t: "p", text: "After" },
+      ],
+    },
+    {
+      name: "backticks with a language or span remain literal, including media and pipe rows",
+      src: "```md\n```ts\na | b | c\nd | e | f\nMEDIA: /tmp/example.png\n```span```\n```` \t\nAfter",
+      blocks: [
+        { t: "pre", lang: "md", text: "```ts\na | b | c\nd | e | f\nMEDIA: /tmp/example.png\n```span```" },
+        { t: "p", text: "After" },
+      ],
+    },
+    {
+      name: "tilde runs followed by prose cannot close a block",
+      src: "~~~md\n~~~~ text\n# literal heading\n~~~\nAfter",
+      blocks: [
+        { t: "pre", lang: "md", text: "~~~~ text\n# literal heading" },
+        { t: "p", text: "After" },
+      ],
+    },
+    {
+      name: "a tilde fence",
+      src: "~~~sh\n# comment\na | b | c\nd | e | f\n~~~\nAfter",
+      blocks: [
+        { t: "pre", lang: "sh", text: "# comment\na | b | c\nd | e | f" },
+        { t: "p", text: "After" },
+      ],
+    },
+  ];
+  for (const { name, src, blocks } of FENCES) {
+    it(name, () => {
+      expect(parseMarkdown(src)).toEqual(blocks);
+      const parse = incrementalMarkdown();
+      for (let k = 1; k <= src.length; k++) expect(parse(src.slice(0, k))).toEqual(parseMarkdown(src.slice(0, k)));
+    });
+  }
+
+  it("a code span in three backticks on its own line does not start a block", () => {
+    const { container } = render(() => <MdView text={"```npm test```\n\n## Next"} />);
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector("h2")?.textContent).toBe("Next");
+  });
+
+  it("keeps a list's code whole past the open tail limit", () => {
+    const code = Array.from({ length: 600 }, (_, k) => `  # step ${k} of a long script in a list`).join("\n");
+    const src = `- Script:\n  \`\`\`sh\n${code}\n  \`\`\`\n- Done\n## After\ntext`;
+    const parse = incrementalMarkdown();
+    for (let k = 0; k < src.length; k += 997) parse(src.slice(0, k));
+    expect(parse(src)).toEqual(parseMarkdown(src));
+    expect(parse(src)).toHaveLength(3);
+  });
+});

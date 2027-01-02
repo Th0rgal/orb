@@ -12,6 +12,36 @@ import unittest
 SCRIPT = Path(__file__).with_name("build_orb_bins.sh")
 
 
+@unittest.skipUnless(shutil.which("gcc") and Path("/etc/debian_version").exists(),
+                     "needs a GCC that looks for its startup files in LIBRARY_PATH")
+class LeanLibrariesTests(unittest.TestCase):
+    """Lean keeps an old glibc's startup files and its own OpenSSL beside the libraries we need."""
+
+    def test_links_leans_libraries_but_not_its_startup_files_or_openssl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def sh(command, **env):
+                return subprocess.run(["bash", "-ec", command], cwd=tmp, env={**os.environ, **env},
+                                      capture_output=True, text=True)
+
+            setup = sh('''mkdir -p lean/lib
+echo 'int only_in_lean(void) { return 0; }' > a.c
+echo 'void __libc_csu_init(void); void _start(void) { __libc_csu_init(); }' > crt.c
+echo 'int only_in_lean(void); int main(void) { return only_in_lean(); }' > main.c
+gcc -c a.c crt.c
+ar rcs lean/lib/libgmp.a a.o; ar rcs lean/lib/libssl.a a.o; ar rcs lean/lib/libcrypto.a a.o
+cp crt.o lean/lib/Scrt1.o; cp crt.o lean/lib/crt1.o''')
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            link = "gcc main.c -o program -lgmp && ./program"
+            before = sh(link, LIBRARY_PATH=f"{tmp}/lean/lib")
+            self.assertIn("__libc_csu_init", before.stderr, "the fixture must reproduce the failure")
+            source = SCRIPT.read_text()
+            function = source[source.index("link_libraries_only() {"):source.index("\nbuild_lean_package()")]
+            filtered = sh(function + "\nlink_libraries_only $PWD/lean/lib private/lib; ls private/lib")
+            self.assertEqual(filtered.stdout.split(), ["libgmp.a"], filtered.stderr)
+            after = sh(link, LIBRARY_PATH=f"{tmp}/private/lib")
+            self.assertEqual(after.returncode, 0, after.stderr)
+
+
 class BuildOrbBinsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

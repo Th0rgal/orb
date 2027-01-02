@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Offline tests for scripts/orb_release.py (no network, no GitHub)."""
+import http.client
 import io
 import json
 import platform
+import re
+import ssl
 import subprocess
 import struct
 import sys
@@ -96,7 +99,8 @@ class InstructionChecks(unittest.TestCase):
         self.binary = Path(tmp.name) / "probe"
 
     def compile(self, source):
-        subprocess.run(["cc", "-march=x86-64", "-mtune=generic", "-O2",
+        # Only GNU ld writes the baseline ISA note; the lean.ci image defaults to mold.
+        subprocess.run(["cc", "-fuse-ld=bfd", "-march=x86-64", "-mtune=generic", "-O2",
                         "-nostdlib", "-Wl,-e,main", "-Wl,-z,x86-64-baseline", "-x", "c", "-", "-o", self.binary],
                        check=True, text=True, input=source)
 
@@ -165,6 +169,63 @@ class PackageRoundTrip(unittest.TestCase):
         for name in r.RELEASE_BINS:
             self.assertTrue((dest / name).stat().st_mode & 0o100, name)
             self.assertEqual(r.sha256_file(dest / name), self.manifest["binaries"][name])
+
+    def test_aarch64_release_carries_only_the_worker(self):
+        out = self.tmp / "arm"
+        with self.assertRaisesRegex(r.ReleaseError, "expected an aarch64 ELF"):
+            r.package(out, TREE, "c" * 40, root=self.root, arch="aarch64")
+        for rel in r.AARCH64_BINS.values():
+            (self.root / rel).write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00" + rel.encode())
+        with patch.object(r, "check_release_isa", side_effect=AssertionError("x86 inspection")):
+            manifest = r.package(out, TREE, "c" * 40, root=self.root, arch="aarch64")
+            self.assertEqual(set(manifest["binaries"]), {"sandboxed-node", "orb-node-test", "sandboxed-mcp", "orb-privd"})
+            self.assertEqual(r.verify_and_unpack(out, self.tmp / "installed-arm", TREE, "aarch64")["arch"], "aarch64")
+        self.assertFalse((self.tmp / "installed-arm" / "orb-core").exists())
+        with self.assertRaisesRegex(r.ReleaseError, "arch"):
+            r.verify_and_unpack(out, self.tmp / "installed-x86", TREE, "x86_64")
+
+    def test_a_bad_build_is_never_hidden_by_another_one(self):
+        good = artifact_zip(self.out, self.tmp / "good.zip")
+        bad = artifact_zip(self.out, self.tmp / "bad.zip", {"evil": "x"})
+
+        class Two(FakeGitHub):
+            def __init__(self, answers):
+                super().__init__(good)
+                self.answers = answers
+
+            def get_json(self, path):
+                doc = super().get_json(path)
+                if "artifacts" in doc:
+                    doc["artifacts"] = [{**doc["artifacts"][0], "created_at": f"2026-11-30T00:00:0{9 - n}Z"}
+                                        for n in range(len(self.answers))]
+                return doc
+
+            def download(self, url, dest, limit=r.MAX_ZIP_BYTES):
+                answer = self.answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                dest.write_bytes(answer.read_bytes())
+
+        for second in (good, r.Unreachable("timeout")):
+            with self.subTest(second=second), self.assertRaisesRegex(r.ReleaseError, "unexpected artifact contents"):
+                r.fetch(Two([bad, second]), TREE, self.tmp / "x", "x86_64")
+
+    def test_builds_of_failed_runs_do_not_hide_an_older_good_one(self):
+        class Many(FakeGitHub):
+            def get_json(self, path):
+                doc = super().get_json(path)
+                if "artifacts" in doc:
+                    one = doc["artifacts"][0]
+                    doc["artifacts"] = [{**one, "created_at": f"2026-11-30T00:00:0{n}Z", "workflow_run": {**one["workflow_run"], "id": n}}
+                                        for n in range(6)]
+                return doc
+
+            def gate_passed(self, run):
+                self.asked = getattr(self, "asked", 0) + 1
+                return self.asked == 6
+
+        gh = Many(artifact_zip(self.out, self.tmp / "a.zip"))
+        self.assertEqual(r.fetch(gh, TREE, self.tmp / "y", "x86_64", gated=True)["tree"], TREE)
 
     def test_fetch_rechecks_legacy_release_before_replacing_destination(self):
         node = self.root / r.RELEASE_BINS["sandboxed-node"]
@@ -235,11 +296,14 @@ class PackageRoundTrip(unittest.TestCase):
             with self.assertRaisesRegex(r.ReleaseError, "GNU readelf"):
                 r.package(self.tmp / "no-readelf", TREE, "c" * 40, root=self.root, arch="x86_64")
 
-    def test_invalid_x86_node_fails_inspection_without_inspecting_arm(self):
+    def test_wrong_architecture_fails_inspection(self):
         (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(b"not an ELF")
         with self.assertRaisesRegex(r.ReleaseError, "sandboxed-node"):
             r.package(self.tmp / "invalid", TREE, "c" * 40, root=self.root, arch="x86_64")
-        r.package(self.tmp / "arm", TREE, "c" * 40, root=self.root, arch="aarch64")
+        # An x86-64 build must not reach an aarch64 node either.
+        (self.root / r.RELEASE_BINS["sandboxed-node"]).write_bytes(x86_elf())
+        with self.assertRaisesRegex(r.ReleaseError, "expected an aarch64 ELF for sandboxed-node"):
+            r.package(self.tmp / "arm", TREE, "c" * 40, root=self.root, arch="aarch64")
 
     def test_missing_binary_fails_packaging(self):
         for name in ("orb-privd", "sandboxed-node"):
@@ -249,6 +313,203 @@ class PackageRoundTrip(unittest.TestCase):
                 with self.assertRaisesRegex(r.ReleaseError, f"missing built binary .*{name}"):
                     r.package(self.tmp / "out2", TREE, "c" * 40, root=self.root, arch="x86_64")
                 binary.write_bytes(x86_elf())
+
+
+class CoreRelease(unittest.TestCase):
+    """`fetch --rev`: which commit's build a deploy may install, and what each failure means."""
+
+    DOMAINS = ('[[domain]]\nname = "worker"\npaths = ["lean/node/*"]\njobs = ["test", "node-aarch64"]\n'
+               '[[domain]]\nname = "lean"\npaths = ["lean/*"]\njobs = ["test"]\n'
+               '[[domain]]\nname = "ci"\npaths = ["ci/*"]\nfull = true\n'
+               '[[domain]]\nname = "notes"\npaths = ["notes/*"]\njobs = []\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q", "-b", "master")
+        self.commit({"ci/domains.toml": self.DOMAINS, "lean/Core.lean": "1", "notes/a.md": "1"})
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+            cwd=self.root, text=True).strip()
+
+    def commit(self, files: dict) -> str:
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def fetched(self, published: dict, arch: str = "x86_64"):
+        """The commit whose build is installed. `published` maps a commit to what its lookup raises."""
+        rev, asked = self.git("rev-parse", "HEAD"), []
+        trees = {r.tree_of(c, cwd=self.root): (c, error) for c, error in published.items()}
+
+        def fetch(gh, tree, dest, arch, gated=False):
+            self.assertTrue(gated)
+            asked.append(tree)
+            commit, error = trees.get(tree, (None, r.NoRelease("none")))
+            if error:
+                raise error
+            return {"commit": commit}
+
+        with patch.object(r, "fetch", fetch), patch("sys.stderr", io.StringIO()):
+            return r.fetch_commit(None, rev, self.root / "out", arch, root=self.root)["commit"], len(asked)
+
+    def test_a_commit_without_lean_changes_uses_the_build_it_was_tested_with(self):
+        built = self.commit({"lean/Core.lean": "2"})
+        for n in range(30):
+            self.commit({"notes/a.md": f"v{n}"})
+        self.assertEqual(self.fetched({built: None}), (built, 31))
+        exact = self.commit({"notes/a.md": "last"})
+        self.assertEqual(self.fetched({built: None, exact: None}), (exact, 1), "its own build comes first")
+
+    def test_a_lean_change_never_reaches_back_past_itself(self):
+        old = self.commit({"notes/a.md": "2"})
+        for change in ({"lean/Core.lean": "2"}, {"lean/New.lean": "1"}, {"lean/Core.lean": None},
+                       {"ci/domains.toml": self.DOMAINS + "\n"}, {"unclaimed.txt": "1"}):
+            with self.subTest(change=change):
+                self.git("reset", "-q", "--hard", old)
+                self.commit(change)
+                self.commit({"notes/a.md": "3"})
+                with self.assertRaises(r.NoRelease):
+                    self.fetched({old: None})
+
+    def test_an_arm_worker_is_rebuilt_only_for_its_own_sources(self):
+        old = self.commit({"notes/a.md": "2"})
+        self.commit({"lean/Core.lean": "2"})
+        self.assertEqual(self.fetched({old: None}, "aarch64"), (old, 2))
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None})
+        self.commit({"lean/node/Runner.lean": "1"})
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None}, "aarch64")
+
+    def test_moving_a_lean_file_away_counts_as_a_lean_change(self):
+        old = self.git("rev-parse", "HEAD")
+        self.git("mv", "lean/Core.lean", "notes/Core.lean")
+        self.commit({})
+        with self.assertRaises(r.NoRelease):
+            self.fetched({old: None})
+
+    def test_a_bad_or_unreachable_release_ends_the_search(self):
+        old = self.commit({"notes/a.md": "2"})
+        new = self.commit({"notes/a.md": "3"})
+        for error in (r.ReleaseError("checksum mismatch"), r.Unreachable("timeout")):
+            with self.subTest(error=error), self.assertRaises(type(error)) as caught:
+                self.fetched({new: error, old: None})
+            self.assertNotIsInstance(caught.exception, r.NoRelease)
+
+    def test_binaries_wait_for_the_other_required_checks(self):
+        class Runs(r.GitHub):
+            def __init__(self, jobs):
+                super().__init__("tok", opener=object())
+                self.jobs = jobs
+
+            def get_json(self, path):
+                return {"jobs": [{"name": n, "conclusion": c} for n, c in self.jobs]}
+
+        run = {"id": 1, "status": "in_progress", "conclusion": None}
+        self.assertTrue(Runs([]).gate_passed({"id": 1, "status": "completed", "conclusion": "success"}))
+        for jobs, passed in ([[("Test", "success")], False], [[("Test", "success"), ("CI OK", None)], False],
+                             [[("CI OK", "failure")], False], [[("Advisory", "failure"), ("CI OK", "success")], True]):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(Runs(jobs).gate_passed(run), passed)
+
+    def test_every_file_compiled_into_the_binaries_makes_ci_build_them_again(self):
+        root = Path(__file__).resolve().parents[1]
+        import ci_plan
+        domains, embedded = ci_plan.load_domains(), set()
+        for package in ("Orb", "LeanMesh", "OrbNetLeaf", "OrbBin", "OrbNode", "OrbCore"):
+            for source in (root / "lean" / package).rglob("*.lean"):
+                if ".lake" in source.parts:
+                    continue
+                embedded.add(source.relative_to(root))
+                for name in re.findall(r'include_(?:str|bytes)\s+"([^"]+)"', source.read_text()):
+                    embedded.add((source.parent / name).resolve().relative_to(root))
+        self.assertIn(Path("orb/src/modelSuccessors.json"), embedded)
+        missed = [str(p) for p in embedded if "test" not in ci_plan.plan([p.as_posix()], domains)["jobs"]]
+        self.assertEqual(missed, [])
+
+
+class ExitCodes(unittest.TestCase):
+    def run_fetch(self, opener) -> int:
+        gh = r.GitHub("secret", repo="o/orb", opener=opener)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r, "GitHub", return_value=gh), \
+                patch.dict("os.environ", {"GH_TOKEN": "secret"}), patch("sys.stderr", io.StringIO()):
+            return r.main(["fetch", "--tree", TREE, "--dest", str(Path(tmp) / "d")])
+
+    def test_only_a_missing_release_or_an_unreachable_github_is_worth_retrying(self):
+        def http(code, headers=()):
+            message = Message()
+            for key, value in headers:
+                message[key] = value
+            return urllib.error.HTTPError("https://api.github.com/x", code, "x", message, io.BytesIO())
+
+        class Broken(io.BytesIO):
+            def __init__(self, error):
+                super().__init__()
+                self.error = error
+
+            def read(self, *_):
+                raise self.error
+
+        certificate = ssl.SSLCertVerificationError("self-signed certificate")
+        # OpenSSL sets `reason` to a string on the errors it raises itself.
+        certificate.reason = "CERTIFICATE_VERIFY_FAILED"
+
+        cases = [(urllib.error.URLError("no route"), 75), (TimeoutError("slow"), 75), (http(502), 75), (http(429), 75),
+                 (http(403, [("X-RateLimit-Remaining", "0")]), 75), (http(403), 1), (http(401), 1), (http(404), 1),
+                 (http(403, [("Retry-After", "60"), ("X-RateLimit-Remaining", "4000")]), 75),
+                 (io.BytesIO(b'{"artifacts": []}'), 75), (Broken(TimeoutError("read timed out")), 75),
+                 (Broken(ssl.SSLEOFError("unexpected EOF")), 75), (urllib.error.URLError(ssl.SSLEOFError("EOF")), 75),
+                 (urllib.error.URLError(certificate), 1), (Broken(certificate), 1)]
+        for answer, code in cases:
+            class Opener:
+                def open(self, req, timeout=None):
+                    if isinstance(answer, Exception):
+                        raise answer
+                    return answer
+            with self.subTest(answer=repr(answer)):
+                self.assertEqual(self.run_fetch(Opener()), code)
+
+
+class CutOffDownload(unittest.TestCase):
+    def download(self, sent: bytes) -> bytes:
+        """A real HTTP response, whose connection closes after `sent`."""
+        class Socket:
+            def makefile(self, *_):
+                return io.BytesIO(sent)
+
+        class Opener:
+            def open(self, req, timeout=None):
+                response = http.client.HTTPResponse(Socket())
+                response.begin()
+                return response
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.zip"
+            r.GitHub("secret", repo="o/orb", opener=Opener()).download("https://api.github.com/x", dest)
+            return dest.read_bytes()
+
+    def test_a_download_that_ends_early_is_worth_retrying(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"
+        self.assertEqual(self.download(head + b"zipdata"), b"zipdata")
+        for partial in (b"", b"zip"):
+            with self.subTest(partial=partial), self.assertRaises(r.Unreachable):
+                self.download(head + partial)
+
+    def test_a_download_of_unknown_length_is_still_accepted(self):
+        self.assertEqual(self.download(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nzipdata"), b"zipdata")
+        chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\nzipdata\r\n0\r\n\r\n"
+        self.assertEqual(self.download(chunked), b"zipdata")
 
 
 class TokenHandling(unittest.TestCase):

@@ -120,6 +120,17 @@ def run : IO Unit := do
     let r401 ← dispatch "GET" "/api/node-releases/manifest" #[] ""
     assertTrue "unauthenticated manifest returns 401" (r401.status == 401)
 
+    -- A plausible ELF prefix and matching hash are insufficient. Exercise
+    -- both the first failed probe and the cached result.
+    for _ in [:2] do
+      let rejected ← OrbCore.NodeRelease.buildNodeReleaseManifestJVal root "x86_64"
+      let bundle := rejected.fieldOrNull "cli_bundle"
+      let entry := (bundle.fieldOrNull "harnesses").fieldOrNull "agy"
+      assertTrue "unrunnable agy never gets a fallback release"
+        (entry.fieldStr? "url" == some "" && entry.fieldStr? "sha256" == some "")
+    -- Explicit version metadata also supports cross-architecture fixtures.
+    setenvVar "ORB_CLI_BUNDLE_AGY_VERSION" "1.6.2"
+
     -- 2. Static node token accesses manifest & heartbeat, receives target sha256 + CLI bundle
     let nodeHdrs := #[("Authorization", "Bearer static-node-secret-uruk-42")]
     let hbBody := renderCompact (.obj #[

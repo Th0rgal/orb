@@ -3,7 +3,10 @@ import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import DOMPurify from "dompurify";
 import { MdView, parseMarkdown } from "../src/Markdown";
 import { mermaidRasterDensity } from "../src/MermaidBlock";
-import { safeCss, stripDirectives, cachedMermaid, clearMermaidCache, hashSource, mermaidCacheSize, renderMermaid, sanitizeSvg, setMermaidLoader, quoteEdgeLabels } from "../src/mermaidRenderer";
+import { safeCss, stripDirectives, cachedMermaid, clearMermaidCache, hashSource, mermaidCacheSize, renderMermaid, sanitizeSvg, setMermaidLoader, quoteEdgeLabels, textMeasurer } from "../src/mermaidRenderer";
+
+// Exercise the compatibility path without a browser layout engine.
+vi.mock("pele/lazy", () => ({ renderAsync: vi.fn().mockRejectedValue(new Error("unsupported")) }));
 
 const theme = { primaryColor: "#123456" };
 let parse: ReturnType<typeof vi.fn>, renderFn: ReturnType<typeof vi.fn>;
@@ -20,10 +23,62 @@ it("marks unterminated fences as still streaming", () => {
   expect(parseMarkdown("```mermaid\nflowchart LR\n```")).toEqual([{ t: "pre", lang: "mermaid", text: "flowchart LR" }]);
 });
 
+it("repairs a syntax error before falling back if the browser rejects the Pele image", async () => {
+  const { renderAsync } = await import("pele/lazy");
+  const pele = vi.mocked(renderAsync);
+  pele.mockRejectedValueOnce(Object.assign(new Error("Label"), { code: "syntax" }))
+      .mockResolvedValueOnce({ svg: '<svg viewBox="0 0 42 17"><text>Label</text></svg>' } as Awaited<ReturnType<typeof renderAsync>>);
+  const decode = vi.fn().mockRejectedValue(new Error("Invalid image"));
+  vi.stubGlobal("Image", class { decode = decode; });
+  try {
+    const result = await renderMermaid("graph TD\nA -->|SOLVED (ok)| B", theme);
+    expect(pele).toHaveBeenLastCalledWith('graph TD\nA -->|"SOLVED (ok)"| B', expect.anything());
+    expect(decode).toHaveBeenCalledOnce();
+    expect(result.ok && result.width).toBe(120);
+    expect(renderFn).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("measures each label once per font without asking whether fonts are loaded", () => {
+  const measured: string[] = [];
+  const context = { font: "", measureText(text: string) { measured.push(`${this.font}|${text}`); return { width: text.length }; } };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as any);
+  const check = vi.fn(() => false);
+  const fonts = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: { size: 0, check } });
+  try {
+    const measurer = textMeasurer("Sans")!;
+    for (let i = 0; i < 3; i++) for (const style of [0, 1, 2, 4, 8, 16]) expect(measurer.width("label", 12, style)).toBe(5);
+    expect(measured).toEqual(["12px Sans|label", "bold 12px Sans|label", "italic 12px Sans|label", "12px monospace|label", "10px Sans|label"]);
+    expect(check).not.toHaveBeenCalled();
+    getContext.mockReturnValue(null);
+    expect(textMeasurer("Sans")).toBeUndefined();
+  } finally {
+    getContext.mockRestore();
+    if (fonts) Object.defineProperty(document, "fonts", fonts); else delete (document as any).fonts;
+  }
+});
+
+it("does not retry a Pele resource limit through Mermaid", async () => {
+  const { renderAsync } = await import("pele/lazy");
+  vi.mocked(renderAsync).mockRejectedValueOnce(Object.assign(new Error("Too many edges"), { code: "limit" }));
+  expect(await renderMermaid("graph TD\nA-->B", theme)).toEqual({ ok: false, error: "Too many edges" });
+  expect(parse).not.toHaveBeenCalled();
+});
+
 it("returns the parser message for invalid source without rendering", async () => {
   const result = await renderMermaid("flowchart LR\n  broken -->", theme);
   expect(result).toEqual({ ok: false, error: expect.stringContaining("Parse error on line 2") });
   expect(renderFn).not.toHaveBeenCalled();
+});
+
+it("shares the fixed Mermaid fallback across queued and later pane widths", async () => {
+  const src = "graph TD\nA-->B";
+  const [a, b] = await Promise.all([renderMermaid(src, theme, 240), renderMermaid(src, theme, 400)]);
+  expect(a).toBe(b);
+  expect(cachedMermaid(src, theme, 560)).toBe(a);
+  expect(renderFn).toHaveBeenCalledTimes(1);
+  expect(mermaidCacheSize()).toBe(1);
 });
 
 it("caches by source and theme and shares concurrent renders", async () => {

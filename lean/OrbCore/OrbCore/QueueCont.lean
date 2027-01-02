@@ -605,9 +605,9 @@ def registerContinuation
     let status := cell (mrs[1]!) 0
     let runGen := cellNat (mrs[1]!) 1 |>.toUInt64
     let effTrigger := if d.triggerKind == "job" then "durable_job_terminal" else d.triggerKind
-    -- Only internal run-owned writers may arm retries. Automation payloads
+    -- Only internal run-owned writers may arm retries, and only the user's answer arms `full-access`. Automation payloads
     -- supply their own source and must never overwrite a timer as a retry.
-    if status == "acknowledged" || runRetrySources.contains d.source then
+    if status == "acknowledged" || runRetrySources.contains d.source || d.source == "full-access" then
       return .error "continuation_arm_rejected"
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
@@ -928,7 +928,8 @@ def parseStopFence (body : ByteArray) : Except String (Option (Nat × Nat)) := d
 /-- Hosted Stop: interrupt + run-generation fence + continuation/outbox/queue revocation inside ONE `BEGIN IMMEDIATE` transaction. -/
 def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
     (terminalReason : String) (onlyWhenRunning : Bool)
-    (expected? : Option (Nat × Nat)) (nowSec : UInt64) : IO (Except String (UInt64 × UInt32)) :=
+    (expected? : Option (Nat × Nat)) (nowSec : UInt64) (allowSubmitting : Bool := false) :
+    IO (Except String (UInt64 × UInt32)) :=
   withImmediateTx st.missionsDb do
     let rows ← execParamQueryUnlocked st.missionsDb
       "SELECT status,superseded_by_mission_id,COALESCE(owner_epoch,1),COALESCE(state_revision,0),COALESCE(not_before,0),COALESCE(resume_intent,0),COALESCE(run_generation,1) FROM missions WHERE id=?1;"
@@ -970,19 +971,19 @@ def hostedStopWithReceipt (st : CoreStore) (missionId nowAt : String)
     if changesOf crs == 0 then return .error "interrupt_cas_lost"
     let isoNow := normalizeContinuationIso8601 nowAt
     let runs ← execParamQueryUnlocked st.missionsDb
-      "UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+      ("UPDATE mission_runs SET execution_state='terminal',terminal_reason=?3,updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
       #[missionId, isoNow, effReason]
     if let .error e := runs then return .error e
     if expected?.isSome then
       let .ok pending ← execParamQueryUnlocked st.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;" #[missionId]
+          ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state IN " ++ Orb.States.JobState.unconfirmedSql ++ " LIMIT 1;") #[missionId]
         | return .error "interrupt_jobs_failed"
-      if pending.size > 1 then return .error "transfer_source_changed"
+      if pending.size > 1 && !allowSubmitting then return .error "transfer_source_changed"
       -- FLT-06 pollers deliver each intent by job ID. Never look up the
       -- latest job after committing the stop. FLT-05 owns uncertain rows.
       let jobs ← execParamQueryUnlocked st.missionsDb
         ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
-         "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
+         "AND state NOT IN " ++ Orb.States.JobState.notStoppableSql ++ ";")
         #[missionId, isoNow]
       if let .error e := jobs then return .error e
       let leases ← execParamQueryUnlocked st.missionsDb
@@ -1018,16 +1019,18 @@ structure WakeupClaim where
 /-- A new turn is starting at `nextGen`. "An ordinary follow-up does not cancel the next
     wake-up" (docs/SCHEDULED_CONTINUATIONS.md): wake-ups armed at the mission's current
     generation move to the new one. Wake-ups from an older generation stay fenced and are
-    superseded, as is a pending empty-turn retry, which the new turn replaces.
+    superseded, as is a pending empty-turn retry, which the new turn replaces. So is the wake-up of a
+    full-access answer, unless the turn was prepared (`launchedAs`) before that answer.
     `query` is the locked or in-transaction query function of the caller. -/
 def carryArmedWakeupsForward
     (query : String → Array String → IO (Except String (Array (Array String))))
-    (missionId : String) (nextGen : Nat) (nowIso : String) : IO Unit := do
+    (missionId : String) (nextGen : Nat) (nowIso : String) (launchedAs : String := "") : IO Unit := do
   discard <| query
     ("UPDATE mission_continuations SET run_generation=CAST(?2 AS INTEGER), updated_at=?3 WHERE mission_id=?1 AND phase=1 " ++
-     "AND COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
+     "AND (COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision','full-access') OR (source='full-access' " ++
+     "AND ?4<>'' AND ?4<>(SELECT COALESCE(authority_mode,'') FROM missions WHERE id=?1))) AND run_generation<CAST(?2 AS INTEGER) " ++
      "AND run_generation=(SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1);")
-    #[missionId, s!"{nextGen}", nowIso]
+    #[missionId, s!"{nextGen}", nowIso, launchedAs]
   discard <| query
     "UPDATE mission_continuations SET phase=3, error='stale_run_generation', updated_at=?3 WHERE mission_id=?1 AND phase=1 AND run_generation<CAST(?2 AS INTEGER);"
     #[missionId, s!"{nextGen}", nowIso]
@@ -1347,7 +1350,7 @@ def beginMissionRun
     let isoNow := normalizeContinuationIso8601 updatedAt
     let rows ← execParamQueryUnlocked st.missionsDb
       ("SELECT placement_kind,COALESCE(run_generation,0),COALESCE(owner_epoch,1),superseded_by_mission_id," ++
-       "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted'))," ++
+       "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=missions.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ")," ++
        "status,COALESCE(state_revision,1),COALESCE(not_before,0),COALESCE(resume_intent,0) " ++
        "FROM missions WHERE id=?1;")
       #[missionId]
@@ -1474,6 +1477,14 @@ def sanitizeAutomationVariablesJson (jv : JVal) : String :=
     renderCompact (.obj kept)
   | _ => "{}"
 
+/-- The model that last answered for a mission `m` whose own choice only names a route, such as
+    `builtin/smart`: "provider/model", or '' when the choice already is the model or nothing answered yet.
+    A harness also calls other models for side work, so only requests for that choice count. -/
+def servedModelSql : String :=
+  "COALESCE((SELECT CASE WHEN u.requested_model IN (u.model,u.provider||'/'||u.model) THEN '' ELSE u.provider||'/'||u.model END " ++
+  "FROM (SELECT requested_model,provider,model FROM proxy_usage WHERE mission_id=m.id ORDER BY id DESC LIMIT 200) u " ++
+  "WHERE u.requested_model=COALESCE(NULLIF(m.model_override,''),'builtin/smart') LIMIT 1),'')"
+
 def missionDetailJson
     (st : CoreStore)
     (missionId : String)
@@ -1500,7 +1511,7 @@ def missionDetailJson
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
     "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
     autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ "," ++
-    missionLineageSql (callerUserId?.map fun _ => 2) ++ " " ++
+    missionLineageSql (callerUserId?.map fun _ => 2) ++ "," ++ servedModelSql ++ " " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id " ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;"
   let rows ← execParamQuery st.missionsDb sql (#[missionId] ++ callerUserId?.toArray)
   match rows with
@@ -1608,6 +1619,7 @@ def missionDetailJson
     return .ok (some (
       s!"\{\"id\":{jsonEscape (cell r 0)},\"title\":{jsonEscape (cell r 1)},\"status\":{jsonEscape status}," ++
       s!"\"backend\":{jsonEscape (cell r 3)},\"model_override\":{jsonEscape modelOverride},\"model_effort\":{jsonEscape modelEffort}," ++
+      s!"\"served_model\":{if (cell r 55).isEmpty then "null" else jsonEscape (cell r 55)}," ++
       s!"\"project\":{projJson},\"folder\":{jsonEscape folderVal},\"placement_revision\":{placeRev}," ++
       s!"\"parent_mission_id\":{parentJson},\"live_children_count\":{liveChildrenCount},\"track\":{jsonEscape track},\"github_pr\":{jsonEscape githubPr}," ++
       s!"\"working_directory\":{jsonEscape workDir},\"workspace_id\":{jsonEscape wsIdVal},\"workspace_name\":{wsNameJson}," ++
@@ -1745,7 +1757,7 @@ def listClientInboxMessages
     "WHERE q.user_id='core' AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
     "AND COALESCE(m.placement_kind,'')='client' " ++
     "AND COALESCE(m.status,'') NOT IN ('active','pending','acknowledged','cancelled') " ++
-    "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id = m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')) "
+    ("AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id = m.id AND r.execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ") ")
   let (sql, args) :=
     match targetMissionId? with
     | some mid => (baseSql ++ "AND q.mission_id=?1 ORDER BY q.sequence ASC LIMIT 128;", #[mid])

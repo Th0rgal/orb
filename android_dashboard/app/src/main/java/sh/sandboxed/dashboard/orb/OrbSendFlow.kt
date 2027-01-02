@@ -25,15 +25,17 @@ object OrbCyberAccess {
 
     const val EMPTY_GOAL = "Add an objective after /goal, for example “/goal Make the test suite pass”. Your draft is kept."
 
-    suspend fun requireFollowUp(core: OrbCore, missionId: String, content: String): OrbCyberSelection? =
-        requireFollowUp(missionId, content, core::encodeComponent) { path -> OrbJSON.dict(core.request(path)) ?: emptyMap() }
+    suspend fun requireFollowUp(core: OrbCore, missionId: String, content: String, onMission: (OrbRow) -> Unit = {}): OrbCyberSelection? =
+        requireFollowUp(missionId, content, core::encodeComponent, onMission) { path -> OrbJSON.dict(core.request(path)) ?: emptyMap() }
 
     suspend fun requireFollowUp(missionId: String, content: String, encode: (String) -> String = { it },
+        onMission: (OrbRow) -> Unit = {},
         get: suspend (String) -> OrbDict): OrbCyberSelection? {
         val base = "/api/control/missions/${encode(missionId)}"
         val value = get("$base?include_history=false")
         val mission = OrbRow(OrbJSON.dict(value["mission"]) ?: value)
         val backend = mission.str("backend") ?: throw OrbError("Mission settings unavailable. Your draft is kept.")
+        onMission(mission)
         if (!nativeCodex(backend, mission.dict("cloud"))) return null
         val goal = nativeGoal(backend, content)
         if (goal && content.trim().equals("/goal", ignoreCase = true))
@@ -685,7 +687,7 @@ object OrbSkillSlash {
     const val MAX_SELECTED_SKILLS = 8
     private val TOKEN = Regex("(^|[\\s])/skill:([^\\s]*)")
     private val QUERY = Regex("(^|[\\s])/([^\\s]*)$")
-    private val COLLAPSE_SPACES = Regex("[^\\S\\n]{2,}")
+    private val LINE_START = Regex("(?:^|\\n)[^\\S\\n]*$")
     private val TRIM_LINE_SPACES = Regex("^[^\\S\\n]+|[^\\S\\n]+$")
 
     fun skillToken(name: String): String = "/skill:$name"
@@ -738,8 +740,16 @@ object OrbSkillSlash {
 
     fun removeSkill(text: String, name: String): String {
         val token = skillTokens(text).firstOrNull { it.name == name } ?: return text
-        val next = "${text.substring(0, token.start)}${text.substring(token.end)}"
-        return next.replace(COLLAPSE_SPACES, " ").replace(TRIM_LINE_SPACES, "")
+        // Only the spaces around the token go with it: the rest may be indented code.
+        val before = text.substring(0, token.start)
+        val after = text.substring(token.end).trimStart { it != '\n' && it.isWhitespace() }
+        val next = if (LINE_START.containsMatchIn(before)) {
+            before + after
+        } else {
+            val gap = if (after.isEmpty() || after.startsWith("\n")) "" else " "
+            before.trimEnd { it != '\n' && it.isWhitespace() } + gap + after
+        }
+        return next.replace(TRIM_LINE_SPACES, "")
     }
 
     fun selectedSkillNames(text: String, available: Set<String>): List<String> {
@@ -826,12 +836,21 @@ object OrbSkillSlash {
 
 /** The same normal follow-up path used by Inbox replies and project steering. */
 suspend fun OrbCore.sendMissionMessage(missionID: String, content: String) {
-    val cyber = OrbCyberAccess.requireFollowUp(this, missionID, content)
     val body = mutableMapOf<String, Any?>("mission_id" to missionID, "content" to content, "queue_followup" to true,
         "client_message_id" to UUID.randomUUID().toString())
+    val cyber = OrbCyberAccess.requireFollowUp(this, missionID, content) { body.requestLocalTurn(it) }
     if (cyber != null) {
         body["cyber_access"] = cyber.mode.wire
         if (!cyber.revision.isNullOrEmpty()) body["cyber_revision"] = cyber.revision
     }
     request("/api/control/message", "POST", body = body)
+}
+
+/** Core defaults local forks to transcript-only writes unless a turn is requested. */
+internal fun MutableMap<String, Any?>.requestLocalTurn(row: OrbRow?) {
+    if (row == null || row.id != this["mission_id"] || row.isParticipant) return
+    if (row.str("placement_kind") == "local" && row.str("remote_node_id").isNullOrBlank() &&
+        row.str("backend")?.startsWith("cloud_") == false && !OrbSideSystem.isLocalMission(row)) {
+        put("spawn_harness", true)
+    }
 }

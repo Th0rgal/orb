@@ -27,6 +27,17 @@ it("replays repeated cancellations with only the current attempt's notice visibl
   expect(resumed).toEqual(buildTranscript([...events, resume("second")]));
 });
 
+it("shows one card when Core stops a silent turn", () => {
+  const stored = (sequence: number, event_type: string, content: string) =>
+    storedToStream({ id: sequence, sequence, event_id: null, event_type, timestamp: "", content, metadata: event_type === "error" ? {} : { status: "interrupted" } } as never)!;
+  const items = buildTranscript([
+    { type: "user_message", data: { id: "goal", content: "Build it" } },
+    stored(2, "error", "The running turn produced no output for 60 min and was stopped. Resume to continue."),
+    stored(3, "mission_status_changed", '{"status":"interrupted","terminal_reason":"hung_run"}'),
+  ]);
+  expect(items.filter(item => item.kind === "error")).toMatchObject([{ terminal: true, text: expect.stringContaining("no output for 60 min") }]);
+});
+
 it("dismisses the notice live only when a queued follow-up is delivered", () => {
   const [items, setItems] = createSignal(buildTranscript([cancelled(49)]));
   const { container } = render(() => <Transcript items={items()} />);

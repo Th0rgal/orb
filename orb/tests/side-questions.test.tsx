@@ -65,6 +65,7 @@ it('keeps the side answer separate and transfers only through an explicit draft 
  const transfer=vi.fn();let handle!:SideQuestionsHandle;
  render(()=><SideQuestions mission="side-test" items={[]} ref={h=>handle=h} onTransfer={transfer}/>);
  handle.ask('Status?');await screen.findByText('The build passed.');
+ expect(document.querySelectorAll('[data-side-turn] time')).toHaveLength(2);
  expect(transfer).not.toHaveBeenCalled();fireEvent.click(screen.getByText('Use in agent draft ↗'));
  expect(transfer).toHaveBeenCalledWith(expect.stringContaining('The build passed.'));
 });
@@ -198,13 +199,19 @@ it('reconnects an existing side session inside /btw without forking into the sid
  vi.stubGlobal('fetch',vi.fn(async()=>response([{type:'error',message:`A side agent is already queued or running for this conversation (${id}). Reconnect to or stop that side session before starting another; this question was not sent.`}])));
  const reconnectSpy=vi.fn(async(_parent:string,sideId:string)=>({id:sideId,question:'Earlier question',harness:'opencode',model:'builtin/smart',local:false,active:false,baseline:0}));
  serverReconcile.reconnect=reconnectSpy;
- serverReconcile.fn=async()=>({history:[{id:'turn-1',question:'Earlier question',answer:'Side synthesis ready.'}],latest:id});
+ const at=new Date(Date.now()-3900000).toISOString(),answeredAt=new Date(Date.now()-3600000).toISOString();
+ serverReconcile.fn=async()=>({history:[{id:'turn-1',question:'Earlier question',answer:'Side synthesis ready.',at,answeredAt}],latest:id});
  let handle!:SideQuestionsHandle;
  render(()=><SideQuestions mission="0c532a32-2fb5-4fd6-ba6b-b9820d12c097" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
  await handle.ask('Follow-up side question');
  fireEvent.click(await screen.findByText('Open existing side agent'));
  await waitFor(()=>expect(reconnectSpy).toHaveBeenCalledWith('0c532a32-2fb5-4fd6-ba6b-b9820d12c097',id));
  expect(await screen.findByText('Side synthesis ready.')).toBeTruthy();
+ const times=Array.from(document.querySelectorAll<HTMLTimeElement>('[data-side-turn] time'));
+ expect(times.map(t=>t.dateTime)).toEqual([at,answeredAt]);
+ expect(times[1].textContent).toBe('1h ago');
+ fireEvent.pointerEnter(times[1].parentElement!);
+ expect((await screen.findByRole('tooltip')).textContent).toContain('Worked for 5m');
  const input=screen.getByPlaceholderText('Ask a side question…') as HTMLTextAreaElement;
  await waitFor(()=>expect(input.value).toBe('Follow-up side question'));
 });
@@ -638,6 +645,56 @@ it('keeps awaitingServerPending in reconnecting state on non-authoritative recon
  }finally{
   spy.mockRestore();
  }
+});
+
+it('settles a restored question from a full read, never from the cached pointer',async()=>{
+ const cache=await import('../src/missionCache');
+ const pointer=vi.spyOn(cache,'activeBtwForOpen').mockReturnValue({mission_id:'older',status:'completed',max_seq:2,unread_count:0,updated_at:'',preview:''});
+ const parentId='restored-with-pointer',seen:unknown[]=[];
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Still running?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ serverReconcile.fn=async(_parent,_local,_signal,options)=>{
+  seen.push((options as {pointer?:unknown})?.pointer);
+  return {history:[{id:'t1',question:'Still running?',answer:'Finished answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};
+ };
+ try{
+  render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+  expect(await screen.findByText('Finished answer.')).toBeTruthy();
+  expect(seen[0]).toBeUndefined();
+ }finally{pointer.mockRestore();}
+});
+
+it.each([[1,'Existing answer.',false],[9,/Couldn’t check whether this was already answered/,false],[9,/Couldn’t check whether this was already answered/,true]] as const)('Retry never resends on an incomplete check (%i incomplete reads, %s, second read rejects: %s)',async(incomplete,shown,rejects)=>{
+ const parentId=`retry-incomplete-${incomplete}-${rejects}`;
+ const {sideQuestionKey,writeSideQuestion}=await import('../src/sideQuestionStorage');
+ await writeSideQuestion(sideQuestionKey(parentId),{history:[],draft:'',model:'',open:true,docked:true,
+  pending:{question:'Already answered?',answer:'',error:'',turnId:'turn-1',startedAt:'2026-01-01T00:01:00Z'}});
+ const send=vi.fn(async()=>response([{type:'done',answer:'Duplicate'}]));vi.stubGlobal('fetch',send);
+ serverReconcile.fn=async()=>({history:[],authoritative:true});
+ render(()=><SideQuestions mission={parentId} items={[]} ref={()=>{}} onTransfer={()=>{}}/>);
+ await screen.findByText(/Side question interrupted/);
+ let reads=0;
+ serverReconcile.fn=async()=>{if(rejects&&reads===1){reads++;throw new Error('unreadable');}return reads++<incomplete?{history:[],authoritative:false}
+  :{history:[{id:'t1',question:'Already answered?',answer:'Existing answer.',at:'2026-01-01T00:02:00Z'}],authoritative:true};};
+ fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+ expect(await screen.findByText(shown)).toBeTruthy();
+ expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps an answer that arrived while a discarded read was in flight',async()=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ let settled=false;
+ serverReconcile.fn=async(_parent,local)=>{await held;settled=true;return {history:local,authoritative:false};};
+ vi.stubGlobal('fetch',vi.fn(async()=>response([{type:'done',answer:'Fresh answer.'}])));
+ let handle!:SideQuestionsHandle;
+ render(()=><SideQuestions mission="discarded-read" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
+ await handle.ask('Quick one?');
+ await screen.findByText('Fresh answer.');
+ release();
+ await waitFor(()=>expect(settled).toBe(true));
+ await new Promise(resolve=>setTimeout(resolve,10));
+ expect(screen.getByText('Fresh answer.')).toBeTruthy();
 });
 
 it('disambiguates duplicate question prompts ("and now?") and makes Retry adopt Core completion without resending',async()=>{
@@ -1256,4 +1313,40 @@ it('does not crash NativeInteraction when btwSession becomes undefined mid-strea
  await handle.ask('Why is this failing?');
  expect(await screen.findByText('Side question completed cleanly.')).toBeTruthy();
  expect(screen.queryByText(/Couldn’t complete side question/)).toBeNull();
+});
+
+it('queues once when a seemingly idle panel discovers a running side agent',async()=>{
+ const active={id:'side-stale',question:'First',active:true,local:false,harness:'pi',model:'builtin/smart',baseline:0};
+ let originalId:string|undefined;
+ askMock.fn=async(_m,_q,_c,_h,_s,_receive,_a,_launch,id)=>{
+  originalId=id;
+  sessionMock.current=active;
+  return {running:active,receipt:{id,missionId:active.id,queued:true,local:false,prompt:'Second'}} as any;
+ };
+ queueFollowUpMock.enabled=true;
+ const watch=vi.fn(async()=>{});
+ watchMock.fn=watch;
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([])));
+ let handle!:SideQuestionsHandle;
+ render(()=><SideQuestions mission="stale-panel" items={[]} ref={h=>handle=h} onTransfer={()=>{}}/>);
+ await handle.ask('Second');
+ await waitFor(()=>expect(watch).toHaveBeenCalledTimes(1));
+ expect(originalId).toBeTruthy();
+ expect(queueFollowUpMock.fn).not.toHaveBeenCalled();
+ expect(screen.queryByText('Question not sent')).toBeNull();
+});
+
+it('does not turn a side Send double click into Stop when the button changes',async()=>{
+ const [busy,setBusy]=createSignal(false);
+ const send=vi.fn(()=>{setBusy(true);return true;}),stop=vi.fn();
+ render(()=><Composer sideQuestion picker={false} placeholder="Ask twice" busy={busy()} onSend={send} onStop={stop}/>);
+ fireEvent.input(screen.getByPlaceholderText('Ask twice'),{target:{value:'Question'}});
+ const pointer={clientX:200,clientY:100,detail:1};
+ fireEvent.click(screen.getByTitle('Send'),pointer);
+ const button=await screen.findByTitle('Stop');
+ fireEvent.click(button,pointer);
+ expect(send).toHaveBeenCalledTimes(1);
+ expect(stop).not.toHaveBeenCalled();
+ fireEvent.click(button,{detail:0});
+ expect(stop).toHaveBeenCalledTimes(1);
 });

@@ -86,15 +86,14 @@ def leanciProfilesAt (rate : UInt64) : Array LeanciProfile := #[
     runnerLabel := "lean-24vcpu-ubuntu-2604" },
   { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 32 * rate },
     runnerLabel := "lean-32vcpu-ubuntu-2604", memoryMiB := some 98304 },
-  -- General-purpose ARM64 profiles backed by Attack Compute Frontier
-  -- (300 credits/vCPU-hr + 20 credits/GiB-hr + 100-credit ancillary bound, 1 credit = $0.001 = 0.1 cents).
-  { size := { name := "arm64-large", cpu := 8, ramGb := 32, diskGb := 100,
-              milliCentsPerHour := (8 * 300 + 32 * 20 + 100) * 100 },
+  -- General-purpose ARM64 profiles backed by Attack Compute, priced at 0: its owner grants
+  -- lean.ci the credits, so nobody pays for these VMs. A zero-cost machine is never refused by
+  -- a daily cap; lean.ci's own ARM64 machine count and daily credit limits bound them.
+  { size := { name := "arm64-large", cpu := 8, ramGb := 32, diskGb := 100, milliCentsPerHour := 0 },
     runnerLabel := "lean-8vcpu-ubuntu-2404-arm64", arch := "aarch64",
     memoryMiB := some 32768,
     supportsExtend := false, supportsStopResume := false, supportsSnapshots := false },
-  { size := { name := "arm64-2xlarge", cpu := 32, ramGb := 128, diskGb := 200,
-              milliCentsPerHour := (32 * 300 + 128 * 20 + 100) * 100 },
+  { size := { name := "arm64-2xlarge", cpu := 32, ramGb := 128, diskGb := 200, milliCentsPerHour := 0 },
     runnerLabel := "lean-32vcpu-ubuntu-2404-arm64", arch := "aarch64",
     memoryMiB := some 131072,
     supportsExtend := false, supportsStopResume := false, supportsSnapshots := false }

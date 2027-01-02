@@ -266,6 +266,15 @@ generation of a `goal_mode=1` mission identify either a failed native Goal claim
 (`goal_claim` / `goal_generation`) or a failed wake-up-dispatched turn (`wakeup_claim` /
 `wakeup_generation`), with the claim generation within `1..generation`. An ordinary failed
 follow-up cannot rearm it.
+
+A runner restart during a wake-up leaves the worker job in `lost`. Core
+records `remote_node_restarted` only from the worker restart receipt.
+The mission and terminal run must agree on this reason. The same placement,
+claim, generation, session and duplicate checks apply. The owner can then
+resume once. An unreachable worker or an unrelated lost job remains fenced.
+Show the interruption with the existing Resume Goal action and keep the
+technical error available for copying. Do not send the user to the parent
+conversation or automatically replay possibly completed tools.
 It replaces ordinary recovery buttons in both the transcript and the failure notice. The action posts
 the displayed `run_generation` to `/api/control/missions/:id/resume-goal`. Core checks the saved session and atomically arms one continuation of
 the saved objective. Pending `phase=1` non-Goal continuations (a `schedule_wakeup` or a
@@ -279,3 +288,26 @@ Desktop displays a pending native permission as soon as its live tool call
 arrives. Both `name` and `tool_name` identify the tool on the wire. The call ID
 identifies the request across live delivery, history replay and the owner's
 one-time decision. A subsequent call with its own ID opens its own prompt.
+
+### First-output diagnostics
+
+Core attributes proxy attempts to an authorized mission and the active generation at
+request start. Live samples carry only opaque identifiers, monotonic timing, output
+and completion flags, and HTTP status. Keep at most 512 samples for up to one hour.
+They are advisory and disappear on restart. The durable proxy ledger is unchanged.
+
+Before the first harness event, poll the existing activity channel every ten seconds.
+Show a provider wait after ten seconds and a slow provider after sixty. If another
+request overlaps, show the count. If an earlier attempt returns HTTP 500 before
+output, keep its status visible during the wait and on timeout. A newer successful
+response supersedes the failure. Ignore samples from other missions and generations.
+The health API exposes inference_activity separately from lifecycle health.
+
+The activity label cannot extend a deadline, authorize replay, or change account
+routing. A worker heartbeat alone cannot establish provider progress. See
+Store.inferenceLabel and the timed replay in TurnOutcomeTests.
+
+Settings uses the existing per-provider, model and account reliability breakdown.
+Two or more HTTP 5xx failures with no first token and at least sixty seconds of
+latency within fifteen minutes set the stalls flag. Expiry is evaluated at read
+time. These warnings do not impose an account cooldown or block concurrent work.

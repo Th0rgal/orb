@@ -1342,6 +1342,35 @@ object OrbMissionTree {
 
     private val nativeAdmission = SnapshotAdmission()
 
+    /** Equal versions prefer the first snapshot. Reuse the JNI ordering
+     * in both directions because missing observations cannot break ties. */
+    internal fun newestMission(snapshot: OrbRow?, candidate: OrbRow?): OrbRow? {
+        if (snapshot == null) return candidate
+        if (candidate == null || candidate.id != snapshot.id || candidate === snapshot) return snapshot
+        return if (nativeAdmission.admitted(snapshot, candidate) == true &&
+            nativeAdmission.admitted(candidate, snapshot) == false) candidate else snapshot
+    }
+
+    internal fun statusUpdate(current: OrbRow, event: OrbDict): OrbRow? {
+        val status = OrbJSON.str(event, "status")?.takeIf { it.isNotBlank() } ?: return null
+        if (OrbJSON.str(event, "mission_id")?.let { it != current.id } == true) return null
+        val patch = mutableMapOf<String, Any?>("status" to status)
+        for (field in listOf("run_generation", "state_revision")) {
+            if (event.containsKey(field)) patch[field] = versionNumber(event[field]) ?: return null
+        }
+        OrbJSON.str(event, "at", "updated_at")?.takeIf { OrbJSON.dateEpochMs(it) != null }?.let { patch["updated_at"] = it }
+        // Match desktop statusAdmission. A fresh delivery time cannot revive
+        // a duplicate or compensate for a missing server revision.
+        if (nativeAdmission.admitted(current, OrbRow(current.id, patch)) != true) return null
+        val advancedRun = observation(versionNumber(current.raw["run_generation"]), versionNumber(patch["run_generation"])) == 2
+        val revision = versionNumber(current.raw["state_revision"])
+        if (!advancedRun && revision != null && observation(revision, versionNumber(patch["state_revision"])) != 2) return null
+        if ("reason" in event || "terminal_reason" in event || current.str("status") != status) {
+            patch["terminal_reason"] = OrbJSON.str(event, "reason", "terminal_reason")
+        }
+        return OrbRow(current.id, current.raw + patch)
+    }
+
     internal fun snapshotIndex(
         rows: List<OrbRow>, known: List<OrbRow> = rows, admission: SnapshotAdmission = nativeAdmission
     ): Map<String, OrbRow>? {
@@ -3217,6 +3246,8 @@ class OrbCore private constructor(context: Context) {
         val current = _missions.value
         if (current.any { it.id == updated.id }) {
             _missions.value = current.map { if (it.id == updated.id) updated else it }
+        } else if (OrbSideSystem.isLocalMission(updated)) {
+            _missions.value = listOf(updated) + current
         }
         val delta = missionDeltaCache
         if (delta.any { it.id == updated.id }) {
@@ -3273,7 +3304,7 @@ class OrbCore private constructor(context: Context) {
             coroutineScope {
                 val mDeferred = async { syncRecentMissions(limit = 100, forceFull = forceFull) }
                 val pDeferred = async { fetchRows("/api/projects", "projects") }
-                val m = OrbMissionTree.filterMobile(mDeferred.await())
+                val m = OrbSideSystem.mergePersistedDirectLocalMissions(OrbMissionTree.filterMobile(mDeferred.await()))
                 val p = pDeferred.await()
                 _missions.value = m
                 _projects.value = p
@@ -3339,7 +3370,7 @@ class OrbCore private constructor(context: Context) {
                 launch(Dispatchers.IO) { OrbDisk.write("projects", p.map { it.raw }) }
             }
             mResult.onSuccess { rawM ->
-                val m = OrbMissionTree.filterMobile(rawM)
+                val m = OrbSideSystem.mergePersistedDirectLocalMissions(OrbMissionTree.filterMobile(rawM))
                 _missions.value = m
                 anyCoreSuccess = true
                 launch(Dispatchers.IO) {
