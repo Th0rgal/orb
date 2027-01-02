@@ -1,6 +1,14 @@
 package sh.sandboxed.dashboard.orb
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -787,6 +795,7 @@ fun OrbSideAgentSheet(
     var sending by remember(session.parentId) { mutableStateOf(false) }
     var error by remember(session.parentId) { mutableStateOf<String?>(null) }
 
+    var inputFocused by remember(session.parentId) { mutableStateOf(false) }
     var inputText by remember(session.parentId) { mutableStateOf("") }
     var freshSession by remember(session.parentId) { mutableStateOf(false) }
     var followUps by remember(session.parentId) { mutableStateOf(OrbFollowUpQueue()) }
@@ -1701,12 +1710,18 @@ fun OrbSideAgentSheet(
         }
 
         // Full-height /btw Conversation Transcript occupying the entire viewport space
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         val activeQuestion = openTurn?.question ?: pendingQuestion
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("btw.transcript")
+                .btwDismissOnDoubleTap(inputFocused) {
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                }
         ) {
             if (loading && turns.isEmpty() && activeQuestion == null) {
                 Box(
@@ -1889,6 +1904,7 @@ fun OrbSideAgentSheet(
                             .fillMaxWidth()
                             .containComposerScroll()
                             .testTag("btw.input")
+                            .onFocusChanged { inputFocused = it.isFocused }
                     )
                 }
 
@@ -2083,5 +2099,27 @@ object OrbBtwSettings {
         model = m
         modelChosen = true
         prefs?.edit()?.putString(HARNESS_KEY, newHarness)?.putString(MODEL_KEY, m)?.apply()
+    }
+}
+
+// Observe unclaimed taps without consuming pointer events from transcript controls.
+@Composable
+internal fun Modifier.btwDismissOnDoubleTap(enabled: Boolean, dismiss: () -> Unit): Modifier {
+    if (!enabled) return this
+    val currentDismiss by androidx.compose.runtime.rememberUpdatedState(dismiss)
+    return pointerInput(Unit) {
+        var previous: PointerInputChange? = null
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val first = previous
+            previous = null
+            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+            if (up.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
+                (up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+            if (first != null &&
+                down.uptimeMillis - first.uptimeMillis in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                (down.position - first.position).getDistance() <= 2 * viewConfiguration.touchSlop
+            ) currentDismiss() else previous = up
+        }
     }
 }
