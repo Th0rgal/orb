@@ -355,6 +355,14 @@ describe("connection reliability transport & prefetch bounds", () => {
       expect(batches).toEqual([1, 256]);
       vi.advanceTimersByTime(16);
       expect(batches).toEqual([1, 256, 1]);
+      // No more events arrive. Resume before the hidden timer gets to run.
+      delta();
+      delta();
+      hidden.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(batches).toEqual([1, 256, 1, 2]);
+      vi.advanceTimersByTime(32);
+      expect(batches).toEqual([1, 256, 1, 2]);
     } finally {
       stopDeltas();
       hidden.mockRestore();
