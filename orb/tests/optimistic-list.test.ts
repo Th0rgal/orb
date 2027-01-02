@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createRoot } from "solid-js";
-import { createOptimisticList, overlapsDeliveredTurn } from "../src/mission/optimisticList";
+import { createOptimisticList, overlapsDeliveredTurn, activeDeliveredText } from "../src/mission/optimisticList";
 
 type Row = { id: string; text: string; waiting: boolean; failed?: boolean };
 const list = () => createRoot(() => createOptimisticList<Row>());
@@ -49,7 +49,16 @@ it("preserves unrelated failed and concurrent entries through Send now", () => {
 it("keeps a recovered send available without repeating the delivered bubble", () => {
   const recovered = { failed: true, journal: "mission", text: "hello", staged: "hello", images: [] };
   expect(overlapsDeliveredTurn(recovered, "hello")).toBe(true);
+  expect(overlapsDeliveredTurn({ ...recovered, attached: true }, "hello")).toBe(false);
   expect(overlapsDeliveredTurn(recovered, "other")).toBe(false);
   expect(overlapsDeliveredTurn({ ...recovered, failed: false }, "hello")).toBe(false);
   expect(overlapsDeliveredTurn({ ...recovered, images: [{}] }, "hello")).toBe(false);
+});
+
+it("limits overlap to a running unfinished text-only turn", () => {
+  const user = { kind: "user", key: "a", text: "continue" } as const;
+  expect(activeDeliveredText([user], false)).toBeUndefined();
+  expect(activeDeliveredText([user, { kind: "text", key: "b", text: "done", live: false }], true)).toBeUndefined();
+  expect(activeDeliveredText([{ ...user, attached: true }], true)).toBeUndefined();
+  expect(activeDeliveredText([user, { ...user, queued: true, text: "next" }], true)).toBe("continue");
 });

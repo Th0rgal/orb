@@ -219,7 +219,9 @@ refetch a clean snapshot. See the disk-to-live replay in missionCache.test.ts.
 When a delivered user row is followed by tool events and recovery returns a
 failed plain-text send under another ID without an active send error, show one bubble if both staged and
 display text exactly match the last delivered user turn. Keep the uncertain
-send actionable. Text alone never confirms delivery. Different text, attachments
+send actionable. Only the draft with the visible retry action can share a
+bubble, and only while the matching turn is running with no settled answer.
+A completed turn cannot hide a new follow-up. Text alone never confirms delivery. Different text, attachments
 and in-flight sends retain their own rows. See overlapsDeliveredTurn and
 tests/optimistic-list.test.ts.
 

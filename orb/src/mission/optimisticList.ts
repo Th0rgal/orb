@@ -41,9 +41,20 @@ export type OptimisticList<T extends OptimisticEntry> = ReturnType<typeof create
 
 // Presentation only. Text never confirms an ID or deletes a retry journal.
 export function overlapsDeliveredTurn(
-  row: { failed?: boolean; journal?: string; text: string; staged?: string; images: readonly unknown[] },
+  row: { attached?: boolean; failed?: boolean; journal?: string; text: string; staged?: string; images: readonly unknown[] },
   lastText?: string,
 ): boolean {
-  return !!row.failed && !!row.journal && !row.images.length && !!lastText &&
+  return !!row.failed && !!row.journal && !row.attached && !row.images.length && !!lastText &&
     row.staged === lastText && row.text === lastText;
+}
+
+/** Only an active, unfinished text-only turn can overlap the retry banner. */
+export function activeDeliveredText(rows: readonly import("../transcriptModel").StreamItem[], running: boolean) {
+  if (!running) return;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === "text" && !row.live) return;
+    if (row.kind === "user" && !row.queued)
+      return row.attached || row.images?.length ? undefined : row.text;
+  }
 }

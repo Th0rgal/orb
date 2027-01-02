@@ -132,7 +132,7 @@ import { missionActivity, statusEventPatch, beginHandoff, endHandoff, missionHan
 import { createHandoffTracker } from "./handoff";
 import { copyText } from "../clipboard";
 import { type RemoteSend, observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, remoteSendScope, reserveRemoteSend, retireRemoteSend, recoverRemoteSends } from "./remoteSendJournal";
-import { createOptimisticList, overlapsDeliveredTurn } from "./optimisticList";
+import { createOptimisticList, overlapsDeliveredTurn, activeDeliveredText } from "./optimisticList";
 import { statusAdmission, statusVersion, followupAfterTerminal, snapshotAdmitted, withOwnedExecution } from "../missionSnapshot";
 import {
   stepFollowupEnqueueOptimistic,
@@ -902,7 +902,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setRevertingCheckpoint(false);
     }
   };
-  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];waiting:boolean;postedAt:number;failed?:boolean;staged?:string;journal?:string;stored?:()=>Promise<boolean>;detached?:boolean;retry?:()=>void}>();
+  const drafts = createOptimisticList<{id:ReturnType<typeof crypto.randomUUID>;text:string; images:DraftImage[];attached?:boolean;waiting:boolean;postedAt:number;failed?:boolean;staged?:string;journal?:string;stored?:()=>Promise<boolean>;detached?:boolean;retry?:()=>void}>();
   const optimisticList = drafts.items;
   const failedDraft = () => optimisticList().find(item => item.failed);
   const composerOwned = new Set<string>();
@@ -1925,13 +1925,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     return () => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${sourceId}` }));
   });
 
-  const lastDeliveredText = () => {
-    const rows = items();
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const row = rows[i];
-      if (row.kind === "user" && !row.queued) return row.text;
-    }
-  };
+  // Only the draft that owns the visible retry action can share a bubble.
+  const overlappingDraft = createMemo(() => {
+    const row = failedDraft();
+    if (!row || sendError()) return;
+    const text = activeDeliveredText(items(), isRunning(mission()?.status));
+    return overlapsDeliveredTurn(row, text) ? row : undefined;
+  });
   const viewItems = createMemo(() => {
     const ready = p.id ? peekReadyTranscript(p.id) : undefined;
     const spinePending = Boolean(ready?.hasOlder && ready.spineComplete === false);
@@ -1950,9 +1950,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         known.add(row.id);
         projected.push({kind:'user',key:`user:client:${row.id}`,messageId:row.id,text:row.text});
       }
-      const lastDelivered = lastDeliveredText();
       for (const draft of drafts) {
-        if (!sendError() && overlapsDeliveredTurn(draft, lastDelivered)) continue;
+        if (draft === overlappingDraft()) continue;
         if ((draft.waiting && !draft.failed && !sendError()) || known.has(draft.id)) continue;
         known.add(draft.id);
         projected.push({kind:'user',key:`user:client:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
@@ -2150,7 +2149,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           return false;
         }
         if (!drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
-        drafts.upsert({ ...optEntry, staged: sent, journal: scope, stored: undefined });
+        drafts.upsert({ ...optEntry, attached: !!chips.length, staged: sent, journal: scope, stored: undefined });
         if (staleMission() || p.id !== targetMissionId || version !== connectionVersion() ||
             scope !== remoteSendScope(targetMissionId)) return false;
         if (!drafts.has(attemptId)) return activeSends.get(attemptId)?.confirmed === true;
@@ -2292,7 +2291,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setUnresolved(rows.filter(row => row.awaitingRemoval));
       for (const row of rows) {
         if (row.awaitingRemoval || drafts.has(row.id)) continue;
-        drafts.upsert({ id: row.id, text: row.text, staged: row.staged, images: [], waiting: false,
+        drafts.upsert({ id: row.id, text: row.text, attached: !!row.chips.length, staged: row.staged, images: [], waiting: false,
           postedAt: 0, journal: scope, failed: true, retry: () => {
             if (staleMission() || scope !== remoteSendScope(p.id) || !drafts.find(row.id)?.failed) return;
             drafts.setFailed(row.id, false);
@@ -2472,7 +2471,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const projected = ordered.map(row => row.id as ReturnType<typeof crypto.randomUUID>);
     drafts.replaceAll(ordered.map(({ id }) => {
       const row = prepared.get(id)!;
-      return { id: row.id, text: row.text, staged: row.staged, journal: scope, images: [], waiting: false,
+      return { id: row.id, text: row.text, attached: !!row.chips.length, staged: row.staged, journal: scope, images: [], waiting: false,
         postedAt: Date.parse(mission()?.updated_at ?? ""), retry: () => {
           if (!drafts.find(id)?.failed || staleMission() || scope !== remoteSendScope(p.id)) return;
           drafts.setFailed(id, false);
@@ -2668,7 +2667,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             </div>}
           </Show>
           <Show keyed when={!sendError() && (!!failedDraft()?.journal || failedDraft()?.detached) && failedDraft()}>{row =>
-            <div class="resend-status" role="status">{overlapsDeliveredTurn(row, lastDeliveredText()) ? "Matching message already visible · Retry may send twice" : "Send unconfirmed"} · {row.text.slice(0, 100)}
+            <div class="resend-status" role="status">{row === overlappingDraft() ? "Matching message already visible · Retry may send twice" : "Send unconfirmed"} · {row.text.slice(0, 100)}
               <button type="button" onClick={() => row.retry?.()}>Retry</button>
               <button type="button" onClick={() => void discardFailed(row.id).catch(e => setSendError(errorText(e)))}>Discard</button>
             </div>}
