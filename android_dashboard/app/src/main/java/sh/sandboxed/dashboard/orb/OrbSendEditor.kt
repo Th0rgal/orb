@@ -31,10 +31,15 @@ internal class OrbSendEditor(
     }
 
     // Menu actions can run before the next recomposition updates disabled state.
-    fun tryBeginCommand(): Boolean {
-        if (isSending) return false
-        beginSend()
+    fun tryBeginCommand(token: String? = null): Boolean {
+        if (isSending || (token != null && draft.token != token)) return false
+        beginSend(token)
         return true
+    }
+
+    // A menu command never consumes the field. A typed command consumes only its own text.
+    fun acceptCommand(token: String?) {
+        if (token != null && ownsSend(token) && draft.token == token) update(draft.copy(text = ""))
     }
 
     fun ownsSend(token: String?) = isSending && submittedToken == token
@@ -94,9 +99,9 @@ internal class OrbSendEditor(
     }
 
     fun clearIfCurrent(token: String?) {
-        if (draft.token != token) return
-        draft = OrbSendDraft(mode = draft.mode)
-        // The receipt or stream echo can precede a slow response or refresh.
+        if (token == null) return
+        if (draft.token == token) draft = OrbSendDraft(mode = draft.mode)
+        // Release only the acknowledged send, even if a newer edit is already visible.
         finishSend(token)
     }
 

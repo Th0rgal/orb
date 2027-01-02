@@ -50,6 +50,31 @@ class OrbSendJournalTest {
         assertFalse(editor.isSending)
     }
 
+    @Test fun commandsConsumeOnlyAcceptedTypedText() = runBlocking {
+        val original = OrbSendDraft("/pause")
+        val editor = OrbSendEditor(open(), this, original) { error(it) }
+        assertTrue(editor.tryBeginCommand())
+        editor.acceptCommand(null)
+        editor.clearIfCurrent(null)
+        assertTrue(editor.isSending)
+        editor.finishSend()
+        assertSame(original, editor.draft)
+        assertTrue(editor.tryBeginCommand(original.token))
+        assertTrue(editor.pending)
+        editor.finishSend(original.token)
+        assertSame(original, editor.draft)
+        assertTrue(editor.tryBeginCommand(original.token))
+        editor.acceptCommand(original.token)
+        editor.finishSend(original.token)
+        assertEquals("", editor.draft.text)
+        val sent = editor.draft.token
+        editor.beginSend(sent)
+        editor.update(OrbSendDraft("next"))
+        editor.clearIfCurrent(sent)
+        assertFalse(editor.isSending)
+        assertEquals("next", editor.draft.text)
+    }
+
     @Test fun timeoutRevealsSameDraftAndRetryKey() = runBlocking {
         val store = open()
         val file = OrbPendingAttachment(UUID.randomUUID().toString(), "note", "text/plain", byteArrayOf(42), null)

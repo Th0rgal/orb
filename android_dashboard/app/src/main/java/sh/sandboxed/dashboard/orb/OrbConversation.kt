@@ -2097,7 +2097,7 @@ fun OrbConversationPage(
     var latestTurns by remember { mutableStateOf<List<OrbTurn>>(emptyList()) }
 
     // Client-side slash commands (/btw, /fork, /clone, /pause), mirroring Orb.
-    fun runMissionCommand(command: OrbMissionCommand, argument: String) {
+    fun runMissionCommand(command: OrbMissionCommand, argument: String, typedToken: String? = null) {
         if (isParticipant) {
             errorMessage = "Only the mission owner can run ${command.trigger}."
             return
@@ -2107,8 +2107,7 @@ fun OrbConversationPage(
             errorMessage = "${command.trigger} needs an existing conversation."
             return
         }
-        if (!editor.tryBeginCommand()) return
-        inputText = ""
+        if (!editor.tryBeginCommand(typedToken)) return
         errorMessage = null
         scope.launch {
             try {
@@ -2168,10 +2167,11 @@ fun OrbConversationPage(
                         uiFlags.commandBanner = "Agent paused"
                     }
                 }
+                editor.acceptCommand(typedToken)
             } catch (e: Throwable) {
                 errorMessage = e.message ?: "${command.trigger} failed"
             } finally {
-                editor.finishSend()
+                editor.finishSend(typedToken)
             }
         }
     }
@@ -2334,7 +2334,7 @@ fun OrbConversationPage(
         transcriptFollow.pin(); syncFollow()
         if (rawInput == null) {
             OrbMissionCommand.parse(baseText)?.let { (command, arg) ->
-                runMissionCommand(command, arg)
+                runMissionCommand(command, arg, editor.draft.token)
                 return
             }
         }
