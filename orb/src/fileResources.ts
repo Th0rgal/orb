@@ -592,7 +592,7 @@ export function parseFileTarget(
   )
     return null;
   const name = link ? LINKED_FILE_NAME : FILE_NAME;
-  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)$)[\p{L}\p{N}_.-]+\.[\p{L}]+$/iu.test(path)) return null;
+  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)$)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+$/iu.test(path)) return null;
   if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };
 }
@@ -603,7 +603,7 @@ export function splitFileReferences(
   // Scripts written without spaces stay out, or the sentence around a name would join it.
   const re =
     /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)\b)[\p{L}\p{N}_.-]+\.\p{L}+/giu)].map((m) => [
+  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);

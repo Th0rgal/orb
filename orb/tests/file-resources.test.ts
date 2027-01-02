@@ -365,7 +365,7 @@ it.each([
   expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.path).toBe(path);
 });
 
-it.each(["me@example.com", "ops@k8s.io", "first.last@example.com"])("keeps %s as prose", email => {
+it.each(["me@example.com", "ops@k8s.io", "first.last@example.com", "me@bu\u0308cher.de", "me@host.xn--p1ai"])("keeps %s as prose", email => {
   expect(parseFileTarget(email)).toBeNull();
   expect(parseFileTarget(email, true)).toBeNull();
   expect(splitFileReferences("Ask " + email + ".").filter(p => p.target)).toHaveLength(0);
@@ -397,5 +397,6 @@ it("keeps a scale suffix on a bare image and excludes international mail", () =>
 
 it("does not interpret an escaped colon as a line number", () => {
   const node = parseInlineAst("[file](docs/foo.md%3A12)")[0];
-  expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.line).toBeUndefined();
+  expect(node.t === "file_link" && node.raw).toBe("docs/foo.md%3A12");
+  expect(parseFileTarget("docs/foo.md%3A12", true)).toBeNull();
 });

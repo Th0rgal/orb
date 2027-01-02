@@ -569,13 +569,15 @@ export function FilePanelProvider(p: {
     };
   }
   const resolver: ReferenceResolver = {
-    async loadImage(path) {
+    async loadImage(raw) {
+      const path = parseFileTarget(raw, true)?.path;
+      if (!path) return null;
       scopeKey();
       const g = generation, c = client;
       const result = await c.loadImage(path, async () => {
         cache.delete(path);
         // An uploaded image can still be available when workspace lookup fails.
-        const refs = await resolver.resolve(path).catch(() => []);
+        const refs = await resolver.resolve(raw).catch(() => []);
         if (!refs.length) rootPromise = undefined;
         return refs;
       });
