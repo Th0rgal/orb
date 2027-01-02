@@ -874,7 +874,13 @@ fun OrbConversationPage(
         )
     }
     val isLocalSideSystem = selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
-    val remoteGoalTarget = selectedWorkspaceId.isEmpty() && selectedNodeId.isNotEmpty() && selectedNodeId != "core" && !isLocalSideSystem &&
+    val isDirectPhoneCompose = OrbSideSystem.shouldUseDirectPhoneMode(
+        selectedModel = selectedModel,
+        selectedNodeId = selectedNodeId,
+        selectedWorkspaceId = selectedWorkspaceId,
+        isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
+    )
+    val remoteGoalTarget = selectedWorkspaceId.isEmpty() && selectedNodeId.isNotEmpty() && selectedNodeId != "core" && !isLocalSideSystem && !isDirectPhoneCompose &&
         selectedBackend !in setOf("cursor_cloud", "grok_bot", "hermes")
     val defaultOpenCodeOnCore = selectedBackend == "opencode" && selectedModel.isBlank() && !nodePinnedByUser
     val draftRemoteNode = selectedNodeId.takeIf { remoteGoalTarget && missionId == null && !defaultOpenCodeOnCore }
@@ -1032,10 +1038,15 @@ fun OrbConversationPage(
         else OrbMissionTree.newestMission(allMissions.firstOrNull { it.id == missionId }, currentMission?.takeIf { it.id == missionId })
     }
     val isLocalOriginMission = remember(missionId, liveRow, currentMission, launchedLocallyId) {
-        missionId != null && OrbSideSystem.isInstalled(sideSystemContext) && (
-            launchedLocallyId == missionId ||
-                OrbSideSystem.isLocalMission(liveRow) ||
-                OrbSideSystem.isLocalMission(currentMission)
+        missionId != null && (
+            OrbSideSystem.isDirectLocalMissionId(missionId) ||
+                OrbSideSystem.isDirectLocalMission(liveRow) ||
+                OrbSideSystem.isDirectLocalMission(currentMission) ||
+                (OrbSideSystem.isInstalled(sideSystemContext) && (
+                    launchedLocallyId == missionId ||
+                        OrbSideSystem.isLocalMission(liveRow) ||
+                        OrbSideSystem.isLocalMission(currentMission)
+                    ))
             )
     }
     val isParticipant = (liveRow ?: currentMission)?.isParticipant == true
@@ -1252,6 +1263,23 @@ fun OrbConversationPage(
                         val maxPayload = 256
                         val savedHistory = OrbConversationHistory.forMission(OrbReadCache.loadRowsAsync("mission_msgs_$cid"), cid)
                             .filter { it.raw["inbox_preview"] != true }
+                        if (OrbSideSystem.isDirectLocalMissionId(cid)) {
+                            val origin = OrbSideSystem.fetchLocalOrigin(core, cid)
+                            anyFetchOk = true
+                            val existingForCid = OrbConversationHistory.forMission(
+                                if (cid == targetId) events else OrbReadCache.loadRowsAsync("mission_events_$cid"),
+                                cid
+                            )
+                            val directHist = origin?.rows("history")?.mapIndexed { idx, row ->
+                                val ts = row.str("created_at") ?: origin.str("created_at") ?: java.time.Instant.now().toString()
+                                OrbRow("local-origin-$cid-$idx", row.raw + ("created_at" to ts) + ("mission_id" to cid))
+                            }.orEmpty().ifEmpty { savedHistory }
+                            if (cid == targetId && origin != null) {
+                                latestDetailForTarget = origin
+                                currentMission = origin
+                            }
+                            return@async Triple(cid, directHist, existingForCid)
+                        }
                         val conversationCursor = savedHistory.takeIf { it.isNotEmpty() && it.all { row -> row.int("sequence") != null } }?.maxOf { it.int("sequence")!! }
                         val conversationSuffix = conversationCursor?.let { "&since_seq=$it" } ?: ""
                         val knownCloudHint = allMissions.firstOrNull { it.id == cid }?.str("backend")?.startsWith("cloud_") == true ||
@@ -1653,10 +1681,14 @@ fun OrbConversationPage(
             if (t is kotlinx.coroutines.CancellationException) throw t
             OrbLog.w(OrbLog.Category.Network, "conversation history load failed", t)
         }
-        // Offline / airplane-mode fallback for local SideSystem missions: hydrate from
-        // orb-locald when remote Core is unreachable so we never clobber the conversation.
-        if (!anyFetchOk && OrbSideSystem.isInstalled(sideSystemContext) &&
-            (launchedLocallyId == targetId || OrbSideSystem.isLocalMission(currentMission))
+        // Offline / airplane-mode fallback for local Direct (:8090) & SideSystem missions: hydrate from
+        // local state when remote Core is unreachable so we never clobber the conversation.
+        if (!anyFetchOk && (
+                OrbSideSystem.isDirectLocalMissionId(targetId) ||
+                    OrbSideSystem.isDirectLocalMission(currentMission) ||
+                    (OrbSideSystem.isInstalled(sideSystemContext) &&
+                        (launchedLocallyId == targetId || OrbSideSystem.isLocalMission(currentMission)))
+                )
         ) {
             val origin = OrbSideSystem.fetchLocalOrigin(core, targetId)
             val poll = OrbSideSystem.pollLocalRun(targetId)
@@ -1731,11 +1763,11 @@ fun OrbConversationPage(
 
     DisposableEffect(missionId) {
         val id = missionId
-        if (!id.isNullOrEmpty()) {
+        if (!id.isNullOrEmpty() && !OrbSideSystem.isDirectLocalMissionId(id)) {
             OrbWarmSyncCoordinator.noteOpened(core, id)
         }
         onDispose {
-            if (!id.isNullOrEmpty()) {
+            if (!id.isNullOrEmpty() && !OrbSideSystem.isDirectLocalMissionId(id)) {
                 OrbWarmSyncCoordinator.noteClosed(core, id)
             }
         }
@@ -1744,6 +1776,7 @@ fun OrbConversationPage(
     // Live multiplexed WS / SSE stream via OrbWarmSyncCoordinator (applies live events directly in memory)
     LaunchedEffect(missionId, lifecycleOwner) {
         val id = missionId ?: return@LaunchedEffect
+        if (OrbSideSystem.isDirectLocalMissionId(id)) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val sinceSeq = appliedThrough ?: OrbTranscriptLattice().join(targetMissionEvents(events, id)).appliedThrough(null)
             val token = OrbWarmSyncCoordinator.attachMissionListener(
@@ -1918,25 +1951,47 @@ fun OrbConversationPage(
         }
     }
 
-    // Local SideSystem (orb-locald) live stream & completion poller: works fully offline
+    // Local Direct (:8090) & SideSystem (orb-locald) live stream & completion poller: works fully offline
     // (airplane mode) without needing remote Orb Core to relay events or final results.
     LaunchedEffect(missionId, isLocalOriginMission, isLive, lifecycleOwner) {
         val id = missionId ?: return@LaunchedEffect
         if (!isLocalOriginMission) return@LaunchedEffect
+        val isDirectLocal = OrbSideSystem.isDirectLocalMissionId(id)
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastStreamedText = ""
+            var lastStreamedThinking = ""
+            val turnThinkEventId = "direct-think-$id-${messages.size}"
+            val turnThinkSeq = (events.maxOfOrNull { it.int("sequence", "seq") ?: 0 } ?: 0) + 1
             while (isActive) {
                 val poll = OrbSideSystem.pollLocalRun(id)
                 if (id != missionId) break
                 if (poll != null) {
                     poll.sessionId?.let { localSessionId = it }
+                    if (poll.thinking.isNotEmpty() && poll.thinking != lastStreamedThinking) {
+                        lastStreamedThinking = poll.thinking
+                        val thinkRow = OrbRow(
+                            turnThinkEventId,
+                            mapOf(
+                                "event_id" to turnThinkEventId,
+                                "mission_id" to id,
+                                "type" to "thinking",
+                                "thinking" to poll.thinking,
+                                "sequence" to turnThinkSeq,
+                                "created_at" to java.time.Instant.now().toString()
+                            )
+                        )
+                        events = events.filterNot { it.id == turnThinkEventId } + thinkRow
+                    }
                     if (!poll.done) {
                         if (poll.text.isNotEmpty() && poll.text != lastStreamedText) {
                             lastStreamedText = poll.text
                             live.replace(poll.text)
                         }
-                        delay(400L)
+                        delay(if (isDirectLocal) 120L else 400L)
                         continue
+                    }
+                    if (lastStreamedThinking.isNotEmpty()) {
+                        OrbReadCache.saveRows(eventsCacheKey, events)
                     }
                     // Local run finished: commit final reply & status locally.
                     val origin = OrbSideSystem.fetchLocalOrigin(core, id)
@@ -2334,10 +2389,11 @@ fun OrbConversationPage(
                     mState.settingsSaveJob?.join()
                     if (!currentEditor()) return@launch
                     val row = currentMission
+                    val isDirectRow = OrbSideSystem.isDirectLocalMissionId(existingId) || OrbSideSystem.isDirectLocalMission(row)
                     val rowBackend = row?.str("backend", "harness", "backend_id").orEmpty()
                     val persistedModel = row?.str("model_override") ?: ""
                     val desiredModel = selectedModel.trim()
-                    if (row?.isParticipant != true && !rowBackend.startsWith("cloud_") && !(isLocalOriginMission && (row?.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) && (rowBackend.isEmpty() || selectedBackend == rowBackend) && desiredModel != persistedModel) {
+                    if (!isDirectRow && row?.isParticipant != true && !rowBackend.startsWith("cloud_") && !(isLocalOriginMission && (row?.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) && (rowBackend.isEmpty() || selectedBackend == rowBackend) && desiredModel != persistedModel) {
                         val updated = OrbJSON.dict(
                             core.request(
                                 path = "/api/control/missions/${core.encodeComponent(existingId)}/settings",
@@ -2351,7 +2407,21 @@ fun OrbConversationPage(
                             core.upsertMissionInMemory(savedRow)
                         }
                     }
-                    if (isLocalOriginMission && row != null && (row.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) {
+                    if (isDirectRow) {
+                        val baseMission = row ?: OrbRow(existingId, mapOf("id" to existingId, "backend" to OrbSideSystem.DIRECT_LINFER_BACKEND))
+                        val updatedRow = OrbSideSystem.sendDirectLocalFollowUp(
+                            mission = baseMission,
+                            prompt = finalPrompt,
+                            model = desiredModel,
+                            effort = cloudState.selectedCloudEffort,
+                            existingMessages = messages
+                        )
+                        currentMission = updatedRow
+                        core.upsertMissionInMemory(updatedRow)
+                        OrbReadCache.saveRowsMemoryOnly(messagesCacheKey, messages)
+                        errorMessage = null
+                        if (editor.draft.token == sendToken) editor.update(OrbSendDraft(mode = editor.draft.mode))
+                    } else if (isLocalOriginMission && row != null && (row.bool("local_sync_pending") == true || !core.isMultiplexSyncHealthy)) {
                         val updatedRow = OrbSideSystem.sendLocalFollowUp(
                             core = core,
                             mission = row,
@@ -2478,8 +2548,28 @@ fun OrbConversationPage(
                         nativeBody
                     }
 
-                    val launchedLocally = !isCloudService && selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
-                    val row = if (launchedLocally) {
+                    val launchDirectPhone = OrbSideSystem.shouldUseDirectPhoneMode(
+                        selectedModel = selectedModel,
+                        selectedNodeId = selectedNodeId,
+                        selectedWorkspaceId = selectedWorkspaceId,
+                        isCloudService = isCloudService
+                    )
+                    val launchSideSystemLocal = OrbSideSystem.shouldUseSideSystemLocalMode(
+                        selectedNodeId = selectedNodeId,
+                        selectedWorkspaceId = selectedWorkspaceId,
+                        isCloudService = isCloudService
+                    )
+                    val launchedLocally = launchDirectPhone || launchSideSystemLocal
+                    val row = if (launchDirectPhone) {
+                        OrbSideSystem.launchDirectLocalMission(
+                            projectSlug = slug,
+                            folder = cleanFolder,
+                            prompt = finalPrompt,
+                            model = selectedModel,
+                            effort = cloudState.selectedCloudEffort,
+                            title = OrbJSON.cleanTitle(baseText).take(72)
+                        )
+                    } else if (launchSideSystemLocal) {
                         OrbSideSystem.launchLocalMission(
                             core = core,
                             projectSlug = slug,
@@ -2541,7 +2631,7 @@ fun OrbConversationPage(
                             historySettled = true
                         }
                         core.refreshMissionsQuietly()
-                        if (!launchedLocally || core.isMultiplexSyncHealthy) {
+                        if ((!launchedLocally || core.isMultiplexSyncHealthy) && !OrbSideSystem.isDirectLocalMissionId(row.id)) {
                             loadHistory(row.id)
                         }
                     }
@@ -2695,7 +2785,12 @@ fun OrbConversationPage(
                 if (isLocalOriginMission) {
                     OrbSideSystem.stopLocalRun(id)
                 }
-                if (isCloudMission) {
+                if (OrbSideSystem.isDirectLocalMissionId(id)) {
+                    OrbSideSystem.fetchLocalOrigin(core, id)?.let { updated ->
+                        currentMission = updated
+                        core.upsertMissionInMemory(updated)
+                    }
+                } else if (isCloudMission) {
                     core.request("/api/control/missions/${core.encodeComponent(id)}/cloud/cancel", method = "POST")
                 } else if (!isLocalOriginMission || core.isMultiplexSyncHealthy) {
                     orbTry(OrbLog.Category.Network, "/api/control/missions") {
@@ -5839,12 +5934,13 @@ private fun OrbConversationComposerArea(
                                 ?.str("name", "title", "slug")
                                 ?.replace(Regex("-[0-9a-f]{8}$"), "")
                         }
-                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, nodes, selectedBackend, missionDeviceLabel) {
+                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, selectedWorkspaceId, selectedModel, nodes, selectedBackend, missionDeviceLabel) {
                             val isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
                             when {
                                 isCloudService -> null
                                 missionDeviceLabel != null -> missionDeviceLabel
                                 !selectedWorkspaceName.isNullOrEmpty() -> selectedWorkspaceName
+                                OrbSideSystem.shouldUseDirectPhoneMode(selectedModel, selectedNodeId, selectedWorkspaceId, isCloudService) -> "Phone (:8090)"
                                 OrbManagedMachines.isAutoManagedTarget(selectedNodeId) ->
                                     OrbManagedMachines.autoManagedLabel(selectedNodeId)
                                 selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
@@ -6190,7 +6286,16 @@ private fun OrbConversationAgentSheetHost(
                 if (effectiveBackend == "hermes" || isCloudMission) cloudState.userEditedSelection = true
             }
         },
-        effortChoices = if (effectiveBackend == "hermes") cloudState.hermesEffortChoices else emptyList(),
+        effortChoices = when {
+            effectiveBackend == "hermes" -> cloudState.hermesEffortChoices
+            OrbSideSystem.isLocalNpuModel(effectiveModel) -> listOf(
+                OrbAgentCatalog.ModelChoice("none", "Fast (no <think>)"),
+                OrbAgentCatalog.ModelChoice("low", "Low"),
+                OrbAgentCatalog.ModelChoice("medium", "Medium"),
+                OrbAgentCatalog.ModelChoice("high", "High")
+            )
+            else -> emptyList()
+        },
         selectedEffort = cloudState.selectedCloudEffort,
         onSelectEffort = { picked ->
             cloudState.selectedCloudEffort = picked
@@ -6648,10 +6753,21 @@ fun OrbAgentPickerSheet(
     var activeSubPage by remember { mutableStateOf<String?>(null) }
     val pickerContext = LocalContext.current
     val sideSystemAvailable = remember(pickerContext) { OrbSideSystem.isInstalled(pickerContext) }
+    var directLinferReachable by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        directLinferReachable = OrbSideSystem.isDirectLinferReachable()
+    }
     val showLocalSideSystemRow = sideSystemAvailable && (workspaceQuery.isBlank() ||
         "local computer nixos sidesystem phone".contains(workspaceQuery.trim(), ignoreCase = true))
+    val isDirectPhoneActive = OrbSideSystem.shouldUseDirectPhoneMode(
+        selectedModel = selectedModel,
+        selectedNodeId = selectedNodeId,
+        selectedWorkspaceId = selectedWorkspaceId,
+        isCloudService = isCloudService
+    )
     val selectedMachineLabel = when {
         selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
+        isDirectPhoneActive -> OrbSideSystem.DIRECT_PHONE_LABEL
         selectedWorkspaceId.isNotEmpty() -> workspaces.firstOrNull { (it.str("id") ?: it.id) == selectedWorkspaceId }?.str("name") ?: selectedWorkspaceId
         selectedNodeId.isEmpty() || selectedNodeId == "core" -> "Orb Core"
         else -> selectedNodeId
@@ -6795,7 +6911,7 @@ fun OrbAgentPickerSheet(
                         }
                     }
                 } else if (activeSubPage == "model") {
-                    val showBonsai = selectedBackend in setOf("opencode", "pi")
+                    val showBonsai = !isCloudService && (directLinferReachable || sideSystemAvailable || selectedBackend in setOf("opencode", "pi") || OrbSideSystem.isLocalNpuModel(selectedModel))
                     var modelQuery by remember(selectedBackend) { mutableStateOf("") }
                     val hasRoutingChains = showBonsai && modelChoices.any { it.label.startsWith("Routing — ") }
                     val trimmedModelQuery = modelQuery.trim()
@@ -7130,8 +7246,8 @@ fun OrbAgentPickerSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (sideSystemAvailable) {
-                                val localNpuSelected = selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && OrbSideSystem.isLocalNpuModel(selectedModel)
+                            if (directLinferReachable || sideSystemAvailable) {
+                                val localNpuSelected = OrbSideSystem.isLocalNpuModel(selectedModel)
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -7139,19 +7255,17 @@ fun OrbAgentPickerSheet(
                                         .background(if (localNpuSelected) Color(0xFF1A3A2A) else OrbStyle.surface)
                                         .border(1.dp, if (localNpuSelected) Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
                                         .orbPressClickable {
-                                            val targetBackend = OrbSideSystem.resolveLocalNpuBackend(selectedBackend)
-                                            if (targetBackend != selectedBackend) {
-                                                onSelectBackend(targetBackend)
-                                            }
                                             onSelectModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
-                                            onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
+                                            if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID) {
+                                                onSelectNodeId("core", false)
+                                            }
                                         }
                                         .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
-                                    Text("Local NPU", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text("Local (:8090)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
                             if (sortedNodes.any { (it.str("id") ?: it.id) == "m2air" }) {
@@ -7267,7 +7381,7 @@ fun OrbAgentPickerSheet(
                                 Icon(
                                     imageVector = deviceIconFor(selectedMachineLabel),
                                     contentDescription = null,
-                                    tint = if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID) Color(0xFF4ADE80) else OrbStyle.textSecondary,
+                                    tint = if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID || isDirectPhoneActive) Color(0xFF4ADE80) else OrbStyle.textSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(selectedMachineLabel, color = OrbStyle.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

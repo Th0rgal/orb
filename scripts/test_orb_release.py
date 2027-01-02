@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for scripts/orb_release.py (no network, no GitHub)."""
+import http.client
 import io
 import json
 import platform
@@ -461,6 +462,8 @@ class ExitCodes(unittest.TestCase):
                 raise self.error
 
         certificate = ssl.SSLCertVerificationError("self-signed certificate")
+        # OpenSSL sets `reason` to a string on the errors it raises itself.
+        certificate.reason = "CERTIFICATE_VERIFY_FAILED"
 
         cases = [(urllib.error.URLError("no route"), 75), (TimeoutError("slow"), 75), (http(502), 75), (http(429), 75),
                  (http(403, [("X-RateLimit-Remaining", "0")]), 75), (http(403), 1), (http(401), 1), (http(404), 1),
@@ -476,6 +479,37 @@ class ExitCodes(unittest.TestCase):
                     return answer
             with self.subTest(answer=repr(answer)):
                 self.assertEqual(self.run_fetch(Opener()), code)
+
+
+class CutOffDownload(unittest.TestCase):
+    def download(self, sent: bytes) -> bytes:
+        """A real HTTP response, whose connection closes after `sent`."""
+        class Socket:
+            def makefile(self, *_):
+                return io.BytesIO(sent)
+
+        class Opener:
+            def open(self, req, timeout=None):
+                response = http.client.HTTPResponse(Socket())
+                response.begin()
+                return response
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.zip"
+            r.GitHub("secret", repo="o/orb", opener=Opener()).download("https://api.github.com/x", dest)
+            return dest.read_bytes()
+
+    def test_a_download_that_ends_early_is_worth_retrying(self):
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n"
+        self.assertEqual(self.download(head + b"zipdata"), b"zipdata")
+        for partial in (b"", b"zip"):
+            with self.subTest(partial=partial), self.assertRaises(r.Unreachable):
+                self.download(head + partial)
+
+    def test_a_download_of_unknown_length_is_still_accepted(self):
+        self.assertEqual(self.download(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nzipdata"), b"zipdata")
+        chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\nzipdata\r\n0\r\n\r\n"
+        self.assertEqual(self.download(chunked), b"zipdata")
 
 
 class TokenHandling(unittest.TestCase):
