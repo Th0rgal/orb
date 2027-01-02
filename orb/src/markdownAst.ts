@@ -35,7 +35,7 @@ function linkTarget(raw: string): string {
 }
 
 /** File URLs go through Orb's scoped file resolver, never webview navigation. */
-function fileLinkTarget(target: string): string {
+export function fileLinkTarget(target: string): string {
   if (/^file:/i.test(target)) return normalizeMarkdownFileUrl(target);
   // A relative target is a URL too: `my%20report.md` names "my report.md".
   try {
@@ -175,7 +175,8 @@ function inlineTextAst(text: string, links = true): InlineNode[] {
       const target = linkTarget(m[4]);
       const safe = safeHref(target);
       const children = parseInlineAst(m[3], false);
-      if (!safe) out.push({ t: "file_link", raw: fileLinkTarget(target), children });
+      // Keep escaped hashes and percent signs intact until the resolver splits the heading.
+      if (!safe) out.push({ t: "file_link", raw: /%2[35]/i.test(target) ? target : fileLinkTarget(target), children });
       else out.push({ t: "link", href: safe, children });
     }
     last = m.index + m[0].length;

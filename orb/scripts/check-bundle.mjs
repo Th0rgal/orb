@@ -17,9 +17,7 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 // in-place settlement of managed_machine_expired -> managed_machine_expiry_cleaned transcript notices.
 // 1159 (master sat at 1158): +0.3 kB for WPE Select mousedown/blur fix (#2489), inline local-sync pill (#2494),
 // and silent refresh on remote_goal_resume_conflict (#2497).
-// 1160 (master sat at 1159): +0.3 kB for opening file links whose names are accented,
-// percent-encoded, carry a heading or have no extension.
-const BUDGET_KB = 1160;
+const BUDGET_KB = 1159;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");

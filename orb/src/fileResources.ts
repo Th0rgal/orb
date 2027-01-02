@@ -526,34 +526,12 @@ export function createFileClient(scope: FileScope) {
 }
 /** Largest file a transcript link downloads: the chunks are held in memory until saved. */
 export const LINK_DOWNLOAD_LIMIT = 512 * 1024 * 1024;
-/** Fetch a whole file through `download`, 1 MiB at a time (Core relays each chunk from the
- * node or VM that keeps the workspace). Chunks stay binary: the file is never one JSON string. */
-export async function downloadFileBlob(...args: Parameters<typeof downloadFileChunks>): Promise<Blob> {
-  return new Blob((await downloadFileChunks(...args)) as BlobPart[]);
-}
-export async function downloadFileChunks(
-  call: (source: string, op: FileOp) => Promise<FileReply>,
-  ref: { source: string; path: string },
-  options: { signal?: AbortSignal; limit?: number; tooBig?: string; onProgress?: (received: number, total: number) => void } = {},
-): Promise<Uint8Array[]> {
-  const chunks: Uint8Array[] = [];
-  let offset = 0, total = 1;
-  while (offset < total) {
-    options.signal?.throwIfAborted();
-    const part = await call(ref.source, { action: "download", path: ref.path, offset });
-    options.signal?.throwIfAborted();
-    if (part.size === undefined) throw new Error("Incomplete file download");
-    if (options.limit !== undefined && part.size > options.limit)
-      throw new Error(options.tooBig ?? `File is too big to download here (${Math.ceil(part.size / 1048576)} MB, limit ${Math.round(options.limit / 1048576)} MB)`);
-    total = part.size;
-    if (total === 0) break;
-    if (!part.bytes?.length || part.next !== offset + part.bytes.length) throw new Error("Incomplete file download");
-    chunks.push(new Uint8Array(part.bytes));
-    offset = part.next;
-    options.onProgress?.(offset, total);
-  }
-  return chunks;
-}
+// Keep transfer and progress handling off the startup path.
+const downloads = () => import("./fileDownloads");
+export const downloadFileBlob: typeof import("./fileDownloads").downloadFileBlob =
+  async (...args) => (await downloads()).downloadFileBlob(...args);
+export const downloadFileChunks: typeof import("./fileDownloads").downloadFileChunks =
+  async (...args) => (await downloads()).downloadFileChunks(...args);
 /** Why a source cannot be read, in the user's terms. */
 export function unavailableReason(id: string, root?: FileSource): string {
   if (/^(earlier|later):/.test(id))
@@ -602,7 +580,7 @@ export function contextReferencePath(
   }
   return null;
 }
-import { normalizeMarkdownFileUrl } from "./markdownAst";
+import { fileLinkTarget, normalizeMarkdownFileUrl } from "./markdownAst";
 /** File URLs go through Orb's scoped file resolver, never webview navigation. */
 export const normalizeFileUrl = normalizeMarkdownFileUrl;
 const FILE_NAME = /(?:^|\/)[\p{L}\p{M}\p{N}_. ()+@~$[\]-]+\.[a-zA-Z0-9_-]{1,12}$/u;
@@ -614,7 +592,19 @@ export function parseFileTarget(
   raw: string,
   link = false,
 ): { path: string; line?: number } | null {
-  let path = normalizeFileUrl(raw);
+  let path = raw.trim();
+  const suffix = path.match(
+    /(?::(\d+)(?:-\d+|:\d+(?:-\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/,
+  );
+  const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined;
+  if (suffix) path = path.slice(0, -suffix[0].length);
+  // Split a literal heading before decoding escaped hashes or percent signs.
+  // C#.md is a filename, so keep the hash unless its prefix names a file.
+  if (link && path.includes("#")) {
+    const file = path.replace(/#[^/#]*$/, "");
+    if (LINKED_FILE_NAME.test(fileLinkTarget(file))) path = file;
+  }
+  path = link && /%2[35]/i.test(path) ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
     !path ||
     /^(https?:|mailto:|javascript:|data:|file:)/i.test(path) ||
@@ -623,17 +613,10 @@ export function parseFileTarget(
     /[\n\r\0]/.test(path)
   )
     return null;
-  const suffix = path.match(
-    /(?::(\d+)(?:-\d+|:\d+(?:-\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/,
-  );
-  const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined;
-  if (suffix) path = path.slice(0, -suffix[0].length);
   const name = link ? LINKED_FILE_NAME : FILE_NAME;
   if (link) {
     // An anchor in the same document or a bare mail address is not a file.
     if (/^#|^[^/\s]+@[a-z-]+(?:\.[a-z-]+)+$/i.test(path)) return null;
-    const file = path.replace(/#[^/]*$/, "");
-    if (name.test(file)) path = file;
   }
   if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };

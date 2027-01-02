@@ -351,3 +351,16 @@ it("does not reuse cached Markdown images after the workspace behind one ID chan
     expect(await load()).toContain("base64,Qg==");
   } finally { globalThis.fetch = original; }
 });
+
+import { parseInlineAst } from "../src/markdownAst";
+it.each([
+  ["docs/v1.0%23draft.md", "docs/v1.0#draft.md"],
+  ["README%232.md#setup", "README#2.md"],
+  ["file:///tmp/v1.0%23draft.md#setup", "/tmp/v1.0#draft.md"],
+  ["docs/C%23.md#setup", "docs/C#.md"],
+  ["docs/C#.md#setup", "docs/C#.md"],
+  ["docs/v1.0%2523draft.md", "docs/v1.0%23draft.md"],
+])("resolves the Markdown file name before the heading in %s", (href, path) => {
+  const node = parseInlineAst(`[file](${href})`)[0];
+  expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.path).toBe(path);
+});
