@@ -29,6 +29,12 @@ class OrbArtifactHrefTest {
             "src/routes/+page.svelte" to "src/routes/+page.svelte",
             "app/[slug].tsx" to "app/[slug].tsx",
             "docs/C#.md" to "docs/C#.md",
+            "docs/C#.md#setup" to "docs/C#.md",
+            "docs/C%23.md#setup" to "docs/C#.md",
+            "docs/v1.0%23draft.md" to "docs/v1.0#draft.md",
+            "docs/v1.0%2523draft.md" to "docs/v1.0%23draft.md",
+            "file:///tmp/v1.0%23draft.md#setup" to "/tmp/v1.0#draft.md",
+            "README%232.md#setup" to "README#2.md",
             ".gitignore" to ".gitignore",
             "docker/Dockerfile:3" to "docker/Dockerfile"
         )) {

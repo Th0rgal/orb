@@ -47,7 +47,7 @@ object OrbMath {
             "CHANGELOG|AUTHORS|CODEOWNERS|VERSION|lean-toolchain)$"
     )
     private val mailAddress = Regex("^[^/\\s]+@[A-Za-z-]+(?:\\.[A-Za-z-]+)+$")
-    private val fragment = Regex("#[^/]*$")
+    private val fragment = Regex("#[^/#]*$")
 
     /**
      * A link to a file the agent produced: `file:///…`, `sandbox:…`, an absolute path, or a
@@ -70,9 +70,12 @@ object OrbMath {
     /** The path in a file link: no scheme, line or heading, and `%20` read as the space it stands for. */
     fun artifactPath(raw: String): String {
         val target = raw.trim().removePrefix("sandbox:").removePrefix("file://").replace(lineSuffix, "")
-        val path = runCatching { URLDecoder.decode(target.replace("+", "%2B"), "UTF-8") }.getOrNull()
-            ?.takeIf { '\uFFFD' !in it } ?: target
-        return path.replace(fragment, "").takeIf(fileName::containsMatchIn) ?: path
+        // A literal heading is separate from an escaped hash inside the filename.
+        fun decode(value: String) = runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }
+            .getOrNull()?.takeIf { '\uFFFD' !in it } ?: value
+        val file = target.replace(fragment, "")
+        if (file != target) decode(file).takeIf(fileName::containsMatchIn)?.let { return it }
+        return decode(target)
     }
 
     fun containsMathOrMedia(source: String): Boolean {
