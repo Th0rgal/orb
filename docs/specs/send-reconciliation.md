@@ -222,3 +222,14 @@ request. Never retry by launching a second agent after an uncertain receipt.
 When a transfer selects B while a history read or live callback for A is
 outstanding, the late result must not select A again. The next send belongs
 to B. Reopen B and check both the copied history and the new reply.
+
+### Android pending composer
+
+On Send, replace the submitted text and attachments with “Sending…” before
+validation, uploads or network calls. Keep the edit token and journal intact.
+Only the matching draft is read-only while waiting. A matching receipt or
+canonical echo releases the field immediately, even during history refresh.
+On refusal or timeout, reveal the original draft with its files and mode.
+An uncertain retry uses its saved message ID. A late echo followed by a
+transport failure must never restore a confirmed draft or replace newer input.
+Queue edits and actions started outside the field do not hide unrelated text.

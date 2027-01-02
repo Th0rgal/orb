@@ -13,6 +13,89 @@ class OrbSendJournalTest {
     @get:Rule val temp = TemporaryFolder()
     private val scope = OrbSendScope("https://core", "account", "mission")
     private fun open(key: OrbSendScope = scope) = OrbSendJournal(temp.root, key)
+    @Test fun pendingSendKeepsDraftUntilEchoAndNeverRevertsNewTyping() = runBlocking {
+        val store = open()
+        val original = OrbSendDraft("same", mode = "Plan")
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        assertTrue(editor.pending)
+        assertEquals(original, open().restore().await())
+        store.prepare(original.token, body("A")).await()
+        editor.echoes(listOf(echo("A")))
+        assertFalse(editor.pending)
+        assertEquals("", editor.draft.text)
+        assertFalse(editor.isSending)
+        editor.update(OrbSendDraft("next"))
+        editor.beginSend(editor.draft.token)
+        editor.finishSend(original.token)
+        assertTrue(editor.pending)
+        assertEquals("next", editor.draft.text)
+    }
+
+    @Test fun menuCannotReplaceTheOwnerOfAnUnconfirmedSend() = runBlocking {
+        val original = OrbSendDraft("pending")
+        val store = open()
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        assertFalse(editor.tryBeginCommand())
+        assertTrue(editor.ownsSend(original.token))
+        editor.finishSend(original.token)
+        assertEquals(original, editor.draft)
+        assertEquals(original, open().restore().await())
+        assertTrue(editor.tryBeginCommand())
+        assertFalse(editor.tryBeginCommand())
+        editor.finishSend()
+        assertFalse(editor.isSending)
+    }
+
+    @Test fun commandsConsumeOnlyAcceptedTypedText() = runBlocking {
+        val original = OrbSendDraft("/pause")
+        val editor = OrbSendEditor(open(), this, original) { error(it) }
+        assertTrue(editor.tryBeginCommand())
+        editor.acceptCommand(null)
+        editor.clearIfCurrent(null)
+        assertTrue(editor.isSending)
+        editor.finishSend()
+        assertSame(original, editor.draft)
+        assertTrue(editor.tryBeginCommand(original.token))
+        assertTrue(editor.pending)
+        editor.finishSend(original.token)
+        assertSame(original, editor.draft)
+        assertTrue(editor.tryBeginCommand(original.token))
+        editor.acceptCommand(original.token)
+        editor.finishSend(original.token)
+        assertEquals("", editor.draft.text)
+        val sent = editor.draft.token
+        editor.beginSend(sent)
+        editor.update(OrbSendDraft("next"))
+        editor.clearIfCurrent(sent)
+        assertFalse(editor.isSending)
+        assertEquals("next", editor.draft.text)
+    }
+
+    @Test fun timeoutRevealsSameDraftAndRetryKey() = runBlocking {
+        val store = open()
+        val file = OrbPendingAttachment(UUID.randomUUID().toString(), "note", "text/plain", byteArrayOf(42), null)
+        val original = OrbSendDraft("same", listOf(file), "Plan")
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        val intent = store.prepare(original.token, body("A")).await()
+        try {
+            store.dispatch(intent) { _, _ -> throw java.io.IOException() }
+            fail("Expected timeout")
+        } catch (_: java.io.IOException) {
+            editor.finishSend(original.token)
+        }
+        assertFalse(editor.pending)
+        assertSame(original, editor.draft)
+        assertEquals(intent.id, store.current(editor.draft.token).await()?.id)
+        editor.beginSend()
+        assertFalse(editor.pending)
+    }
+
     private fun body(id: String) = mapOf("mission_id" to scope.mission, "client_message_id" to id,
         "queue_followup" to true, "content" to "same")
     private fun accepted(id: String) = mapOf("id" to id, "message_accepted" to true)
