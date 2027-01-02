@@ -400,3 +400,17 @@ it("does not interpret an escaped colon as a line number", () => {
   expect(node.t === "file_link" && node.raw).toBe("docs/foo.md%3A12");
   expect(parseFileTarget("docs/foo.md%3A12", true)).toBeNull();
 });
+
+it.each(["img/icon.dark@2x.png", "docs/1.2.Überblick.md", "bericht.überblick.md", "app/blog/[slug].tsx", "app/[id]/+page.svelte", "logo@1.5x.avif"])("keeps %s intact in running text", path => {
+  const parts = splitFileReferences("See " + path + ".");
+  expect(parts.flatMap(p => p.target?.path ?? [])).toEqual([path]);
+  expect(parts.map(p => p.text).join("")).toBe("See " + path + ".");
+});
+
+it.each(["EU/me@example.com", "ops@k8s.io/sec@k8s.io"])("does not link addresses in %s", text => {
+  expect(splitFileReferences("Notify " + text).filter(p => p.target)).toHaveLength(0);
+});
+
+it.each(["s3://bucket/data.csv", "git@github.com:org/repo.git", "page.html?next=/a.json"])("rejects a non-file destination %s", raw => {
+  expect(parseFileTarget(raw, true)).toBeNull();
+});

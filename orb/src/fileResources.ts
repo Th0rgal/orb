@@ -585,14 +585,14 @@ export function parseFileTarget(
   path = link ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
     !path ||
-    /^(https?:|mailto:|javascript:|data:|file:)/i.test(path) ||
+    /^(?![a-z]:[\\/])[a-z][\w+.-]*:|\?|^[^/\s]+@[^/\s]+:/i.test(path) ||
     path.includes("…") ||
     path.includes("...") ||
     /[\n\r\0]/.test(path)
   )
     return null;
   const name = link ? LINKED_FILE_NAME : FILE_NAME;
-  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)$)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+$/iu.test(path)) return null;
+  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)$)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+$/iu.test(path)) return null;
   if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };
 }
@@ -602,8 +602,8 @@ export function splitFileReferences(
 ): { text: string; target?: ReturnType<typeof parseFileTarget> }[] {
   // Scripts written without spaces stay out, or the sentence around a name would join it.
   const re =
-    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
+    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$[\]-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$[\]-]+\.[\w-]+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
+  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)\S+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);
