@@ -1,3 +1,4 @@
+import {visibleInterval} from "./visibleInterval";
 import { swallow } from "./log";
 import { copyText } from "./clipboard";
 import { observeQueueSettlement, prepareQueueTransfer, retireQueueTransferBySource, recoverRemoteSends, remoteSendScope, reserveRemoteSend, retireRemoteSend, type RemoteSend } from "./mission/remoteSendJournal";
@@ -429,12 +430,13 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
    // that same mission, and its answer must show without reopening the tab.
    let latestId:string|undefined=warmNow?.latest;
    let following='',stopFollow:(()=>void)|undefined,again:ReturnType<typeof setTimeout>|undefined;
-   let poll:ReturnType<typeof setInterval>|undefined;
+   let stopPoll:(()=>void)|undefined;
+   let resumePending=false;
    let inFlight=0;
    const stopForeground=()=>{
     stopFollow?.();stopFollow=undefined;following='';
     clearTimeout(again);again=undefined;
-    if(poll!==undefined){clearInterval(poll);poll=undefined;}
+    stopPoll?.();stopPoll=undefined;resumePending=false;
     if(abort){
      if(untrack(busy))awaitingServerPending=true;
      asking=false;
@@ -557,6 +559,7 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
    let generation=0;
    // Only the newest read applies: an older, slower one never rolls back history.
    const sync=(local:Parameters<typeof reconcile>[1],force=false,background=false,initialCold=false)=>{
+    resumePending=false;
     const mine=++generation;inFlight++;
     if(initialCold)setInitialSyncPending(true);
     const opts=force&&background?{force:true,priority:'p2' as const}:force?{force:true}:background?{priority:'p2' as const}:undefined;
@@ -586,6 +589,10 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
      swallow("sideQuestions.reconcile")(e);
     }).finally(()=>{
      inFlight=Math.max(0,inFlight-1);
+     if(resumePending&&inFlight===0){
+      resumePending=false;
+      if(document.visibilityState!=='hidden'&&key()===current)resync?.();
+     }
      if(initialCold&&!stale&&key()===current&&mine===generation)setInitialSyncPending(false);
     });
    };
@@ -613,11 +620,16 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
     // The live stream can sit on a dead cursor (sleep, proxy, reconnect):
     // re-read Core periodically when SSE is used or a turn is busy; skip idle HTTP
     // polling when the heartbeat-monitored multiplex WebSocket is active.
-    poll=setInterval(()=>{if(!stale&&untrack(isActive)&&inFlight===0&&document.visibilityState!=='hidden'&&(!isMultiplexSyncActive()||busy()||awaitingServerPending))sync(history(),true);},15000);
+    const refresh=(resume:boolean)=>{
+     if(stale||!untrack(isActive)||(isMultiplexSyncActive()&&!untrack(busy)&&!awaitingServerPending))return;
+     if(inFlight===0)resync?.();
+     else if(resume)resumePending=true;
+    };
+    stopPoll=visibleInterval(15000,()=>refresh(false),()=>refresh(true));
     onCleanup(()=>{
      stopFollow?.();stopFollow=undefined;following='';
      clearTimeout(again);again=undefined;
-     if(poll!==undefined){clearInterval(poll);poll=undefined;}
+     stopPoll?.();stopPoll=undefined;resumePending=false;
     });
     if(!syncedInitially){
      syncedInitially=true;

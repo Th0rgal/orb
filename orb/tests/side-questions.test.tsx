@@ -1350,3 +1350,29 @@ it('does not turn a side Send double click into Stop when the button changes',as
  fireEvent.click(button,{detail:0});
  expect(stop).toHaveBeenCalledTimes(1);
 });
+
+it('refreshes a visible /btw thread after suspension even when its previous read was pending',async()=>{
+ const stream=await import('../src/stream');
+ const mux=vi.spyOn(stream,'isMultiplexSyncActive').mockReturnValue(false);
+ const state=vi.spyOn(document,'visibilityState','get').mockReturnValue('visible');
+ let release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const read=vi.fn(async()=>{await gate;return {history:[],authoritative:true};});
+ serverReconcile.fn=read;
+ const visibility=(value:DocumentVisibilityState)=>{
+  state.mockReturnValue(value);
+  document.dispatchEvent(new Event('visibilitychange'));
+ };
+ try{
+  const {unmount}=render(()=><SideQuestions mission="resume-side" ref={()=>{}} items={[]} onTransfer={()=>{}}/>);
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(1));
+  visibility('hidden');visibility('visible');
+  expect(read).toHaveBeenCalledTimes(1);
+  release();
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
+  unmount();
+  visibility('hidden');visibility('visible');
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(2);
+ }finally{release();state.mockRestore();mux.mockRestore();}
+});
