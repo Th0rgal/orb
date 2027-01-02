@@ -604,7 +604,7 @@ export function parseFileTarget(
     const file = path.replace(/#[^/#]*$/, "");
     if (LINKED_FILE_NAME.test(fileLinkTarget(file))) path = file;
   }
-  path = link && /%2[35]/i.test(path) ? fileLinkTarget(path) : normalizeFileUrl(path);
+  path = link ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
     !path ||
     /^(https?:|mailto:|javascript:|data:|file:)/i.test(path) ||
@@ -614,10 +614,7 @@ export function parseFileTarget(
   )
     return null;
   const name = link ? LINKED_FILE_NAME : FILE_NAME;
-  if (link) {
-    // An anchor in the same document or a bare mail address is not a file.
-    if (/^#|^[^/\s]+@[a-z-]+(?:\.[a-z-]+)+$/i.test(path)) return null;
-  }
+  if ((link && path.startsWith("#")) || /^[^/\s]+@[\w-]+(?:\.[\w-]+)+$/.test(path)) return null;
   if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };
 }
@@ -627,8 +624,8 @@ export function splitFileReferences(
 ): { text: string; target?: ReturnType<typeof parseFileTarget> }[] {
   // Scripts written without spaces stay out, or the sentence around a name would join it.
   const re =
-    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+/g)].map((m) => [
+    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
+  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|[^/\s]+@[\w.-]+\.\w+/g)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);

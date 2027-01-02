@@ -34,7 +34,6 @@ import { usageTelemetry } from "./usageTelemetry";
 import {
   createFileClient,
   downloadFileBlob,
-  downloadFileChunks,
   fileScopeKey,
   LINK_DOWNLOAD_LIMIT,
   parseFileTarget,
@@ -967,15 +966,8 @@ export function FilePanelProvider(p: {
     const ref = selected();
     if (!ref) throw new Error("No file selected");
     const c = client;
-    const chunks = await downloadFileChunks((source, op) => c.call(source, op), ref, {
-      signal,
-      limit: 50 * 1024 * 1024,
-      tooBig: "File preview is limited to 50 MB. Open the full file externally.",
-    });
-    const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
-    let position = 0;
-    for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
-    return bytes;
+    const { previewBytes } = await import("./fileDownloads");
+    return previewBytes((source, op) => c.call(source, op), ref, signal);
   }
   async function revealFile() {
     const ref = selected();

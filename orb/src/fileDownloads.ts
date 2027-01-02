@@ -28,3 +28,19 @@ export async function downloadFileChunks(
   }
   return chunks;
 }
+
+export async function previewBytes(
+  call: Parameters<typeof downloadFileChunks>[0],
+  ref: Parameters<typeof downloadFileChunks>[1],
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const chunks = await downloadFileChunks(call, ref, {
+    signal,
+    limit: 50 * 1024 * 1024,
+    tooBig: "File preview is limited to 50 MB. Open the full file externally.",
+  });
+  const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
+  let position = 0;
+  for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
+  return bytes;
+}

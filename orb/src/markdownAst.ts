@@ -135,7 +135,7 @@ function inlineMarkdownAst(text: string, links = true): InlineNode[] {
         // File URLs go through Orb's scoped file resolver, never webview navigation.
         out.push({
           t: "workspace_img",
-          path: fileLinkTarget(target),
+          path: /%2[35]/i.test(target) ? target : fileLinkTarget(target),
           alt: match[1] || target.split("/").pop() || target,
         });
       } else {

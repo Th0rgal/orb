@@ -364,3 +364,23 @@ it.each([
   const node = parseInlineAst(`[file](${href})`)[0];
   expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.path).toBe(path);
 });
+
+it.each(["me@example.com", "ops@k8s.io", "first.last@example.com"])("keeps %s as prose", email => {
+  expect(parseFileTarget(email)).toBeNull();
+  expect(parseFileTarget(email, true)).toBeNull();
+  expect(splitFileReferences("Ask " + email + ".").filter(p => p.target)).toHaveLength(0);
+});
+
+it.each([["%23", "#"], ["%2523", "%23"]])("decodes image paths with %s once", (encoded, literal) => {
+  const node = parseInlineAst(`![img](docs/v1.0${encoded}draft.png)`)[0];
+  expect(node.t === "workspace_img" && parseFileTarget(node.path, true)?.path).toBe(`docs/v1.0${literal}draft.png`);
+});
+
+it("decodes a path separately from a malformed percent in the heading", () => {
+  const node = parseInlineAst("[sec](docs/my%20report.md#100%)")[0];
+  expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.path).toBe("docs/my report.md");
+});
+
+it("keeps the complete route filename in prose", () => {
+  expect(splitFileReferences("See src/routes/+page.svelte:12").flatMap(p => p.target ?? [])).toEqual([{path: "src/routes/+page.svelte", line: 12}]);
+});
