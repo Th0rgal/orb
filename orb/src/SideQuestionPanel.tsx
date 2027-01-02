@@ -593,7 +593,8 @@ export function SideQuestions(p:{mission:string;onPanelMount?:()=>void;active?:b
       resumePending=false;
       if(document.visibilityState!=='hidden'&&key()===current)resync?.();
      }
-     if(initialCold&&!stale&&key()===current&&mine===generation)setInitialSyncPending(false);
+     // A resume can supersede the first read. Only its newest successor may finish hydration.
+     if(!stale&&key()===current&&mine===generation)setInitialSyncPending(false);
     });
    };
    resync=()=>{if(!stale&&untrack(isActive))sync(history(),true);};
