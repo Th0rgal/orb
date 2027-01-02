@@ -160,3 +160,13 @@ describe("downloadFileChunks", () => {
     expect(blob.size).toBe(0);
   });
 });
+
+it.each(["dir.v1#2/notes.md:10", "dir%201/notes.md"])("passes literal code path %s to the resolver without URL interpretation", async raw => {
+  const resolver = resolverWith({});
+  render(() => (
+    <FileReferenceContext.Provider value={resolver}>
+      <MdView text={"`" + raw + "`"} />
+    </FileReferenceContext.Provider>
+  ));
+  await waitFor(() => expect(resolver.resolve).toHaveBeenCalledWith(raw, false, false));
+});

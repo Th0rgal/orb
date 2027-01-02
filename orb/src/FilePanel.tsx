@@ -549,8 +549,8 @@ export function FilePanelProvider(p: {
     }
   }
   // Resolve links and images against the same document, even across async panel switches.
-  function documentTarget(raw: string) {
-    const target = parseFileTarget(raw, true), ref = selected();
+  function documentTarget(raw: string, link = true) {
+    const target = parseFileTarget(raw, link), ref = selected();
     if (!target || !ref?.source) return;
     const path = relativeFilePath(ref.path, target.path);
     if (path === null) return;
@@ -583,8 +583,8 @@ export function FilePanelProvider(p: {
       });
       return g === generation ? result : null;
     },
-    resolve(raw, fresh) {
-      const parsed = parseFileTarget(raw, true);
+    resolve(raw, fresh, link = true) {
+      const parsed = parseFileTarget(raw, link);
       if (!parsed) return Promise.resolve([]);
       const path = parsed.path;
       if (fresh) {
@@ -1534,7 +1534,7 @@ export function FilePanelProvider(p: {
                         <FileReferenceContext.Provider
                           value={{
                             ...resolver,
-                            resolve: (raw) => documentTarget(raw)?.resolve() ?? Promise.resolve([]),
+                            resolve: (raw, _, link) => documentTarget(raw, link)?.resolve() ?? Promise.resolve([]),
                             async loadImage(raw) {
                               scopeKey();
                               const target = documentTarget(raw);

@@ -414,3 +414,19 @@ it.each(["EU/me@example.com", "ops@k8s.io/sec@k8s.io"])("does not link addresses
 it.each(["s3://bucket/data.csv", "git@github.com:org/repo.git", "page.html?next=/a.json"])("rejects a non-file destination %s", raw => {
   expect(parseFileTarget(raw, true)).toBeNull();
 });
+
+it.each([
+  ["[notes.md]", ["notes.md"]],
+  ["[src/app.ts:12]", ["src/app.ts"]],
+  ["[app/blog/[slug].tsx]", ["app/blog/[slug].tsx"]],
+  ["foo.ts...bar.ts", ["foo.ts", "bar.ts"]],
+  ["foo.ts..bar.ts", ["foo.ts", "bar.ts"]],
+  ["./foo@1.2.3.tgz", ["foo@1.2.3.tgz"]],
+  ["/etc/systemd/system/getty@tty1.service", ["/etc/systemd/system/getty@tty1.service"]],
+])("preserves references in %s", (text, paths) => {
+  expect(splitFileReferences(text).flatMap(p => p.target?.path ?? [])).toEqual(paths);
+});
+it.each(["//cdn.example.org/test.png", "git@github.com:org/repo.git", "s3://bucket/data.csv", "page.html?next=/a.json", "file://other-host/tmp/notes.md"])("skips %s throughout prose", raw => {
+  expect(splitFileReferences("See " + raw).filter(p => p.target)).toHaveLength(0);
+  expect(parseFileTarget(raw, true)).toBeNull();
+});

@@ -19,7 +19,7 @@ import * as Ic from "./icons";
 export interface ReferenceResolver {
   loadImage?: (path: string) => Promise<string | null>;
   /** `fresh` drops a cached answer, so a retry sees a file the agent wrote since. */
-  resolve: (raw: string, fresh?: boolean) => Promise<FileRef[]>;
+  resolve: (raw: string, fresh?: boolean, link?: boolean) => Promise<FileRef[]>;
   open: (refs: FileRef[]) => void;
   search: (query: string) => void;
   /** Saves the file to this computer, fetched from the machine that keeps the workspace. */
@@ -62,8 +62,7 @@ export function FileReference(p: { raw: string; link?: boolean; children?: JSX.E
     setFailure(undefined);
     if (!resolver || !visible() || !target()) return;
     let cancelled = false;
-    void resolver
-      .resolve(raw)
+    void (p.link ? resolver.resolve(raw) : resolver.resolve(raw, false, false))
       .then((r) => {
         if (!cancelled) setMatches(r);
         if (!cancelled) setChecked(true);
@@ -81,7 +80,7 @@ export function FileReference(p: { raw: string; link?: boolean; children?: JSX.E
   /** The current matches, or a fresh lookup when there are none yet. */
   async function refs(): Promise<FileRef[]> {
     if (resolved()) return matches();
-    const found = (await resolver?.resolve(p.raw, true)) ?? [];
+    const found = (await (p.link ? resolver?.resolve(p.raw, true) : resolver?.resolve(p.raw, true, false))) ?? [];
     setMatches(found);
     setChecked(true);
     return found;

@@ -584,7 +584,7 @@ export function parseFileTarget(
   if (suffix) path = path.slice(0, -suffix[0].length);
   path = link ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
-    !path ||
+    !path || path.startsWith("//") ||
     /^(?![a-z]:[\\/])[a-z][\w+.-]*:|\?|^[^/\s]+@[^/\s]+:/i.test(path) ||
     path.includes("…") ||
     path.includes("...") ||
@@ -601,9 +601,11 @@ export function splitFileReferences(
   text: string,
 ): { text: string; target?: ReturnType<typeof parseFileTarget> }[] {
   // Scripts written without spaces stay out, or the sentence around a name would join it.
+  // Keep bracketed route components atomic. A dot between name segments
+  // belongs to the file, but two consecutive dots can separate references.
   const re =
-    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$[\]-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$[\]-]+\.[\w-]+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)\S+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
+    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+|\[[\w.-]+\])\/)*(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+|\[[\w.-]+\])(?:\.[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
+  const urls = [...text.matchAll(/(?:[a-z][\w+.-]*:)?\/\/\S+|mailto:\S+|\S+\?\S+|\S+@[^/\s:]+:\S+|(?<!\S)(?!\.?\/)(?!\S+@\S+\.service\b)\S+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);
