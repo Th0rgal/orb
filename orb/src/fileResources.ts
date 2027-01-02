@@ -468,21 +468,7 @@ export function createFileClient(scope: FileScope) {
         if ([400,403,404].includes(response.status)) continue;
         throw new Error("Couldn’t load the image. Click to retry.");
       }
-      const reader = response.body?.getReader();
-      if (!reader) return null;
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const {value,done} = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (version !== connectionVersion() || size > limit) { await reader.cancel(); return null; }
-          chunks.push(value);
-        }
-      } finally { reader.releaseLock(); }
-      if (!size || version !== connectionVersion()) return null;
-      return URL.createObjectURL(new Blob(chunks as BlobPart[], {type: mime}));
+      return (await downloads()).readUploadedImage(response, mime, limit, () => version === connectionVersion());
     }
     return null;
   }
@@ -507,18 +493,7 @@ export function createFileClient(scope: FileScope) {
         try { return await (await fetch(url)).blob(); }
         finally { URL.revokeObjectURL(url); }
       }
-      const ref = refs[0], chunks: Uint8Array[] = [];
-      let offset = 0;
-      const limit = imageByteLimit(mime);
-      while (true) {
-        const part = await call(ref.source, { action: "download", path: ref.path, offset });
-        if (version !== connectionVersion() || !part.bytes?.length || !part.size || part.size > limit) return null;
-        offset += part.bytes.length;
-        if (offset > limit) return null;
-        chunks.push(new Uint8Array(part.bytes));
-        if (offset >= part.size) break;
-      }
-      return new Blob(chunks as BlobPart[], { type: mime });
+      return (await downloads()).readWorkspaceImage(call, refs[0], mime, imageByteLimit(mime), () => version === connectionVersion());
     });
     return version === connectionVersion() ? result : null;
   }
@@ -526,34 +501,12 @@ export function createFileClient(scope: FileScope) {
 }
 /** Largest file a transcript link downloads: the chunks are held in memory until saved. */
 export const LINK_DOWNLOAD_LIMIT = 512 * 1024 * 1024;
-/** Fetch a whole file through `download`, 1 MiB at a time (Core relays each chunk from the
- * node or VM that keeps the workspace). Chunks stay binary: the file is never one JSON string. */
-export async function downloadFileBlob(...args: Parameters<typeof downloadFileChunks>): Promise<Blob> {
-  return new Blob((await downloadFileChunks(...args)) as BlobPart[]);
-}
-export async function downloadFileChunks(
-  call: (source: string, op: FileOp) => Promise<FileReply>,
-  ref: { source: string; path: string },
-  options: { signal?: AbortSignal; limit?: number; tooBig?: string; onProgress?: (received: number, total: number) => void } = {},
-): Promise<Uint8Array[]> {
-  const chunks: Uint8Array[] = [];
-  let offset = 0, total = 1;
-  while (offset < total) {
-    options.signal?.throwIfAborted();
-    const part = await call(ref.source, { action: "download", path: ref.path, offset });
-    options.signal?.throwIfAborted();
-    if (part.size === undefined) throw new Error("Incomplete file download");
-    if (options.limit !== undefined && part.size > options.limit)
-      throw new Error(options.tooBig ?? `File is too big to download here (${Math.ceil(part.size / 1048576)} MB, limit ${Math.round(options.limit / 1048576)} MB)`);
-    total = part.size;
-    if (total === 0) break;
-    if (!part.bytes?.length || part.next !== offset + part.bytes.length) throw new Error("Incomplete file download");
-    chunks.push(new Uint8Array(part.bytes));
-    offset = part.next;
-    options.onProgress?.(offset, total);
-  }
-  return chunks;
-}
+// Keep transfer and progress handling off the startup path.
+const downloads = () => import("./fileDownloads");
+export const downloadFileBlob: typeof import("./fileDownloads").downloadFileBlob =
+  async (...args) => (await downloads()).downloadFileBlob(...args);
+export const downloadFileChunks: typeof import("./fileDownloads").downloadFileChunks =
+  async (...args) => (await downloads()).downloadFileChunks(...args);
 /** Why a source cannot be read, in the user's terms. */
 export function unavailableReason(id: string, root?: FileSource): string {
   if (/^(earlier|later):/.test(id))
@@ -602,40 +555,57 @@ export function contextReferencePath(
   }
   return null;
 }
-import { normalizeMarkdownFileUrl } from "./markdownAst";
+import { fileLinkTarget, normalizeMarkdownFileUrl } from "./markdownAst";
 /** File URLs go through Orb's scoped file resolver, never webview navigation. */
 export const normalizeFileUrl = normalizeMarkdownFileUrl;
+const FILE_NAME = /(?:^|\/)[\p{L}\p{M}\p{N}_. ()+@~$[\]-]+\.[a-zA-Z0-9_-]{1,12}$/u;
+/** What a link may name: any name with an extension, a dotfile, or a file known without one. */
+const LINKED_FILE_NAME =
+  /(?:^|\/)(?:[^/<>|"*?:\\]+\.[a-zA-Z0-9_-]{1,12}|\.[a-zA-Z0-9][\w.-]*|(?:GNU)?[Mm]akefile|[Jj]ustfile|Dockerfile|Containerfile|Gemfile|Rakefile|Procfile|Vagrantfile|Jenkinsfile|Brewfile|Caddyfile|LICEN[SC]E|COPYING|NOTICE|README|CHANGELOG|AUTHORS|CODEOWNERS|VERSION|lean-toolchain)$/;
+/** `link`: the text is a link's target, not a candidate found in prose or code. */
 export function parseFileTarget(
   raw: string,
+  link = false,
 ): { path: string; line?: number } | null {
-  let path = normalizeFileUrl(raw);
-  if (
-    !path ||
-    /^(https?:|mailto:|javascript:|data:|file:)/i.test(path) ||
-    path.includes("…") ||
-    path.includes("...") ||
-    /[\n\r\0]/.test(path)
-  )
-    return null;
+  let path = raw.trim();
+  // Split literal headings before :line, keeping C#.md and encoded hashes intact.
+  if (link) {
+    for (const hash of path.matchAll(/#/g)) {
+      const file = path.slice(0, hash.index);
+      if (!LINKED_FILE_NAME.test(fileLinkTarget(file))) continue;
+      if (!/^#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/.test(path.slice(hash.index))) path = file;
+      break;
+    }
+  }
   const suffix = path.match(
     /(?::(\d+)(?:-\d+|:\d+(?:-\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/,
   );
   const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined;
   if (suffix) path = path.slice(0, -suffix[0].length);
+  path = link ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
-    !/(?:^|\/)[\w. ()-]+\.[a-zA-Z0-9_-]{1,12}$/.test(path) ||
-    /[<>|]/.test(path)
+    !path || path.startsWith("//") ||
+    /^(?![a-z]:[\\/])[a-z][\w+.-]*:|\?|^[^/\s]+@[^/\s]+:/i.test(path) ||
+    path.includes("…") ||
+    path.includes("...") ||
+    /[\n\r\0]/.test(path)
   )
     return null;
+  const name = link ? LINKED_FILE_NAME : FILE_NAME;
+  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)$)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+$/iu.test(path)) return null;
+  if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };
 }
 /** Only inline prose candidates. Markdown code blocks are handled by the renderer. */
 export function splitFileReferences(
   text: string,
 ): { text: string; target?: ReturnType<typeof parseFileTarget> }[] {
+  // Scripts written without spaces stay out, or the sentence around a name would join it.
+  // Keep bracketed route components atomic. A dot between name segments
+  // belongs to the file, but two consecutive dots can separate references.
   const re =
-    /(?:\/?(?:[\w.@~-]+\/)+)?[\w@~-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/g;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+/g)].map((m) => [
+    /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+|\[[\w.-]+\])\/)*(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+|\[[\w.-]+\])(?:\.[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
+  const urls = [...text.matchAll(/(?:[a-z][\w+.-]*:)?\/\/\S+|mailto:\S+|\S+\?\S+|\S+@[^/\s:]+:\S+|(?<!\S)(?!\.?\/)(?!\S+@\S+\.service\b)\S+@(?!\d+(?:\.\d+)?x\.(?:png|webp|jpe?g|gif|svg|avif)\b)[\p{L}\p{M}\p{N}_.-]+\.[\p{L}\p{M}\p{N}-]+/giu)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);

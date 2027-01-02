@@ -34,6 +34,17 @@ function linkTarget(raw: string): string {
   return target.startsWith("<") && target.endsWith(">") ? target.slice(1, -1) : target;
 }
 
+/** File URLs go through Orb's scoped file resolver, never webview navigation. */
+export function fileLinkTarget(target: string): string {
+  if (/^file:/i.test(target)) return normalizeMarkdownFileUrl(target);
+  // A relative target is a URL too: `my%20report.md` names "my report.md".
+  try {
+    return decodeURIComponent(target).trim();
+  } catch {
+    return target.trim();
+  }
+}
+
 export type InlineNode =
   | { t: "text"; text: string }
   | { t: "ref_text"; text: string }
@@ -124,7 +135,7 @@ function inlineMarkdownAst(text: string, links = true): InlineNode[] {
         // File URLs go through Orb's scoped file resolver, never webview navigation.
         out.push({
           t: "workspace_img",
-          path: normalizeMarkdownFileUrl(target),
+          path: /%(?:2[35]|3a)/i.test(target) ? target : fileLinkTarget(target),
           alt: match[1] || target.split("/").pop() || target,
         });
       } else {
@@ -164,7 +175,8 @@ function inlineTextAst(text: string, links = true): InlineNode[] {
       const target = linkTarget(m[4]);
       const safe = safeHref(target);
       const children = parseInlineAst(m[3], false);
-      if (!safe) out.push({ t: "file_link", raw: normalizeMarkdownFileUrl(target), children });
+      // Keep escaped hashes and percent signs intact until the resolver splits the heading.
+      if (!safe) out.push({ t: "file_link", raw: /%(?:2[35]|3a)/i.test(target) ? target : fileLinkTarget(target), children });
       else out.push({ t: "link", href: safe, children });
     }
     last = m.index + m[0].length;
