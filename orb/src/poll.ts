@@ -1,3 +1,4 @@
+import { visibleInterval } from "./visibleInterval";
 import { swallow } from "./log";
 /** Interval polling that respects the window: skipped while the document is
  * hidden, never overlaps an in-flight run, and fires once as soon as the
@@ -21,17 +22,14 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
   const onFocus = () => { unfocusedSkips = 0; tick(true); };
   const onNativeFocus = (ev: Event) => { if ((ev as CustomEvent).detail) onFocus(); };
   if (immediate) tick(true);
-  const timer = ms === null ? undefined : window.setInterval(() => tick(false), ms);
+  const stopTimer = visibleInterval(ms, () => tick(false), () => tick(true));
   window.addEventListener("focus", onFocus);
   window.addEventListener("orb:window-focus", onNativeFocus);
-  const onVisible = () => { if (document.visibilityState === "visible") tick(true); };
-  document.addEventListener("visibilitychange", onVisible);
   return () => {
     stopped = true;
-    if (timer !== undefined) clearInterval(timer);
+    stopTimer();
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("orb:window-focus", onNativeFocus);
-    document.removeEventListener("visibilitychange", onVisible);
   };
 }
 

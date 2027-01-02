@@ -434,11 +434,7 @@ private fun OrbMarkdownImageView(
         return
     }
 
-    val cleanPath = when {
-        trimmed.startsWith("sandbox:") -> trimmed.removePrefix("sandbox:")
-        trimmed.startsWith("file://") -> trimmed.removePrefix("file://")
-        else -> trimmed
-    }
+    val cleanPath = OrbMath.artifactPath(trimmed)
     val document = files?.document
     val path = if (document == null) cleanPath else document.target(cleanPath)
     if (path == null) {
@@ -495,11 +491,7 @@ private fun openSafeHref(context: Context, files: OrbFileContext?, rawHref: Stri
     val href = rawHref.trim()
     if (!OrbMath.isSafeHref(href)) return
     if (OrbMath.isArtifactHref(href)) {
-        val cleanPath = when {
-            href.startsWith("sandbox:") -> href.removePrefix("sandbox:")
-            href.startsWith("file://") -> href.removePrefix("file://")
-            else -> href
-        }
+        val cleanPath = OrbMath.artifactPath(href)
         val document = files?.document
         val path = if (document == null) cleanPath else document.target(cleanPath) ?: return
         val ref = OrbFileRefs.enrich(

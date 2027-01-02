@@ -77,6 +77,32 @@ private def chain (id name model : String) : RoutingChain := {
 }
 
 private def verifyMiniMaxCompaction (initial retry stripped explicitEff : ByteArray) : IO Unit := do
+  let messages := "/v1/messages"
+  let platform := chain "minimax/MiniMax-M4-AS" "Platform" "MiniMax-M4-AS"
+  let exact := chain "minimax-m4-as" "Explicit" "fixture"
+  let lookup := OrbCore.ProxyModelRouting.storedChain?
+  check ((lookup #[platform] "minimax-m4-as").map (·.id) == some platform.id &&
+      (lookup #[platform, exact] "minimax-m4-as").map (·.id) == some exact.id &&
+      (lookup #[platform] "other/MiniMax-M4-AS").isNone)
+    "The canonical platform pin covers M4-AS spellings without stealing explicit aliases"
+  for key in #["minimax/MiniMax-M4-AS", "minimax/minimax-m4-as", "minimax-m4-as"] do
+    check (OrbCore.ProxyModelRouting.directEntry? key messages == some ("minimax", "MiniMax-M4-AS"))
+      "M4-AS selects the MiniMax account and canonical model"
+  let target : ProviderTarget := {
+    accountId := "a", provider := "minimax", apiKey := "fixture",
+    baseUrl := defaultProviderBaseUrl "minimax", modelId := "MiniMax-M4-AS"
+  }
+  let body := "{\"model\":\"minimax/MiniMax-M4-AS\",\"stream\":true}".toUTF8
+  for (url, expected) in #[(target.baseUrl, "/anthropic/v1/messages"),
+      ("https://api.minimax.io/v1", "/anthropic/v1/messages"),
+      ("https://api.minimax.io/anthropic", "/anthropic/v1/messages"),
+      ("https://gateway.invalid/custom", "/custom/v1/messages")] do
+    let (_, _, _, path, headers, bytes) := upstreamRequest { target with baseUrl := url } messages #[] body
+    let obj := ((String.fromUTF8? bytes).bind fun s => (OrbBin.Json.parse s).toOption).getD .null
+    check (path == expected && headers.contains ("anthropic-version", "2023-06-01") &&
+        headers.contains ("Authorization", "Bearer fixture") &&
+        obj.fieldStr? "model" == some "MiniMax-M4-AS" && obj.fieldBool? "stream" == some true)
+      "MiniMax Messages preserves streaming and gateway prefixes"
   let chat := "/v1/chat/completions"
   let wire := fun (model path : String) (body : ByteArray) =>
     let target := { (chain "fixture" "fixture" model).targets[0]! with provider := "minimax" }

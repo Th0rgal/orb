@@ -2,8 +2,14 @@ package sh.sandboxed.dashboard.orb
 
 import android.content.Context
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,25 +17,43 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Headless NixOS SideSystem bridge (`com.th0rgal.sidesystem`) for running local
- * Orb agents (Claude Code, OpenCode, Codex) directly inside the phone's NixOS
- * container via `orb-locald` without starting the Hyprland/VNC desktop.
+ * Dual-mode local Razr 60 Ultra inference & SideSystem bridge:
+ *
+ * 1. **Direct Phone Mode (default when `Qwen4 35B Heretic · Local` is selected without `Machine = SideSystem`):**
+ *    Streams OpenAI `/v1/chat/completions` SSE directly against Android-host `http://127.0.0.1:8090/v1`
+ *    (`linfer-razrd`, `--lazy-load --idle-unload-sec 180`, `0 MiB` idle model RAM) with **0 `su` calls**
+ *    and **0 SideSystem container boot** — works even with SideSystem stopped or uninstalled.
+ *
+ * 2. **Headless SideSystem Workspace Mode (`Machine = SideSystem (Local)` with `opencode` or `pi`):**
+ *    Boots headless `orb-locald` (`:19579`) inside the NixOS container for Linux git/shell coding tasks,
+ *    consuming the same Android-host `127.0.0.1:8090` `lean-infer` daemon.
  */
 object OrbSideSystem {
     const val LOCAL_NODE_ID = "local"
     const val LOCAL_LABEL = "SideSystem (Local)"
-    const val DEFAULT_LOCAL_NPU_MODEL = "qwen4-35b-a3b-linfer"
-    const val DEFAULT_LOCAL_NPU_LABEL = "Qwen4 35B · Local NPU"
-    const val DEFAULT_LOCAL_NPU_SUBTITLE = "On-device · Hexagon V79 + Adreno + Oryon · Free"
+    const val DIRECT_PHONE_LABEL = "This Phone (Direct :8090)"
+    const val DIRECT_LINFER_BACKEND = "direct_linfer"
+    const val DIRECT_LINFER_MISSION_PREFIX = "direct-local-"
+    const val DIRECT_LINFER_DEFAULT_BASE_URL = "http://127.0.0.1:8090/v1"
+    private const val DIRECT_MISSIONS_DISK_KEY = "direct_local_missions"
+
+    const val DEFAULT_LOCAL_NPU_MODEL = "qwen4-35b-a3b-heretic-v3"
+    const val DEFAULT_LOCAL_NPU_LABEL = "Qwen4 35B Heretic · Local"
+    const val DEFAULT_LOCAL_NPU_SUBTITLE = "On-device · lean-infer (:8090) · 0 MiB idle · Free"
     const val LEGACY_BONSAI_MODEL = "ternary-bonsai-2.5-27b"
     const val LEGACY_BONSAI_LABEL = "Bonsai 27B · Local NPU"
     val LOCAL_NPU_MODEL_ALIASES: Set<String> = setOf(
         DEFAULT_LOCAL_NPU_MODEL,
+        "qwen4-35b-a3b-uncensored-heretic-v3",
+        "heretic-v3",
+        "qwen4-35b-a3b-linfer",
         "qwen4-35b-a3b-tri",
         "qwen4-35b-a3b",
         "qwen4-35b-a3b-engram",
@@ -39,10 +63,29 @@ object OrbSideSystem {
     private const val CTL_BIN = "/data/local/nixos/bin/sidesystem-ctl"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile
+    internal var directLinferBaseUrl: String = DIRECT_LINFER_DEFAULT_BASE_URL
+
+    internal fun directLinferHealthUrl(): String {
+        val base = directLinferBaseUrl.trim().trimEnd('/')
+        val root = if (base.endsWith("/v1")) base.removeSuffix("/v1") else base
+        return "$root/health"
+    }
+
+    private val directScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val directStreamClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(240, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
@@ -105,8 +148,89 @@ object OrbSideSystem {
         val activities: List<OrbDict>,
         val exitCode: Int?,
         val sessionId: String?,
-        val error: String?
+        val error: String?,
+        val thinking: String = ""
     )
+
+    data class DirectSseDelta(
+        val contentDelta: String = "",
+        val reasoningDelta: String = "",
+        val finishReason: String? = null,
+        val error: String? = null,
+        val done: Boolean = false
+    )
+
+    private class ActiveDirectRun(
+        @Volatile var state: LocalPollState,
+        @Volatile var call: Call? = null,
+        @Volatile var job: Job? = null
+    )
+
+    private val directMissions = ConcurrentHashMap<String, OrbRow>()
+    private val directRuns = ConcurrentHashMap<String, ActiveDirectRun>()
+    private val directBtwTurns = ConcurrentHashMap<String, List<OrbSideAgent.Turn>>()
+    @Volatile
+    private var directDiskLoaded = false
+    @Volatile
+    internal var directDiskPersistenceEnabled = true
+
+    internal fun clearDirectStateForTests(disableDiskPersistence: Boolean = false) {
+        directRuns.values.forEach { run ->
+            runCatching { run.call?.cancel() }
+            runCatching { run.job?.cancel() }
+        }
+        directRuns.clear()
+        directMissions.clear()
+        directBtwTurns.clear()
+        directDiskLoaded = true
+        directDiskPersistenceEnabled = !disableDiskPersistence
+    }
+
+    private fun ensureDirectDiskLoaded() {
+        if (directDiskLoaded || !directDiskPersistenceEnabled) return
+        synchronized(directMissions) {
+            if (directDiskLoaded) return
+            directDiskLoaded = true
+            runCatching {
+                val raw = OrbDisk.read(DIRECT_MISSIONS_DISK_KEY)
+                val arr = OrbJSON.dictList(raw)
+                for (item in arr) {
+                    val id = OrbJSON.str(item, "id")?.takeIf { it.isNotBlank() } ?: continue
+                    val normalized = if (OrbJSON.bool(item, "local_run_active") == true) {
+                        item.toMutableMap().apply {
+                            this["local_run_active"] = false
+                            if (OrbJSON.str(this, "status") == "active") {
+                                this["status"] = "awaiting_user"
+                            }
+                        }
+                    } else item
+                    directMissions[id] = OrbRow(id, normalized)
+                }
+            }
+        }
+    }
+
+    private fun persistDirectMissionsToDisk() {
+        if (!directDiskPersistenceEnabled) return
+        val snapshot = directMissions.values
+            .sortedByDescending { OrbJSON.dateEpochMs(it.str("updated_at", "created_at")) ?: 0L }
+            .take(100)
+            .map { it.raw }
+        directScope.launch {
+            runCatching { OrbDisk.write(DIRECT_MISSIONS_DISK_KEY, snapshot) }
+        }
+    }
+
+    fun mergePersistedDirectLocalMissions(remote: List<OrbRow>): List<OrbRow> {
+        ensureDirectDiskLoaded()
+        if (directMissions.isEmpty()) return remote
+        val seen = remote.mapTo(HashSet()) { it.id }
+        val extras = directMissions.values.filter { it.id !in seen }
+        if (extras.isEmpty()) return remote
+        return (extras + remote).sortedByDescending {
+            OrbJSON.dateEpochMs(it.str("updated_at", "created_at")) ?: 0L
+        }
+    }
 
     internal fun parseBonsaiHealthJson(raw: String): LocalLlmStatus? = parseLocalLlmHealthJson(raw)
 
@@ -153,7 +277,7 @@ object OrbSideSystem {
 
     suspend fun pollBonsaiHealth(): LocalLlmStatus? = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url("http://127.0.0.1:8090/health").get().build()
+            val req = Request.Builder().url(directLinferHealthUrl()).get().build()
             healthClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 parseBonsaiHealthJson(resp.body?.string().orEmpty())
@@ -161,18 +285,559 @@ object OrbSideSystem {
         }.getOrNull()
     }
 
+    /** Fast non-root HTTP probe checking if Android-host `linfer-razrd` (:8090) is listening. */
+    suspend fun isDirectLinferReachable(): Boolean = pollBonsaiHealth() != null
+
     @Volatile
     private var cachedInstalled: Boolean? = null
 
     @Volatile
     private var cachedSession: LocaldSession? = null
 
+    fun isDirectLocalMissionId(missionId: String?): Boolean =
+        !missionId.isNullOrEmpty() && missionId.startsWith(DIRECT_LINFER_MISSION_PREFIX)
+
+    fun isDirectLocalMission(row: OrbRow?): Boolean {
+        if (row == null) return false
+        if (isDirectLocalMissionId(row.id)) return true
+        if (row.bool("direct_local_linfer") == true) return true
+        if (row.str("backend", "harness", "backend_id") == DIRECT_LINFER_BACKEND) return true
+        return false
+    }
+
     fun isLocalMission(row: OrbRow?): Boolean {
         if (row == null) return false
+        if (isDirectLocalMission(row)) return true
         if (row.bool("local_run_active") == true) return true
         if (row.bool("local_sync_pending") == true) return true
         if (row.str("placement_kind") == "client") return true
         return false
+    }
+
+    /**
+     * Dual Local Mode selector:
+     * - Returns `true` (Direct Phone HTTP `:8090`, 0 `su`, 0 SideSystem boot) when a local model
+     *   is selected and the user did NOT explicitly pick `Machine = SideSystem (Local)`.
+     * - Returns `false` when `Machine = SideSystem (Local)` is chosen (which runs headless `orb-locald`)
+     *   or when a remote/cloud model or remote workspace is chosen.
+     */
+    fun shouldUseDirectPhoneMode(
+        selectedModel: String,
+        selectedNodeId: String,
+        selectedWorkspaceId: String = "",
+        isCloudService: Boolean = false
+    ): Boolean = !isCloudService &&
+        selectedWorkspaceId.isEmpty() &&
+        isLocalNpuModel(selectedModel) &&
+        selectedNodeId != LOCAL_NODE_ID
+
+    fun shouldUseSideSystemLocalMode(
+        selectedNodeId: String,
+        selectedWorkspaceId: String = "",
+        isCloudService: Boolean = false
+    ): Boolean = !isCloudService &&
+        selectedWorkspaceId.isEmpty() &&
+        selectedNodeId == LOCAL_NODE_ID
+
+    internal fun canonicalLocalModel(rawModel: String): String {
+        val bare = rawModel.trim().substringAfterLast('/').ifBlank { DEFAULT_LOCAL_NPU_MODEL }
+        return if (isLocalNpuModel(bare)) bare else DEFAULT_LOCAL_NPU_MODEL
+    }
+
+    internal fun parseDirectSseDataLine(rawData: String): DirectSseDelta {
+        val payload = rawData.trim()
+        if (payload.isEmpty()) return DirectSseDelta()
+        if (payload == "[DONE]") return DirectSseDelta(done = true)
+        return runCatching {
+            val obj = OrbJSON.dict(OrbJSON.parse(payload)) ?: return@runCatching DirectSseDelta()
+            val errVal = obj["error"]
+            if (errVal != null) {
+                val errDict = OrbJSON.dict(errVal)
+                val msg = OrbJSON.str(errDict, "message") ?: errVal.toString()
+                return@runCatching DirectSseDelta(error = msg, done = true)
+            }
+            val choices = OrbJSON.dictList(obj["choices"])
+            val choice0 = choices.firstOrNull() ?: return@runCatching DirectSseDelta()
+            val finish = (choice0["finish_reason"] as? String)?.takeIf { it.isNotBlank() && it != "null" }
+            val delta = OrbJSON.dict(choice0["delta"]) ?: OrbJSON.dict(choice0["message"])
+            // Preserve leading/trailing whitespace tokens verbatim (do not use OrbJSON.str which trims)
+            val content = (delta?.get("content") as? String).orEmpty()
+            val reasoning = (
+                (delta?.get("reasoning_content") as? String)
+                    ?: (delta?.get("reasoning") as? String)
+                ).orEmpty()
+            DirectSseDelta(
+                contentDelta = content,
+                reasoningDelta = reasoning,
+                finishReason = finish,
+                done = false
+            )
+        }.getOrElse { DirectSseDelta() }
+    }
+
+    /**
+     * Separates `<think>...</think>` blocks (including an unclosed in-flight `<think>...` prefix
+     * during SSE streaming) and explicit `reasoning_content` deltas from visible assistant text.
+     */
+    internal fun splitThinkingAndContent(rawContent: String, reasoningField: String = ""): Pair<String, String> {
+        val thoughts = mutableListOf<String>()
+        if (reasoningField.isNotBlank()) thoughts.add(reasoningField.trim())
+        if (!rawContent.contains("<think>", ignoreCase = true)) {
+            return thoughts.joinToString("\n\n") to rawContent
+        }
+        val visible = StringBuilder()
+        var cursor = 0
+        val lower = rawContent.lowercase(Locale.ROOT)
+        while (cursor < rawContent.length) {
+            val openIdx = lower.indexOf("<think>", cursor)
+            if (openIdx < 0) {
+                visible.append(rawContent.substring(cursor))
+                break
+            }
+            if (openIdx > cursor) {
+                visible.append(rawContent.substring(cursor, openIdx))
+            }
+            val bodyStart = openIdx + "<think>".length
+            val closeIdx = lower.indexOf("</think>", bodyStart)
+            if (closeIdx < 0) {
+                val partialThought = rawContent.substring(bodyStart).trim()
+                if (partialThought.isNotEmpty()) thoughts.add(partialThought)
+                cursor = rawContent.length
+                break
+            }
+            val block = rawContent.substring(bodyStart, closeIdx).trim()
+            if (block.isNotEmpty()) thoughts.add(block)
+            cursor = closeIdx + "</think>".length
+        }
+        val cleanedVisible = visible.toString().trimStart('\n', '\r')
+        return thoughts.joinToString("\n\n") to cleanedVisible
+    }
+
+    private fun buildOpenAiChatPayload(
+        history: List<Map<String, Any?>>,
+        model: String,
+        effort: String?
+    ): String {
+        val messagesList = mutableListOf<Map<String, String>>()
+        for (item in history) {
+            val role = (item["role"] as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (role !in setOf("system", "user", "assistant")) continue
+            val content = (item["content"] as? String).orEmpty()
+            if (content.isBlank()) continue
+            messagesList.add(mapOf("role" to role, "content" to content))
+        }
+        val payload = linkedMapOf<String, Any?>(
+            "model" to canonicalLocalModel(model),
+            "messages" to messagesList,
+            "stream" to true
+        )
+        val cleanEffort = effort?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (cleanEffort in setOf("none", "minimal", "low", "medium", "high", "max")) {
+            payload["reasoning_effort"] = cleanEffort
+        }
+        return OrbJSON.stringify(payload)
+    }
+
+    internal suspend fun streamDirectChatCompletion(
+        history: List<Map<String, Any?>>,
+        model: String,
+        effort: String? = null,
+        onCallCreated: (Call) -> Unit = {},
+        onProgress: (visibleText: String, thinkingText: String) -> Unit
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        val bodyJson = buildOpenAiChatPayload(history, model, effort)
+        val url = directLinferBaseUrl.trim().trimEnd('/') + "/chat/completions"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "text/event-stream")
+            .post(bodyJson.toRequestBody(JSON_MEDIA))
+            .build()
+        val call = directStreamClient.newCall(req)
+        onCallCreated(call)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                val parsedErr = OrbJSON.str(OrbJSON.dict(OrbJSON.dict(OrbJSON.parse(errBody))?.get("error")), "message")
+                    ?.takeIf { it.isNotBlank() }
+                val detail = parsedErr ?: errBody.take(240).ifBlank { "HTTP ${resp.code}" }
+                throw OrbError("Local lean-infer (:8090) error: $detail", status = resp.code)
+            }
+            val body = resp.body ?: throw OrbError("Local lean-infer (:8090) returned an empty response.")
+            val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+            val rawContentAcc = StringBuilder()
+            val reasoningAcc = StringBuilder()
+
+            if (!contentType.contains("event-stream")) {
+                val full = body.string()
+                val single = parseDirectSseDataLine(full)
+                if (!single.error.isNullOrBlank()) {
+                    throw OrbError("Local lean-infer (:8090) error: ${single.error}")
+                }
+                rawContentAcc.append(single.contentDelta)
+                reasoningAcc.append(single.reasoningDelta)
+                val (thinking, visible) = splitThinkingAndContent(rawContentAcc.toString(), reasoningAcc.toString())
+                onProgress(visible, thinking)
+                return@withContext visible to thinking
+            }
+
+            body.charStream().buffered().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+                    if (!trimmed.startsWith("data:")) continue
+                    val dataStr = trimmed.removePrefix("data:").trim()
+                    val delta = parseDirectSseDataLine(dataStr)
+                    if (!delta.error.isNullOrBlank()) {
+                        throw OrbError("Local lean-infer (:8090) error: ${delta.error}")
+                    }
+                    if (delta.done) break
+                    var changed = false
+                    if (delta.contentDelta.isNotEmpty()) {
+                        rawContentAcc.append(delta.contentDelta)
+                        changed = true
+                    }
+                    if (delta.reasoningDelta.isNotEmpty()) {
+                        reasoningAcc.append(delta.reasoningDelta)
+                        changed = true
+                    }
+                    if (changed) {
+                        val (thinking, visible) = splitThinkingAndContent(rawContentAcc.toString(), reasoningAcc.toString())
+                        onProgress(visible, thinking)
+                    }
+                }
+            }
+            val (finalThinking, finalVisible) = splitThinkingAndContent(rawContentAcc.toString(), reasoningAcc.toString())
+            val effectiveVisible = finalVisible.ifBlank { finalThinking }
+            effectiveVisible to finalThinking
+        }
+    }
+
+    private fun startDirectMissionStream(
+        missionId: String,
+        history: List<Map<String, Any?>>,
+        model: String,
+        effort: String?
+    ) {
+        val activeRun = ActiveDirectRun(
+            state = LocalPollState(
+                text = "",
+                done = false,
+                activities = emptyList(),
+                exitCode = null,
+                sessionId = missionId,
+                error = null,
+                thinking = ""
+            )
+        )
+        directRuns[missionId] = activeRun
+        val job = directScope.launch {
+            try {
+                val (finalText, finalThinking) = streamDirectChatCompletion(
+                    history = history,
+                    model = model,
+                    effort = effort,
+                    onCallCreated = { activeRun.call = it }
+                ) { visible, thinking ->
+                    activeRun.state = LocalPollState(
+                        text = visible,
+                        done = false,
+                        activities = emptyList(),
+                        exitCode = null,
+                        sessionId = missionId,
+                        error = null,
+                        thinking = thinking
+                    )
+                }
+                val nowIso = Instant.now().toString()
+                val existing = directMissions[missionId]
+                val nextHistory = history.toMutableList()
+                if (finalText.isNotBlank()) {
+                    val msgMap = mutableMapOf<String, Any?>(
+                        "role" to "assistant",
+                        "content" to finalText,
+                        "created_at" to nowIso
+                    )
+                    if (finalThinking.isNotBlank()) msgMap["thinking"] = finalThinking
+                    nextHistory.add(msgMap)
+                }
+                val nextMap = (existing?.raw ?: emptyMap()).toMutableMap().apply {
+                    this["id"] = missionId
+                    this["status"] = "awaiting_user"
+                    this["local_run_active"] = false
+                    this["direct_local_linfer"] = true
+                    this["local_sync_pending"] = true
+                    this["updated_at"] = nowIso
+                    this["sync_text"] = finalText
+                    this["history"] = nextHistory
+                    remove("status_message")
+                }
+                directMissions[missionId] = OrbRow(missionId, nextMap)
+                persistDirectMissionsToDisk()
+                activeRun.state = LocalPollState(
+                    text = finalText,
+                    done = true,
+                    activities = emptyList(),
+                    exitCode = 0,
+                    sessionId = missionId,
+                    error = null,
+                    thinking = finalThinking
+                )
+            } catch (ce: CancellationException) {
+                commitInterruptedDirectMission(missionId, activeRun)
+                throw ce
+            } catch (t: Throwable) {
+                val Partial = activeRun.state.text
+                if (activeRun.call?.isCanceled() == true) {
+                    commitInterruptedDirectMission(missionId, activeRun)
+                    return@launch
+                }
+                val errMsg = when {
+                    t is java.net.ConnectException ->
+                        "Local lean-infer is not listening on 127.0.0.1:8090. Check linfer-razrd on device."
+                    !t.message.isNullOrBlank() -> t.message!!
+                    else -> "Local lean-infer (:8090) request failed."
+                }
+                val nowIso = Instant.now().toString()
+                val existing = directMissions[missionId]
+                val nextMap = (existing?.raw ?: emptyMap()).toMutableMap().apply {
+                    this["id"] = missionId
+                    this["status"] = "failed"
+                    this["status_message"] = errMsg
+                    this["local_run_active"] = false
+                    this["direct_local_linfer"] = true
+                    this["updated_at"] = nowIso
+                    if (Partial.isNotBlank()) this["sync_text"] = Partial
+                }
+                directMissions[missionId] = OrbRow(missionId, nextMap)
+                persistDirectMissionsToDisk()
+                activeRun.state = LocalPollState(
+                    text = Partial,
+                    done = true,
+                    activities = emptyList(),
+                    exitCode = 1,
+                    sessionId = missionId,
+                    error = errMsg,
+                    thinking = activeRun.state.thinking
+                )
+            }
+        }
+        activeRun.job = job
+    }
+
+    private fun commitInterruptedDirectMission(missionId: String, activeRun: ActiveDirectRun) {
+        val nowIso = Instant.now().toString()
+        val partial = activeRun.state.text.trim()
+        val existing = directMissions[missionId]
+        val baseHist = existing?.rows("history")?.map { it.raw }.orEmpty().toMutableList()
+        if (partial.isNotEmpty()) {
+            baseHist.add(mapOf("role" to "assistant", "content" to partial, "created_at" to nowIso))
+        }
+        val nextMap = (existing?.raw ?: emptyMap()).toMutableMap().apply {
+            this["id"] = missionId
+            this["status"] = "interrupted"
+            this["local_run_active"] = false
+            this["direct_local_linfer"] = true
+            this["updated_at"] = nowIso
+            this["history"] = baseHist
+        }
+        directMissions[missionId] = OrbRow(missionId, nextMap)
+        persistDirectMissionsToDisk()
+        activeRun.state = activeRun.state.copy(done = true, exitCode = 0, error = null)
+    }
+
+    fun launchDirectLocalMission(
+        projectSlug: String,
+        folder: String? = null,
+        prompt: String,
+        model: String,
+        effort: String? = null,
+        title: String
+    ): OrbRow {
+        ensureDirectDiskLoaded()
+        val id = "$DIRECT_LINFER_MISSION_PREFIX${UUID.randomUUID()}"
+        val nowIso = Instant.now().toString()
+        val effectiveModel = canonicalLocalModel(model)
+        val slug = projectSlug.ifBlank { "default" }
+        val initialHistory = listOf(
+            mapOf<String, Any?>(
+                "role" to "user",
+                "content" to prompt,
+                "created_at" to nowIso
+            )
+        )
+        val map = mutableMapOf<String, Any?>(
+            "id" to id,
+            "title" to title.ifBlank { prompt.lineSequence().firstOrNull()?.take(72) ?: "Local chat" },
+            "project" to slug,
+            "backend" to DIRECT_LINFER_BACKEND,
+            "model_override" to effectiveModel,
+            "status" to "active",
+            "direct_local_linfer" to true,
+            "local_run_active" to true,
+            "local_sync_pending" to true,
+            "created_at" to nowIso,
+            "updated_at" to nowIso,
+            "history" to initialHistory,
+            "tags" to listOf(CLIENT_DEVICE_LABEL_TAG + deviceLabel(runCatching { android.os.Build.MODEL }.getOrNull()))
+        )
+        if (!folder.isNullOrBlank()) map["folder"] = folder
+        if (!effort.isNullOrBlank()) map["effort"] = effort
+        val row = OrbRow(id, map)
+        directMissions[id] = row
+        persistDirectMissionsToDisk()
+        startDirectMissionStream(id, initialHistory, effectiveModel, effort)
+        return row
+    }
+
+    fun sendDirectLocalFollowUp(
+        mission: OrbRow,
+        prompt: String,
+        model: String,
+        effort: String? = null,
+        existingMessages: List<OrbRow> = emptyList()
+    ): OrbRow {
+        ensureDirectDiskLoaded()
+        val id = mission.id
+        directRuns.remove(id)?.let { prev ->
+            runCatching { prev.call?.cancel() }
+            runCatching { prev.job?.cancel() }
+        }
+        val nowIso = Instant.now().toString()
+        val stored = directMissions[id] ?: mission
+        val baseHistory = stored.rows("history").ifEmpty { existingMessages }.map { msg ->
+            val r = (msg.str("role", "sender", "author") ?: "user").lowercase(Locale.ROOT)
+            val normRole = if (r in setOf("user", "operator", "human")) "user" else "assistant"
+            mapOf<String, Any?>(
+                "role" to normRole,
+                "content" to (msg.str("content", "text", "message") ?: ""),
+                "created_at" to (msg.str("created_at", "timestamp") ?: nowIso)
+            )
+        }.filter { (it["content"] as? String)?.isNotBlank() == true }.toMutableList()
+
+        val lastIsSameUser = baseHistory.lastOrNull()?.let {
+            it["role"] == "user" && (it["content"] as? String)?.trim() == prompt.trim()
+        } == true
+        if (!lastIsSameUser) {
+            baseHistory.add(
+                mapOf(
+                    "role" to "user",
+                    "content" to prompt,
+                    "created_at" to nowIso
+                )
+            )
+        }
+        val effectiveModel = canonicalLocalModel(model.ifBlank { stored.str("model_override", "model").orEmpty() })
+        val effectiveEffort = effort?.ifBlank { null } ?: stored.str("effort")
+        val updatedMap = stored.raw.toMutableMap().apply {
+            this["id"] = id
+            this["backend"] = DIRECT_LINFER_BACKEND
+            this["model_override"] = effectiveModel
+            if (!effectiveEffort.isNullOrBlank()) this["effort"] = effectiveEffort
+            this["status"] = "active"
+            this["direct_local_linfer"] = true
+            this["local_run_active"] = true
+            this["local_sync_pending"] = true
+            this["updated_at"] = nowIso
+            this["history"] = baseHistory
+            remove("status_message")
+        }
+        val updatedRow = OrbRow(id, updatedMap)
+        directMissions[id] = updatedRow
+        persistDirectMissionsToDisk()
+        startDirectMissionStream(id, baseHistory, effectiveModel, effectiveEffort)
+        return updatedRow
+    }
+
+    fun getDirectBtwTurns(parentId: String): List<OrbSideAgent.Turn> {
+        directBtwTurns[parentId]?.let { return it }
+        val loaded = runCatching {
+            val arr = OrbJSON.dictList(OrbDisk.read("direct_btw_$parentId"))
+            arr.mapNotNull { item ->
+                val id = OrbJSON.str(item, "id") ?: return@mapNotNull null
+                val q = OrbJSON.str(item, "question") ?: return@mapNotNull null
+                val a = OrbJSON.str(item, "answer") ?: return@mapNotNull null
+                OrbSideAgent.Turn(
+                    id = id,
+                    question = q,
+                    answer = a,
+                    narration = emptyList(),
+                    at = OrbJSON.str(item, "at").orEmpty(),
+                    missionId = parentId
+                )
+            }
+        }.getOrDefault(emptyList())
+        directBtwTurns[parentId] = loaded
+        return loaded
+    }
+
+    suspend fun askDirectBtwQuestion(
+        parentId: String,
+        question: String,
+        contextTurns: List<OrbTurn>,
+        priorTurns: List<OrbSideAgent.Turn>,
+        model: String = DEFAULT_LOCAL_NPU_MODEL,
+        onProgress: (answer: String, thinking: String) -> Unit = { _, _ -> }
+    ): OrbSideAgent.Turn {
+        val ctxText = OrbSideAgent.context(contextTurns)
+        val sideHist = if (priorTurns.isEmpty()) "" else {
+            "\n\nEarlier side questions:\n" +
+                priorTurns.takeLast(4).joinToString("\n\n") { "Q: ${it.question}\nA: ${it.answer}" }
+        }
+        val userContent = buildString {
+            if (ctxText.isNotBlank() || sideHist.isNotBlank()) {
+                append("<main_conversation_context>\n")
+                append(ctxText.takeLast(12_000))
+                append(sideHist)
+                append("\n</main_conversation_context>\n\n")
+            }
+            append("Side question:\n")
+            append(question.trim())
+        }
+        val history = listOf(
+            mapOf<String, Any?>(
+                "role" to "system",
+                "content" to "You are a concise /btw side assistant answering a quick side question about the conversation context without modifying the main thread."
+            ),
+            mapOf<String, Any?>(
+                "role" to "user",
+                "content" to userContent
+            )
+        )
+        val (answer, _) = streamDirectChatCompletion(
+            history = history,
+            model = model,
+            onProgress = onProgress
+        )
+        val nowIso = Instant.now().toString()
+        val turn = OrbSideAgent.Turn(
+            id = "btw:$parentId:${UUID.randomUUID()}",
+            question = question.trim(),
+            answer = answer.trim(),
+            narration = emptyList(),
+            at = nowIso,
+            missionId = parentId
+        )
+        val updated = getDirectBtwTurns(parentId) + turn
+        directBtwTurns[parentId] = updated
+        if (directDiskPersistenceEnabled) {
+            directScope.launch {
+                runCatching {
+                    OrbDisk.write(
+                        "direct_btw_$parentId",
+                        updated.map {
+                            mapOf(
+                                "id" to it.id,
+                                "question" to it.question,
+                                "answer" to it.answer,
+                                "at" to it.at
+                            )
+                        }
+                    )
+                }
+            }
+        }
+        return turn
     }
 
     /** Fast non-root check: only enables SideSystem integration when the companion app is present. */
@@ -261,31 +926,51 @@ object OrbSideSystem {
         )
     }.getOrNull()
 
-    suspend fun pollLocalRun(missionId: String): LocalPollState? = runCatching {
-        val raw = rpcAuto("local_agents_poll", JSONObject().put("id", missionId)) ?: return@runCatching null
-        parsePollStateJson(raw.toString())
-    }.getOrNull()
-
-    suspend fun fetchLocalOrigin(core: OrbCore, missionId: String): OrbRow? = runCatching {
-        val connObj = JSONObject()
-            .put("api_url", core.baseURL)
-            .put("token", core.token.orEmpty())
-        val arr = rpcAuto("local_origin_list", JSONObject().put("connection", connObj)) as? JSONArray
-            ?: return@runCatching null
-        for (i in 0 until arr.length()) {
-            val item = arr.optJSONObject(i) ?: continue
-            if (item.optString("id") == missionId) {
-                val dict = OrbJSON.dict(OrbJSON.parse(item.toString())) ?: return@runCatching null
-                return@runCatching OrbRow(dict)
-            }
+    suspend fun pollLocalRun(missionId: String): LocalPollState? {
+        if (isDirectLocalMissionId(missionId) || directRuns.containsKey(missionId)) {
+            return directRuns[missionId]?.state
         }
-        null
-    }.getOrNull()
+        return runCatching {
+            val raw = rpcAuto("local_agents_poll", JSONObject().put("id", missionId)) ?: return@runCatching null
+            parsePollStateJson(raw.toString())
+        }.getOrNull()
+    }
 
-    suspend fun stopLocalRun(missionId: String): Boolean = runCatching {
-        rpcAuto("local_agents_stop", JSONObject().put("id", missionId))
-        true
-    }.getOrDefault(false)
+    suspend fun fetchLocalOrigin(core: OrbCore, missionId: String): OrbRow? {
+        if (isDirectLocalMissionId(missionId)) {
+            ensureDirectDiskLoaded()
+            return directMissions[missionId]
+        }
+        return runCatching {
+            val connObj = JSONObject()
+                .put("api_url", core.baseURL)
+                .put("token", core.token.orEmpty())
+            val arr = rpcAuto("local_origin_list", JSONObject().put("connection", connObj)) as? JSONArray
+                ?: return@runCatching null
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("id") == missionId) {
+                    val dict = OrbJSON.dict(OrbJSON.parse(item.toString())) ?: return@runCatching null
+                    return@runCatching OrbRow(dict)
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    suspend fun stopLocalRun(missionId: String): Boolean {
+        if (isDirectLocalMissionId(missionId) || directRuns.containsKey(missionId)) {
+            val run = directRuns[missionId] ?: return false
+            runCatching { run.call?.cancel() }
+            runCatching { run.job?.cancel() }
+            commitInterruptedDirectMission(missionId, run)
+            return true
+        }
+        return runCatching {
+            rpcAuto("local_agents_stop", JSONObject().put("id", missionId))
+            true
+        }.getOrDefault(false)
+    }
 
     suspend fun sendLocalFollowUp(
         core: OrbCore,
@@ -294,6 +979,9 @@ object OrbSideSystem {
         model: String,
         sessionId: String? = null
     ): OrbRow {
+        if (isDirectLocalMission(mission)) {
+            return sendDirectLocalFollowUp(mission = mission, prompt = prompt, model = model)
+        }
         val session = cachedSession ?: ensureLocald()
         val agents = scanAgents(session)
         val effectiveBackend = mission.str("backend", "harness", "backend_id").orEmpty().ifBlank { "opencode" }
@@ -391,7 +1079,14 @@ object OrbSideSystem {
     fun isLocalNpuModel(model: String): Boolean {
         val m = model.trim().lowercase(Locale.ROOT)
         if (m.isEmpty()) return false
+        val bare = m.substringAfterLast('/')
         return m in LOCAL_NPU_MODEL_ALIASES ||
+            (m.contains('/') && (
+                m.startsWith("local-npu/") ||
+                    m.startsWith("bonsai-local/") ||
+                    m.startsWith("lean-infer/") ||
+                    m.startsWith("linfer/")
+                ) && bare in LOCAL_NPU_MODEL_ALIASES) ||
             m.startsWith("local-npu/") ||
             m.startsWith("bonsai-local/") ||
             m.startsWith("lean-infer/") ||
@@ -405,6 +1100,8 @@ object OrbSideSystem {
         return DEFAULT_LOCAL_NPU_LABEL.lowercase(Locale.ROOT).contains(q) ||
             DEFAULT_LOCAL_NPU_SUBTITLE.lowercase(Locale.ROOT).contains(q) ||
             LOCAL_NPU_MODEL_ALIASES.any { it.contains(q) } ||
+            "heretic".contains(q) ||
+            "uncensored".contains(q) ||
             "linfer".contains(q) ||
             "lean-infer".contains(q) ||
             "local npu".contains(q) ||
@@ -414,12 +1111,11 @@ object OrbSideSystem {
     /**
      * Resolves the model argument sent to `orb-locald`. Older/current `orb-locald` builds
      * unconditionally prepend `orb/` to any non-empty model passed to `pi` (`--model orb/<m>`),
-     * which fails for local NPU providers such as `bonsai-local/qwen4-35b-a3b-tri`.
+     * which fails for local NPU providers such as `bonsai-local/qwen4-35b-a3b-heretic-v3`.
      * Omitting the override lets `pi` use its configured local default from `~/.pi/agent/settings.json`.
      * For `opencode`, when `availableModels` from `local_opencode_models` is supplied, resolve a
      * local NPU alias against the device's configured provider-prefixed ID so devices whose
-     * `opencode.json` still registers a legacy alias (e.g. `bonsai-local/qwen4-35b-a3b-tri`) keep
-     * working offline.
+     * `opencode.json` still registers a legacy alias keep working offline.
      */
     internal fun resolveLocalModel(
         backend: String,
@@ -460,7 +1156,7 @@ object OrbSideSystem {
             }
         }.getOrDefault(emptyList())
 
-    /** Both `pi` and `opencode` support the local Tri-Engine NPU; preserve them instead of switching harnesses. */
+    /** Both `pi` and `opencode` support the local lean-infer NPU; preserve them instead of switching harnesses. */
     internal fun resolveLocalNpuBackend(currentBackend: String): String =
         if (currentBackend.lowercase(Locale.ROOT) in setOf("pi", "opencode")) currentBackend.lowercase(Locale.ROOT) else "opencode"
 

@@ -7,6 +7,11 @@
   "completeness": "partial",
   "models": [
     {
+      "id": "MiniMax-M4-AS",
+      "name": "MiniMax M4 AS",
+      "description": "MiniMax API Platform model via Anthropic Messages in OpenCode"
+    },
+    {
       "id": "MiniMax-M4",
       "name": "MiniMax M4",
       "description": "Latest flagship MiniMax coding and agentic model"

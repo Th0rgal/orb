@@ -27,12 +27,35 @@ class OrbSideSystemAirplaneTest {
 
         val airplaneOn = Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
         assertEquals("Airplane mode must be enabled for this test", 1, airplaneOn)
-        assertEquals("qwen4-35b-a3b-linfer", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
+        assertEquals("qwen4-35b-a3b-heretic-v3", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
+        assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-heretic-v3"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("heretic-v3"))
         assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-linfer"))
         assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-tri"))
         assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b"))
         assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-engram"))
         assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.LEGACY_BONSAI_MODEL))
+
+        // 0) Direct Phone Mode (:8090) without su or SideSystem container boot
+        val directRow = OrbSideSystem.launchDirectLocalMission(
+            projectSlug = "default",
+            prompt = "Reply with one word: DIRECT_PHONE_OK",
+            model = OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL,
+            title = "Airplane Direct :8090 test"
+        )
+        assertTrue(OrbSideSystem.isDirectLocalMission(directRow))
+        var directPoll: OrbSideSystem.LocalPollState? = null
+        for (i in 0 until 450) {
+            val p = OrbSideSystem.pollLocalRun(directRow.id)
+            if (p != null && p.done) {
+                directPoll = p
+                break
+            }
+            delay(200L)
+        }
+        assertNotNull("Direct :8090 run did not finish in time", directPoll)
+        assertNull("Direct :8090 run should have no error: ${directPoll?.error}", directPoll?.error)
+        assertTrue("Direct :8090 reply should be non-empty", !directPoll?.text.isNullOrBlank())
 
         val core = OrbCore.getInstance(context)
 

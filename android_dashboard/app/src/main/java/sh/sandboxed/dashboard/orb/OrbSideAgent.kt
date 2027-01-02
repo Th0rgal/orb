@@ -773,12 +773,21 @@ fun OrbSideAgentSheet(
         OrbWarmBtwSnapshot(OrbRow(id, pointer.orEmpty()), parsed.turns, parsed.open,
             mapOf(id to ("" to parsed)), mapOf(id to events))
     }
+    val isDirectLocalParent = remember(session.parentId) {
+        OrbSideSystem.isDirectLocalMissionId(session.parentId) ||
+            OrbSideSystem.isDirectLocalMission(core.missions.value.firstOrNull { it.id == session.parentId })
+    }
     var boundMission by remember(session.parentId, session.missionId) { mutableStateOf(initialWarm?.boundMission) }
     var boundId by remember(session.parentId, session.missionId) { mutableStateOf(session.missionId ?: initialWarm?.boundMission?.id) }
-    var turns by remember(session.parentId) { mutableStateOf(initialWarm?.turns ?: emptyList()) }
+    var turns by remember(session.parentId) {
+        mutableStateOf(
+            if (isDirectLocalParent) OrbSideSystem.getDirectBtwTurns(session.parentId)
+            else (initialWarm?.turns ?: emptyList())
+        )
+    }
     var openTurn by remember(session.parentId) { mutableStateOf(initialWarm?.openTurn) }
     var pendingQuestion by remember(session.parentId) { mutableStateOf<String?>(null) }
-    var loading by remember(session.parentId) { mutableStateOf(initialWarm == null) }
+    var loading by remember(session.parentId) { mutableStateOf(!isDirectLocalParent && initialWarm == null) }
     var sending by remember(session.parentId) { mutableStateOf(false) }
     var error by remember(session.parentId) { mutableStateOf<String?>(null) }
 
@@ -834,7 +843,13 @@ fun OrbSideAgentSheet(
         parsedThread?.deliveredMessages?.takeIf { it.isNotEmpty() }?.let { followUps = followUps.reconciled(it) }
     }
 
-    DisposableEffect(session.parentId) {
+    DisposableEffect(session.parentId, isDirectLocalParent) {
+        if (isDirectLocalParent) {
+            turns = OrbSideSystem.getDirectBtwTurns(session.parentId)
+            hasOlderThreads = false
+            loading = false
+            return@DisposableEffect onDispose { }
+        }
         val token = OrbWarmSyncCoordinator.attachBtwSheet(core, session.parentId) { snap ->
             if (snap.boundMission != null) {
                 boundMission = snap.boundMission
@@ -881,6 +896,12 @@ fun OrbSideAgentSheet(
     val elapsedSuffix = turnStartMs?.let { " · ${OrbSideAgent.elapsedLabel(nowMs - it)}" }.orEmpty()
 
     suspend fun refreshThreads(force: Boolean = false): OrbRow? {
+        if (isDirectLocalParent) {
+            turns = OrbSideSystem.getDirectBtwTurns(session.parentId)
+            hasOlderThreads = false
+            loading = false
+            return boundMission
+        }
         if (!force && !loading && !running && pendingQuestion == null && OrbWarmSyncCoordinator.canSkipBtwServerCrawl(core, session.parentId)) {
             return boundMission
         }
@@ -1152,6 +1173,59 @@ fun OrbSideAgentSheet(
     suspend fun submitQuestion(rawQuestion: String) {
         val text = rawQuestion.trim()
         if (text.isEmpty() || sending) return
+        if (isDirectLocalParent) {
+            sending = true
+            error = null
+            val startedIso = java.time.Instant.now().toString()
+            val openId = "btw:${session.parentId}:direct-live"
+            pendingQuestion = text
+            localAskedAtMs = System.currentTimeMillis()
+            openTurn = OrbSideAgent.OpenTurn(
+                id = openId,
+                question = text,
+                at = startedIso,
+                events = emptyList(),
+                answer = "",
+                narration = emptyList(),
+                missionId = session.parentId
+            )
+            try {
+                val parentModel = core.missions.value.firstOrNull { it.id == session.parentId }
+                    ?.str("model_override", "model")
+                    .orEmpty()
+                    .ifBlank { OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL }
+                val completed = OrbSideSystem.askDirectBtwQuestion(
+                    parentId = session.parentId,
+                    question = text,
+                    contextTurns = session.contextTurns,
+                    priorTurns = turns,
+                    model = parentModel
+                ) { partialAnswer, _ ->
+                    openTurn = OrbSideAgent.OpenTurn(
+                        id = openId,
+                        question = text,
+                        at = startedIso,
+                        events = emptyList(),
+                        answer = partialAnswer,
+                        narration = emptyList(),
+                        missionId = session.parentId
+                    )
+                }
+                turns = OrbSideSystem.getDirectBtwTurns(session.parentId).ifEmpty { turns + completed }
+                openTurn = null
+                pendingQuestion = null
+                localAskedAtMs = null
+            } catch (e: Throwable) {
+                openTurn = null
+                pendingQuestion = null
+                localAskedAtMs = null
+                if (inputText.isEmpty()) inputText = text
+                error = e.message ?: "Local lean-infer (:8090) side question failed."
+            } finally {
+                sending = false
+            }
+            return
+        }
         sending = true
         error = null
         val clientId = UUID.randomUUID().toString()

@@ -3255,7 +3255,7 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
     stopObservedRun st.store mgr mid run.generation "interrupted"
     discard <| execParamQuery st.store.missionsDb
       ("UPDATE mission_runs SET execution_state='terminal', terminal_reason=?4, updated_at=?2 " ++
-       "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+       "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
       #[mid, nowIso, s!"{run.generation}", reason]
     let payload := renderCompact (.obj #[
       ("status", .str "interrupted"),
@@ -3297,12 +3297,12 @@ def tickBackgroundShellWatcher (st : CoreAppState) (nowSec : UInt64)
     let mut reason? : Option String := none
     if !jobId.isEmpty then
       if let .ok jRows ← execParamQuery st.store.missionsDb
-          "SELECT state FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;"
+          ("SELECT state FROM remote_node_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;")
           #[jobId] then
         if jRows.size > 1 then reason? := some s!"background_job_{cell jRows[1]! 0}"
       if reason?.isNone then
         if let .ok pRows ← execParamQuery st.store.projectsDb
-            "SELECT state FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;"
+            ("SELECT state FROM remote_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;")
             #[jobId] then
           if pRows.size > 1 then reason? := some s!"background_job_{cell pRows[1]! 0}"
     if reason?.isNone then
@@ -3490,7 +3490,7 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
     if changed.size > 1 then
       discard <| execParamQuery st.store.missionsDb
         ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='core_shutdown', updated_at=?2 " ++
-         "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+         "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
         #[mid, nowIso, s!"{gen}"]
       let payload := renderCompact (.obj #[
         ("status", .str "interrupted"),
@@ -3509,11 +3509,11 @@ def hostActivationSql : String :=
   "AND run_generation=CAST(?4 AS INTEGER) AND COALESCE(owner_user_id,'')=?5 AND (" ++
   "COALESCE(placement_job_id,'')='' OR EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id=missions.id " ++
   "AND r.remote_job_id=missions.placement_job_id AND r.generation<=missions.run_generation " ++
-  "AND r.execution_state IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted')) " ++
+  "AND r.execution_state IN " ++ Orb.States.RunState.finishedOrLegacySql ++ ") " ++
   "OR EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
-  "AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'))) " ++
+  "AND j.state IN " ++ Orb.States.JobState.finishedSql ++ ")) " ++
   "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=missions.id AND j.job_id=missions.placement_job_id " ++
-  "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) RETURNING id;"
+  ("AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") RETURNING id;")
 
 /-- The host reserves a single local-core row before launching a harness.
     Recheck it under the event transaction even after a successful preflight. -/
@@ -4135,7 +4135,7 @@ private def launchLocalCoreMissionTurn
     let updated ← withImmediateTx st.store.missionsDb do
       discard <| execParamQueryUnlocked st.store.missionsDb
         ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='launch_failed', updated_at=?3 " ++
-         "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+         "WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
         #[missionId, s!"{nextGen}", ts]
       execParamQueryUnlocked st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason='launch_failed', state_revision=state_revision+1, updated_at=?3 " ++
@@ -5288,11 +5288,11 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
             if chRes.size > 1 then triggerDue := true
         else if trigKind == "durable_job_terminal" || trigKind == "job" then
           if let .ok jr1 ← execParamQuery st.store.missionsDb
-              "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+              ("SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
             if jr1.size > 1 then triggerDue := true
           if !triggerDue then
             if let .ok jr2 ← execParamQuery st.store.projectsDb
-                "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+                ("SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
               if jr2.size > 1 then triggerDue := true
       let isDue := trigKind != "github_pending" && triggerDue && isIdle && cGen == mGen
       let dueAtJv : JVal :=
@@ -5361,11 +5361,11 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
           if chRes.size > 1 then isDue := true
       else
         if let .ok jr1 ← execParamQuery st.store.missionsDb
-            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+            ("SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
           if jr1.size > 1 then isDue := true
         if !isDue then
           if let .ok jr2 ← execParamQuery st.store.projectsDb
-              "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+              ("SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;") #[jobId] then
             if jr2.size > 1 then isDue := true
     if !isDue then
       return mkJson 409 "{\"error\":\"continuation_not_due\"}"
@@ -10602,7 +10602,7 @@ private def dispatchFleetActions
           if rows.size ≤ 1 then return .ok false
           let _ ← execParamQueryUnlocked st.store.missionsDb
             ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='send_now_interrupt', updated_at=?2 " ++
-             "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+             "WHERE mission_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
             #[qMid, nowIso]
           return .ok true
       match fenceRes with
@@ -10615,7 +10615,7 @@ private def dispatchFleetActions
       | .ok true =>
         discard <| IO.asTask (prio := .dedicated) do
           let hadLive : Bool ← match ← execParamQuery st.store.missionsDb
-              "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') LIMIT 1;"
+              ("SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ " LIMIT 1;")
               #[qMid] with
             | .ok rows => pure (decide (rows.size > 1))
             | .error _ => pure false
