@@ -36,11 +36,13 @@ On the node itself `lost` is not final: after a restart the process may still be
 A job is open until the node answers for it or its machine is confirmed gone. Its run can be over
 earlier: a watchdog or a newer turn ends the run at once. So the two are closed separately:
 
-- A confirmed loss always closes the job, in both ledgers. It changes the run only if that is still
-  open, and the mission only if the run was its current one.
-- Every open job the node has accepted is watched until it is closed, also after a restart and also
-  when a newer turn has replaced it. Queued messages wait for all of a mission's jobs, so a job nobody
-  watches would hold them forever.
+- A confirmed loss always closes the job, in each ledger that has it, and revokes its token. It changes
+  the run only if that is still open, and the mission only if the run was its current one. (At
+  startup Core also finishes a loss that an earlier process recorded only in part.)
+- Every open job the node has accepted is watched until it is closed, also after a restart, when a
+  newer turn has replaced it, and when its mission is over. Queued messages wait for all of a
+  mission's jobs, so a job nobody watches would hold them forever.
+- The watcher of a job that is no longer its mission's current one writes nothing to the transcript.
 
 ## Known gaps
 

@@ -4492,12 +4492,19 @@ partial def spawnRemoteJobPoller
               pure (if ← verifiedManagedWorkerLoss mc? effNodeId then some "managed_worker_lost" else none)
             else pure none
         if let some reason := lostReason? then
-          acc ← saveThought store broadcastHub? missionId acc true
+          -- A replaced or stopped turn must not write into the transcript of the one after it.
+          if ← pollerOwnsGeneration then acc ← saveThought store broadcastHub? missionId acc true
           let .ok changed ← settleLostRemoteJob store missionId jobId reason nowIso capturedGen | do
             IO.sleep 2000
             continue
-          if changed then
+          -- Not when the settlement refused: a later generation may have taken the job over.
+          let lost ← match ← execParamQuery store.missionsDb
+              "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state='lost';" #[jobId] with
+            | .ok rows => pure (rows.size > 1)
+            | .error _ => pure false
+          if lost then
             if let some ref := proxyRoute? then revokeSingleMissionProxyToken store ref
+          if changed then
             emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
               (renderCompact (.obj #[("status", .str "interrupted"), ("reason", .str reason)])) nowIso
           break
@@ -5621,11 +5628,10 @@ def reattachActiveRemoteJobsOnStartup
      "SELECT j.mission_id, j.job_id, 'remote-job:' || j.job_id, 'remote-node:' || j.node_id, " ++
      "COALESCE(m.backend,'codex'), COALESCE((SELECT MAX(r2.generation) FROM mission_runs r2 WHERE r2.mission_id=j.mission_id AND r2.remote_job_id=j.job_id), COALESCE(m.run_generation,1)) " ++
      "FROM remote_node_jobs j JOIN missions m ON m.id = j.mission_id " ++
-     -- Also a job a newer turn replaced: only its poller can close it. It does not own the
-     -- mission (`pollerOwnsGeneration`), so it writes nothing else.
-     "WHERE ((j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ " " ++
-     "  AND m.status IN ('active','pending')) " ++
-     "OR j.state='cancel_requested');")
+     -- Every open job, whatever its mission does: only a poller can close it. The mission may
+     -- have ended since the sweep above, or a newer turn may have replaced the job. Such a
+     -- poller does not own the mission (`pollerOwnsGeneration`).
+     "WHERE j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ ";")
     #[]
   let .ok rows := qRes | return 0
   let mut count : Nat := 0
