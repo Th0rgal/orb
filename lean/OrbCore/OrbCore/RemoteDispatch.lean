@@ -4016,6 +4016,11 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
     let .ok _ ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='lost',updated_at=?2 WHERE job_id=?1 AND mission_id=?3;"
         #[jobId,nowIso,missionId] | return .error "remote_job_write_failed"
+    -- In this transaction: no later pass looks at a closed job again.
+    let .ok _ ← execParamQueryUnlocked store.missionsDb
+        ("UPDATE mission_proxy_tokens SET revoked=1 WHERE token_sha256=(SELECT CASE WHEN json_valid(payload_json) " ++
+         "THEN json_extract(payload_json,'$.proxy_token_sha256') END FROM remote_node_jobs WHERE job_id=?1 AND mission_id=?2);")
+        #[jobId,missionId] | return .error "remote_token_revoke_failed"
     if historical || jobOnly then return .ok false
     let .ok updates ← execParamQueryUnlocked store.missionsDb
         ("UPDATE missions SET status='interrupted',terminal_reason=?2,state_revision=state_revision+1,updated_at=?3 " ++
@@ -4497,14 +4502,8 @@ partial def spawnRemoteJobPoller
           let .ok changed ← settleLostRemoteJob store missionId jobId reason nowIso capturedGen | do
             IO.sleep 2000
             continue
-          -- Not when the settlement refused: a later generation may have taken the job over.
-          let lost ← match ← execParamQuery store.missionsDb
-              "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state='lost';" #[jobId] with
-            | .ok rows => pure (rows.size > 1)
-            | .error _ => pure false
-          if lost then
-            if let some ref := proxyRoute? then revokeSingleMissionProxyToken store ref
           if changed then
+            if let some ref := proxyRoute? then revokeSingleMissionProxyToken store ref
             emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
               (renderCompact (.obj #[("status", .str "interrupted"), ("reason", .str reason)])) nowIso
           break
