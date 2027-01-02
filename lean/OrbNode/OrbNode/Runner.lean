@@ -1816,7 +1816,7 @@ def buildHeartbeatJson (rt : NodeRuntime) : IO JVal := do
   let advAuth ← advertisedManagedAuth rt.cfg.managedAuth
   let buildSha ← resolveNodeBuildSha
   let binShas ← collectNodeBinaryShas
-  let cliVers ← if rt.cfg.autoUpdateStateDir.isEmpty then pure #[] else OrbNode.AutoUpdate.collectLocalCliVersions rt.cfg.autoUpdateStateDir
+  let cliVers ← if rt.cfg.autoUpdateStateDir.isEmpty then pure #[] else OrbNode.AutoUpdate.heartbeatCliVersions rt.cfg.autoUpdateStateDir
   let autoUpdateSt ← if rt.cfg.autoUpdateStateDir.isEmpty then pure ({} : OrbNode.AutoUpdate.AutoUpdateState)
     else OrbNode.AutoUpdate.loadAutoUpdateState rt.cfg.autoUpdateStateDir
   let buildVal : JVal := if buildSha.isEmpty then .null else .str buildSha

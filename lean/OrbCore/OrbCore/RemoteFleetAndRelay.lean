@@ -955,7 +955,7 @@ def buildComputeFleetJVal
   let canary ← NativeCanary.load
   let visible := probed.filter fun sample => canary.permitsNode ((sample.fieldStr? "id").getD "") (callerUserId?.getD "")
   let staticItems ← visible.mapM fun sample => do
-    let item := NodeLiveness.applyCache heartbeatCache sample
+    let item := NodeLiveness.applyCache heartbeatCache sample nowSec
     let id := (item.fieldStr? "id").getD ""
     if let some owner := (staticNodes.find? (fun n => n.id == id)).bind (·.dedicatedOwner?) then
       if callerUserId? == some owner then

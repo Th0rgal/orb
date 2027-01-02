@@ -1195,6 +1195,23 @@ def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Ar
   cliVersionCache.atomically (set (nowSec, out))
   return out
 
+/-- The versions a heartbeat reports. It never waits for them: starting six CLIs takes seconds,
+    and Core takes a late heartbeat for a dead machine (`docs/specs/machine-liveness.md`).
+    Old values are returned at once and refreshed in the background, one refresh at a time. -/
+def heartbeatCliVersions (stateDir : String) : IO (Array (String × String)) := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  let (cachedAt, cached) ← cliVersionCache.atomically get
+  if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then return cached
+  let start ← cliVersionRefreshing.atomically do
+    if ← get then return false
+    set true
+    return true
+  if start then
+    discard <| IO.asTask (prio := .dedicated) do
+      try discard <| collectLocalCliVersions stateDir (force := true)
+      finally cliVersionRefreshing.atomically (set false)
+  return cached
+
 /-- The state directory belongs to a single Linux host. A job may still
     need the helper files of its launch generation after multiple upgrades.
     Only reclaim explicitly retired generations from a previous boot. An

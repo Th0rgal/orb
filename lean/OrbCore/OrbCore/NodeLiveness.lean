@@ -9,6 +9,9 @@ import Orb.Kernel
   restart neither marks every machine offline nor, as before, every `ready`
   machine online with the current time as its last contact.
 
+  A static node that misses a heartbeat stays online for the same window after its last
+  answer: one slow reply says nothing about the machine (`docs/specs/machine-liveness.md`).
+
   A static node that does not answer its heartbeat keeps what its last successful
   heartbeat reported (when it was seen, how many CPUs, how much memory and disk),
   marked as cached, instead of losing its capacity and history.
@@ -121,10 +124,20 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
     else
       (previous.field? id).map fun entry => (id, entry.removeField "coding_identity"))
 
+/-- The node answered a heartbeat within the liveness window. -/
+def answeredRecently (entry : JVal) (now : UInt64) : Bool :=
+  relayConnected ((entry.fieldOrNull "disk_sample").fieldUInt64? "observed") now
+
 /-- A node that did not answer shows its last known contact and size. Live fields
-    (free memory, free slots, running jobs) stay unknown. -/
-def applyCache (cache : JVal) (item : JVal) : JVal :=
+    (free memory, free slots, running jobs) stay unknown. It counts as offline only once
+    its last answer is older than the liveness window. -/
+def applyCache (cache : JVal) (item : JVal) (now : UInt64 := 0) : JVal :=
   if isOnline item then item else
+  let item :=
+    if now != 0 && item.fieldStr? "status" == some "offline" &&
+        ((item.fieldStr? "id").bind (cache.field? ·)).any (answeredRecently · now) then
+      item.setField "status" (.str "online")
+    else item
   match item.fieldStr? "id" with
   | none => item
   | some id =>
