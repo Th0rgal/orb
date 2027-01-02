@@ -2107,9 +2107,9 @@ fun OrbConversationPage(
             errorMessage = "${command.trigger} needs an existing conversation."
             return
         }
+        if (!editor.tryBeginCommand()) return
         inputText = ""
         errorMessage = null
-        editor.beginSend()
         scope.launch {
             try {
                 val base = "/api/control/missions/${core.encodeComponent(id)}"
@@ -3878,7 +3878,7 @@ fun OrbConversationPage(
         inputText = inputText,
         composeMode = composeMode,
         isSending = isSending,
-        onIsSendingChanged = { if (it) editor.beginSend() else editor.finishSend() },
+        onIsSendingChanged = { if (it) editor.tryBeginCommand() else { editor.finishSend(); true } },
         errorMessage = errorMessage,
         onErrorMessageChanged = {
             errorRemoteLog = null
@@ -6153,7 +6153,7 @@ private fun OrbConversationAgentSheetHost(
     inputText: String,
     composeMode: OrbComposeMode,
     isSending: Boolean,
-    onIsSendingChanged: (Boolean) -> Unit,
+    onIsSendingChanged: (Boolean) -> Boolean,
     errorMessage: String?,
     onErrorMessageChanged: (String?) -> Unit,
     onUserExplicitlyPickedAgent: () -> Unit,
@@ -6329,13 +6329,12 @@ private fun OrbConversationAgentSheetHost(
         cyberRemote = currentMission?.let { OrbCyberAccess.remote(it) } ?: (selectedWorkspaceId.isEmpty() &&
             selectedNodeId.isNotEmpty() && selectedNodeId != "core"),
         onSelectCyber = { mode ->
-            if (!isSending) {
+            if (!isSending && onIsSendingChanged(true)) {
                 val mission = currentMission
                 val model = effectiveModel
                 val prompt = composeMode.wrapPrompt(inputText)
                 val remote = mission?.let { OrbCyberAccess.remote(it) } ?: (selectedWorkspaceId.isEmpty() &&
                     selectedNodeId.isNotEmpty() && selectedNodeId != "core")
-                onIsSendingChanged(true)
                 scope.launch {
                     try {
                         if (prompt.trim().equals("/goal", ignoreCase = true))
@@ -6389,8 +6388,7 @@ private fun OrbConversationAgentSheetHost(
                 effectiveBackend
             }
             val targetModel = effectiveModel
-            if (!isSending && !loading && !loadFailed && (reviewAction != null || targetBackend.isNotEmpty())) {
-                onIsSendingChanged(true)
+            if (!isSending && !loading && !loadFailed && (reviewAction != null || targetBackend.isNotEmpty()) && onIsSendingChanged(true)) {
                 onErrorMessageChanged(null)
                 val source = currentMission.id
                 val server = endpoint

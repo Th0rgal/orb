@@ -33,6 +33,23 @@ class OrbSendJournalTest {
         assertEquals("next", editor.draft.text)
     }
 
+    @Test fun menuCannotReplaceTheOwnerOfAnUnconfirmedSend() = runBlocking {
+        val original = OrbSendDraft("pending")
+        val store = open()
+        store.edit(original).await()
+        val editor = OrbSendEditor(store, this, original) { error(it) }
+        editor.beginSend(original.token)
+        assertFalse(editor.tryBeginCommand())
+        assertTrue(editor.ownsSend(original.token))
+        editor.finishSend(original.token)
+        assertEquals(original, editor.draft)
+        assertEquals(original, open().restore().await())
+        assertTrue(editor.tryBeginCommand())
+        assertFalse(editor.tryBeginCommand())
+        editor.finishSend()
+        assertFalse(editor.isSending)
+    }
+
     @Test fun timeoutRevealsSameDraftAndRetryKey() = runBlocking {
         val store = open()
         val file = OrbPendingAttachment(UUID.randomUUID().toString(), "note", "text/plain", byteArrayOf(42), null)

@@ -30,6 +30,13 @@ internal class OrbSendEditor(
         isSending = true
     }
 
+    // Menu actions can run before the next recomposition updates disabled state.
+    fun tryBeginCommand(): Boolean {
+        if (isSending) return false
+        beginSend()
+        return true
+    }
+
     fun ownsSend(token: String?) = isSending && submittedToken == token
 
     fun finishSend(token: String? = null) {
