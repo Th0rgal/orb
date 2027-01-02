@@ -834,6 +834,168 @@ it('retries transient poll timeouts inside watchBtw instead of failing an active
  }finally{abort.abort();await watching.catch(()=>{});vi.useRealTimers();}
 });
 
+// REG-037: on the sync socket Core sends only the new piece of a streamed answer (`delta_mode: incremental`).
+async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>,subscribed=true){
+ const {getMissionEvents,streamMission}=await import('../src/stream');
+ const {watchBtw}=await import('../src/btwAgent');
+ localStorage.setItem('agent:'+sideQuestionKey(parent),JSON.stringify({id:parent+'-side',question:'Q',harness:'pi',model:'builtin/smart',local:false,active:true,baseline:0}));
+ vi.mocked(getMission).mockImplementation(async id=>({id,status:'active',history:[],tags:['btw-parent:'+parent],title:null,created_at:'',updated_at:''} as any));
+ const stored=[{id:1,sequence:1,event_type:'user_message',content:'Q',timestamp:''},{id:2,sequence:6,event_type:'text_delta',content:'The start. The ',timestamp:''}] as any[];
+ vi.mocked(getMissionEvents).mockImplementation(async(_id:string,options?:any)=>{await answerFetch;const rows=stored.filter(row=>row.sequence>(options?.since??0));view.onRead?.();return rows;});
+ let live!:(event:any)=>void,disconnect!:()=>void,caughtUp!:()=>void;
+ const view={} as {onRead?:()=>void};
+ await import('../src/btwLiveText');
+ vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];caughtUp=args[8];if(subscribed)queueMicrotask(()=>caughtUp());return vi.fn();});
+ const shown:string[]=[],log:string[]=[],abort=new AbortController();let last:any;
+ const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='turn')log.push('(next turn)');if(event.type==='snapshot'){last=event;shown.push(event.text);log.push(event.text);}});
+ await vi.advanceTimersByTimeAsync(0);
+ const piece=(sequence:number,text:string)=>live({type:'text_delta',sequence,data:{mode:'delta',delta:text,content:text}});
+ const close=async()=>{abort.abort();await watching.catch(()=>{});vi.useRealTimers();vi.mocked(streamMission).mockImplementation(()=>vi.fn());};
+ return Object.assign(view,{last:()=>last,stored,shown,log,piece,live:(event:any)=>live(event),disconnect:()=>disconnect(),caughtUp:()=>caughtUp(),close});
+}
+it('keeps the start of a running answer when /btw is opened again',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('reopen-parent');
+ try{
+  expect(view.shown).toEqual(['The start. The']);
+  view.piece(7,'calculation is:');
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  // A later read of the stored text neither drops nor repeats a piece.
+  view.stored[1]={...view.stored[1],sequence:7,content:'The start. The calculation is:'};
+  await vi.advanceTimersByTimeAsync(5000);
+  view.piece(8,' 2.53');
+  expect(view.shown.at(-1)).toBe('The start. The calculation is: 2.53');
+  expect(view.shown.every(text=>text.startsWith('The start.'))).toBe(true);
+ }finally{await view.close();}
+});
+it('waits for the stored start instead of showing the middle of an answer',async()=>{
+ vi.useFakeTimers();
+ let loaded!:()=>void;
+ const view=await reopenRunningAnswer('slow-reopen-parent',new Promise<void>(resolve=>{loaded=resolve;}));
+ try{
+  view.piece(6,'already stored');
+  view.piece(7,'calculation is:');
+  expect(view.shown).toEqual([]);
+  loaded();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  expect(view.shown.every(text=>text.startsWith('The start.'))).toBe(true);
+ }finally{loaded();await view.close();}
+});
+it('does not join pieces across a gap that opened while the stored answer was being read',async()=>{
+ vi.useFakeTimers();
+ let loaded!:()=>void;
+ const view=await reopenRunningAnswer('gap-parent',new Promise<void>(resolve=>{loaded=resolve;}));
+ try{
+  view.disconnect();
+  view.caughtUp();
+  view.piece(8,' third');
+  view.onRead=()=>{view.stored[1]={...view.stored[1],sequence:8,content:'The start. The second third'};view.onRead=undefined;};
+  loaded();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown).toEqual(['The start. The','The start. The second third']);
+  view.piece(9,' fourth');
+  expect(view.shown.at(-1)).toBe('The start. The second third fourth');
+ }finally{loaded();await view.close();}
+});
+it('keeps the text of a turn whose user message arrives late on the stream',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('late-turn-parent');
+ try{
+  view.stored.push({id:3,sequence:8,event_type:'user_message',content:'Next question',timestamp:''},{id:4,sequence:9,event_type:'text_delta',content:'Second ',timestamp:''});
+  await vi.advanceTimersByTimeAsync(5000);
+  view.live({type:'user_message',sequence:8,data:{content:'Next question'}});
+  view.piece(10,'answer');
+  expect(view.shown.at(-1)).toBe('Second answer');
+ }finally{await view.close();}
+});
+it('reads again once subscribed: pieces stored before that are never sent',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('subscribe-parent',undefined,false);
+ try{
+  view.stored[1]={...view.stored[1],sequence:7,content:'The start. The calculation '};
+  // Core sends what it queued meanwhile before it reports that the subscription caught up.
+  view.piece(8,'is:');
+  expect(view.shown).toEqual(['The start. The']);
+  view.caughtUp();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown).toEqual(['The start. The','The start. The calculation is:']);
+ }finally{await view.close();}
+});
+it('never takes back text already shown while it reconnects',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('reconnect-parent');
+ try{
+  view.piece(7,'calculation ');
+  view.piece(8,'is:');
+  view.disconnect();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  // The stream sends a piece again after it reconnected, and one that is new.
+  view.piece(8,'is:');
+  view.piece(9,' 2.53');
+  view.caughtUp();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is: 2.53');
+ }finally{await view.close();}
+});
+it('does not trust a turn replayed before the subscription caught up, nor split it at a queued question',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('replayed-turn-parent',undefined,false);
+ try{
+  view.live({type:'user_message',sequence:10,data:{content:'Next question'}});
+  view.piece(13,'is 42');
+  expect(view.shown.at(-1)).not.toContain('is 42');
+  view.stored.push({id:3,sequence:10,event_type:'user_message',content:'Next question',timestamp:''},{id:4,sequence:12,event_type:'text_delta',content:'The result ',timestamp:''});
+  view.caughtUp();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown.at(-1)).toBe('The result is 42');
+  view.live({type:'user_message',sequence:14,data:{content:'Later',queued:true}});
+  view.piece(15,'.');
+  expect(view.shown.at(-1)).toBe('The result is 42.');
+ }finally{await view.close();}
+});
+it('does not split an answer at an automatic message',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('automatic-parent');
+ try{
+  view.stored.push({id:3,sequence:7,event_type:'user_message',content:'Reminder',timestamp:'',metadata:{presentation:'automatic_reminder'}});
+  await vi.advanceTimersByTimeAsync(5000);
+  view.piece(8,'result is 42');
+  expect(view.shown.at(-1)).toBe('The start. The result is 42');
+  // The same after the next read, which finds the whole text stored again behind the reminder.
+  view.stored.push({id:4,sequence:9,event_type:'text_delta',content:'The start. The result is 42.',timestamp:''});
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.last()).toEqual({type:'snapshot',text:'The start. The result is 42.',narration:[]});
+ }finally{await view.close();}
+});
+it('keeps the answer on screen until the next turn is announced, and announces it at once',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('turn-during-read-parent');
+ try{
+  // The next turn starts while a read that does not contain it yet is under way.
+  view.onRead=()=>{
+   view.onRead=undefined;
+   view.stored.push({id:3,sequence:8,event_type:'user_message',content:'Next question',timestamp:''});
+   view.live({type:'user_message',sequence:8,data:{content:'Next question'}});
+  };
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.log).toEqual(['The start. The','(next turn)','']);
+  view.piece(9,'Second answer');
+  expect(view.shown.at(-1)).toBe('Second answer');
+ }finally{await view.close();}
+});
+it('streams the pieces of the next turn from its first one',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('next-turn-parent');
+ try{
+  view.live({type:'user_message',sequence:8,data:{content:'Next question'}});
+  view.piece(9,'Second ');
+  view.piece(10,'answer');
+  expect(view.shown.at(-1)).toBe('Second answer');
+ }finally{await view.close();}
+});
+
 it('reattaches watchBtw when Retry is clicked for the exact question already running on Core',async()=>{
  const {getMissionEvents}=await import('../src/stream');
  localStorage.setItem('agent:'+sideQuestionKey('retry-live-parent'),JSON.stringify({id:'live-side',question:'Analyze editablePaths',harness:'opencode',model:'builtin/smart',local:false,active:false,baseline:0}));
