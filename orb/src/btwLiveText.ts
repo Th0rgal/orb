@@ -10,6 +10,8 @@ export class BtwLiveText {
   /** Nothing before the next piece is missing. Until then pieces are kept, not shown. */
   private whole = false;
   private gaps = 0;
+  /** The subscription has caught up. Pieces stored before that are not sent, and one may arrive first. */
+  private connected = false;
   /** The turn's user message, and the newest stored event read. */
   private from = 0;
   private through = 0;
@@ -18,8 +20,10 @@ export class BtwLiveText {
     return sideAnswer(this.words.items.flatMap(item => (item.kind === "text" ? [item.text] : [])));
   }
 
-  /** A piece may have been lost. Only a read that starts after this can fill it in. */
-  gap() {
+  /** A piece may have been lost. Only a read that starts after this can fill it in, and only while
+   * connected: pass true once the subscription caught up, false when it was lost. */
+  gap(connected = this.connected) {
+    this.connected = connected;
     this.whole = false;
     this.gaps++;
   }
@@ -50,10 +54,11 @@ export class BtwLiveText {
     return this.answer();
   }
 
-  /** Rebuild from the turn's stored events. False when a gap opened during the read: read again. */
+  /** Rebuild from the turn's stored events. False when a gap opened during the read: read again at once. */
   stored(turn: StoredEvent[], through: number, mark: number): boolean {
     this.through = Math.max(this.through, through);
-    this.whole = mark === this.gaps;
+    const current = mark === this.gaps;
+    this.whole = current && this.connected;
     this.pieces = this.pieces.filter(event => (event.sequence ?? Infinity) > through);
     this.words = new TranscriptReducer();
     for (const row of turn) {
@@ -64,6 +69,6 @@ export class BtwLiveText {
       if (event) this.words.apply(event);
     }
     if (this.whole) for (const event of this.pieces) this.words.apply(event);
-    return this.whole;
+    return current;
   }
 }

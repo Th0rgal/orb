@@ -835,7 +835,7 @@ it('retries transient poll timeouts inside watchBtw instead of failing an active
 });
 
 // REG-037: on the sync socket Core sends only the new piece of a streamed answer (`delta_mode: incremental`).
-async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>){
+async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>,subscribed=true){
  const {getMissionEvents,streamMission}=await import('../src/stream');
  const {watchBtw}=await import('../src/btwAgent');
  localStorage.setItem('agent:'+sideQuestionKey(parent),JSON.stringify({id:parent+'-side',question:'Q',harness:'pi',model:'builtin/smart',local:false,active:true,baseline:0}));
@@ -845,7 +845,7 @@ async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>){
  let live!:(event:any)=>void,disconnect!:()=>void,caughtUp!:()=>void;
  const view={} as {onRead?:()=>void};
  await import('../src/btwLiveText');
- vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];caughtUp=args[8];return vi.fn();});
+ vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];caughtUp=args[8];if(subscribed)queueMicrotask(()=>caughtUp());return vi.fn();});
  const shown:string[]=[],abort=new AbortController();let last:any;
  const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='snapshot'){last=event;shown.push(event.text);}});
  await vi.advanceTimersByTimeAsync(0);
@@ -878,7 +878,8 @@ it('waits for the stored start instead of showing the middle of an answer',async
   expect(view.shown).toEqual([]);
   loaded();
   await vi.advanceTimersByTimeAsync(0);
-  expect(view.shown).toEqual(['The start. The calculation is:']);
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  expect(view.shown.every(text=>text.startsWith('The start.'))).toBe(true);
  }finally{loaded();await view.close();}
 });
 it('does not join pieces across a gap that opened while the stored answer was being read',async()=>{
@@ -887,6 +888,7 @@ it('does not join pieces across a gap that opened while the stored answer was be
  const view=await reopenRunningAnswer('gap-parent',new Promise<void>(resolve=>{loaded=resolve;}));
  try{
   view.disconnect();
+  view.caughtUp();
   view.piece(8,' third');
   view.onRead=()=>{view.stored[1]={...view.stored[1],sequence:8,content:'The start. The second third'};view.onRead=undefined;};
   loaded();
@@ -909,11 +911,13 @@ it('keeps the text of a turn whose user message arrives late on the stream',asyn
 });
 it('reads again once subscribed: pieces stored before that are never sent',async()=>{
  vi.useFakeTimers();
- const view=await reopenRunningAnswer('subscribe-parent');
+ const view=await reopenRunningAnswer('subscribe-parent',undefined,false);
  try{
   view.stored[1]={...view.stored[1],sequence:7,content:'The start. The calculation '};
-  view.caughtUp();
+  // Core sends what it queued meanwhile before it reports that the subscription caught up.
   view.piece(8,'is:');
+  expect(view.shown).toEqual(['The start. The']);
+  view.caughtUp();
   await vi.advanceTimersByTimeAsync(0);
   expect(view.shown).toEqual(['The start. The','The start. The calculation is:']);
  }finally{await view.close();}

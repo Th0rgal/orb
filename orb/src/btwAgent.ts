@@ -278,7 +278,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
  // Unfinished thoughts are never stored: only the live stream carries them.
  let live=new TranscriptReducer(),streamId:string|undefined,stopStream:(()=>void)|undefined;
  const {BtwLiveText}=await import('./btwLiveText');let words=new BtwLiveText();
- const gap=()=>{words.gap();wake?.();};
+ const gap=(connected?:boolean)=>{words.gap(connected);wake?.();};
  const attach=()=>{
   if(streamId===s.id)return;
   stopStream?.();live=new TranscriptReducer();words=new BtwLiveText();streamed=words.answer();
@@ -306,11 +306,10 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   stopStream=attachMissionStream(id,{
    onEvent:handleWatchEvent,
    onBatch:evs=>{for(const ev of evs)handleWatchEvent(ev);},
-   onLagged:gap,
+   onLagged:()=>gap(),
    onReady:()=>{},
-   onDisconnected:gap,
-   // Pieces stored before the subscription began are not replayed.
-   onCaughtUp:gap,
+   onDisconnected:()=>gap(false),
+   onCaughtUp:()=>gap(true),
   },{initialSinceSeq:s.lastSequence});
  };
  const abortWake=()=>wake?.();signal.addEventListener('abort',abortWake);
