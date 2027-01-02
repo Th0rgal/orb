@@ -718,6 +718,44 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
     check "partial bundle progress invalidates stale versions without recording success"
       (!partialSync.isOk && (← agyLink.pathExists) && cached.isEmpty &&
         (← loadAutoUpdateState stateDir).lastSyncedCliVer? != some "partial")
+
+    -- REG-036: a heartbeat does not wait for a CLI that is slow to print its version.
+    IO.FS.writeFile agyLink "#!/bin/sh\nsleep 2\necho 9.9.8\n"
+    IO.setAccessRights agyLink { user := { read := true, write := true, execution := true } }
+    cliVersionCache.atomically (set ((1 : UInt64), #[("agy", "9.9.7")]))
+    let began ← IO.monoMsNow
+    let first ← heartbeatCliVersions stateDir
+    let second ← heartbeatCliVersions stateDir
+    let waited := (← IO.monoMsNow) - began
+    let mut refreshed := ""
+    for _ in [0:300] do
+      let (at_, now_) ← cliVersionCache.atomically get
+      if at_ > 1 then
+        refreshed := (now_.find? (·.1 == "agy")).map Prod.snd |>.getD ""
+        break
+      IO.sleep 50
+    check "a heartbeat returns the known versions at once and refreshes them in the background"
+      (waited < 1000 && first == #[("agy", "9.9.7")] && second == first && refreshed == "9.9.8")
+    -- An update that lands while a refresh is running wins over what the refresh read before it.
+    for _ in [0:100] do
+      if !(← cliVersionRefreshing.atomically get) then break
+      IO.sleep 50
+    cliVersionCache.atomically (set ((1 : UInt64), #[("agy", "9.9.7")]))
+    discard <| heartbeatCliVersions stateDir
+    IO.sleep 300
+    invalidateCliVersionCache
+    for _ in [0:300] do
+      if !(← cliVersionRefreshing.atomically get) then break
+      IO.sleep 50
+    check "a refresh that began before an update does not publish the old versions"
+      ((← cliVersionCache.atomically get).2.isEmpty && !(← cliVersionRefreshing.atomically get))
+    -- The same for the other reader, which the update tick and the admin sync use.
+    let reading ← IO.asTask (prio := .dedicated) (collectLocalCliVersions stateDir true)
+    IO.sleep 300
+    invalidateCliVersionCache
+    let old ← IO.ofExcept (← IO.wait reading)
+    check "a direct read that began before an update does not publish the old versions either"
+      (old.any (·.1 == "agy") && (← cliVersionCache.atomically get).2.isEmpty)
   finally
     unsetenvVar "SANDBOXED_NODE_UPDATE_BIN_PATH"
     stopRef.set true

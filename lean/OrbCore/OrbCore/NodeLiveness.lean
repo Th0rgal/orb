@@ -9,6 +9,9 @@ import Orb.Kernel
   restart neither marks every machine offline nor, as before, every `ready`
   machine online with the current time as its last contact.
 
+  A static node that misses a heartbeat stays online for the same window after its last
+  answer: one slow reply says nothing about the machine (`docs/specs/machine-liveness.md`).
+
   A static node that does not answer its heartbeat keeps what its last successful
   heartbeat reported (when it was seen, how many CPUs, how much memory and disk),
   marked as cached, instead of losing its capacity and history.
@@ -41,10 +44,13 @@ def managedStatus (machineStatus : String) (seen? : Option UInt64) (now : UInt64
   else if machineStatus == "provisioning" then "provisioning"
   else "offline"
 
+/-- What the node says about its role. The roster only guesses it, so the last answer always wins. -/
+def roleKeys : Array String := #["labels", "admin_only", "core_colocated"]
+
 /-- What a successful heartbeat tells us that stays true while the node is away. -/
 def cachedKeys : Array String :=
   #["last_seen", "cpu_total", "mem_total_bytes", "disk_total_bytes", "capacity_total", "version",
-    "feature_level"]
+    "feature_level"] ++ roleKeys
 
 private def fieldsOf (value : JVal) : Array (String × JVal) :=
   match value with
@@ -108,10 +114,15 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
       let capacity := match item.field? "coding_identity" with
         | some (.obj fields) => capacity.push ("coding_identity", .obj fields)
         | _ => capacity
-      if observed == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
+      let answered := (item.fieldUInt64? "answered").getD observed
+      -- A slow sweep must not put an older answer, or any part of it, over a newer one.
+      if let some newer := (previous.field? id).filter fun entry => (entry.fieldUInt64? "answered").any (· > answered) then
+        return (id, newer)
+      let capacity := if answered == 0 then capacity else capacity.push ("answered", JVal.uint64 answered)
+      if answered == 0 || (item.fieldUInt64? "disk_available_bytes").isNone then
         some (id, .obj capacity)
       else
-        let sample := JVal.obj #[("observed", JVal.uint64 observed),
+        let sample := JVal.obj #[("observed", JVal.uint64 answered),
           ("disk_total_bytes", item.fieldOrNull "disk_total_bytes"),
           ("disk_available_bytes", item.fieldOrNull "disk_available_bytes"),
           ("disk_reserved_bytes", item.fieldOrNull "disk_reserved_bytes"),
@@ -121,10 +132,21 @@ def updateCache (previous : JVal) (items : Array JVal) (observed : UInt64 := 0) 
     else
       (previous.field? id).map fun entry => (id, entry.removeField "coding_identity"))
 
+/-- The node answered a heartbeat within the liveness window. -/
+def answeredRecently (entry : JVal) (now : UInt64) : Bool :=
+  relayConnected (entry.fieldUInt64? "answered") now
+
 /-- A node that did not answer shows its last known contact and size. Live fields
-    (free memory, free slots, running jobs) stay unknown. -/
-def applyCache (cache : JVal) (item : JVal) : JVal :=
+    (free memory, free slots, running jobs) stay unknown. It counts as offline only once
+    its last answer is older than the liveness window. Until it answers again the apps do not
+    pick it by themselves (`disk_auto_admissible`): it may just have died. -/
+def applyCache (cache : JVal) (item : JVal) (now : UInt64 := 0) : JVal :=
   if isOnline item then item else
+  let item :=
+    if now != 0 && item.fieldStr? "status" == some "offline" &&
+        ((item.fieldStr? "id").bind (cache.field? ·)).any (answeredRecently · now) then
+      (item.setField "status" (.str "online")).setField "disk_auto_admissible" (.bool false)
+    else item
   match item.fieldStr? "id" with
   | none => item
   | some id =>
@@ -132,7 +154,7 @@ def applyCache (cache : JVal) (item : JVal) : JVal :=
     if entry.isEmpty then item else
     let known (key : String) : Option JVal := (entry.find? (·.1 == key)).map (·.2)
     let filled := (fieldsOf item).map fun (key, value) =>
-      if cachedKeys.contains key && value == JVal.null then (key, (known key).getD value) else (key, value)
+      if roleKeys.contains key || (cachedKeys.contains key && value == JVal.null) then (key, (known key).getD value) else (key, value)
     let missing := entry.filter fun (key, _) => !filled.any (·.1 == key)
     .obj (filled ++ missing ++ #[("capacity_cached", .bool true)])
 

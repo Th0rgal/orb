@@ -15,6 +15,12 @@ namespace OrbNode.AutoUpdate
 initialize cliVersionCache : Std.Mutex (UInt64 × Array (String × String)) ←
   Std.Mutex.new (0, #[])
 
+/-- True while a background task refreshes `cliVersionCache`. -/
+initialize cliVersionRefreshing : Std.Mutex Bool ← Std.Mutex.new false
+
+/-- Counts invalidations, so a refresh that began before one does not publish after it. -/
+initialize cliVersionEpoch : IO.Ref Nat ← IO.mkRef 0
+
 /-- One verified archive SHA and its probed pair, used only to defer a
     repeat download while waiting for matching public staging. -/
 initialize pendingCodexStage : IO.Ref (Option (String × String)) ← IO.mkRef none

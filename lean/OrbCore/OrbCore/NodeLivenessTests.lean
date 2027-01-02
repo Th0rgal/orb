@@ -67,6 +67,36 @@ private def pureTests : IO Unit := do
     "an offline node shows its last contact and size, and no live figures"
   check (applyCache cache (silent "nippur") == silent "nippur") "a node never seen stays unknown"
   check (applyCache cache online == online) "an online node is reported as probed"
+  -- REG-036: one slow answer does not take a machine offline.
+  let sampled := updateCache (.obj #[]) #[online] 1000
+  let statusAt (now : UInt64) (item : JVal) := (applyCache sampled item now).fieldStr? "status"
+  check (statusAt 1090 (silent "ashur") == some "online" && statusAt 1091 (silent "ashur") == some "offline")
+    "a silent node stays online for 90 seconds after its last answer"
+  let missed := updateCache sampled #[silent "ashur"] 1060
+  check ((applyCache missed (silent "ashur") 1091).fieldStr? "status" == some "offline")
+    "missed answers do not extend the window"
+  let dated := updateCache (.obj #[]) #[online.setField "answered" (JVal.nat 1030)] 1000
+  check ((applyCache dated (silent "ashur") 1120).fieldStr? "status" == some "online" &&
+    (applyCache (updateCache dated #[online] 1010) (silent "ashur") 1120).fieldStr? "status" == some "online")
+    "the window starts at the node's own answer, and an older sweep does not shorten it"
+  check (updateCache dated #[online.setField "cpu_total" (JVal.nat 1)] 1010 == dated)
+    "an older answer replaces no part of a newer one"
+  let late := applyCache sampled (silent "ashur") 1090
+  check (late.field? "mem_available_bytes" == some .null && late.fieldStr? "error" == some "timeout" &&
+    late.fieldBool? "capacity_cached" == some true) "its live figures stay unknown and the missed answer is still shown"
+  check (late.fieldBool? "disk_auto_admissible" == some false &&
+    ((applyCache sampled online 1090).field? "disk_auto_admissible").isNone)
+    "the apps do not choose a machine that just missed an answer by themselves"
+  let measured := updateCache (.obj #[]) #[(online.setField "disk_available_bytes" (JVal.nat 5)).setField "answered" (JVal.nat 1030)] 1000
+  check (((measured.fieldOrNull "ashur").fieldOrNull "disk_sample").fieldNat? "observed" == some 1030)
+    "disk figures are dated by the node's own answer too"
+  let admin := updateCache (.obj #[]) #[(online.setField "admin_only" (.bool true)).setField "labels" (.arr #[.str "manual-only"])] 1000
+  let quiet := applyCache admin (((silent "ashur").setField "admin_only" (.bool false)).setField "labels" (.arr #[])) 1010
+  check (quiet.fieldBool? "admin_only" == some true && quiet.field? "labels" == some (.arr #[.str "manual-only"]))
+    "a node that misses an answer keeps the role it reported"
+  check (statusAt 1000 ((silent "ashur").setField "status" (.str "degraded")) == some "degraded")
+    "a node that answers with an error is not reported as healthy"
+  check (statusAt 1000 (silent "nippur") == some "offline") "a node never seen is offline"
   let small : JVal := .obj #[("id", .str "small"), ("status", .str "online"),
     ("disk_total_bytes", JVal.nat (38 * 1073741824)), ("disk_available_bytes", JVal.nat 9234179686),
     ("min_free_disk_bytes", JVal.nat (5 * 1073741824))]

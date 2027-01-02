@@ -308,7 +308,8 @@ def findDriftedCliHarnesses
 
 /-! ### Local CLI Version Probe (TTL-Cached) -/
 
-def invalidateCliVersionCache : IO Unit :=
+def invalidateCliVersionCache : IO Unit := do
+  cliVersionEpoch.modify (· + 1)
   cliVersionCache.atomically (set ((0 : UInt64), (#[] : Array (String × String))))
 
 /-- Prune only legacy shell wrappers with missing targets. A tested
@@ -1172,13 +1173,8 @@ def bindCodexLauncher (stateDir command : String) (requested : Bool)
 def codexInstallationIntact (stateDir : String) : IO Bool := do
   return (← bindCodexLauncher stateDir codexLauncherPrelude true).isOk
 
-/-- Probe installed harness CLI versions (`agy`, `claude`, `codex`, `opencode`, `pi`), cached for 60s. -/
-def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Array (String × String)) := do
-  let nowSec ← OrbNode.Posix.nowEpoch
-  if !force then
-    let (cachedAt, cached) ← cliVersionCache.atomically get
-    if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
-      return cached
+/-- Ask every installed harness CLI for its version. Takes seconds. -/
+private def probeLocalCliVersions (stateDir : String) : IO (Array (String × String)) := do
   let tools := #[("agy", "agy"), ("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"),
     ("opencode-v2", "opencode-v2"), ("pi", "pi")]
   let mut out : Array (String × String) := #[]
@@ -1192,8 +1188,43 @@ def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Ar
     if let some binPath ← resolveCliBinPath? stateDir bin then
       ver ← probeCliVersion binPath
     out := out.push (name, ver)
-  cliVersionCache.atomically (set (nowSec, out))
   return out
+
+/-- The one way probed versions reach the cache. Nothing read before an update is published after it. -/
+private def publishCliVersions (epoch : Nat) (versions : Array (String × String)) : IO Unit := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  cliVersionCache.atomically do
+    if (← cliVersionEpoch.get) == epoch then set (nowSec, versions)
+
+/-- Installed harness CLI versions (`agy`, `claude`, `codex`, `opencode`, `pi`), cached for 60s. -/
+def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Array (String × String)) := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  if !force then
+    let (cachedAt, cached) ← cliVersionCache.atomically get
+    if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
+      return cached
+  let epoch ← cliVersionEpoch.get
+  let out ← probeLocalCliVersions stateDir
+  publishCliVersions epoch out
+  return out
+
+/-- The versions a heartbeat reports. It never waits for them: starting six CLIs takes seconds,
+    and Core takes a late heartbeat for a dead machine (`docs/specs/machine-liveness.md`).
+    Old values are returned at once and refreshed in the background, one refresh at a time. -/
+def heartbeatCliVersions (stateDir : String) : IO (Array (String × String)) := do
+  let nowSec ← OrbNode.Posix.nowEpoch
+  let (cachedAt, cached) ← cliVersionCache.atomically get
+  if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then return cached
+  let start ← cliVersionRefreshing.atomically do
+    if ← get then return false
+    set true
+    return true
+  if start then
+    let epoch ← cliVersionEpoch.get
+    discard <| IO.asTask (prio := .dedicated) do
+      try publishCliVersions epoch (← probeLocalCliVersions stateDir)
+      finally cliVersionRefreshing.atomically (set false)
+  return cached
 
 /-- The state directory belongs to a single Linux host. A job may still
     need the helper files of its launch generation after multiple upgrades.
