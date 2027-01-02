@@ -66,3 +66,25 @@ it("shares one clock per resolution, including across hidden mounts and disposal
   visibility("visible");
   expect(vi.getTimerCount()).toBe(baseline);
 });
+
+it.each(["visible", "hidden", "stopped"])("coalesces returns during an older request and respects %s state", async (end) => {
+  vi.useFakeTimers();
+  const visibility = simulateVisibility("visible");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const run = vi.fn().mockReturnValueOnce(gate);
+  const stop = pollWhileVisible(run, null, "resume", { immediate: true });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 2; i++) {
+      visibility("hidden");
+      visibility("visible");
+    }
+    expect(run).toHaveBeenCalledTimes(1);
+    if (end === "hidden") visibility("hidden");
+    if (end === "stopped") stop();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(end === "visible" ? 2 : 1);
+  } finally { stop(); }
+});
