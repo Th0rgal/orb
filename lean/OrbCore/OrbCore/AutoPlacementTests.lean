@@ -53,6 +53,11 @@ private def chooserTests : IO Unit := do
   check (normalizeAll #[" Ashur ", "ashur", "", "UR"] == #["ashur", "ur"]) "exclusions are normalised and deduplicated"
   check (exclusionsOfTags #["remote-node:ur", "exclude-node:Ashur", "exclude-node:", "exclude-node:ashur"] == #["ashur"])
     "only exclusion tags count"
+  check (optsOut .null #["manual-only"]) "use static labels before the first heartbeat"
+  check (!optsOut .null #["lean"]) "ordinary static workers remain eligible"
+  check (optsOut (.obj #[("labels", .null)]) #["manual-only"]) "missing label data falls back to config"
+  check (!optsOut (.obj #[("labels", .arr #[])]) #["manual-only"]) "reported labels override static config"
+  check (optsOut (.obj #[("labels", .arr #[.str "manual-only"])]) #["lean"]) "honor the reported opt-out"
   let node (id url : String) (labels : Array String := #[]) : StaticRemoteNode := { id, baseUrl := url, tokenEnv := "T", labels }
   check (!reserved (node "ashur" "http://10.88.0.4:8080")) "a fleet node is not reserved"
   for n in #[node "agent-core" "http://10.88.0.9:1", node "x" "http://10.88.0.1:8080", node "y" "http://127.0.0.1:1",
