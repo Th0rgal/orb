@@ -3983,13 +3983,19 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
         if old.size != 2 then return .ok false
         historical := true
     let .ok newerOrSettled ← execParamQueryUnlocked store.missionsDb
-        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND (generation>CAST(?3 AS INTEGER) OR " ++
-         "(generation=CAST(?3 AS INTEGER) AND execution_state IN " ++ Orb.States.RunState.finishedSql ++ " " ++
-         "AND NOT (?4='1' AND execution_state='terminal' AND terminal_reason IN ('managed_worker_lost','remote_job_missing_on_node')))) " ++
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND generation>CAST(?3 AS INTEGER) " ++
          "UNION ALL SELECT 1 FROM remote_node_jobs WHERE job_id=?2 AND mission_id=?1 " ++
          "AND state IN " ++ Orb.States.JobState.finishedExceptLostSql ++ " LIMIT 1;")
-        (args.push (if recovering then "1" else "0")) | return .error "remote_job_read_failed"
+        args | return .error "remote_job_read_failed"
     if newerOrSettled.size > 1 then return .ok false
+    -- The run may be over before its job: a watchdog or a newer turn ends it at once, the node
+    -- confirms later or never. Such a loss closes the job only (`docs/specs/job-and-run-states.md`).
+    let .ok closedRun ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND generation=CAST(?3 AS INTEGER) " ++
+         "AND execution_state IN " ++ Orb.States.RunState.finishedSql ++ " " ++
+         "AND NOT (?4='1' AND execution_state='terminal' AND terminal_reason IN ('managed_worker_lost','remote_job_missing_on_node')) LIMIT 1;")
+        (args.push (if recovering then "1" else "0")) | return .error "remote_run_read_failed"
+    let jobOnly := closedRun.size > 1
     let .ok settled ← withImmediateTx store.projectsDb do
       let .ok terminal ← execParamQueryUnlocked store.projectsDb
           ("SELECT 1 FROM remote_jobs WHERE job_id=?1 AND mission_id=?2 AND " ++
@@ -4005,12 +4011,17 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
     if settled then return .ok false
     let .ok _ ← execParamQueryUnlocked store.missionsDb
         ("UPDATE mission_runs SET execution_state='terminal',terminal_reason=?2,updated_at=?3 " ++
-         "WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER);")
-        #[missionId,reason,nowIso,jobId,s!"{generation}"] | return .error "remote_run_write_failed"
+         "WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND ?6='0';")
+        #[missionId,reason,nowIso,jobId,s!"{generation}",if jobOnly then "1" else "0"] | return .error "remote_run_write_failed"
     let .ok _ ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='lost',updated_at=?2 WHERE job_id=?1 AND mission_id=?3;"
         #[jobId,nowIso,missionId] | return .error "remote_job_write_failed"
-    if historical then return .ok false
+    -- In this transaction: no later pass looks at a closed job again.
+    let .ok _ ← execParamQueryUnlocked store.missionsDb
+        ("UPDATE mission_proxy_tokens SET revoked=1 WHERE token_sha256=(SELECT CASE WHEN json_valid(payload_json) " ++
+         "THEN json_extract(payload_json,'$.proxy_token_sha256') END FROM remote_node_jobs WHERE job_id=?1 AND mission_id=?2);")
+        #[jobId,missionId] | return .error "remote_token_revoke_failed"
+    if historical || jobOnly then return .ok false
     let .ok updates ← execParamQueryUnlocked store.missionsDb
         ("UPDATE missions SET status='interrupted',terminal_reason=?2,state_revision=state_revision+1,updated_at=?3 " ++
          "WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending') AND " ++
@@ -4486,7 +4497,8 @@ partial def spawnRemoteJobPoller
               pure (if ← verifiedManagedWorkerLoss mc? effNodeId then some "managed_worker_lost" else none)
             else pure none
         if let some reason := lostReason? then
-          acc ← saveThought store broadcastHub? missionId acc true
+          -- A replaced or stopped turn must not write into the transcript of the one after it.
+          if ← pollerOwnsGeneration then acc ← saveThought store broadcastHub? missionId acc true
           let .ok changed ← settleLostRemoteJob store missionId jobId reason nowIso capturedGen | do
             IO.sleep 2000
             continue
@@ -5615,9 +5627,10 @@ def reattachActiveRemoteJobsOnStartup
      "SELECT j.mission_id, j.job_id, 'remote-job:' || j.job_id, 'remote-node:' || j.node_id, " ++
      "COALESCE(m.backend,'codex'), COALESCE((SELECT MAX(r2.generation) FROM mission_runs r2 WHERE r2.mission_id=j.mission_id AND r2.remote_job_id=j.job_id), COALESCE(m.run_generation,1)) " ++
      "FROM remote_node_jobs j JOIN missions m ON m.id = j.mission_id " ++
-     "WHERE ((j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ " " ++
-     "  AND m.status IN ('active','pending') AND (COALESCE(m.placement_job_id,'')=j.job_id OR COALESCE(m.placement_job_id,'')='')) " ++
-     "OR j.state='cancel_requested');")
+     -- Every open job, whatever its mission does: only a poller can close it. The mission may
+     -- have ended since the sweep above, or a newer turn may have replaced the job. Such a
+     -- poller does not own the mission (`pollerOwnsGeneration`).
+     "WHERE j.state NOT IN " ++ Orb.States.JobState.finishedOrUnconfirmedSql ++ ";")
     #[]
   let .ok rows := qRes | return 0
   let mut count : Nat := 0

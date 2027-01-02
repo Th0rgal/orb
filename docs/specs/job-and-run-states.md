@@ -25,16 +25,33 @@ own `jobs` table has its own, smaller set in `lean/OrbNode/OrbNode/Store.lean`.
 | `cancel_requested` | a stop is waiting for the node's confirmation | no |
 | `unreachable` | the node stopped answering; nothing is known about the job | no |
 | `succeeded`, `failed`, `cancelled` | the node's own answer | yes |
-| `lost` | Core gave up on the job: its machine is gone, or a long search never found it | yes |
+| `lost` | its machine is gone, a long search never found it, or the node says so after a restart | yes |
 | `launching` | read by two queries, written by no current code | no |
 | `terminal`, `completed`, `aborted` | an older node's words, stored as reported when a stop comes too late | yes |
 
 On the node itself `lost` is not final: after a restart the process may still be there.
 
+## Closing a job
+
+A job is open until the node answers for it or its machine is confirmed gone. Its run can be over
+earlier: a watchdog or a newer turn ends the run at once. So the two are closed separately:
+
+- A confirmed loss always closes the job, in each ledger that has it, and revokes its token with it. It changes
+  the run only if that is still open, and the mission only if the run was its current one. (At
+  startup Core also finishes a loss that an earlier process recorded only in part.)
+- Every open job the node has accepted is watched until it is closed, also after a restart, when a
+  newer turn has replaced it, and when its mission is over. Queued messages wait for all of a
+  mission's jobs, so a job nobody watches would hold them forever.
+- The watcher of a job that is no longer its mission's current one writes nothing to the transcript.
+
 ## Known gaps
 
-`resume_remote_goal.sql` and two tests still spell a list out. Nothing yet rejects a new
-handwritten list. Mission statuses are not covered.
+Still spelled out by hand: `resume_remote_goal.sql`, two tests, three comparisons in Lean (`Store.lean`,
+`RemoteFleetAndRelay.lean`, `RemoteDispatch.lean`), `scripts/ops/orb-monitor` and
+`scripts/rolling_upgrade_nodes.py`. Nothing yet rejects a new handwritten list. Mission statuses are not covered.
+
+A node that restarts reports the jobs it had as `lost` after trying to stop them. Core closes such a job
+although a failed stop would leave it running.
 
 Six queries let a mission start another job while the first is `unreachable`, although that job may
 still be running (`allowsNewJobSql`, `allowsNewJobOrStoppingSql`). The constants keep this
@@ -44,6 +61,7 @@ name for the same states (`freesOperatorSlotSql`).
 
 ## What is proved and what is tested
 
-Proved: the lists of states are complete and without duplicates, names are distinct, and a
-generated list names exactly the states its predicate accepts. The exact text of every
+Proved for the Core types: the lists of states are complete and without duplicates, names are
+distinct, and a generated list names exactly the states its predicate accepts. For the node's type
+only completeness is. The exact text of every
 list is checked at build time. That the queries around the lists are right is only tested.
