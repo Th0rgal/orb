@@ -45,6 +45,13 @@ def reserved (node : StaticRemoteNode) : Bool :=
   node.baseUrl.contains "10.88.0.1:" || node.baseUrl.endsWith "10.88.0.1" || node.baseUrl.contains "127.0.0.1" ||
   node.labels.contains "control-plane" || node.labels.contains "administration" || node.labels.contains "admin-only"
 
+/-- A machine that reports `manual-only`, such as a laptop in use, is only used when it is named
+    (`docs/REMOTE_NODES.md`). Both apps apply the same rule. -/
+def optsOut (heartbeat : JVal) (configured : Array String) : Bool :=
+  match heartbeat.fieldArr? "labels" with
+  | some labels => labels.any (·.asStr? == some "manual-only")
+  | none => configured.contains "manual-only"
+
 structure Candidate where
   id : String
   reserved : Bool := false
@@ -150,7 +157,7 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : U
     let diskWord? := if (entry.field? "disk_sample").isSome && hint.isNone then some 0 else hint
     {
       id := node.id
-      reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
+      reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node || optsOut entry node.labels
       cordoned := cordons.contains (normalize node.id)
       activeJobs := count 1
       cliVersions := lookupNodeCliVersions updateReports hbCache node.id

@@ -53,6 +53,18 @@ private def chooserTests : IO Unit := do
   check (normalizeAll #[" Ashur ", "ashur", "", "UR"] == #["ashur", "ur"]) "exclusions are normalised and deduplicated"
   check (exclusionsOfTags #["remote-node:ur", "exclude-node:Ashur", "exclude-node:", "exclude-node:ashur"] == #["ashur"])
     "only exclusion tags count"
+  check (optsOut .null #["manual-only"]) "use static labels before the first heartbeat"
+  check (!optsOut .null #["lean"]) "ordinary static workers remain eligible"
+  check (optsOut (.obj #[("labels", .null)]) #["manual-only"]) "missing label data falls back to config"
+  check (!optsOut (.obj #[("labels", .arr #[])]) #["manual-only"]) "reported labels override static config"
+  check (optsOut (.obj #[("labels", .arr #[.str "manual-only"])]) #["lean"]) "honor the reported opt-out"
+  let offline := JVal.obj #[("id", .str "x"), ("status", .str "offline")]
+  for (configured, reported, expected) in #[("lean", #[JVal.str "manual-only"], true), ("manual-only", #[], false)] do
+    let row := offline.setField "labels" (.arr #[.str configured])
+    let response := (row.setField "status" (.str "online")).setField "labels" (.arr reported)
+    let cached := NodeLiveness.updateCache (.obj #[]) #[response]
+    let shown := NodeLiveness.applyCache cached row
+    check (optsOut shown #[] == expected) "offline labels agree with automatic placement"
   let node (id url : String) (labels : Array String := #[]) : StaticRemoteNode := { id, baseUrl := url, tokenEnv := "T", labels }
   check (!reserved (node "ashur" "http://10.88.0.4:8080")) "a fleet node is not reserved"
   for n in #[node "agent-core" "http://10.88.0.9:1", node "x" "http://10.88.0.1:8080", node "y" "http://127.0.0.1:1",
@@ -94,6 +106,11 @@ private def gatewayTests (root : String) : IO Unit := do
     let over ← candidates store staticNodes 3
     let canFit (cs : Array Candidate) := (cs.find? (·.id == "babylon")).any (fun c => eligible #[] c)
     check (canFit room && !canFit over) "Core accounts for active commitments between heartbeats"
+    -- REG-038: a laptop that asks to be left alone is never picked, also while it does not answer.
+    for (label, free) in #[("manual-only", false), ("lean", true)] do
+      let labelled := NodeLiveness.updateCache (.obj #[]) #[sample.setField "labels" (.arr #[.str label])] (← coreEpochSec)
+      saveNodeHeartbeatCache store.rootDir (.obj #[]) (NodeLiveness.updateCache labelled #[sample.setField "status" (.str "offline")] 0)
+      check (canFit (← candidates store staticNodes 2) == free) s!"automatic placement and the label {label}"
     let stale := NodeLiveness.updateCache (.obj #[]) #[sample] 1
     saveNodeHeartbeatCache store.rootDir fresh stale
     check (!canFit (← candidates store staticNodes)) "expired measurements never reopen a full worker"

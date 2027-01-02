@@ -803,11 +803,15 @@ private def runMultiUserPrivdBrokerTests (tmpDir : System.FilePath) : IO Unit :=
     ("ORB_NODE_TOKEN", "secret-node"),
     ("SANDBOXED_NODE_TOKEN", "secret-snode"),
     ("LD_PRELOAD", "/tmp/evil.so"),
+    ("USER", "node-user"),
+    ("LOGNAME", "node-user"),
     ("ANTHROPIC_API_KEY", "orb-mpt-v1_ok"),
     ("ANTHROPIC_BASE_URL", "http://127.0.0.1:3000/v1")
   ] "/home/orb-alice"
   assertTrue "scrubUserJobEnv strips node/core tokens and LD_PRELOAD"
     (!scrubbed.any (fun (k, _) => k == "ORB_CORE_API_TOKEN" || k == "ORB_NODE_TOKEN" || k == "SANDBOXED_NODE_TOKEN" || k == "LD_PRELOAD"))
+  assertTrue "scrubUserJobEnv does not pass the node's own user name to another user's job"
+    (!scrubbed.any (fun (k, _) => k == "USER" || k == "LOGNAME"))
   assertTrue "scrubUserJobEnv preserves mission_proxy_token env and pins HOME"
     (scrubbed.any (fun (k, v) => k == "ANTHROPIC_API_KEY" && v == "orb-mpt-v1_ok") &&
      scrubbed.any (fun (k, v) => k == "HOME" && v == "/home/orb-alice"))

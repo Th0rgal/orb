@@ -73,7 +73,8 @@ def scrubUserJobEnv (envPairs : Array (String × String)) (homeDir : String) : A
        !(vRaw.any (· == '\x00')) then
       out := (out.filter (fun (ek, _) => ek != k)).push (k, vRaw)
   let userPath := s!"{homeDir}/.elan/bin:/opt/orb-tools/bin:/opt/sandboxed-tools/bin:/usr/local/bin:/usr/bin:/bin:/run/current-system/sw/bin"
-  out := (out.filter (fun (ek, _) => ek != "HOME" && ek != "PATH" && ek != "ELAN_HOME"))
+  out := (out.filter (fun (ek, _) => ek != "HOME" && ek != "PATH" && ek != "ELAN_HOME" &&
+      ek != "USER" && ek != "LOGNAME"))
     |>.push ("HOME", homeDir)
     |>.push ("ELAN_HOME", s!"{homeDir}/.elan")
     |>.push ("PATH", userPath)

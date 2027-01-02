@@ -2265,6 +2265,9 @@ def runTests : IO UInt32 := do
     setenvVar "PJRT_DEVICE" "TPU"
     setenvVar "LD_LIBRARY_PATH" "/tmp/should-not-propagate"
     setenvVar "ORB_UNRELATED_TEST_VAR" "secret-value"
+    let login := #["USER", "LOGNAME"]
+    let savedLogin ← login.mapM fun key => (IO.getEnv key : IO (Option String))
+    for key in login do setenvVar key "orb-test-user"
     try
       let envs ← prepareSharedMissionEnv accelRoot accelRoot
       let lookup (k : String) : Option String := (envs.find? (fun (ek, _) => ek == k)).map Prod.snd
@@ -2273,9 +2276,15 @@ def runTests : IO UInt32 := do
          lookup "COLAB_GPU" == some "1" &&
          lookup "COLAB_TPU_ADDR" == some "10.0.0.2:8470" &&
          lookup "PJRT_DEVICE" == some "TPU")
+      check "REG-038: a mission's login shell knows the user it runs as"
+        (lookup "USER" == some "orb-test-user" && lookup "LOGNAME" == some "orb-test-user")
       check "prepareSharedMissionEnv does not propagate LD_LIBRARY_PATH or unrelated env vars"
         ((lookup "LD_LIBRARY_PATH").isNone && (lookup "ORB_UNRELATED_TEST_VAR").isNone)
     finally
+      for (key, saved?) in login.zip savedLogin do
+        match saved? with
+        | some saved => setenvVar key saved
+        | none => unsetenvVar key
       unsetenvVar "CUDA_HOME"
       unsetenvVar "COLAB_GPU"
       unsetenvVar "COLAB_TPU_ADDR"

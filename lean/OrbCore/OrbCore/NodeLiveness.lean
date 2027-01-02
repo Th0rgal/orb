@@ -44,7 +44,7 @@ def managedStatus (machineStatus : String) (seen? : Option UInt64) (now : UInt64
 /-- What a successful heartbeat tells us that stays true while the node is away. -/
 def cachedKeys : Array String :=
   #["last_seen", "cpu_total", "mem_total_bytes", "disk_total_bytes", "capacity_total", "version",
-    "feature_level"]
+    "feature_level", "labels"]
 
 private def fieldsOf (value : JVal) : Array (String × JVal) :=
   match value with
@@ -132,7 +132,8 @@ def applyCache (cache : JVal) (item : JVal) : JVal :=
     if entry.isEmpty then item else
     let known (key : String) : Option JVal := (entry.find? (·.1 == key)).map (·.2)
     let filled := (fieldsOf item).map fun (key, value) =>
-      if cachedKeys.contains key && value == JVal.null then (key, (known key).getD value) else (key, value)
+      -- The last reported labels take precedence over static labels, even when explicitly empty.
+      if key == "labels" || (cachedKeys.contains key && value == JVal.null) then (key, (known key).getD value) else (key, value)
     let missing := entry.filter fun (key, _) => !filled.any (·.1 == key)
     .obj (filled ++ missing ++ #[("capacity_cached", .bool true)])
 

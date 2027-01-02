@@ -180,7 +180,8 @@ def prepareSharedMissionEnv (workDir cwd : String) : IO (Array (String × String
   ]
   if hasRustup then
     envs := envs.push ("RUSTUP_HOME", rustup.toString) |>.push ("CARGO_HOME", cargo.toString)
-  for key in inheritedAcceleratorEnvKeys do
+  -- NixOS login shells find a user's own programs through `/etc/profiles/per-user/$USER/bin`.
+  for key in #["USER", "LOGNAME"] ++ inheritedAcceleratorEnvKeys do
     if let some val ← getEnvNonEmpty key then
       envs := envs.push (key, val)
   return envs

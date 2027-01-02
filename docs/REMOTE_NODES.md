@@ -757,7 +757,8 @@ A node is eligible when all of the following hold:
 - cached status is `online` and the node is not operator-cordoned
 - its labels (heartbeat, falling back to static config) cover every
   requirement, and do not include `manual-only` or `small` unless explicitly
-  requested in `remote_requirements`
+  requested in `remote_requirements` (Core itself reads no `remote_requirements` today and
+  skips `manual-only` only; the apps skip both)
 - the node is not temporarily quarantined for the requested harness
   (`quarantined_harnesses` in `GET /api/remote-nodes`, recorded for 1h after a
   pre-first-token provider region/egress rejection and cleared by `uncordon`)
