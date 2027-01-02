@@ -384,3 +384,18 @@ it("decodes a path separately from a malformed percent in the heading", () => {
 it("keeps the complete route filename in prose", () => {
   expect(splitFileReferences("See src/routes/+page.svelte:12").flatMap(p => p.target ?? [])).toEqual([{path: "src/routes/+page.svelte", line: 12}]);
 });
+
+it.each(["ci/cd", "/v1/users.json", "c#.net", "localhost:8080", "ratio-16:9"])("ignores a Markdown heading %s before parsing line suffixes", fragment => {
+  expect(parseFileTarget("docs/api.md#" + fragment, true)).toEqual({ path: "docs/api.md" });
+});
+
+it("keeps a scale suffix on a bare image and excludes international mail", () => {
+  expect(parseFileTarget("logo@2x.png", true)?.path).toBe("logo@2x.png");
+  expect(parseFileTarget("me@bücher.de", true)).toBeNull();
+  expect(splitFileReferences("See logo@2x.png and me@bücher.de").flatMap(p => p.target?.path ?? [])).toEqual(["logo@2x.png"]);
+});
+
+it("does not interpret an escaped colon as a line number", () => {
+  const node = parseInlineAst("[file](docs/foo.md%3A12)")[0];
+  expect(node.t === "file_link" && parseFileTarget(node.raw, true)?.line).toBeUndefined();
+});

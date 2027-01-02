@@ -468,21 +468,7 @@ export function createFileClient(scope: FileScope) {
         if ([400,403,404].includes(response.status)) continue;
         throw new Error("Couldn’t load the image. Click to retry.");
       }
-      const reader = response.body?.getReader();
-      if (!reader) return null;
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        while (true) {
-          const {value,done} = await reader.read();
-          if (done) break;
-          size += value.byteLength;
-          if (version !== connectionVersion() || size > limit) { await reader.cancel(); return null; }
-          chunks.push(value);
-        }
-      } finally { reader.releaseLock(); }
-      if (!size || version !== connectionVersion()) return null;
-      return URL.createObjectURL(new Blob(chunks as BlobPart[], {type: mime}));
+      return (await downloads()).readUploadedImage(response, mime, limit, () => version === connectionVersion());
     }
     return null;
   }
@@ -507,18 +493,7 @@ export function createFileClient(scope: FileScope) {
         try { return await (await fetch(url)).blob(); }
         finally { URL.revokeObjectURL(url); }
       }
-      const ref = refs[0], chunks: Uint8Array[] = [];
-      let offset = 0;
-      const limit = imageByteLimit(mime);
-      while (true) {
-        const part = await call(ref.source, { action: "download", path: ref.path, offset });
-        if (version !== connectionVersion() || !part.bytes?.length || !part.size || part.size > limit) return null;
-        offset += part.bytes.length;
-        if (offset > limit) return null;
-        chunks.push(new Uint8Array(part.bytes));
-        if (offset >= part.size) break;
-      }
-      return new Blob(chunks as BlobPart[], { type: mime });
+      return (await downloads()).readWorkspaceImage(call, refs[0], mime, imageByteLimit(mime), () => version === connectionVersion());
     });
     return version === connectionVersion() ? result : null;
   }
@@ -593,17 +568,20 @@ export function parseFileTarget(
   link = false,
 ): { path: string; line?: number } | null {
   let path = raw.trim();
+  // Split literal headings before :line, keeping C#.md and encoded hashes intact.
+  if (link) {
+    for (const hash of path.matchAll(/#/g)) {
+      const file = path.slice(0, hash.index);
+      if (!LINKED_FILE_NAME.test(fileLinkTarget(file))) continue;
+      if (!/^#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/.test(path.slice(hash.index))) path = file;
+      break;
+    }
+  }
   const suffix = path.match(
     /(?::(\d+)(?:-\d+|:\d+(?:-\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/,
   );
   const line = suffix ? Number(suffix[1] ?? suffix[2]) : undefined;
   if (suffix) path = path.slice(0, -suffix[0].length);
-  // Split a literal heading before decoding escaped hashes or percent signs.
-  // C#.md is a filename, so keep the hash unless its prefix names a file.
-  if (link && path.includes("#")) {
-    const file = path.replace(/#[^/#]*$/, "");
-    if (LINKED_FILE_NAME.test(fileLinkTarget(file))) path = file;
-  }
   path = link ? fileLinkTarget(path) : normalizeFileUrl(path);
   if (
     !path ||
@@ -614,7 +592,7 @@ export function parseFileTarget(
   )
     return null;
   const name = link ? LINKED_FILE_NAME : FILE_NAME;
-  if ((link && path.startsWith("#")) || /^[^/\s]+@[\w-]+(?:\.[\w-]+)+$/.test(path)) return null;
+  if ((link && path.startsWith("#")) || /^[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)$)[\p{L}\p{N}_.-]+\.[\p{L}]+$/iu.test(path)) return null;
   if (!name.test(path) || /[<>|]/.test(path)) return null;
   return { path: path.replace(/^\.\//, ""), line };
 }
@@ -625,7 +603,7 @@ export function splitFileReferences(
   // Scripts written without spaces stay out, or the sentence around a name would join it.
   const re =
     /(?:\/?(?:[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}.@~+$-]+\/)+)?[\w\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{M}@~+$-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?|:\d+(?:-\d+|:\d+(?:-\d+)?)?)?/gu;
-  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|[^/\s]+@[\w.-]+\.\w+/g)].map((m) => [
+  const urls = [...text.matchAll(/(?:https?:\/\/|mailto:)\S+|(?:^|\s)[^/\s]+@(?!\d+x\.(?:png|webp|jpe?g|gif|svg)\b)[\p{L}\p{N}_.-]+\.\p{L}+/giu)].map((m) => [
     m.index!,
     m.index! + m[0].length,
   ]);

@@ -44,3 +44,42 @@ export async function previewBytes(
   for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
   return bytes;
 }
+
+export async function readUploadedImage(response: Response, mime: string, limit: number, current: () => boolean): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (!current() || size > limit) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  if (!size || !current()) return null;
+  return URL.createObjectURL(new Blob(chunks as BlobPart[], {type: mime}));
+}
+
+export async function readWorkspaceImage(
+  call: Parameters<typeof downloadFileChunks>[0],
+  ref: Parameters<typeof downloadFileChunks>[1],
+  mime: string,
+  limit: number,
+  current: () => boolean,
+): Promise<Blob | null> {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  if (!current()) return null;
+  while (true) {
+    const part = await call(ref.source, { action: "download", path: ref.path, offset });
+    if (!current() || !part.bytes?.length || !part.size || part.size > limit) return null;
+    offset += part.bytes.length;
+    if (offset > limit) return null;
+    chunks.push(new Uint8Array(part.bytes));
+    if (offset >= part.size) break;
+  }
+  return new Blob(chunks as BlobPart[], { type: mime });
+}

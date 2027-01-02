@@ -135,7 +135,7 @@ function inlineMarkdownAst(text: string, links = true): InlineNode[] {
         // File URLs go through Orb's scoped file resolver, never webview navigation.
         out.push({
           t: "workspace_img",
-          path: /%2[35]/i.test(target) ? target : fileLinkTarget(target),
+          path: /%(?:2[35]|3a)/i.test(target) ? target : fileLinkTarget(target),
           alt: match[1] || target.split("/").pop() || target,
         });
       } else {
@@ -176,7 +176,7 @@ function inlineTextAst(text: string, links = true): InlineNode[] {
       const safe = safeHref(target);
       const children = parseInlineAst(m[3], false);
       // Keep escaped hashes and percent signs intact until the resolver splits the heading.
-      if (!safe) out.push({ t: "file_link", raw: /%2[35]/i.test(target) ? target : fileLinkTarget(target), children });
+      if (!safe) out.push({ t: "file_link", raw: /%(?:2[35]|3a)/i.test(target) ? target : fileLinkTarget(target), children });
       else out.push({ t: "link", href: safe, children });
     }
     last = m.index + m[0].length;
