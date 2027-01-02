@@ -842,16 +842,16 @@ async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>){
  vi.mocked(getMission).mockImplementation(async id=>({id,status:'active',history:[],tags:['btw-parent:'+parent],title:null,created_at:'',updated_at:''} as any));
  const stored=[{id:1,sequence:1,event_type:'user_message',content:'Q',timestamp:''},{id:2,sequence:6,event_type:'text_delta',content:'The start. The ',timestamp:''}] as any[];
  vi.mocked(getMissionEvents).mockImplementation(async(_id:string,options?:any)=>{await answerFetch;const rows=stored.filter(row=>row.sequence>(options?.since??0));view.onRead?.();return rows;});
- let live!:(event:any)=>void,disconnect!:()=>void;
+ let live!:(event:any)=>void,disconnect!:()=>void,caughtUp!:()=>void;
  const view={} as {onRead?:()=>void};
  await import('../src/btwLiveText');
- vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];return vi.fn();});
- const shown:string[]=[],abort=new AbortController();
- const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='snapshot')shown.push(event.text);});
+ vi.mocked(streamMission).mockImplementation((...args:any[])=>{live=args[1];disconnect=args[6];caughtUp=args[8];return vi.fn();});
+ const shown:string[]=[],abort=new AbortController();let last:any;
+ const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='snapshot'){last=event;shown.push(event.text);}});
  await vi.advanceTimersByTimeAsync(0);
  const piece=(sequence:number,text:string)=>live({type:'text_delta',sequence,data:{mode:'delta',delta:text,content:text}});
  const close=async()=>{abort.abort();await watching.catch(()=>{});vi.useRealTimers();vi.mocked(streamMission).mockImplementation(()=>vi.fn());};
- return Object.assign(view,{stored,shown,piece,live:(event:any)=>live(event),disconnect:()=>disconnect(),close});
+ return Object.assign(view,{last:()=>last,stored,shown,piece,live:(event:any)=>live(event),disconnect:()=>disconnect(),caughtUp:()=>caughtUp(),close});
 }
 it('keeps the start of a running answer when /btw is opened again',async()=>{
  vi.useFakeTimers();
@@ -907,6 +907,17 @@ it('keeps the text of a turn whose user message arrives late on the stream',asyn
   expect(view.shown.at(-1)).toBe('Second answer');
  }finally{await view.close();}
 });
+it('reads again once subscribed: pieces stored before that are never sent',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('subscribe-parent');
+ try{
+  view.stored[1]={...view.stored[1],sequence:7,content:'The start. The calculation '};
+  view.caughtUp();
+  view.piece(8,'is:');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown).toEqual(['The start. The','The start. The calculation is:']);
+ }finally{await view.close();}
+});
 it('does not split an answer at an automatic message',async()=>{
  vi.useFakeTimers();
  const view=await reopenRunningAnswer('automatic-parent');
@@ -915,6 +926,10 @@ it('does not split an answer at an automatic message',async()=>{
   await vi.advanceTimersByTimeAsync(5000);
   view.piece(8,'result is 42');
   expect(view.shown.at(-1)).toBe('The start. The result is 42');
+  // The same after the next read, which finds the whole text stored again behind the reminder.
+  view.stored.push({id:4,sequence:9,event_type:'text_delta',content:'The start. The result is 42.',timestamp:''});
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(view.last()).toEqual({type:'snapshot',text:'The start. The result is 42.',narration:[]});
  }finally{await view.close();}
 });
 it('streams the pieces of the next turn from its first one',async()=>{

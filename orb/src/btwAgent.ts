@@ -309,6 +309,8 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    onLagged:gap,
    onReady:()=>{},
    onDisconnected:gap,
+   // Pieces stored before the subscription began are not replayed.
+   onCaughtUp:gap,
   },{initialSinceSeq:s.lastSequence});
  };
  const abortWake=()=>wake?.();signal.addEventListener('abort',abortWake);
@@ -388,7 +390,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
   setRemoteActivities(all=>({...all,[s.id]:toolItems.map(i=>({id:i.callId,label:i.name,done:i.done,failed:false,detail:JSON.stringify({args:i.args,result:i.result})}))}));
   const active=ACTIVE.includes(mission.status);
   const whole=words.stored(btwTurnEvents(events,s),events.at(-1)?.sequence??0,mark);streamed=words.answer();
-  let result=sideAnswer(textsOf(reducer.items),final);
+  let result=active&&final===undefined?streamed:sideAnswer(textsOf(reducer.items),final);
   // A terminal persisted response is authoritative, even if shorter than a streamed draft.
   if((active||!result.answer)&&size(streamed)>size(result))result=streamed;
   const text=result.answer;
