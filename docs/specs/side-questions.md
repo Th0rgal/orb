@@ -450,5 +450,8 @@ stream another view already opened does not send the earlier ones again. The pan
 from the stored turn plus the pieces after it:
 
 - A piece that arrives before the stored turn was read, or after a gap in the stream, is kept but not shown.
+  Only a read that started after the gap fills it in.
 - Each read of the stored turn rebuilds the text from it and the later pieces, by sequence: none is lost or repeated.
-- A user message on the stream starts a new turn, whose pieces are complete from the first one.
+- A user message on the stream starts a new turn, whose pieces are complete from the first one. If a read
+  already covers that message, the turn's text stays.
+- An automatic message inside a turn does not end its answer.

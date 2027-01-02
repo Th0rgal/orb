@@ -1,0 +1,69 @@
+import { isSyntheticRemoteAssistantNote, sideAnswer, type SideAnswer } from "./btwAgent";
+import { storedToStream, type StoredEvent, type StreamEvent } from "./stream";
+import { TranscriptReducer } from "./transcriptModel";
+
+/** The text of a running side answer (docs/specs/side-questions.md). The sync socket sends only its
+ * new pieces, so the text is the stored turn plus the pieces after it. */
+export class BtwLiveText {
+  private words = new TranscriptReducer();
+  private pieces: StreamEvent[] = [];
+  /** Nothing before the next piece is missing. Until then pieces are kept, not shown. */
+  private whole = false;
+  private gaps = 0;
+  /** The turn's user message, and the newest stored event read. */
+  private from = 0;
+  private through = 0;
+
+  answer(): SideAnswer {
+    return sideAnswer(this.words.items.flatMap(item => (item.kind === "text" ? [item.text] : [])));
+  }
+
+  /** A piece may have been lost. Only a read that starts after this can fill it in. */
+  gap() {
+    this.whole = false;
+    this.gaps++;
+  }
+
+  /** Call before reading the stored turn and pass the result to `stored`. */
+  mark() {
+    return this.gaps;
+  }
+
+  /** A user message on the stream starts a turn whose pieces are complete from the first one.
+   * False when a stored read already covers it: that turn's text is here. */
+  turn(sequence?: number): boolean {
+    if (sequence !== undefined && sequence <= this.through) return false;
+    this.words = new TranscriptReducer();
+    this.pieces = [];
+    this.from = sequence ?? this.through;
+    this.whole = true;
+    return true;
+  }
+
+  /** The answer to show now, if it is known from its start. */
+  push(event: StreamEvent): SideAnswer | undefined {
+    if (event.sequence !== undefined && event.sequence <= this.through) return;
+    this.pieces.push(event);
+    if (event.type === "text_delta" && event.data.mode !== "delta") this.whole = true;
+    if (!this.whole) return;
+    this.words.apply(event);
+    return this.answer();
+  }
+
+  /** Rebuild from the turn's stored events. False when a gap opened during the read: read again. */
+  stored(turn: StoredEvent[], through: number, mark: number): boolean {
+    this.through = Math.max(this.through, through);
+    this.whole = mark === this.gaps;
+    this.pieces = this.pieces.filter(event => (event.sequence ?? Infinity) > through);
+    this.words = new TranscriptReducer();
+    for (const row of turn) {
+      // Automatic messages inside a turn do not end its answer.
+      if (row.sequence <= this.from || row.event_type === "user_message") continue;
+      if (row.event_type === "assistant_message" && isSyntheticRemoteAssistantNote(row.content)) continue;
+      const event = storedToStream(row);
+      if (event) this.words.apply(event);
+    }
+    if (this.whole) for (const event of this.pieces) this.words.apply(event);
+    return this.whole;
+  }
+}
