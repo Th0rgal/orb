@@ -834,6 +834,62 @@ it('retries transient poll timeouts inside watchBtw instead of failing an active
  }finally{abort.abort();await watching.catch(()=>{});vi.useRealTimers();}
 });
 
+// REG-037: on the sync socket Core sends only the new piece of a streamed answer (`delta_mode: incremental`).
+async function reopenRunningAnswer(parent:string,answerFetch?:Promise<void>){
+ const {getMissionEvents,streamMission}=await import('../src/stream');
+ const {watchBtw}=await import('../src/btwAgent');
+ localStorage.setItem('agent:'+sideQuestionKey(parent),JSON.stringify({id:parent+'-side',question:'Q',harness:'pi',model:'builtin/smart',local:false,active:true,baseline:0}));
+ vi.mocked(getMission).mockImplementation(async id=>({id,status:'active',history:[],tags:['btw-parent:'+parent],title:null,created_at:'',updated_at:''} as any));
+ const stored=[{id:1,sequence:1,event_type:'user_message',content:'Q',timestamp:''},{id:2,sequence:6,event_type:'text_delta',content:'The start. The ',timestamp:''}] as any[];
+ vi.mocked(getMissionEvents).mockImplementation(async(_id:string,options?:any)=>{await answerFetch;return stored.filter(row=>row.sequence>(options?.since??0));});
+ let live!:(event:any)=>void;
+ vi.mocked(streamMission).mockImplementation((_id,callback)=>{live=callback as any;return vi.fn();});
+ const shown:string[]=[],abort=new AbortController();
+ const watching=watchBtw(parent,abort.signal,event=>{if(event.type==='snapshot')shown.push(event.text);});
+ await vi.advanceTimersByTimeAsync(0);
+ const piece=(sequence:number,text:string)=>live({type:'text_delta',sequence,data:{mode:'delta',delta:text,content:text}});
+ const close=async()=>{abort.abort();await watching.catch(()=>{});vi.useRealTimers();vi.mocked(streamMission).mockImplementation(()=>vi.fn());};
+ return {stored,shown,piece,live:(event:any)=>live(event),close};
+}
+it('keeps the start of a running answer when /btw is opened again',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('reopen-parent');
+ try{
+  expect(view.shown).toEqual(['The start. The']);
+  view.piece(7,'calculation is:');
+  expect(view.shown.at(-1)).toBe('The start. The calculation is:');
+  // A later read of the stored text neither drops nor repeats a piece.
+  view.stored[1]={...view.stored[1],sequence:7,content:'The start. The calculation is:'};
+  await vi.advanceTimersByTimeAsync(5000);
+  view.piece(8,' 2.53');
+  expect(view.shown.at(-1)).toBe('The start. The calculation is: 2.53');
+  expect(view.shown.every(text=>text.startsWith('The start.'))).toBe(true);
+ }finally{await view.close();}
+});
+it('waits for the stored start instead of showing the middle of an answer',async()=>{
+ vi.useFakeTimers();
+ let loaded!:()=>void;
+ const view=await reopenRunningAnswer('slow-reopen-parent',new Promise<void>(resolve=>{loaded=resolve;}));
+ try{
+  view.piece(6,'already stored');
+  view.piece(7,'calculation is:');
+  expect(view.shown).toEqual([]);
+  loaded();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.shown).toEqual(['The start. The calculation is:']);
+ }finally{loaded();await view.close();}
+});
+it('streams the pieces of the next turn from its first one',async()=>{
+ vi.useFakeTimers();
+ const view=await reopenRunningAnswer('next-turn-parent');
+ try{
+  view.live({type:'user_message',sequence:8,data:{content:'Next question'}});
+  view.piece(9,'Second ');
+  view.piece(10,'answer');
+  expect(view.shown.at(-1)).toBe('Second answer');
+ }finally{await view.close();}
+});
+
 it('reattaches watchBtw when Retry is clicked for the exact question already running on Core',async()=>{
  const {getMissionEvents}=await import('../src/stream');
  localStorage.setItem('agent:'+sideQuestionKey('retry-live-parent'),JSON.stringify({id:'live-side',question:'Analyze editablePaths',harness:'opencode',model:'builtin/smart',local:false,active:false,baseline:0}));

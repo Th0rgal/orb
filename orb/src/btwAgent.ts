@@ -277,9 +277,15 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
  const textsOf=(items:StreamItem[])=>items.flatMap(i=>i.kind==='text'?[i.text]:[]);
  // Unfinished thoughts are never stored: only the live stream carries them.
  let live=new TranscriptReducer(),streamId:string|undefined,stopStream:(()=>void)|undefined;
+ // The sync socket sends only the new piece of an answer, so the text is the stored turn plus the
+ // pieces after it. `whole`: nothing before the next piece is missing. Until then it is only kept.
+ let words=live,pieces:StreamEvent[]=[],whole:boolean|undefined,turnFrom=0;
+ const read=()=>{streamed=sideAnswer(textsOf(words.items));};
+ const restart=(from:number,complete?:boolean)=>{words=live=new TranscriptReducer();pieces=[];turnFrom=from;whole=complete;read();};
+ const gap=()=>{whole=false;wake?.();};
  const attach=()=>{
   if(streamId===s.id)return;
-  stopStream?.();live=new TranscriptReducer();streamed={answer:'',narration:[]};
+  stopStream?.();restart(0);
   if(streamId!==undefined)publish(streamed);
   const id=s.id;streamId=id;
   setLiveThoughts(all=>({...all,[id]:[]}));
@@ -289,24 +295,26 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     const streamContent=typeof event.data?.content==='string'?event.data.content:'';
     const streamMeta=isRecord(event.data?.metadata)?event.data.metadata:(isRecord(event.data)?event.data:undefined);
     if(!isAutomaticUserEvent(streamContent,streamMeta)){
-     live=new TranscriptReducer();streamed={answer:'',narration:[]};
+     restart(event.sequence??Math.max(...knownBySeq.keys()),true);
      setLiveThoughts(all=>({...all,[id]:[]}));
     }
     wake?.();
     return;
    }
    live.apply(event);
-   streamed=sideAnswer(textsOf(live.items));
-   if(streamed.answer)publish(streamed);
+   pieces.push(event);
+   whole||=event.type==='text_delta'&&event.data.mode!=='delta';
+   if(words!==live)words.apply(event);
+   if(whole){read();if(streamed.answer)publish(streamed);}
    if(event.type==='mission_status_changed'||event.type==='status')wake?.();
    setLiveThoughts(all=>({...all,[id]:thoughtsOf(live.items).map(item=>({...item}))}));
   };
   stopStream=attachMissionStream(id,{
    onEvent:handleWatchEvent,
    onBatch:evs=>{for(const ev of evs)handleWatchEvent(ev);},
-   onLagged:()=>wake?.(),
+   onLagged:gap,
    onReady:()=>{},
-   onDisconnected:()=>{},
+   onDisconnected:gap,
   },{initialSinceSeq:s.lastSequence});
  };
  const abortWake=()=>wake?.();signal.addEventListener('abort',abortWake);
@@ -364,7 +372,7 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
     commitBtwDeliveredCursor(s,latestUser.event_id??undefined);
     saveLaunch(parent,s);
     if(finished)recordWarmBtwTurnCompleted(parent,finished,s.id,s);
-    live=new TranscriptReducer();streamed={answer:'',narration:[]};previous=undefined;
+    live=new TranscriptReducer();previous=undefined;
     setLiveThoughts(all=>({...all,[s.id]:[]}));
     receive({type:'turn',question:nextQuestion,messageId:latestUser.event_id??undefined,...(latestUser.timestamp?{startedAt:latestUser.timestamp}:{}),completed:finished});
    }
@@ -380,11 +388,16 @@ export async function watchBtw(parent:string,signal:AbortSignal,receive:(e:SideE
    if(event.event_type==='text_delta')delta=event.content;
    if(event.event_type==='assistant_message'){final=repairedFinal(event.content,delta);answeredAt=event.timestamp;}
    const e=storedToStream(event);if(e)reducer.apply(e);}
-  setAgentItems(all=>({...all,[s.id]:reducer.items}));
+  setAgentItems(all=>({...all,[s.id]:[...reducer.items]}));
   const toolItems=reducer.items.filter((i):i is Extract<StreamItem,{kind:'tool'}>=>i.kind==='tool');
   setRemoteActivities(all=>({...all,[s.id]:toolItems.map(i=>({id:i.callId,label:i.name,done:i.done,failed:false,detail:JSON.stringify({args:i.args,result:i.result})}))}));
   const active=ACTIVE.includes(mission.status);
   let result=sideAnswer(textsOf(reducer.items),final);
+  const through=events.at(-1)?.sequence??0;
+  pieces=pieces.filter(event=>(event.sequence??Infinity)>through);
+  words=through<turnFrom?new TranscriptReducer():reducer;whole=true;
+  for(const event of pieces)words.apply(event);
+  read();
   // A terminal persisted response is authoritative, even if shorter than a streamed draft.
   if((active||!result.answer)&&size(streamed)>size(result))result=streamed;
   const text=result.answer;

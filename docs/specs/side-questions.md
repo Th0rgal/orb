@@ -442,3 +442,13 @@ Keyboard Stop and a deliberate later Stop remain available. If the child
 finishes before cancellation, its watcher owns the result. A late stop reply
 must never replace a completed answer or affect a subsequent turn. Other
 cancel failures remain visible. Queue transfers still require a confirmed stop.
+
+## A running answer is never shown from the middle
+
+On the sync socket Core sends only the new piece of a streamed answer (`delta_mode: incremental`), and a
+stream another view already opened does not send the earlier ones again. The panel therefore builds the text
+from the stored turn plus the pieces after it:
+
+- A piece that arrives before the stored turn was read, or after a gap in the stream, is kept but not shown.
+- Each read of the stored turn rebuilds the text from it and the later pieces, by sequence: none is lost or repeated.
+- A user message on the stream starts a new turn, whose pieces are complete from the first one.
