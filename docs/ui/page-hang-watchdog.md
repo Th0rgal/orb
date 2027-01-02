@@ -52,3 +52,8 @@ still shows only native frames. Messages left in its heap
   web-process termination, not hangs, so it would need the same ping.
 - Android: not affected. It reads the token through `OrbSessionRefresh.kt` and
   has no per-row token decode.
+
+When the compositor suspends repaint, the shell drops any outstanding ping
+deadline and tells WPE that the page is hidden. It keeps servicing IPC. A
+previously confirmed hang stays visible until a reply or page load. On resume
+the shell repaints and can ping again. Keyboard focus alone never hides a tile.

@@ -11,5 +11,5 @@ in
     owner = "lfglabs-dev";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-+CVAJO8z+DoCR3jNxgtdC5yHvO7EMk5/iTVrqob6HGQ=";
+    hash = "sha256-G60oLgR000EFr3G3PneBG5LybRZAO+jP3JPVyMutztg=";
   }

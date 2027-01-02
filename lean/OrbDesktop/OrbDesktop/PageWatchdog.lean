@@ -38,6 +38,10 @@ def shouldPing (w : Model) (nowMs : Nat) (pageReady inUse : Bool) : Bool :=
 
 def sent (w : Model) (nowMs : Nat) : Model := { w with sentMs := some nowMs }
 
+/-- A compositor-hidden page can delay scripts. Discard its deadline without
+    claiming a reply or dismissing an already displayed hang notice. -/
+def cancelPing (w : Model) : Model := { w with sentMs := none }
+
 /-- Mark the page hung once its ping is `hangAfterMs` old. -/
 def check (w : Model) (nowMs : Nat) : Model :=
   match w.sentMs with
@@ -69,6 +73,12 @@ def inRect (r : Int × Int × Int × Int) (px py : Int) : Bool :=
 def selfTest : IO Unit := do
   let check' (c : Bool) (msg : String) : IO Unit := unless c do throw (IO.userError s!"page watchdog: {msg}")
   let w0 : Model := {}
+  let paused := cancelPing (sent w0 5000)
+  check' (!needsTimer paused && !(check paused 60000).hung && shouldPing paused 60000 true true)
+    "repaint suspension cancels the deadline and permits a fresh ping"
+  let hungBeforeHide := check (sent w0 5000) 14000
+  check' ((cancelPing hungBeforeHide).hung && (cancelPing hungBeforeHide).lastAnswerMs == 0)
+    "repaint suspension is not a reply"
   check' (!shouldPing w0 5000 false true) "no ping before the page has loaded"
   check' (!shouldPing w0 5000 true false) "no ping while the window is not in use"
   check' (shouldPing w0 5000 true true) "ping once loaded and in use"
