@@ -68,7 +68,7 @@ that differs, so a Lean change never gets an older build.
 | Found | Exit | `orb-deploy` |
 | --- | --- | --- |
 | a verified build | 0 | installs it |
-| none yet, GitHub unreachable, or a download cut off partway | 75 | logs `waiting for a CI build`, changes nothing |
+| none yet, GitHub unreachable, or a download that ended before its stated length | 75 | logs `waiting for a CI build`, changes nothing |
 | one that fails verification, a certificate that does not verify, a refused token, a full disk | 1, 3 | a failed deploy; never an older build |
 
 Waiting is not a failed attempt: the hourly `orb-auto-deploy` tries again, while a

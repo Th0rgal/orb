@@ -134,7 +134,7 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) (diskGiB : U
        "SUM(CASE WHEN j.state='submitting' THEN 0 ELSE COALESCE(NULLIF(m.reserved_disk_gib,0),2) END), " ++
        "SUM(CASE WHEN j.state='submitting' THEN COALESCE(NULLIF(m.reserved_disk_gib,0),2) ELSE 0 END) " ++
        "FROM remote_node_jobs j LEFT JOIN missions m ON m.id=j.mission_id WHERE j.state NOT IN " ++
-       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY j.node_id;") #[]
+       Orb.States.JobState.finishedSql ++ " GROUP BY j.node_id;") #[]
     | return #[]
   let load := rows.extract 1 rows.size
   let updateReports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir

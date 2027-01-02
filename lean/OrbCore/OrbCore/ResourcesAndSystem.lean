@@ -1068,7 +1068,7 @@ private def fileSuccess (expected : Option String) (actual : String) (reply : JV
 private def missionNodeJob? (store : CoreStore) (missionId : String) : IO (Option (String × String)) := do
   let .ok rows ← execParamQuery store.missionsDb
       ("SELECT COALESCE(node_id,''), COALESCE(job_id,'') FROM remote_node_jobs WHERE mission_id=?1 AND COALESCE(node_id,'')<>'' " ++
-       "ORDER BY CASE WHEN state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
+       "ORDER BY CASE WHEN state NOT IN " ++ Orb.States.JobState.finishedSql ++ " THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
       #[missionId]
     | return none
   if rows.size > 1 then
@@ -2657,7 +2657,7 @@ private def beginClientReceipt (db : SqliteDb) (mid rid clientId nowIso : String
          "AND status!='acknowledged' AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE id=?2) " ++
          "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND " ++
          "(COALESCE(owner_actor_id,'')!='orb-client' OR COALESCE(scope_unit,'') NOT IN ('',?3)) " ++
-         "AND execution_state NOT IN ('terminal','completed','failed','aborted'));") #[mid, rid, s!"orb-client:{clientId}"]
+         "AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ");") #[mid, rid, s!"orb-client:{clientId}"]
       | return .error "client_run_lookup_failed"
     let some row := rows[1]? | return .error "stale_receipt"
     if !missionBelongsToClientDevice (row[2]?.getD "[]") clientId #[] mid true then
@@ -2668,7 +2668,7 @@ private def beginClientReceipt (db : SqliteDb) (mid rid clientId nowIso : String
     if gen > 0x7fffffffffffffff then return .error "client_generation_overflow"
     if let .error e ← execParamQueryUnlocked db
         ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
-         "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+         "WHERE mission_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
         #[mid, nowIso] then return .error e
     if let .error e ← insertMissionRunUnlocked db rid mid (toString gen) "running" "" "" nowIso false "orb-client" s!"orb-client:{clientId}" then
       return .error e
@@ -3719,7 +3719,7 @@ def dispatchResourcesAndSystemRoute
           let nowIso := formatEpochIso8601Utc (← nowEpoch)
           if let .error _ ← execParamStmt store.missionsDb
               ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner_reconciled', updated_at=?2 " ++
-               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND scope_unit=?3 AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND scope_unit=?3 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ " " ++
                "AND generation=(SELECT run_generation FROM missions WHERE id=?1 AND placement_kind='client' " ++
                "AND status IN ('interrupted','completed','failed','acknowledged','awaiting_user','paused'));")
               #[mid, nowIso, s!"orb-client:{clientId}"] then return some (jsonErr 500 "client_run_reconcile_failed")

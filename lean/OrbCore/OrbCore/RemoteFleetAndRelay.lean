@@ -792,7 +792,7 @@ private def nodeHasFreshApiActivity (store : CoreStore) (node now : String) : IO
   let some nowSec := parseIso8601EpochU64? now | return false
   let .ok rows ← execParamQuery store.missionsDb
     ("SELECT updated_at FROM remote_node_jobs WHERE node_id=?1 COLLATE NOCASE " ++
-     "AND state IN ('running','queued','launching') AND updated_at<>'' ORDER BY updated_at DESC LIMIT 1;") #[node]
+     "AND state IN " ++ Orb.States.JobState.executingOrLaunchingSql ++ " AND updated_at<>'' ORDER BY updated_at DESC LIMIT 1;") #[node]
     | return false
   let some r := rows[1]? | return false
   let some jobSec := parseIso8601EpochU64? (cell r 0) | return false
@@ -828,7 +828,7 @@ def observeNodeApi (store : CoreStore) (node status now : String) (ping : IO Boo
     -- event is also its restart receipt; never flag twice for two live jobs.
     let pending ← query ("SELECT m.id,h.incident_id " ++
       "FROM missions m JOIN node_api_hangs h ON h.node_id=?1 AND h.strikes>=2 WHERE m.id IN (SELECT j.mission_id FROM remote_node_jobs j WHERE j.node_id=?1 COLLATE NOCASE " ++
-      "AND j.state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost')) AND NOT EXISTS " ++
+      "AND j.state NOT IN " ++ Orb.States.JobState.finishedSql ++ ") AND NOT EXISTS " ++
       "(SELECT 1 FROM mission_events e WHERE e.mission_id=m.id AND e.event_type='error' AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.incident_id') END=h.incident_id) " ++
       "AND COALESCE((SELECT CASE WHEN le.event_type='error' AND json_valid(le.payload) AND json_extract(le.payload,'$.reason')='hung_node' AND json_extract(le.payload,'$.node_id')=?1 COLLATE NOCASE THEN 1 ELSE 0 END FROM mission_events le WHERE le.mission_id=m.id ORDER BY le.id DESC LIMIT 1),0)=0") #[node]
     for r in pending.extract 1 pending.size do
@@ -923,7 +923,7 @@ def monitorStaticNodeApis (store : CoreStore) : IO Unit := do
 def activeJobsByNode (store : CoreStore) : IO (Array (String × Nat)) := do
   match ← execParamQuery store.missionsDb
       ("SELECT node_id, COUNT(*) FROM remote_node_jobs WHERE state NOT IN " ++
-       "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY node_id;") #[] with
+       Orb.States.JobState.finishedSql ++ " GROUP BY node_id;") #[] with
   | .ok rows => return (rows.extract 1 rows.size).map fun row => (cell row 0, ((cell row 1).toNat?).getD 0)
   | .error _ => return #[]
 
@@ -2388,15 +2388,15 @@ def dispatchRemoteFleetAndRelayRoutes?
         return curState
       let markCancelledIfUnsettled : IO (Nat × String × ByteArray) := do
         discard <| execParamQuery store.missionsDb
-          "UPDATE remote_node_jobs SET state='cancelled',updated_at=?2 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','lost');" #[jid, nowIso]
+          ("UPDATE remote_node_jobs SET state='cancelled',updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedExceptCancelledSql ++ ";") #[jid, nowIso]
         discard <| execParamQuery store.projectsDb
-          "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','lost');"
+          ("UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedExceptCancelledSql ++ ";")
           #[jid, nowIso]
         let finalSt ← readCurrentJobState
         if finalSt != "cancelled" && isTerminalJobState finalSt then
           return settledResp finalSt
         discard <| execParamQuery store.missionsDb
-          "UPDATE mission_runs SET execution_state='terminal',terminal_reason='cancelled',updated_at=?2 WHERE remote_job_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+          ("UPDATE mission_runs SET execution_state='terminal',terminal_reason='cancelled',updated_at=?2 WHERE remote_job_id=?1 AND execution_state NOT IN " ++ Orb.States.RunState.finishedSql ++ ";")
           #[jid, nowIso]
         discard <| execParamQuery store.missionsDb
           "UPDATE missions SET status='cancelled',terminal_reason='cancelled',state_revision=state_revision+1,updated_at=?2 WHERE placement_job_id=?1 AND status IN ('active','pending');"
@@ -2411,10 +2411,10 @@ def dispatchRemoteFleetAndRelayRoutes?
       -- node is partitioned or returns a failure status, pollers/reattach keep retrying
       -- `/cancel` instead of dropping intent or falsely claiming confirmation.
       discard <| execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+        ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
         #[jid, nowIso]
       discard <| execParamQuery store.projectsDb
-        "UPDATE remote_jobs SET state='cancel_requested', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+        ("UPDATE remote_jobs SET state='cancel_requested', heartbeat_at=?2, updated_at=?2 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
         #[jid, nowIso]
       let hdrs := #[
         ("x-sandboxed-cancel-actor", "core"),
@@ -2442,10 +2442,10 @@ def dispatchRemoteFleetAndRelayRoutes?
           -- Job finished on the node before cancellation took effect: reconcile Core's row
           -- to that terminal state and refuse to claim cancellation.
           discard <| execParamQuery store.missionsDb
-            "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+            ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
             #[jid, nodeState, nowIso]
           discard <| execParamQuery store.projectsDb
-            "UPDATE remote_jobs SET state=?2, heartbeat_at=?3, finished_at=COALESCE(finished_at,?3), updated_at=?3 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+            ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, finished_at=COALESCE(finished_at,?3), updated_at=?3 WHERE job_id=?1 AND state NOT IN " ++ Orb.States.JobState.finishedSql ++ ";")
             #[jid, nodeState, nowIso]
           let finalSt ← readCurrentJobState
           return some (settledResp (if isTerminalJobState finalSt then finalSt else nodeState))

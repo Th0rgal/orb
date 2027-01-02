@@ -55,6 +55,7 @@ Validated by `python3 scripts/check_regression_ledger.py` (unit tests: `python3 
 | REG-032 | core | A deploy whose binary could not be copied would restart production on the old binary under the new build number and pass its health check (found in review) | `install … && mv …` hides the failure of `install` from `set -e` | `docs/ci/build-once.md` | `scripts/test_orb_dev_autodeploy.py` |
 | REG-033 | core | A release download cut off partway was recorded as a failed deploy, which the hourly job never repeats (found in review) | A sized `HTTPResponse.read` returns the end of the file when the connection closes early, so the truncated archive looked like a bad build | `docs/ci/build-once.md` | `scripts/test_orb_release.py` |
 | REG-034 | core | A GitHub certificate that failed to verify while reading an answer was retried every hour instead of reported (found in review) | OpenSSL's own errors carry a string in `reason`, which hid their type | `docs/ci/build-once.md` | `scripts/test_orb_release.py` |
+| REG-035 | core | A mission's queued messages waited forever after its stopped turn's machine was destroyed, also after a restart (found in review) | The loss of a job was only recorded together with its run, so a run that was already over kept the job open; jobs replaced by a newer turn were not watched after a restart | `docs/specs/job-and-run-states.md` | `lean/OrbCore/OrbCore/TurnOutcomeTests.lean` |
 
 ## Adding an Entry
 
