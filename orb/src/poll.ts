@@ -6,7 +6,7 @@ import { swallow } from "./log";
  * focus or visibility. Returns a stop function. */
 export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number | null, name = "poll",
   { immediate = false, unfocusedEvery = 8 } = {}): () => void {
-  let busy = false, stopped = false, unfocusedSkips = 0;
+  let busy = false, resumePending = false, stopped = false, unfocusedSkips = 0;
   const isUnfocused = () => document.documentElement?.dataset?.windowFocused === "false";
   const tick = (force = false) => {
     if (stopped || busy || document.visibilityState === "hidden") return;
@@ -17,12 +17,22 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
     }
     busy = true;
     // A failed refresh must neither overlap nor create an unhandled rejection.
-    void Promise.resolve().then(run).catch(swallow(`${name}.run`, { ms: ms ?? 0 })).finally(() => { busy = false; });
+    void Promise.resolve().then(run).catch(swallow(`${name}.run`, { ms: ms ?? 0 })).finally(() => {
+      busy = false;
+      if (resumePending) {
+        resumePending = false;
+        tick(true);
+      }
+    });
   };
   const onFocus = () => { unfocusedSkips = 0; tick(true); };
   const onNativeFocus = (ev: Event) => { if ((ev as CustomEvent).detail) onFocus(); };
   if (immediate) tick(true);
-  const stopTimer = visibleInterval(ms, () => tick(false), () => tick(true));
+  const stopTimer = visibleInterval(ms, () => tick(false), () => {
+    // An older request may predate a long suspension. Coalesce returns without overlap.
+    if (busy) resumePending = true;
+    else tick(true);
+  });
   window.addEventListener("focus", onFocus);
   window.addEventListener("orb:window-focus", onNativeFocus);
   return () => {
