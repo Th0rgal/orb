@@ -45,11 +45,10 @@ def reserved (node : StaticRemoteNode) : Bool :=
   node.baseUrl.contains "10.88.0.1:" || node.baseUrl.endsWith "10.88.0.1" || node.baseUrl.contains "127.0.0.1" ||
   node.labels.contains "control-plane" || node.labels.contains "administration" || node.labels.contains "admin-only"
 
-/-- Labels a machine reports to stay out of automatic placement (`docs/REMOTE_NODES.md`): a laptop
-    that is in use, or a host too small for a harness. Both apps apply the same rule. -/
+/-- A machine that reports `manual-only`, such as a laptop in use, is only used when it is named
+    (`docs/REMOTE_NODES.md`). Both apps apply the same rule. -/
 def optsOut (heartbeat : JVal) : Bool :=
-  ((heartbeat.fieldArr? "labels").getD #[]).any fun label =>
-    label.asStr? == some "manual-only" || label.asStr? == some "small"
+  ((heartbeat.fieldArr? "labels").getD #[]).any (·.asStr? == some "manual-only")
 
 structure Candidate where
   id : String

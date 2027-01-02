@@ -132,7 +132,8 @@ def applyCache (cache : JVal) (item : JVal) : JVal :=
     if entry.isEmpty then item else
     let known (key : String) : Option JVal := (entry.find? (·.1 == key)).map (·.2)
     let filled := (fieldsOf item).map fun (key, value) =>
-      if cachedKeys.contains key && value == JVal.null then (key, (known key).getD value) else (key, value)
+      -- The roster has no labels for most machines: an empty list is not an answer either.
+      if cachedKeys.contains key && (value == JVal.null || value == JVal.arr #[]) then (key, (known key).getD value) else (key, value)
     let missing := entry.filter fun (key, _) => !filled.any (·.1 == key)
     .obj (filled ++ missing ++ #[("capacity_cached", .bool true)])
 

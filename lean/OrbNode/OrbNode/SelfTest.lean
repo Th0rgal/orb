@@ -2266,7 +2266,7 @@ def runTests : IO UInt32 := do
     setenvVar "LD_LIBRARY_PATH" "/tmp/should-not-propagate"
     setenvVar "ORB_UNRELATED_TEST_VAR" "secret-value"
     let login := #["USER", "LOGNAME"]
-    let savedLogin ← login.mapM IO.getEnv
+    let savedLogin ← login.mapM fun key => (IO.getEnv key : IO (Option String))
     for key in login do setenvVar key "orb-test-user"
     try
       let envs ← prepareSharedMissionEnv accelRoot accelRoot

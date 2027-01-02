@@ -95,7 +95,7 @@ private def gatewayTests (root : String) : IO Unit := do
     let canFit (cs : Array Candidate) := (cs.find? (·.id == "babylon")).any (fun c => eligible #[] c)
     check (canFit room && !canFit over) "Core accounts for active commitments between heartbeats"
     -- REG-038: a laptop that asks to be left alone is never picked, also while it does not answer.
-    for (label, free) in #[("manual-only", false), ("small", false), ("lean", true)] do
+    for (label, free) in #[("manual-only", false), ("lean", true)] do
       let labelled := NodeLiveness.updateCache (.obj #[]) #[sample.setField "labels" (.arr #[.str label])] (← coreEpochSec)
       saveNodeHeartbeatCache store.rootDir (.obj #[]) (NodeLiveness.updateCache labelled #[sample.setField "status" (.str "offline")] 0)
       check (canFit (← candidates store staticNodes 2) == free) s!"automatic placement and the label {label}"
